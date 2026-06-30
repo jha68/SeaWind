@@ -1,0 +1,126 @@
+# External datasets for wind-power forecasting feature checks.
+# Leakage rule used for dynamic weather data:
+#   for prediction date D, only forecast/observation products issued or observed
+#   at or before D-1 14:00 KST may be used.
+
+kma_short_forecast:
+  grade: A
+  priority: 1
+  name: 기상청 단기예보 조회서비스
+  provider: 공공데이터포털 / 기상청
+  auth_env: DATA_GO_KR_SERVICE_KEY
+  operations:
+    getUltraSrtNcst: 초단기실황조회
+    getUltraSrtFcst: 초단기예보조회
+    getVilageFcst: 단기예보조회
+    getFcstVersion: 예보버전조회
+  endpoint_env: KMA_SHORT_FORECAST_URL
+  default_endpoint: http://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getVilageFcst
+  sample_params:
+    dataType: JSON
+    numOfRows: 1000
+    pageNo: 1
+    base_date: "20260629"
+    base_time: "1100"
+    nx: 89
+    ny: 123
+  usable_condition: D-1 14:00 KST 이전 발표분만 사용. 기본은 D-1 1100 또는 0800 발표 run.
+
+kma_asos_hourly:
+  grade: A
+  priority: 2
+  name: 기상청 ASOS 시간 관측자료
+  provider: 공공데이터포털 / 기상자료개방포털
+  auth_env: DATA_GO_KR_SERVICE_KEY
+  auth_env_override: DATA_GO_KR_ASOS_SERVICE_KEY
+  endpoint_env: KMA_ASOS_HOURLY_URL
+  default_endpoint: http://apis.data.go.kr/1360000/AsosHourlyInfoService/getWthrDataList
+  sample_params:
+    dataType: JSON
+    numOfRows: 100
+    pageNo: 1
+    dataCd: ASOS
+    dateCd: HR
+    startDt: "20260629"
+    startHh: "00"
+    endDt: "20260629"
+    endHh: "13"
+    stnIds: "216"
+  usable_condition: 대상 시간 관측값 금지. D-1 14:00 KST 이전 lag/rolling 값만 사용.
+
+kma_aws_hourly:
+  grade: A
+  priority: 3
+  name: 기상청 AWS 시간 관측자료
+  provider: 공공데이터포털 또는 기상청 APIHub
+  auth_env: DATA_GO_KR_SERVICE_KEY
+  endpoint_env: KMA_AWS_HOURLY_URL
+  default_endpoint: http://apis.data.go.kr/1360000/AwsHourlyInfoService/getWthrDataList
+  sample_params:
+    dataType: JSON
+    numOfRows: 100
+    pageNo: 1
+    dataCd: AWS
+    dateCd: HR
+    startDt: "20260629"
+    startHh: "00"
+    endDt: "20260629"
+    endHh: "13"
+  usable_condition: ASOS와 동일하게 과거 관측 lag만 사용.
+
+kma_weather_warning:
+  grade: A
+  priority: 4
+  name: 기상청 기상특보/강풍특보
+  provider: 공공데이터포털 / 기상청
+  auth_env: DATA_GO_KR_SERVICE_KEY
+  endpoint_env: KMA_WEATHER_WARNING_URL
+  default_endpoint: http://apis.data.go.kr/1360000/WthrWrnInfoService/getWthrWrnList
+  sample_params:
+    dataType: JSON
+    numOfRows: 100
+    pageNo: 1
+    stnId: "108"
+    fromTmFc: "202606290000"
+    toTmFc: "202606291400"
+  usable_condition: 발표 시각이 D-1 14:00 KST 이전인 특보만 사용.
+
+noaa_gefs:
+  grade: B
+  priority: 11
+  name: NOAA GEFS ensemble forecast
+  provider: NOAA / AWS Open Data
+  auth_env: null
+  bucket_url: https://noaa-gefs-pds.s3.amazonaws.com/
+  sample_prefix: gefs.20260629/00/atmos/pgrb2sp25/
+  usable_condition: D-1 00UTC run 중심. D-1 06UTC run은 KST 15시라 사용 금지.
+
+noaa_gfs:
+  grade: B
+  priority: 12
+  name: NOAA GFS forecast
+  provider: NOAA / AWS Open Data
+  auth_env: null
+  bucket_url: https://noaa-gfs-bdp-pds.s3.amazonaws.com/
+  sample_prefix: gfs.20260629/00/atmos/
+  usable_condition: D-1 00UTC run 위주로 제한.
+
+dwd_icon_global:
+  grade: B
+  priority: 14
+  name: DWD ICON Global
+  provider: Deutscher Wetterdienst Open Data
+  auth_env: null
+  index_url: https://opendata.dwd.de/weather/nwp/icon/grib/00/
+  usable_condition: 한국 영역 포함 여부와 학습기간 커버리지 확인 필요.
+
+static_spatial:
+  grade: A
+  name: Static terrain and land-cover sources
+  sources:
+    - ngii_dem: 국토지리정보원 DEM
+    - srtm_30m: USGS/NASA SRTM 1 arc-second DEM
+    - global_wind_atlas: Global Wind Atlas climatology
+    - esa_worldcover: ESA WorldCover 10m
+    - korea_land_cover: 환경부 토지피복지도
+  usable_condition: 정적 feature로만 사용. 출처, 다운로드 일자, 라이선스 기록.
