@@ -6,8 +6,8 @@
 | --- | --- | --- | --- |
 | 1 | KMA short forecast | `scripts/check_external_data.py kma-ultra-ncst`, `kma-ultra-fcst`, `kma-short`, `kma-fcst-version` | Use only issue times at or before D-1 14:00 KST. |
 | 2 | KMA ASOS observations | `scripts/check_external_data.py kma-asos` | Use lag/rolling features only, never target-time observations. |
-| 3 | KMA AWS observations | `scripts/check_external_data.py kma-aws` | Same leakage rule as ASOS. |
-| 4 | KMA weather warnings | `scripts/check_external_data.py kma-warning` | Use warnings announced at or before D-1 14:00 KST. |
+| 3 | KMA AWS observations | `scripts/check_external_data.py kma-aws`, `scripts/fetch_apihub_aws_min_20250701.py` | Same leakage rule as ASOS. |
+| 4 | KMA weather warnings | `scripts/check_external_data.py kma-warning`, `scripts/fetch_weather_warning_20250701.py` | Use warnings announced at or before D-1 14:00 KST. |
 | 5 | NGII DEM | Manual download/source registration | Static terrain features. |
 | 6 | SRTM 30m DEM | Manual download/source registration | Static terrain features. |
 | 7 | Global Wind Atlas | Manual download/source registration | Long-term climatology only. |

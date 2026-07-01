@@ -16,6 +16,7 @@ cp .env.example .env
 
 - `DATA_GO_KR_SERVICE_KEY`: 공공데이터포털 `apis.data.go.kr` 서비스키
 - `DATA_GO_KR_ASOS_SERVICE_KEY`: 선택값. ASOS 시간자료 조회서비스 키를 별도로 관리할 때 사용하며, 비워두면 `DATA_GO_KR_SERVICE_KEY`를 재사용한다.
+- `DATA_GO_KR_WEATHER_WARNING_SERVICE_KEY`: 선택값. 기상특보 조회서비스 키를 별도로 관리할 때 사용하며, 비워두면 `DATA_GO_KR_SERVICE_KEY`를 재사용한다.
 - `KMA_APIHUB_KEY`: 기상청 APIHub 키. 현재 스크립트는 공공데이터포털 엔드포인트 중심이며, APIHub 전용 자료를 붙일 때 사용한다.
 
 국내 기상청 API는 대부분 인증키가 필요하다. 키가 없으면 해당 항목은 `SKIP`으로 표시된다.
@@ -61,7 +62,66 @@ python scripts/check_external_data.py noaa-gfs \
   --param prefix=gfs.20260629/00/atmos/
 ```
 
-### 4. 데이터 사용 기준
+### 4. ASOS 2025-07-01 CSV 저장
+
+공공데이터포털 서비스키를 `.env`의 `DATA_GO_KR_ASOS_SERVICE_KEY` 또는
+`DATA_GO_KR_SERVICE_KEY`에 넣은 뒤 실행한다. URL 인코딩된 키와 디코딩된 키를
+모두 처리한다.
+
+```bash
+python scripts/fetch_asos_20250701.py
+```
+
+기본값은 `20250701`, ASOS 지점 `216`이며, 결과는 아래 두 CSV로 저장된다.
+
+- `data/raw/asos/asos_hourly_20250701_stn216.csv`
+- `data/raw/asos/asos_daily_20250701_stn216.csv`
+
+지점을 바꾸려면 `--stn-id`를 사용한다.
+
+```bash
+python scripts/fetch_asos_20250701.py --stn-id 108
+```
+
+### 5. APIHub AWS 2025-07-01 매분자료 CSV 저장
+
+APIHub 키를 `.env`의 `KMA_APIHUB_KEY`에 넣은 뒤 실행한다.
+
+```bash
+python scripts/fetch_apihub_aws_min_20250701.py
+```
+
+기본값은 `20250701`, AWS 지점 `216`이며, 결과는 아래 CSV로 저장된다.
+
+- `data/raw/aws/aws_min_20250701_stn216.csv`
+
+지점을 바꾸려면 `--stn`을 사용한다.
+
+```bash
+python scripts/fetch_apihub_aws_min_20250701.py --stn 108
+```
+
+### 6. 기상특보 2025-07-01 CSV 저장
+
+공공데이터포털 서비스키를 `.env`의 `DATA_GO_KR_WEATHER_WARNING_SERVICE_KEY` 또는
+`DATA_GO_KR_SERVICE_KEY`에 넣은 뒤 실행한다. URL 인코딩된 키와 디코딩된 키를
+모두 처리한다.
+
+```bash
+PYTHONPATH=src python3 scripts/fetch_weather_warning_20250701.py
+```
+
+기본값은 `20250701`, 특보 지점 `108`이며, 결과는 아래 CSV로 저장된다.
+
+- `data/raw/weather_warning/weather_warning_list_20250701_stn108.csv`
+
+지점을 바꾸려면 `--stn-id`를 사용한다.
+
+```bash
+PYTHONPATH=src python3 scripts/fetch_weather_warning_20250701.py --stn-id 109
+```
+
+### 7. 데이터 사용 기준
 
 동적 기상 데이터는 예측일 `D` 기준 `D-1 14:00 KST` 이전에 발표 또는 관측된 값만 사용한다.
 
@@ -72,6 +132,6 @@ python scripts/check_external_data.py noaa-gfs \
 - NOAA GEFS/GFS: `D-1 00UTC` run 중심. `D-1 06UTC`는 KST 15시라 원칙적으로 제외
 - DEM, 토지피복, Global Wind Atlas는 정적 feature로만 사용하고 출처, 라이선스, 다운로드 일자를 기록
 
-### 5. 설정 파일
+### 8. 설정 파일
 
 외부 데이터 목록과 샘플 파라미터는 `config/external_data_catalog.yml`에 정리되어 있다. API 제공기관의 operation URL이 바뀌면 `.env`의 `*_URL` 값으로 우회할 수 있다.

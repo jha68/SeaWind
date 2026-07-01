@@ -48,6 +48,26 @@ kma_asos_hourly:
     stnIds: "216"
   usable_condition: 대상 시간 관측값 금지. D-1 14:00 KST 이전 lag/rolling 값만 사용.
 
+kma_asos_daily:
+  grade: A
+  priority: 2
+  name: 기상청 ASOS 일 관측자료
+  provider: 공공데이터포털 / 기상자료개방포털
+  auth_env: DATA_GO_KR_SERVICE_KEY
+  auth_env_override: DATA_GO_KR_ASOS_SERVICE_KEY
+  endpoint_env: KMA_ASOS_DAILY_URL
+  default_endpoint: http://apis.data.go.kr/1360000/AsosDalyInfoService/getWthrDataList
+  sample_params:
+    dataType: JSON
+    numOfRows: 10
+    pageNo: 1
+    dataCd: ASOS
+    dateCd: DAY
+    startDt: "20250701"
+    endDt: "20250701"
+    stnIds: "216"
+  usable_condition: 원천 검증/다운로드용. 모델 feature에는 D-1 14:00 KST 이전 lag/rolling 집계만 사용.
+
 kma_aws_hourly:
   grade: A
   priority: 3
@@ -74,6 +94,7 @@ kma_weather_warning:
   name: 기상청 기상특보/강풍특보
   provider: 공공데이터포털 / 기상청
   auth_env: DATA_GO_KR_SERVICE_KEY
+  auth_env_override: DATA_GO_KR_WEATHER_WARNING_SERVICE_KEY
   endpoint_env: KMA_WEATHER_WARNING_URL
   default_endpoint: http://apis.data.go.kr/1360000/WthrWrnInfoService/getWthrWrnList
   sample_params:

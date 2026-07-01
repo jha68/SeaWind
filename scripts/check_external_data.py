@@ -126,6 +126,7 @@ KMA_ENDPOINTS = {
         "url_env": "KMA_WEATHER_WARNING_URL",
         "default_url": "http://apis.data.go.kr/1360000/WthrWrnInfoService/getWthrWrnList",
         "key_env": "DATA_GO_KR_SERVICE_KEY",
+        "key_env_override": "DATA_GO_KR_WEATHER_WARNING_SERVICE_KEY",
         "params": {
             "dataType": "JSON",
             "numOfRows": "100",
