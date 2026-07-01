@@ -1,5 +1,41 @@
 # SeaWind
 
+## GDEX GFS point download with Codex CLI
+
+Use the `gfs_down` branch when you want Codex CLI to download the 2023 GFS
+point CSV for the Gyeongju wind-farm point.
+
+```bash
+git clone --branch gfs_down https://github.com/jha68/SeaWind.git
+cd SeaWind
+```
+
+Run the download through Codex CLI:
+
+```bash
+codex exec --sandbox workspace-write --ask-for-approval never --cd . "Run the 2023 GDEX GFS point CSV download using scripts/gdex_gfs_point_csv.py with --start-date 2023-01-01 --end-date 2024-01-01 --cycles 0,6,12,18 --steps 0,3 --workers 4 --output data/raw/gfs/gyeongju_gfs_2023_3hour.csv. After it finishes, verify the CSV has 2920 data rows, no duplicate valid_time_utc values, no missing 3-hour timestamps, and numeric wind columns parse."
+```
+
+The same download can also be run directly without Codex:
+
+```bash
+python scripts/gdex_gfs_point_csv.py \
+  --start-date 2023-01-01 \
+  --end-date 2024-01-01 \
+  --cycles 0,6,12,18 \
+  --steps 0,3 \
+  --workers 4 \
+  --output data/raw/gfs/gyeongju_gfs_2023_3hour.csv
+```
+
+Expected output:
+
+- `2920` data rows, one row every three hours in 2023.
+- First valid time: `2023-01-01T00:00:00Z`.
+- Last valid time: `2023-12-31T21:00:00Z`.
+- Default requested point: latitude `35.7529`, longitude `129.3590`.
+- The generated CSV stays under `data/raw/`, which is ignored by Git.
+
 2026 풍력발전량 예측 대회 레포지토리.
 
 ## External Data API Check
