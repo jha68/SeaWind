@@ -20,7 +20,7 @@
 | --- | --- | --- | --- |
 | 10 | KMA GDAPS/LDAPS/KIM/UM | Cataloged, APIHub integration pending | D-1 14:00 KST issue-time cutoff. |
 | 11 | NOAA GEFS | `scripts/check_external_data.py noaa-gefs` | Prefer D-1 00UTC run. |
-| 12 | NOAA GFS | `scripts/check_external_data.py noaa-gfs` | Prefer D-1 00UTC run. |
+| 12 | NOAA/GDEX GFS | `scripts/check_external_data.py noaa-gfs`, `scripts/gdex_gfs_point_csv.py` | Prefer D-1 00UTC run for forecasts; use GDEX NCSS for historical one-point CSV extraction. |
 | 13 | ECMWF Open Data IFS/AIFS | Catalog/manual integration pending | Rolling archive limits may prevent historical reproduction. |
 | 14 | DWD ICON Global | `scripts/check_external_data.py dwd-icon` | Confirm Korea coverage and period availability. |
 | 15 | KMA radiosonde / wind profiler | Catalog/manual integration pending | Observations only before D-1 14:00 KST. |
