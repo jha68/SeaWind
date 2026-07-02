@@ -161,6 +161,12 @@ scripts/run_ldaps_2023_background.sh -- --variable-set wind_surface
 tail -f logs/ldaps/fetch_ldaps_2023_*.log
 ```
 
+실행 중인 수집을 중지하려면 PID 파일 기준으로 중지 스크립트를 실행한다. 기본 PID 파일은 시작 스크립트와 같은 `logs/ldaps/fetch_ldaps_2023.pid`이다.
+
+```bash
+scripts/stop_ldaps_2023_background.sh
+```
+
 APIHub 키 하나가 제한 또는 인증/승인 오류에 걸리면 다음 키로 같은 요청을 재시도한다. 모든 키가 rate limit에 걸리면 백그라운드 스크립트가 기본 60초마다 수집기를 다시 실행한다. 실패한 날짜는 완료 처리하지 않으므로 재시도 시 `data/raw/ldaps/_progress.json` 기준으로 멈춘 부분부터 이어진다.
 
 실행 전에 실제로 시작될 명령만 확인하려면 `--dry-run`을 사용한다.
