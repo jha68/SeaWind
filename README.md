@@ -167,7 +167,7 @@ tail -f logs/ldaps/fetch_ldaps_2023_*.log
 scripts/stop_ldaps_2023_background.sh
 ```
 
-APIHub 키 하나가 제한 또는 인증/승인 오류에 걸리면 다음 키로 같은 요청을 재시도한다. 모든 키가 rate limit에 걸리면 백그라운드 스크립트가 기본 60초마다 수집기를 다시 실행한다. 실패한 날짜는 완료 처리하지 않으므로 재시도 시 `data/raw/ldaps/_progress.json` 기준으로 멈춘 부분부터 이어진다.
+APIHub 키 하나가 제한 또는 인증/승인 오류에 걸리면 다음 키로 같은 요청을 재시도한다. 모든 키가 같은 요청에서 실패해도 수집기는 종료하지 않고 기본 60초 뒤 첫 키부터 다시 순환한다. 사용자가 중지 스크립트나 프로세스 종료로 멈추기 전까지 이 동작을 반복하며, 성공한 날짜만 `data/raw/ldaps/_progress.json`에 완료 처리한다.
 
 실행 전에 실제로 시작될 명령만 확인하려면 `--dry-run`을 사용한다.
 
@@ -181,7 +181,7 @@ scripts/run_ldaps_2023_background.sh --dry-run -- --variable-set wind_surface
 python scripts/fetch_ldaps_2023.py --sub pres --pres 850 --vars ugrd,vgrd,tmpr,rhwt,ghgt
 ```
 
-기본 범위는 `20230101`부터 `20231231`까지이며, 진행상태는 `data/raw/ldaps/_progress.json`에 저장된다. 키 제한 또는 인증 오류가 나면 다음 키로 같은 요청을 재시도하고, 모든 키가 실패한 날짜는 완료 처리하지 않는다. 변수 목록과 권장 세트는 `docs/daycon/ldaps_variables.md`에 정리되어 있다.
+기본 범위는 `20230101`부터 `20231231`까지이며, 진행상태는 `data/raw/ldaps/_progress.json`에 저장된다. 키 제한 또는 인증 오류가 나면 다음 키로 같은 요청을 재시도하고, 모든 키가 실패하면 `KMA_LDAPS_RETRY_SECONDS` 또는 `LDAPS_RETRY_SECONDS` 간격으로 키 목록을 계속 순환한다. 변수 목록과 권장 세트는 `docs/daycon/ldaps_variables.md`에 정리되어 있다.
 
 ### 9. 설정 파일
 

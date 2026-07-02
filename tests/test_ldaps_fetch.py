@@ -47,6 +47,7 @@ class LdapsFetchTests(unittest.TestCase):
             timeout=120,
             sleep_seconds=0.0,
             overwrite=False,
+            retry_seconds=0.0,
         )
 
     def test_parse_template_url_keeps_download_params_but_removes_secret_and_tmfc(self) -> None:
@@ -99,6 +100,7 @@ class LdapsFetchTests(unittest.TestCase):
                 timeout=config.timeout,
                 sleep_seconds=config.sleep_seconds,
                 overwrite=config.overwrite,
+                retry_seconds=config.retry_seconds,
             )
 
             requests = build_daily_requests(config, "20230101")
@@ -169,6 +171,7 @@ class LdapsFetchTests(unittest.TestCase):
                 timeout=config.timeout,
                 sleep_seconds=config.sleep_seconds,
                 overwrite=config.overwrite,
+                retry_seconds=config.retry_seconds,
             )
             save_progress(
                 config,
@@ -220,6 +223,7 @@ class LdapsFetchTests(unittest.TestCase):
                 timeout=config.timeout,
                 sleep_seconds=config.sleep_seconds,
                 overwrite=config.overwrite,
+                retry_seconds=config.retry_seconds,
             )
             seen_urls: list[str] = []
 
@@ -243,6 +247,46 @@ class LdapsFetchTests(unittest.TestCase):
         self.assertEqual(["limited-key", "fallback-key"], [
             parse_qs(urlparse(url).query)["authKey"][0] for url in seen_urls
         ])
+
+    def test_run_collection_rotates_keys_until_success_and_reaches_end_date(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config = self.make_config(Path(tmp_dir))
+            config = LdapsFetchConfig(
+                endpoint=config.endpoint,
+                params=config.params,
+                start_date=config.start_date,
+                end_date="20230102",
+                run_hours=config.run_hours,
+                output_dir=config.output_dir,
+                progress_file=config.progress_file,
+                timeout=config.timeout,
+                sleep_seconds=config.sleep_seconds,
+                overwrite=config.overwrite,
+                retry_seconds=config.retry_seconds,
+            )
+            seen_keys: list[str] = []
+
+            def fetcher(url: str, timeout: int) -> bytes:
+                key = parse_qs(urlparse(url).query)["authKey"][0]
+                seen_keys.append(key)
+                if len(seen_keys) < 4:
+                    raise ApiHubResponseError("quota exceeded", is_rate_limited=True)
+                tmfc = parse_qs(urlparse(url).query)["tmfc"][0]
+                return f"tmfc,value\n{tmfc},1\n".encode("utf-8")
+
+            with redirect_stdout(StringIO()):
+                try:
+                    collected = run_collection(config, ("limited-a", "limited-b"), fetcher)
+                except ApiHubResponseError as exc:
+                    self.fail(f"run_collection should keep rotating keys: {exc}")
+            progress = load_progress(config.progress_file)
+
+        self.assertEqual(2, collected)
+        self.assertEqual("20230102", progress["last_completed_date"])
+        self.assertEqual(
+            ["limited-a", "limited-b", "limited-a", "limited-b", "limited-a"],
+            seen_keys,
+        )
 
 
 if __name__ == "__main__":

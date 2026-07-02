@@ -221,6 +221,7 @@ class LdapsFetchConfig:
     timeout: int
     sleep_seconds: float
     overwrite: bool
+    retry_seconds: float = 60.0
 
 
 @dataclass(frozen=True)
@@ -685,7 +686,13 @@ def run_collection(
                 completed_files.append(relative_to_root(request.output_path))
                 continue
 
-            body = fetch_with_auth_keys(request, auth_keys, fetcher, config.timeout)
+            body = fetch_with_auth_keys(
+                request,
+                auth_keys,
+                fetcher,
+                config.timeout,
+                config.retry_seconds,
+            )
             write_bytes_atomic(request.output_path, body)
             completed_tmfcs.append(request.tmfc)
             completed_files.append(relative_to_root(request.output_path))
@@ -712,23 +719,39 @@ def fetch_with_auth_keys(
     auth_keys: Sequence[str],
     fetcher: Callable[[str, int], bytes],
     timeout: int,
+    retry_seconds: float,
 ) -> bytes:
-    for index, auth_key in enumerate(auth_keys):
-        url = build_apihub_url(request.endpoint, request.params, auth_key)
-        try:
-            body = fetcher(url, timeout)
-            validate_response_body(body)
-            return body
-        except ApiHubResponseError as exc:
-            has_next_key = index < len(auth_keys) - 1
-            if exc.should_try_next_key and has_next_key:
+    while True:
+        retryable_reasons: list[str] = []
+        for index, auth_key in enumerate(auth_keys):
+            url = build_apihub_url(request.endpoint, request.params, auth_key)
+            try:
+                body = fetcher(url, timeout)
+                validate_response_body(body)
+                return body
+            except ApiHubResponseError as exc:
+                if not exc.should_try_next_key:
+                    raise
+
                 reason = "rate limit" if exc.is_rate_limited else "auth error"
+                retryable_reasons.append(reason)
+                has_next_key = index < len(auth_keys) - 1
+                if has_next_key:
+                    print(
+                        f"ldaps: key #{index + 1} hit {reason}; "
+                        f"retrying {request.tmfc} with key #{index + 2}"
+                    )
+                    continue
+
+                reason_summary = ", ".join(sorted(set(retryable_reasons)))
                 print(
-                    f"ldaps: key #{index + 1} hit {reason}; "
-                    f"retrying {request.tmfc} with key #{index + 2}"
+                    f"ldaps: all {len(auth_keys)} APIHub keys failed with "
+                    f"{reason_summary}; retrying {request.tmfc} from key #1 "
+                    f"in {retry_seconds:g}s"
                 )
-                continue
-            raise
+                if retry_seconds > 0:
+                    time.sleep(retry_seconds)
+                break
 
     raise RuntimeError("unreachable: auth key loop exhausted without returning or raising")
 
@@ -831,6 +854,14 @@ def build_config_from_args(args: argparse.Namespace) -> tuple[LdapsFetchConfig, 
     progress_file = args.progress_file or Path(
         env_first("KMA_LDAPS_PROGRESS_FILE") or output_dir / "_progress.json"
     )
+    retry_seconds = (
+        args.retry_seconds
+        if args.retry_seconds is not None
+        else float(env_first("KMA_LDAPS_RETRY_SECONDS", "LDAPS_RETRY_SECONDS") or "60")
+    )
+    if retry_seconds < 0:
+        raise ValueError("retry_seconds must be >= 0.")
+
     config = LdapsFetchConfig(
         endpoint=endpoint,
         params=params,
@@ -842,6 +873,7 @@ def build_config_from_args(args: argparse.Namespace) -> tuple[LdapsFetchConfig, 
         timeout=args.timeout,
         sleep_seconds=args.sleep_seconds,
         overwrite=args.overwrite,
+        retry_seconds=retry_seconds,
     )
 
     auth_keys = parse_auth_keys(
@@ -912,6 +944,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--overwrite",
         action="store_true",
         help="Re-download files even if a non-error CSV already exists.",
+    )
+    parser.add_argument(
+        "--retry-seconds",
+        type=float,
+        default=None,
+        help=(
+            "Seconds to wait after all APIHub keys fail for the same request. "
+            "Default: KMA_LDAPS_RETRY_SECONDS, LDAPS_RETRY_SECONDS, or 60."
+        ),
     )
     return parser
 

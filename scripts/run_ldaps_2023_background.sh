@@ -11,7 +11,7 @@ Options:
   --log-dir DIR       Log directory. Default: logs/ldaps or LDAPS_LOG_DIR.
   --pid-file FILE     PID file. Default: <log-dir>/fetch_ldaps_2023.pid or LDAPS_PID_FILE.
   --python BIN        Python executable. Default: python3 or PYTHON_BIN.
-  --retry-seconds N   Seconds to wait after all keys hit rate limits. Default: 60.
+  --retry-seconds N   Seconds to wait before retrying after all keys fail. Default: 60.
   -h, --help          Show this help.
 
 Examples:
@@ -32,7 +32,7 @@ python_bin="${PYTHON_BIN:-python3}"
 log_dir="${LDAPS_LOG_DIR:-$root_dir/logs/ldaps}"
 pid_file="${LDAPS_PID_FILE:-}"
 dry_run=0
-retry_seconds="${LDAPS_RETRY_SECONDS:-60}"
+retry_seconds="${LDAPS_RETRY_SECONDS:-${KMA_LDAPS_RETRY_SECONDS:-60}}"
 temporary_failure_exit_code=75
 fetch_args=()
 
@@ -98,7 +98,14 @@ timestamp="$(date +%Y%m%d_%H%M%S)"
 log_file="$log_dir/fetch_ldaps_2023_$timestamp.log"
 pythonpath="$root_dir/src${PYTHONPATH:+:$PYTHONPATH}"
 collector="$root_dir/scripts/fetch_ldaps_2023.py"
-command=(env "PYTHONPATH=$pythonpath" "$python_bin" "$collector" "${fetch_args[@]}")
+command=(
+  env
+  "PYTHONPATH=$pythonpath"
+  "KMA_LDAPS_RETRY_SECONDS=$retry_seconds"
+  "$python_bin"
+  "$collector"
+  "${fetch_args[@]}"
+)
 
 if ! [[ "$retry_seconds" =~ ^[0-9]+$ ]] || [[ "$retry_seconds" -lt 1 ]]; then
   echo "--retry-seconds must be a positive integer, got: $retry_seconds" >&2

@@ -39,6 +39,27 @@ class LdapsBackgroundScriptTests(unittest.TestCase):
         self.assertIn("Retry seconds: 60", result.stdout)
         self.assertIn("Temporary failure exit code: 75", result.stdout)
 
+    def test_background_script_passes_retry_seconds_to_collector(self) -> None:
+        result = subprocess.run(
+            [
+                "bash",
+                str(SCRIPT),
+                "--dry-run",
+                "--retry-seconds",
+                "7",
+                "--",
+                "--variable-set",
+                "wind_surface",
+            ],
+            cwd=ROOT,
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+
+        self.assertIn("KMA_LDAPS_RETRY_SECONDS=7", result.stdout)
+        self.assertIn("Retry seconds: 7", result.stdout)
+
     def test_stop_script_stops_pid_and_removes_pid_file(self) -> None:
         self.assertTrue(STOP_SCRIPT.exists(), f"missing script: {STOP_SCRIPT}")
         self.assertTrue(os.access(STOP_SCRIPT, os.X_OK), f"script is not executable: {STOP_SCRIPT}")
