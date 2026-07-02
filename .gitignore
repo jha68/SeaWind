@@ -3,6 +3,8 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+data/raw/ldaps/
+logs/ldaps/
 
 !data/raw/.gitkeep
 !data/raw/_checks/.gitkeep

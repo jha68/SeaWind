@@ -18,6 +18,8 @@ cp .env.example .env
 - `DATA_GO_KR_ASOS_SERVICE_KEY`: 선택값. ASOS 시간자료 조회서비스 키를 별도로 관리할 때 사용하며, 비워두면 `DATA_GO_KR_SERVICE_KEY`를 재사용한다.
 - `DATA_GO_KR_WEATHER_WARNING_SERVICE_KEY`: 선택값. 기상특보 조회서비스 키를 별도로 관리할 때 사용하며, 비워두면 `DATA_GO_KR_SERVICE_KEY`를 재사용한다.
 - `KMA_APIHUB_KEY`: 기상청 APIHub 키. 현재 스크립트는 공공데이터포털 엔드포인트 중심이며, APIHub 전용 자료를 붙일 때 사용한다.
+- `KMA_APIHUB_KEYS`: 선택값. APIHub 키를 여러 개 사용할 때 콤마 또는 공백으로 구분해 우선순위대로 넣는다.
+- `KMA_APIHUB_FALLBACK_KEYS`: 선택값. `KMA_APIHUB_KEY` 뒤에 시도할 대체 APIHub 키 목록이다.
 
 국내 기상청 API는 대부분 인증키가 필요하다. 키가 없으면 해당 항목은 `SKIP`으로 표시된다.
 
@@ -132,6 +134,49 @@ PYTHONPATH=src python3 scripts/fetch_weather_warning_20250701.py --stn-id 109
 - NOAA GEFS/GFS: `D-1 00UTC` run 중심. `D-1 06UTC`는 KST 15시라 원칙적으로 제외
 - DEM, 토지피복, Global Wind Atlas는 정적 feature로만 사용하고 출처, 라이선스, 다운로드 일자를 기록
 
-### 8. 설정 파일
+### 8. APIHub LDAPS 2023 CSV 수집
+
+APIHub `1.1.1 UM모델 다운로드` 항목으로 LDAPS 산출 데이터를 TEXT/CSV 형태로 저장한다. 실제 수집 전에 `.env`에 APIHub 키와 LDAPS 파라미터를 설정한다.
+
+```bash
+python scripts/fetch_ldaps_2023.py
+```
+
+받을 수 있는 UM LDAPS 변수 목록은 아래 명령으로 확인한다.
+
+```bash
+python scripts/fetch_ldaps_2023.py --list-variables
+```
+
+풍력 예측용 단일면 변수만 받으려면 preset을 사용한다.
+
+```bash
+python scripts/fetch_ldaps_2023.py --variable-set wind_surface
+```
+
+Linux 서버에서 터미널 종료 후에도 계속 수집하려면 백그라운드 실행 스크립트를 사용한다. 로그는 기본적으로 `logs/ldaps/`에 저장되고, 실행 중인 PID는 `logs/ldaps/fetch_ldaps_2023.pid`에 기록된다.
+
+```bash
+scripts/run_ldaps_2023_background.sh -- --variable-set wind_surface
+tail -f logs/ldaps/fetch_ldaps_2023_*.log
+```
+
+APIHub 키 하나가 제한 또는 인증/승인 오류에 걸리면 다음 키로 같은 요청을 재시도한다. 모든 키가 rate limit에 걸리면 백그라운드 스크립트가 기본 60초마다 수집기를 다시 실행한다. 실패한 날짜는 완료 처리하지 않으므로 재시도 시 `data/raw/ldaps/_progress.json` 기준으로 멈춘 부분부터 이어진다.
+
+실행 전에 실제로 시작될 명령만 확인하려면 `--dry-run`을 사용한다.
+
+```bash
+scripts/run_ldaps_2023_background.sh --dry-run -- --variable-set wind_surface
+```
+
+여러 변수를 직접 지정하면 변수별 CSV 파일로 나누어 저장한다.
+
+```bash
+python scripts/fetch_ldaps_2023.py --sub pres --pres 850 --vars ugrd,vgrd,tmpr,rhwt,ghgt
+```
+
+기본 범위는 `20230101`부터 `20231231`까지이며, 진행상태는 `data/raw/ldaps/_progress.json`에 저장된다. 키 제한 또는 인증 오류가 나면 다음 키로 같은 요청을 재시도하고, 모든 키가 실패한 날짜는 완료 처리하지 않는다. 변수 목록과 권장 세트는 `docs/daycon/ldaps_variables.md`에 정리되어 있다.
+
+### 9. 설정 파일
 
 외부 데이터 목록과 샘플 파라미터는 `config/external_data_catalog.yml`에 정리되어 있다. API 제공기관의 operation URL이 바뀌면 `.env`의 `*_URL` 값으로 우회할 수 있다.
