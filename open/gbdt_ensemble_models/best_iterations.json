@@ -1,0 +1,17 @@
+{
+  "kpx_group_1":{
+    "lgb_l1":159,
+    "lgb_l2":170,
+    "cat_mae":158
+  },
+  "kpx_group_2":{
+    "lgb_l1":124,
+    "lgb_l2":158,
+    "cat_mae":165
+  },
+  "kpx_group_3":{
+    "lgb_l1":5,
+    "lgb_l2":21,
+    "cat_mae":16
+  }
+}

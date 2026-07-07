@@ -17,6 +17,7 @@ TEST_DIR = DATA_DIR / "test"
 MODEL_DIR = DATA_DIR / "lightgbm_models"
 OUTPUT_PATH = DATA_DIR / "lightgbm_submit.csv"
 VALIDATION_PREDICTIONS_PATH = MODEL_DIR / "validation_predictions.csv"
+MODEL_VERSION = "lightgbm_initial_v1"
 
 TARGET_COLS = ["kpx_group_1", "kpx_group_2", "kpx_group_3"]
 CAPACITY_KWH = {
@@ -289,6 +290,7 @@ def main() -> None:
     report_run = create_run_report(
         run_name="LightGBM",
         model_name="LightGBM",
+        model_version=MODEL_VERSION,
         prediction_path=OUTPUT_PATH,
         validation_metrics_path=MODEL_DIR / "validation_metrics.csv",
         validation_predictions_path=VALIDATION_PREDICTIONS_PATH,

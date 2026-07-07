@@ -1,13 +1,17 @@
 # SeaWind
 2026 풍력발전량 예측 대회 레포지토리
 
-## LightGBM 결과 확인
+## 모델 결과 확인
 
-현재 LightGBM 테스트 예측 파일은 `open/lightgbm_submit.csv`입니다.
+현재 생성된 제출 파일은 아래와 같습니다.
+
+- LightGBM initial: `open/lightgbm_submit.csv`
+- GBDT ensemble: `open/gbdt_ensemble_submit.csv`
 
 결과 보고서와 대시보드는 아래 파일에서 확인할 수 있습니다.
 
 - 보고서: `reports/lightgbm_initial_report.md`
+- 보고서: `reports/gbdt_ensemble_report.md`
 - 대시보드: `reports/dashboard.html`
 
 대시보드는 validation holdout 기준의 `예측값 - 실제값` 편차를 월별/시간대별 차트와 요약표로 보여줍니다.
@@ -20,8 +24,21 @@ Markdown 보고서는 대시보드 하단에 바로 렌더링됩니다.
   --run-name "experiment name" \
   --prediction path/to/submission.csv \
   --validation-metrics path/to/validation_metrics.csv \
-  --validation-predictions path/to/validation_predictions.csv
+  --validation-predictions path/to/validation_predictions.csv \
+  --model-version "model_version_name" \
+  --model-description "어떤 데이터, 피처, 검증 방식, 하이퍼파라미터를 쓴 run인지 설명"
 ```
+
+`--model-version`과 `--model-description`은 markdown report의 `Model Run Description` 섹션에 저장됩니다.
+새 모델로 run을 돌릴 때마다 이 값을 바꿔두면 나중에 어떤 모델 버전의 결과였는지 바로 확인할 수 있습니다.
+
+`gbdt_ensemble`을 다시 학습하려면 아래 명령을 사용합니다.
+
+```bash
+/config/workspace/.tools/seawind-lgbm/bin/python train_gbdt_ensemble.py
+```
+
+이 스크립트는 그룹별 LightGBM L1/L2, 그룹별 CatBoost MAE, shared LightGBM 모델을 학습하고 `open/gbdt_ensemble_submit.csv`와 대시보드용 보고서를 갱신합니다.
 
 DACON 제출 후 공식 점수를 받은 경우에는 아래 옵션으로 함께 기록할 수 있습니다.
 

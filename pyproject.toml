@@ -4,7 +4,10 @@ version = "0.1.0"
 description = "External data checks for the 2026 wind-power forecasting project"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.0",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
