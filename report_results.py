@@ -460,9 +460,6 @@ Official scoring reference: {DACON_EVAL_URL}
 | Official 1-nMAE | {fmt(official['one_minus_nmae'], 5)} |
 | Official FiCR | {fmt(official['ficr'], 5)} |
 | Official Score | {fmt(official['score'], 5)} |
-| Local actual-file 1-nMAE | {fmt(actual.get('one_minus_nmae'), 5)} |
-| Local actual-file FiCR | {fmt(actual.get('ficr'), 5)} |
-| Local actual-file Score | {fmt(actual.get('score'), 5)} |
 | Local validation 1-nMAE | {fmt(validation.get('local_validation_one_minus_nmae'), 5)} |
 | Local validation FiCR | {fmt(validation.get('local_validation_ficr'), 5)} |
 | Local validation Score | {fmt(validation.get('local_validation_score'), 5)} |
@@ -876,9 +873,6 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         ['Official 1-nMAE', num(official.one_minus_nmae, 5), 'DACON 제출 후 입력'],
         ['Official FiCR', num(official.ficr, 5), 'DACON 제출 후 입력'],
         ['Official Score', num(official.score, 5), '0.5 x 1-nMAE + 0.5 x FiCR'],
-        ['Actual-file 1-nMAE', num(actual.one_minus_nmae, 5), actual.available ? 'actual file 기준' : 'actual file 없음'],
-        ['Actual-file FiCR', num(actual.ficr, 5), actual.available ? 'actual file 기준' : 'actual file 없음'],
-        ['Actual-file Score', num(actual.score, 5), actual.available ? '공식 산식 기준' : 'actual file 없음'],
         ['Local Val 1-nMAE', num(val.local_validation_one_minus_nmae, 5), '2024 holdout, 공식 필터 기준'],
         ['Local Val FiCR', num(val.local_validation_ficr, 5), '2024 holdout, 공식 정산 단가 기준'],
         ['Local Val Score', num(val.local_validation_score, 5), '0.5 x 1-nMAE + 0.5 x FiCR']

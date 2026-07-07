@@ -1,6 +1,6 @@
 # LightGBM initial Result Report
 
-Generated at: 2026-07-07 01:39:31 UTC
+Generated at: 2026-07-07 01:46:06 UTC
 
 ## Summary
 
@@ -21,9 +21,6 @@ Official scoring reference: https://dacon.io/competitions/official/236727/overvi
 | Official 1-nMAE | N/A |
 | Official FiCR | N/A |
 | Official Score | N/A |
-| Local actual-file 1-nMAE | N/A |
-| Local actual-file FiCR | N/A |
-| Local actual-file Score | N/A |
 | Local validation 1-nMAE | 0.86532 |
 | Local validation FiCR | 0.32595 |
 | Local validation Score | 0.59563 |
