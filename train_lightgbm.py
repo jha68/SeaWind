@@ -16,6 +16,7 @@ TRAIN_DIR = DATA_DIR / "train"
 TEST_DIR = DATA_DIR / "test"
 MODEL_DIR = DATA_DIR / "lightgbm_models"
 OUTPUT_PATH = DATA_DIR / "lightgbm_submit.csv"
+VALIDATION_PREDICTIONS_PATH = MODEL_DIR / "validation_predictions.csv"
 
 TARGET_COLS = ["kpx_group_1", "kpx_group_2", "kpx_group_3"]
 CAPACITY_KWH = {
@@ -131,7 +132,7 @@ def validate_target(
     target: str,
     train_df: pd.DataFrame,
     x_train_imp: pd.DataFrame,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], pd.DataFrame]:
     has_label = train_df[target].notna()
     is_valid = train_df["forecast_kst_dtm"] >= VALID_START
     fit_mask = has_label & ~is_valid
@@ -176,7 +177,22 @@ def validate_target(
         official_ficr = None
         official_score = None
 
-    return {
+    validation_predictions = pd.DataFrame(
+        {
+            "forecast_kst_dtm": train_df.loc[valid_mask, "forecast_kst_dtm"].to_numpy(),
+            "target": target,
+            "actual": actual,
+            "prediction": forecast,
+            "residual": forecast - actual,
+            "abs_error": np.abs(forecast - actual),
+            "error_rate": np.abs(forecast - actual) / capacity,
+            "is_official_eval": official_valid,
+        }
+    )
+    validation_predictions["month"] = pd.to_datetime(validation_predictions["forecast_kst_dtm"]).dt.month
+    validation_predictions["hour"] = pd.to_datetime(validation_predictions["forecast_kst_dtm"]).dt.hour
+
+    metrics = {
         "target": target,
         "train_rows": int(fit_mask.sum()),
         "valid_rows": int(valid_mask.sum()),
@@ -190,6 +206,7 @@ def validate_target(
         "official_ficr": official_ficr,
         "official_score": official_score,
     }
+    return metrics, validation_predictions
 
 
 def train_final_target(
@@ -222,11 +239,13 @@ def main() -> None:
     x_test_imp = pd.DataFrame(imputer.transform(x_test), columns=x_test.columns, index=x_test.index)
 
     validation_rows = []
+    validation_prediction_rows = []
     predictions = pd.DataFrame(index=test_df.index)
 
     for target in TARGET_COLS:
-        metrics = validate_target(target, train_df, x_train_imp)
+        metrics, validation_predictions = validate_target(target, train_df, x_train_imp)
         validation_rows.append(metrics)
+        validation_prediction_rows.append(validation_predictions)
         print(
             f"{target}: holdout_mae={metrics['mae']:.3f}, "
             f"holdout_rmse={metrics['rmse']:.3f}, "
@@ -244,6 +263,11 @@ def main() -> None:
     joblib.dump(imputer, MODEL_DIR / "imputer.joblib")
     pd.Series(x_train.columns, name="feature").to_csv(MODEL_DIR / "features.csv", index=False)
     pd.DataFrame(validation_rows).to_csv(MODEL_DIR / "validation_metrics.csv", index=False)
+    pd.concat(validation_prediction_rows, ignore_index=True).to_csv(
+        VALIDATION_PREDICTIONS_PATH,
+        index=False,
+        encoding="utf-8-sig",
+    )
 
     submission = read_csv(DATA_DIR / "sample_submission.csv")
     for target in TARGET_COLS:
@@ -267,6 +291,7 @@ def main() -> None:
         model_name="LightGBM",
         prediction_path=OUTPUT_PATH,
         validation_metrics_path=MODEL_DIR / "validation_metrics.csv",
+        validation_predictions_path=VALIDATION_PREDICTIONS_PATH,
     )
     print(f"Updated dashboard: reports/dashboard.html ({report_run['run_id']})")
 

@@ -10,13 +10,17 @@
 - 보고서: `reports/lightgbm_initial_report.md`
 - 대시보드: `reports/dashboard.html`
 
+대시보드는 validation holdout 기준의 `예측값 - 실제값` 편차를 월별/시간대별 차트와 요약표로 보여줍니다.
+Markdown 보고서는 대시보드 하단에 바로 렌더링됩니다.
+
 새 제출 파일을 대시보드에 추가하려면 아래처럼 실행합니다.
 
 ```bash
 /config/workspace/.tools/seawind-lgbm/bin/python report_results.py \
   --run-name "experiment name" \
   --prediction path/to/submission.csv \
-  --validation-metrics path/to/validation_metrics.csv
+  --validation-metrics path/to/validation_metrics.csv \
+  --validation-predictions path/to/validation_predictions.csv
 ```
 
 DACON 제출 후 공식 점수를 받은 경우에는 아래 옵션으로 함께 기록할 수 있습니다.

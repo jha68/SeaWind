@@ -301,6 +301,79 @@ def load_validation_metrics(path: Path | None) -> dict[str, Any]:
     }
 
 
+def load_validation_deviation(path: Path | None) -> dict[str, Any]:
+    if path is None or not path.exists():
+        return {
+            "available": False,
+            "note": "Validation prediction residuals were not provided for this run.",
+            "summary": [],
+            "monthly": [],
+            "hourly": [],
+            "worst_rows": [],
+        }
+
+    import pandas as pd
+
+    df = pd.read_csv(path, encoding="utf-8-sig")
+    required_cols = ["forecast_kst_dtm", "target", "actual", "prediction", "residual", "abs_error", "error_rate"]
+    missing = [col for col in required_cols if col not in df.columns]
+    if missing:
+        raise ValueError(f"{path} is missing validation residual columns: {missing}")
+
+    df["forecast_kst_dtm"] = pd.to_datetime(df["forecast_kst_dtm"])
+    df["month"] = df["forecast_kst_dtm"].dt.strftime("%Y-%m")
+    df["hour"] = df["forecast_kst_dtm"].dt.hour
+    df["signed_error_rate"] = df["residual"] / df["target"].map(CAPACITY_KWH)
+
+    summary = []
+    for target, part in df.groupby("target", sort=False):
+        summary.append(
+            {
+                "target": target,
+                "rows": int(len(part)),
+                "bias_kwh": finite_float(part["residual"].mean()),
+                "mae_kwh": finite_float(part["abs_error"].mean()),
+                "p50_abs_error_kwh": finite_float(part["abs_error"].quantile(0.50)),
+                "p90_abs_error_kwh": finite_float(part["abs_error"].quantile(0.90)),
+                "mean_error_rate": finite_float(part["error_rate"].mean()),
+                "p90_error_rate": finite_float(part["error_rate"].quantile(0.90)),
+                "over_prediction_hours": int((part["residual"] > 0).sum()),
+                "under_prediction_hours": int((part["residual"] < 0).sum()),
+            }
+        )
+
+    monthly = (
+        df.groupby(["month", "target"], as_index=False)
+        .agg(mae_kwh=("abs_error", "mean"), bias_kwh=("residual", "mean"), mean_error_rate=("error_rate", "mean"))
+        .pivot(index="month", columns="target")
+    )
+    monthly.columns = [f"{target}_{metric}" for metric, target in monthly.columns]
+    monthly = monthly.reset_index()
+
+    hourly = (
+        df.groupby(["hour", "target"], as_index=False)
+        .agg(mae_kwh=("abs_error", "mean"), bias_kwh=("residual", "mean"), mean_error_rate=("error_rate", "mean"))
+        .pivot(index="hour", columns="target")
+    )
+    hourly.columns = [f"{target}_{metric}" for metric, target in hourly.columns]
+    hourly = hourly.reset_index()
+
+    worst = df.sort_values("abs_error", ascending=False).head(12).copy()
+    worst["forecast_kst_dtm"] = worst["forecast_kst_dtm"].dt.strftime("%Y-%m-%d %H:%M:%S")
+
+    return {
+        "available": True,
+        "source": str(path),
+        "summary": summary,
+        "monthly": monthly.to_dict(orient="records"),
+        "hourly": hourly.to_dict(orient="records"),
+        "worst_rows": worst[
+            ["forecast_kst_dtm", "target", "actual", "prediction", "residual", "abs_error", "error_rate"]
+        ].to_dict(orient="records"),
+        "note": "Residuals are prediction - actual on the local 2024 validation holdout.",
+    }
+
+
 def score_from_official(one_minus_nmae: float | None, ficr: float | None) -> float | None:
     if one_minus_nmae is None or ficr is None:
         return None
@@ -403,10 +476,10 @@ def apply_official_scores(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return runs
 
 
-def write_markdown_report(run: dict[str, Any], path: Path) -> None:
+def render_markdown_report(run: dict[str, Any]) -> str:
     validation = run["validation"]
     official = run["official"]
-    actual = run["actual_metrics"]
+    deviation = run.get("validation_deviation") or {"available": False, "summary": [], "worst_rows": []}
     group_rows = []
     for target in TARGET_COLS:
         g = run["prediction_summary"]["groups"][target]
@@ -437,7 +510,40 @@ def write_markdown_report(run: dict[str, Any], path: Path) -> None:
     else:
         validation_rows.append("| N/A | N/A | N/A | N/A | N/A | N/A | N/A |")
 
-    text = f"""# {run['run_name']} Result Report
+    deviation_rows = []
+    if deviation.get("available"):
+        for item in deviation["summary"]:
+            deviation_rows.append(
+                "| {target} | {bias} | {mae} | {p90} | {mean_rate} | {over} | {under} |".format(
+                    target=item["target"],
+                    bias=fmt(item["bias_kwh"], 3),
+                    mae=fmt(item["mae_kwh"], 3),
+                    p90=fmt(item["p90_abs_error_kwh"], 3),
+                    mean_rate=fmt(item["mean_error_rate"], 5),
+                    over=item["over_prediction_hours"],
+                    under=item["under_prediction_hours"],
+                )
+            )
+    else:
+        deviation_rows.append("| N/A | N/A | N/A | N/A | N/A | N/A | N/A |")
+
+    worst_rows = []
+    if deviation.get("available"):
+        for item in deviation["worst_rows"][:8]:
+            worst_rows.append(
+                "| {time} | {target} | {actual} | {prediction} | {residual} | {abs_error} |".format(
+                    time=item["forecast_kst_dtm"],
+                    target=item["target"],
+                    actual=fmt(item["actual"], 2),
+                    prediction=fmt(item["prediction"], 2),
+                    residual=fmt(item["residual"], 2),
+                    abs_error=fmt(item["abs_error"], 2),
+                )
+            )
+    else:
+        worst_rows.append("| N/A | N/A | N/A | N/A | N/A | N/A |")
+
+    return f"""# {run['run_name']} Result Report
 
 Generated at: {run['created_at_utc']}
 
@@ -476,15 +582,26 @@ Official scoring reference: {DACON_EVAL_URL}
 |---|---:|---:|---:|---:|---:|---:|
 {chr(10).join(validation_rows)}
 
-## Output Files
+## Local Validation Deviation
 
-- Dashboard: `{DASHBOARD_PATH}`
-- Run JSON: `{run['run_json_path']}`
-- Daily aggregate CSV: `{run['daily_csv_path']}`
-- Monthly aggregate CSV: `{run['monthly_csv_path']}`
-- Report Markdown: `{path}`
+Residual means `prediction - actual` on the local validation holdout.
+
+| Group | Bias kWh | MAE kWh | P90 Abs Error kWh | Mean Error Rate | Over-pred Hours | Under-pred Hours |
+|---|---:|---:|---:|---:|---:|---:|
+{chr(10).join(deviation_rows)}
+
+## Largest Validation Deviations
+
+| Time | Group | Actual | Prediction | Residual | Abs Error |
+|---|---|---:|---:|---:|---:|
+{chr(10).join(worst_rows)}
 """
+
+
+def write_markdown_report(run: dict[str, Any], path: Path) -> str:
+    text = render_markdown_report(run)
     path.write_text(text, encoding="utf-8")
+    return text
 
 
 def build_dashboard_html(data: dict[str, Any]) -> str:
@@ -608,6 +725,9 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr);
       margin-top: 14px;
     }}
+    .wide {{
+      margin-top: 14px;
+    }}
     .panel, .card {{
       background: var(--panel);
       border: 1px solid var(--line);
@@ -692,19 +812,36 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       vertical-align: -1px;
       background: var(--c);
     }}
-    .links {{
-      display: flex;
-      gap: 10px;
-      flex-wrap: wrap;
-      margin-top: 8px;
+    .empty {{
+      color: var(--muted);
+      padding: 12px 0;
     }}
-    .links a {{
-      color: var(--accent-2);
-      text-decoration: none;
-      border-bottom: 1px solid transparent;
+    .markdown-report {{
+      padding: 4px 2px;
     }}
-    .links a:hover {{
-      border-color: var(--accent-2);
+    .markdown-report h1 {{
+      font-size: 19px;
+      margin: 2px 0 12px;
+    }}
+    .markdown-report h2 {{
+      padding: 12px 0 6px;
+      font-size: 15px;
+      border-top: 1px solid var(--line);
+      margin-top: 12px;
+    }}
+    .markdown-report p {{
+      margin: 6px 0;
+    }}
+    .markdown-report ul {{
+      margin: 8px 0 10px 18px;
+      padding: 0;
+    }}
+    .markdown-report code {{
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: #eef2f6;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
     }}
     @media (max-width: 980px) {{
       .cards, .two {{ grid-template-columns: 1fr; }}
@@ -761,13 +898,46 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
     </section>
     <section class="grid two">
       <div class="panel">
-        <h2>처음 24시간 예측값</h2>
-        <div class="panel-body" id="sampleRows"></div>
+        <h2>Validation 월별 평균 절대오차</h2>
+        <div class="panel-body">
+          <div id="validationMaeChart" class="chart"></div>
+          <div class="legend">
+            <span style="--c:#0f766e">group 1 MAE</span>
+            <span style="--c:#2563eb">group 2 MAE</span>
+            <span style="--c:#b45309">group 3 MAE</span>
+          </div>
+        </div>
       </div>
       <div class="panel">
-        <h2>파일</h2>
-        <div class="panel-body" id="files"></div>
+        <h2>Validation 시간대별 평균 잔차</h2>
+        <div class="panel-body">
+          <div id="validationBiasChart" class="chart"></div>
+          <div class="legend">
+            <span style="--c:#0f766e">group 1 bias</span>
+            <span style="--c:#2563eb">group 2 bias</span>
+            <span style="--c:#b45309">group 3 bias</span>
+          </div>
+          <p class="sub">잔차는 예측값 - 실제값입니다. 0보다 크면 과대예측, 작으면 과소예측입니다.</p>
+        </div>
       </div>
+    </section>
+    <section class="grid two">
+      <div class="panel">
+        <h2>Validation 편차 요약</h2>
+        <div class="panel-body" id="validationDeviationSummary"></div>
+      </div>
+      <div class="panel">
+        <h2>Validation 오차 큰 구간</h2>
+        <div class="panel-body" id="validationWorstRows"></div>
+      </div>
+    </section>
+    <section class="panel wide">
+      <h2>처음 24시간 예측값</h2>
+      <div class="panel-body" id="sampleRows"></div>
+    </section>
+    <section class="panel wide">
+      <h2>Markdown Report</h2>
+      <div class="panel-body" id="markdownReport"></div>
     </section>
   </main>
   <script id="dashboard-data" type="application/json">{payload}</script>
@@ -816,16 +986,22 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       const width = 840, height = 280, left = 48, right = 16, top = 18, bottom = 42;
       const plotW = width - left - right;
       const plotH = height - top - bottom;
-      const values = rows.flatMap(r => series.map(s => Number(r[s.key] || 0)));
-      const maxY = Math.max(...values, 1) * 1.08;
-      const minY = 0;
+      const values = rows.flatMap(r => series.map(s => Number(r[s.key] || 0))).filter(Number.isFinite);
+      const rawMax = Math.max(...values, 1);
+      const rawMin = Math.min(...values, 0);
+      const pad = Math.max((rawMax - rawMin) * 0.08, 1);
+      const maxY = rawMax + pad;
+      const minY = rawMin - pad;
       const x = i => left + (rows.length === 1 ? plotW / 2 : i * plotW / (rows.length - 1));
       const y = v => top + (maxY - v) * plotH / (maxY - minY);
       const grid = [0, .25, .5, .75, 1].map(t => {{
         const yy = top + plotH * t;
-        const val = maxY * (1 - t);
+        const val = maxY - ((maxY - minY) * t);
         return `<line x1="${{left}}" y1="${{yy}}" x2="${{width-right}}" y2="${{yy}}" stroke="#d9e2ec"/><text x="${{left-8}}" y="${{yy+4}}" text-anchor="end" fill="#697586" font-size="11">${{Math.round(val/1000)}}k</text>`;
       }}).join('');
+      const zeroLine = minY < 0 && maxY > 0
+        ? `<line x1="${{left}}" y1="${{y(0)}}" x2="${{width-right}}" y2="${{y(0)}}" stroke="#94a3b8" stroke-dasharray="4 4"/>`
+        : '';
       const paths = series.map(s => {{
         const d = rows.map((r, i) => `${{i ? 'L' : 'M'}} ${{x(i).toFixed(1)}} ${{y(Number(r[s.key] || 0)).toFixed(1)}}`).join(' ');
         return `<path d="${{d}}" fill="none" stroke="${{s.color}}" stroke-width="2.2"/>`;
@@ -834,13 +1010,102 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         if (rows.length > 16 && i % Math.ceil(rows.length / 12) !== 0 && i !== rows.length - 1) return '';
         return `<text x="${{x(i)}}" y="${{height-16}}" text-anchor="middle" fill="#697586" font-size="11">${{esc(r[xKey])}}</text>`;
       }}).join('');
-      el.innerHTML = `<svg viewBox="0 0 ${{width}} ${{height}}" role="img" aria-label="${{esc(yLabel)}}">${{grid}}${{paths}}${{ticks}}<line x1="${{left}}" y1="${{top}}" x2="${{left}}" y2="${{height-bottom}}" stroke="#aab7c4"/><line x1="${{left}}" y1="${{height-bottom}}" x2="${{width-right}}" y2="${{height-bottom}}" stroke="#aab7c4"/></svg>`;
+      el.innerHTML = `<svg viewBox="0 0 ${{width}} ${{height}}" role="img" aria-label="${{esc(yLabel)}}">${{grid}}${{zeroLine}}${{paths}}${{ticks}}<line x1="${{left}}" y1="${{top}}" x2="${{left}}" y2="${{height-bottom}}" stroke="#aab7c4"/><line x1="${{left}}" y1="${{height-bottom}}" x2="${{width-right}}" y2="${{height-bottom}}" stroke="#aab7c4"/></svg>`;
+    }}
+    function markdownInline(value) {{
+      return esc(value).replace(/`([^`]+)`/g, '<code>$1</code>');
+    }}
+    function renderMarkdown(markdown) {{
+      if (!markdown) return '<div class="empty">Markdown report가 아직 생성되지 않았습니다.</div>';
+      const lines = markdown.split(/\\r?\\n/);
+      const parts = [];
+      for (let i = 0; i < lines.length; i += 1) {{
+        const line = lines[i];
+        if (!line.trim()) continue;
+        if (line.startsWith('# ')) {{
+          parts.push('<h1>' + markdownInline(line.slice(2)) + '</h1>');
+          continue;
+        }}
+        if (line.startsWith('## ')) {{
+          parts.push('<h2>' + markdownInline(line.slice(3)) + '</h2>');
+          continue;
+        }}
+        if (line.startsWith('- ')) {{
+          const items = [];
+          while (i < lines.length && lines[i].startsWith('- ')) {{
+            items.push('<li>' + markdownInline(lines[i].slice(2)) + '</li>');
+            i += 1;
+          }}
+          i -= 1;
+          parts.push('<ul>' + items.join('') + '</ul>');
+          continue;
+        }}
+        if (line.startsWith('|')) {{
+          const tableLines = [];
+          while (i < lines.length && lines[i].startsWith('|')) {{
+            tableLines.push(lines[i]);
+            i += 1;
+          }}
+          i -= 1;
+          if (tableLines.length >= 2) {{
+            const headers = tableLines[0].split('|').slice(1, -1).map(cell => markdownInline(cell.trim()));
+            const rows = tableLines.slice(2).map(row => row.split('|').slice(1, -1).map(cell => markdownInline(cell.trim())));
+            parts.push(table(headers, rows));
+          }}
+          continue;
+        }}
+        parts.push('<p>' + markdownInline(line) + '</p>');
+      }}
+      return '<div class="markdown-report">' + parts.join('') + '</div>';
+    }}
+    function renderValidationDeviation(run) {{
+      const deviation = run.validation_deviation || {{}};
+      const noData = '<div class="empty">Validation residual 파일이 아직 없습니다. train_lightgbm.py를 다시 실행하면 생성됩니다.</div>';
+      if (!deviation.available) {{
+        document.getElementById('validationMaeChart').innerHTML = noData;
+        document.getElementById('validationBiasChart').innerHTML = noData;
+        document.getElementById('validationDeviationSummary').innerHTML = noData;
+        document.getElementById('validationWorstRows').innerHTML = noData;
+        return;
+      }}
+      renderLineChart(document.getElementById('validationMaeChart'), deviation.monthly || [], 'month', [
+        {{key:'kpx_group_1_mae_kwh', color: colors.kpx_group_1}},
+        {{key:'kpx_group_2_mae_kwh', color: colors.kpx_group_2}},
+        {{key:'kpx_group_3_mae_kwh', color: colors.kpx_group_3}},
+      ], 'validation monthly mean absolute error');
+      renderLineChart(document.getElementById('validationBiasChart'), (deviation.hourly || []).map(r => ({{...r, hour:String(r.hour)}})), 'hour', [
+        {{key:'kpx_group_1_bias_kwh', color: colors.kpx_group_1}},
+        {{key:'kpx_group_2_bias_kwh', color: colors.kpx_group_2}},
+        {{key:'kpx_group_3_bias_kwh', color: colors.kpx_group_3}},
+      ], 'validation hourly bias');
+      document.getElementById('validationDeviationSummary').innerHTML = table(
+        ['Group','Bias kWh','MAE kWh','P90 Abs Error','Mean Error Rate','Over','Under'],
+        (deviation.summary || []).map(item => [
+          esc(item.target),
+          num(item.bias_kwh, 2),
+          num(item.mae_kwh, 2),
+          num(item.p90_abs_error_kwh, 2),
+          pct(item.mean_error_rate, 2),
+          num(item.over_prediction_hours, 0),
+          num(item.under_prediction_hours, 0)
+        ])
+      );
+      document.getElementById('validationWorstRows').innerHTML = table(
+        ['Time','Group','Actual','Prediction','Residual','Abs Error'],
+        (deviation.worst_rows || []).slice(0, 8).map(item => [
+          esc(item.forecast_kst_dtm),
+          esc(item.target),
+          num(item.actual, 1),
+          num(item.prediction, 1),
+          num(item.residual, 1),
+          num(item.abs_error, 1)
+        ])
+      );
     }}
     function render(run) {{
       document.getElementById('notice').innerHTML = 'test 실제 발전량은 공개되지 않았기 때문에 test의 실제 1-nMAE와 FiCR은 로컬에서 계산할 수 없습니다. 이 대시보드는 예측 분포, local validation, DACON 제출 후 기록한 공식 점수를 함께 관리합니다.';
       const ps = run.prediction_summary;
       const val = run.validation;
-      const actual = run.actual_metrics;
       const official = run.official;
       document.getElementById('cards').innerHTML = [
         ['Run', esc(run.run_name), esc(run.created_at_utc)],
@@ -861,6 +1126,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         {{key:'kpx_group_2', color: colors.kpx_group_2}},
         {{key:'kpx_group_3', color: colors.kpx_group_3}},
       ], 'hourly mean generation');
+      renderValidationDeviation(run);
 
       document.getElementById('groupSummary').innerHTML = table(
         ['Group','Mean kWh','P90 kWh','Max kWh','Total MWh','Mean CF','Zero hours'],
@@ -902,15 +1168,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         ['Time','Group 1','Group 2','Group 3','Total'],
         run.sample_predictions.map(r => [esc(r.forecast_kst_dtm), num(r.kpx_group_1), num(r.kpx_group_2), num(r.kpx_group_3), num(r.total)])
       );
-      document.getElementById('files').innerHTML =
-        '<div class="links">' +
-        `<a href="../${{esc(run.prediction_path)}}">prediction CSV</a>` +
-        `<a href="${{esc(run.report_path.split('/').pop())}}">markdown report</a>` +
-        `<a href="runs/${{esc(run.run_id)}}.json">run JSON</a>` +
-        `<a href="runs/${{esc(run.run_id)}}_daily.csv">daily CSV</a>` +
-        `<a href="runs/${{esc(run.run_id)}}_monthly.csv">monthly CSV</a>` +
-        '</div>' +
-        `<p class="sub">Official formula reference: <a href="${{esc(data.dacon_evaluation_url)}}">${{esc(data.dacon_evaluation_url)}}</a></p>`;
+      document.getElementById('markdownReport').innerHTML = renderMarkdown(run.report_markdown);
     }}
     function renderRunOptions() {{
       const select = document.getElementById('runSelect');
@@ -987,6 +1245,7 @@ def build_dashboard() -> None:
         with path.open(encoding="utf-8") as f:
             runs.append(json.load(f))
     runs = apply_official_scores(runs)
+    runs.sort(key=lambda run: run.get("created_at_utc", ""), reverse=True)
     for run in runs:
         run_path = RUN_DIR / f"{run['run_id']}.json"
         if run_path.exists():
@@ -1006,6 +1265,7 @@ def create_run_report(
     run_name: str,
     prediction_path: Path,
     validation_metrics_path: Path | None = None,
+    validation_predictions_path: Path | None = None,
     run_id: str | None = None,
     model_name: str | None = None,
     actual_path: Path | None = None,
@@ -1022,6 +1282,11 @@ def create_run_report(
     prediction = read_prediction(prediction_path)
     summary, daily, monthly, hourly = summarize_predictions(prediction)
     validation = load_validation_metrics(validation_metrics_path)
+    if validation_predictions_path is None and validation_metrics_path is not None:
+        candidate = validation_metrics_path.parent / "validation_predictions.csv"
+        if candidate.exists():
+            validation_predictions_path = candidate
+    validation_deviation = load_validation_deviation(validation_predictions_path)
     actual_metrics = (
         compute_actual_metrics(prediction, actual_path)
         if actual_path is not None
@@ -1074,8 +1339,12 @@ def create_run_report(
         "created_at_utc": created_at.strftime("%Y-%m-%d %H:%M:%S UTC"),
         "prediction_path": str(prediction_path),
         "validation_metrics_path": None if validation_metrics_path is None else str(validation_metrics_path),
+        "validation_predictions_path": (
+            None if validation_predictions_path is None else str(validation_predictions_path)
+        ),
         "prediction_summary": summary,
         "validation": validation,
+        "validation_deviation": validation_deviation,
         "actual_metrics": actual_metrics,
         "official": official,
         "monthly": monthly.to_dict(orient="records"),
@@ -1088,8 +1357,8 @@ def create_run_report(
         "hourly_csv_path": str(hourly_path),
     }
 
+    run["report_markdown"] = write_markdown_report(run, report_path)
     run_json_path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
-    write_markdown_report(run, report_path)
     build_dashboard()
 
     return run
@@ -1100,6 +1369,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--run-name", required=True, help="Human-readable run name.")
     parser.add_argument("--prediction", required=True, type=Path, help="Submission-style prediction CSV.")
     parser.add_argument("--validation-metrics", type=Path, help="Optional validation_metrics.csv.")
+    parser.add_argument("--validation-predictions", type=Path, help="Optional validation_predictions.csv.")
     parser.add_argument("--run-id", help="Stable run id. Existing run with the same id is overwritten.")
     parser.add_argument("--model-name", help="Model name shown in the dashboard.")
     parser.add_argument("--actual", type=Path, help="Optional actual labels CSV for local 1-nMAE calculation.")
@@ -1115,6 +1385,7 @@ def main() -> None:
         run_name=args.run_name,
         prediction_path=args.prediction,
         validation_metrics_path=args.validation_metrics,
+        validation_predictions_path=args.validation_predictions,
         run_id=args.run_id,
         model_name=args.model_name,
         actual_path=args.actual,
