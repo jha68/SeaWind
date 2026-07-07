@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,6 +22,7 @@ REPORT_DIR = Path("reports")
 RUN_DIR = REPORT_DIR / "runs"
 DASHBOARD_PATH = REPORT_DIR / "dashboard.html"
 MANIFEST_PATH = REPORT_DIR / "results_manifest.json"
+OFFICIAL_SCORES_PATH = Path(os.environ.get("OFFICIAL_SCORES_PATH", REPORT_DIR / "official_scores.json"))
 DACON_EVAL_URL = "https://dacon.io/competitions/official/236727/overview/evaluation"
 
 
@@ -62,6 +64,81 @@ def read_prediction(path: Path) -> pd.DataFrame:
     return df
 
 
+def competition_metric_from_arrays(answer: pd.DataFrame, prediction: pd.DataFrame) -> dict[str, Any]:
+    group_nmae = []
+    group_ficr = []
+    groups = []
+
+    for target in TARGET_COLS:
+        actual = answer[target].to_numpy(dtype=float)
+        forecast = prediction[target].to_numpy(dtype=float)
+        capacity = CAPACITY_KWH[target]
+        valid = actual >= capacity * 0.10
+
+        actual = actual[valid]
+        forecast = forecast[valid]
+
+        if len(actual) == 0:
+            groups.append(
+                {
+                    "target": target,
+                    "rows": 0,
+                    "nmae": None,
+                    "one_minus_nmae": None,
+                    "ficr": None,
+                    "earned_settlement": None,
+                    "max_settlement": None,
+                }
+            )
+            continue
+
+        error_rate = np.abs(forecast - actual) / capacity
+        nmae = float(np.mean(error_rate))
+
+        unit_price = np.select(
+            [error_rate <= 0.06, error_rate <= 0.08],
+            [4.0, 3.0],
+            default=0.0,
+        )
+        earned_settlement = float(np.sum(actual * unit_price))
+        max_settlement = float(np.sum(actual * 4.0))
+        ficr = float(earned_settlement / max_settlement)
+
+        group_nmae.append(nmae)
+        group_ficr.append(ficr)
+        groups.append(
+            {
+                "target": target,
+                "rows": int(len(actual)),
+                "nmae": nmae,
+                "one_minus_nmae": float(1 - nmae),
+                "ficr": ficr,
+                "earned_settlement": earned_settlement,
+                "max_settlement": max_settlement,
+            }
+        )
+
+    if not group_nmae or not group_ficr:
+        return {
+            "mean_nmae": None,
+            "one_minus_nmae": None,
+            "ficr": None,
+            "score": None,
+            "groups": groups,
+        }
+
+    one_minus_nmae = float(1 - np.mean(group_nmae))
+    ficr = float(np.mean(group_ficr))
+    score = float(0.5 * one_minus_nmae + 0.5 * ficr)
+    return {
+        "mean_nmae": float(np.mean(group_nmae)),
+        "one_minus_nmae": one_minus_nmae,
+        "ficr": ficr,
+        "score": score,
+        "groups": groups,
+    }
+
+
 def compute_actual_metrics(prediction: pd.DataFrame, actual_path: Path) -> dict[str, Any]:
     actual = pd.read_csv(actual_path, encoding="utf-8-sig")
     time_col = "forecast_kst_dtm" if "forecast_kst_dtm" in actual.columns else "kst_dtm"
@@ -75,41 +152,19 @@ def compute_actual_metrics(prediction: pd.DataFrame, actual_path: Path) -> dict[
     actual[time_col] = pd.to_datetime(actual[time_col])
     merged = prediction.merge(actual, left_on="forecast_kst_dtm", right_on=time_col, suffixes=("_pred", "_true"))
 
-    groups = []
-    nmae_values = []
-    for target in TARGET_COLS:
-        cap = CAPACITY_KWH[target]
-        y_true = merged[f"{target}_true"]
-        y_pred = merged[f"{target}_pred"]
-        mask = y_true.notna() & (y_true >= 0.1 * cap)
-        if not mask.any():
-            groups.append({"target": target, "rows": 0, "nmae": None, "one_minus_nmae": None})
-            continue
-        nmae = ((y_pred[mask] - y_true[mask]).abs() / cap).mean()
-        nmae_values.append(float(nmae))
-        groups.append(
-            {
-                "target": target,
-                "rows": int(mask.sum()),
-                "nmae": float(nmae),
-                "one_minus_nmae": float(1 - nmae),
-            }
-        )
-
-    if nmae_values:
-        mean_nmae = float(np.mean(nmae_values))
-        one_minus_nmae = float(1 - mean_nmae)
-    else:
-        mean_nmae = None
-        one_minus_nmae = None
+    actual_aligned = pd.DataFrame({target: merged[f"{target}_true"] for target in TARGET_COLS})
+    prediction_aligned = pd.DataFrame({target: merged[f"{target}_pred"] for target in TARGET_COLS})
+    metrics = competition_metric_from_arrays(actual_aligned, prediction_aligned)
 
     return {
         "available": True,
         "source": str(actual_path),
-        "mean_nmae": mean_nmae,
-        "one_minus_nmae": one_minus_nmae,
-        "groups": groups,
-        "note": "1-nMAE uses rows where actual generation is at least 10% of group capacity.",
+        "mean_nmae": metrics["mean_nmae"],
+        "one_minus_nmae": metrics["one_minus_nmae"],
+        "ficr": metrics["ficr"],
+        "score": metrics["score"],
+        "groups": metrics["groups"],
+        "note": "Matches the public DACON metric formula, including the 10% capacity filter and FICR unit prices.",
     }
 
 
@@ -181,38 +236,55 @@ def load_validation_metrics(path: Path | None) -> dict[str, Any]:
             "note": "Validation metrics were not provided for this run.",
             "targets": [],
             "local_validation_one_minus_nmae": None,
+            "local_validation_ficr": None,
+            "local_validation_score": None,
         }
 
     df = pd.read_csv(path)
     targets = []
-    normalized_values = []
+    nmae_values = []
+    ficr_values = []
     for _, row in df.iterrows():
-        normalized = finite_float(row.get("normalized_mae"))
-        if normalized is not None:
-            normalized_values.append(normalized)
+        nmae = finite_float(row.get("official_nmae"))
+        if nmae is None:
+            nmae = finite_float(row.get("normalized_mae"))
+        ficr = finite_float(row.get("official_ficr"))
+        if nmae is not None:
+            nmae_values.append(nmae)
+        if ficr is not None:
+            ficr_values.append(ficr)
         targets.append(
             {
                 "target": str(row.get("target")),
                 "train_rows": int(row.get("train_rows", 0)),
                 "valid_rows": int(row.get("valid_rows", 0)),
+                "official_eval_rows": int(row.get("official_eval_rows", row.get("valid_rows", 0))),
                 "best_iteration": int(row.get("best_iteration", 0)),
                 "mae": finite_float(row.get("mae")),
                 "rmse": finite_float(row.get("rmse")),
-                "normalized_mae": normalized,
-                "one_minus_nmae": None if normalized is None else float(1 - normalized),
+                "normalized_mae": finite_float(row.get("normalized_mae")),
+                "official_nmae": nmae,
+                "one_minus_nmae": None if nmae is None else float(1 - nmae),
+                "ficr": ficr,
+                "score": score_from_official(None if nmae is None else float(1 - nmae), ficr),
             }
         )
 
-    average_nmae = float(np.mean(normalized_values)) if normalized_values else None
+    average_nmae = float(np.mean(nmae_values)) if nmae_values else None
+    average_ficr = float(np.mean(ficr_values)) if ficr_values else None
+    one_minus_nmae = None if average_nmae is None else float(1 - average_nmae)
     return {
         "available": True,
         "source": str(path),
         "targets": targets,
         "average_normalized_mae": average_nmae,
-        "local_validation_one_minus_nmae": None if average_nmae is None else float(1 - average_nmae),
+        "local_validation_one_minus_nmae": one_minus_nmae,
+        "local_validation_ficr": average_ficr,
+        "local_validation_score": score_from_official(one_minus_nmae, average_ficr),
         "note": (
             "This is a local 2024 holdout summary from the training run. "
-            "It is useful for comparison, but it is not the hidden DACON test score."
+            "When official_nmae and official_ficr are present, it uses the same formula as DACON. "
+            "It is still not the hidden DACON test score."
         ),
     }
 
@@ -221,6 +293,102 @@ def score_from_official(one_minus_nmae: float | None, ficr: float | None) -> flo
     if one_minus_nmae is None or ficr is None:
         return None
     return float(0.5 * one_minus_nmae + 0.5 * ficr)
+
+
+def empty_official() -> dict[str, Any]:
+    return {
+        "one_minus_nmae": None,
+        "ficr": None,
+        "score": None,
+        "updated_at_utc": None,
+        "source": None,
+        "note": "Official values can be entered after DACON submission.",
+    }
+
+
+def load_official_scores() -> dict[str, Any]:
+    if not OFFICIAL_SCORES_PATH.exists():
+        return {}
+    with OFFICIAL_SCORES_PATH.open(encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"{OFFICIAL_SCORES_PATH} must contain a JSON object.")
+    return data
+
+
+def write_official_scores(scores: dict[str, Any]) -> None:
+    OFFICIAL_SCORES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    OFFICIAL_SCORES_PATH.write_text(
+        json.dumps(scores, ensure_ascii=False, indent=2, allow_nan=False),
+        encoding="utf-8",
+    )
+
+
+def normalize_official_score(
+    one_minus_nmae: float | None = None,
+    ficr: float | None = None,
+    score: float | None = None,
+    source: str | None = None,
+    note: str | None = None,
+    updated_at_utc: str | None = None,
+) -> dict[str, Any]:
+    one_minus_nmae = finite_float(one_minus_nmae)
+    ficr = finite_float(ficr)
+    score = finite_float(score)
+    if score is None:
+        score = score_from_official(one_minus_nmae, ficr)
+    return {
+        "one_minus_nmae": one_minus_nmae,
+        "ficr": ficr,
+        "score": score,
+        "updated_at_utc": updated_at_utc or utc_now().strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "source": source or "manual",
+        "note": note or "Saved official DACON submission result.",
+    }
+
+
+def save_official_score(
+    run_id: str,
+    one_minus_nmae: float | None = None,
+    ficr: float | None = None,
+    score: float | None = None,
+    source: str | None = None,
+    note: str | None = None,
+    rebuild: bool = True,
+) -> dict[str, Any]:
+    scores = load_official_scores()
+    scores[run_id] = normalize_official_score(
+        one_minus_nmae=one_minus_nmae,
+        ficr=ficr,
+        score=score,
+        source=source,
+        note=note,
+    )
+    write_official_scores(scores)
+    if rebuild:
+        build_dashboard()
+    return scores[run_id]
+
+
+def official_for_run(run_id: str, fallback: dict[str, Any] | None = None) -> dict[str, Any]:
+    official = empty_official()
+    if fallback:
+        official.update(fallback)
+    stored = load_official_scores().get(run_id)
+    if stored:
+        official.update(stored)
+    return official
+
+
+def apply_official_scores(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    scores = load_official_scores()
+    for run in runs:
+        official = empty_official()
+        official.update(run.get("official") or {})
+        if run.get("run_id") in scores:
+            official.update(scores[run["run_id"]])
+        run["official"] = official
+    return runs
 
 
 def write_markdown_report(run: dict[str, Any], path: Path) -> None:
@@ -244,16 +412,18 @@ def write_markdown_report(run: dict[str, Any], path: Path) -> None:
     if validation["available"]:
         for item in validation["targets"]:
             validation_rows.append(
-                "| {target} | {mae} | {rmse} | {nmae} | {one_minus} |".format(
+                "| {target} | {rows} | {mae} | {rmse} | {nmae} | {one_minus} | {ficr} |".format(
                     target=item["target"],
+                    rows=item.get("official_eval_rows", "N/A"),
                     mae=fmt(item["mae"], 3),
                     rmse=fmt(item["rmse"], 3),
-                    nmae=fmt(item["normalized_mae"], 5),
+                    nmae=fmt(item.get("official_nmae"), 5),
                     one_minus=fmt(item["one_minus_nmae"], 5),
+                    ficr=fmt(item.get("ficr"), 5),
                 )
             )
     else:
-        validation_rows.append("| N/A | N/A | N/A | N/A | N/A |")
+        validation_rows.append("| N/A | N/A | N/A | N/A | N/A | N/A | N/A |")
 
     text = f"""# {run['run_name']} Result Report
 
@@ -279,7 +449,11 @@ Official scoring reference: {DACON_EVAL_URL}
 | Official FiCR | {fmt(official['ficr'], 5)} |
 | Official Score | {fmt(official['score'], 5)} |
 | Local actual-file 1-nMAE | {fmt(actual.get('one_minus_nmae'), 5)} |
-| Local validation 1-nMAE proxy | {fmt(validation.get('local_validation_one_minus_nmae'), 5)} |
+| Local actual-file FiCR | {fmt(actual.get('ficr'), 5)} |
+| Local actual-file Score | {fmt(actual.get('score'), 5)} |
+| Local validation 1-nMAE | {fmt(validation.get('local_validation_one_minus_nmae'), 5)} |
+| Local validation FiCR | {fmt(validation.get('local_validation_ficr'), 5)} |
+| Local validation Score | {fmt(validation.get('local_validation_score'), 5)} |
 
 ## Prediction Distribution
 
@@ -289,8 +463,8 @@ Official scoring reference: {DACON_EVAL_URL}
 
 ## Local Validation
 
-| Group | MAE | RMSE | normalized MAE | 1 - normalized MAE |
-|---|---:|---:|---:|---:|
+| Group | Eval rows | MAE | RMSE | nMAE | 1-nMAE | FiCR |
+|---|---:|---:|---:|---:|---:|---:|
 {chr(10).join(validation_rows)}
 
 ## Output Files
@@ -368,6 +542,51 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       border-radius: 6px;
       background: #fff;
       color: var(--text);
+    }}
+    .score-form {{
+      display: grid;
+      grid-template-columns: repeat(3, minmax(120px, 1fr)) auto;
+      gap: 8px;
+      align-items: end;
+      margin-bottom: 14px;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfcfd;
+    }}
+    .score-form label {{
+      display: grid;
+      gap: 5px;
+      color: var(--muted);
+      font-size: 12px;
+    }}
+    .score-form input {{
+      width: 100%;
+      padding: 8px 9px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #fff;
+      color: var(--text);
+      font: inherit;
+    }}
+    .score-form button {{
+      padding: 9px 12px;
+      border: 0;
+      border-radius: 6px;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 700;
+      cursor: pointer;
+    }}
+    .score-form button:disabled {{
+      cursor: wait;
+      opacity: .7;
+    }}
+    .save-status {{
+      grid-column: 1 / -1;
+      min-height: 18px;
+      color: var(--muted);
+      font-size: 12px;
     }}
     .grid {{
       display: grid;
@@ -480,6 +699,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
     }}
     @media (max-width: 980px) {{
       .cards, .two {{ grid-template-columns: 1fr; }}
+      .score-form {{ grid-template-columns: 1fr; }}
       .topbar {{ align-items: stretch; flex-direction: column; }}
       .value {{ font-size: 19px; }}
     }}
@@ -543,7 +763,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
   </main>
   <script id="dashboard-data" type="application/json">{payload}</script>
   <script>
-    const data = JSON.parse(document.getElementById('dashboard-data').textContent);
+    let data = JSON.parse(document.getElementById('dashboard-data').textContent);
+    let selectedRunId = null;
     const colors = {{
       kpx_group_1: '#0f766e',
       kpx_group_2: '#2563eb',
@@ -562,6 +783,16 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
     }}
     function esc(value) {{
       return String(value).replace(/[&<>"']/g, m => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[m]));
+    }}
+    function inputValue(value) {{
+      return value === null || value === undefined || Number.isNaN(value) ? '' : String(value);
+    }}
+    function parseOptionalFloat(value) {{
+      const trimmed = String(value || '').trim();
+      if (!trimmed) return null;
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed)) throw new Error('숫자만 입력할 수 있습니다.');
+      return parsed;
     }}
     function table(headers, rows) {{
       return '<table><thead><tr>' + headers.map(h => '<th>' + esc(h) + '</th>').join('') +
@@ -634,13 +865,33 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         ['Official FiCR', num(official.ficr, 5), 'DACON 제출 후 입력'],
         ['Official Score', num(official.score, 5), '0.5 x 1-nMAE + 0.5 x FiCR'],
         ['Actual-file 1-nMAE', num(actual.one_minus_nmae, 5), actual.available ? 'actual file 기준' : 'actual file 없음'],
-        ['Local Val 1-nMAE', num(val.local_validation_one_minus_nmae, 5), '현재 LightGBM holdout 기준']
+        ['Actual-file FiCR', num(actual.ficr, 5), actual.available ? 'actual file 기준' : 'actual file 없음'],
+        ['Actual-file Score', num(actual.score, 5), actual.available ? '공식 산식 기준' : 'actual file 없음'],
+        ['Local Val 1-nMAE', num(val.local_validation_one_minus_nmae, 5), '2024 holdout, 공식 필터 기준'],
+        ['Local Val FiCR', num(val.local_validation_ficr, 5), '2024 holdout, 공식 정산 단가 기준'],
+        ['Local Val Score', num(val.local_validation_score, 5), '0.5 x 1-nMAE + 0.5 x FiCR']
       ];
-      const valRows = val.targets.map(t => [esc(t.target), num(t.mae, 3), num(t.rmse, 3), num(t.normalized_mae, 5), num(t.one_minus_nmae, 5)]);
+      const valRows = val.targets.map(t => [esc(t.target), num(t.mae, 3), num(t.rmse, 3), num(t.official_nmae, 5), num(t.one_minus_nmae, 5), num(t.ficr, 5), num(t.official_eval_rows, 0)]);
+      const officialForm = `
+        <div class="score-form">
+          <label>공식 1-nMAE
+            <input id="officialOneMinusNmae" inputmode="decimal" placeholder="예: 0.87111" value="${{esc(inputValue(official.one_minus_nmae))}}">
+          </label>
+          <label>공식 FiCR
+            <input id="officialFicr" inputmode="decimal" placeholder="예: 0.42009" value="${{esc(inputValue(official.ficr))}}">
+          </label>
+          <label>공식 총점
+            <input id="officialScore" inputmode="decimal" placeholder="자동 계산 가능" value="${{esc(inputValue(official.score))}}">
+          </label>
+          <button id="saveOfficialScore" type="button">저장</button>
+          <div class="save-status" id="officialSaveStatus">${{official.updated_at_utc ? '저장됨: ' + esc(official.updated_at_utc) : 'DACON 제출 결과를 입력하고 저장하세요. 총점은 비워두면 1-nMAE와 FiCR로 계산됩니다.'}}</div>
+        </div>`;
       document.getElementById('scoreSummary').innerHTML =
+        officialForm +
         table(['Metric','Value','Note'], scoreRows) +
         '<h2 style="padding:16px 0 6px">Validation by group</h2>' +
-        table(['Group','MAE','RMSE','nMAE','1-nMAE'], valRows);
+        table(['Group','MAE','RMSE','nMAE','1-nMAE','FiCR','Eval rows'], valRows);
+      document.getElementById('saveOfficialScore').addEventListener('click', () => saveOfficialScore(run));
       document.getElementById('sampleRows').innerHTML = table(
         ['Time','Group 1','Group 2','Group 3','Total'],
         run.sample_predictions.map(r => [esc(r.forecast_kst_dtm), num(r.kpx_group_1), num(r.kpx_group_2), num(r.kpx_group_3), num(r.total)])
@@ -655,15 +906,68 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         '</div>' +
         `<p class="sub">Official formula reference: <a href="${{esc(data.dacon_evaluation_url)}}">${{esc(data.dacon_evaluation_url)}}</a></p>`;
     }}
-    const select = document.getElementById('runSelect');
-    data.runs.forEach((run, idx) => {{
-      const option = document.createElement('option');
-      option.value = String(idx);
-      option.textContent = `${{run.run_name}} (${{run.run_id}})`;
-      select.appendChild(option);
+    function renderRunOptions() {{
+      const select = document.getElementById('runSelect');
+      select.innerHTML = '';
+      data.runs.forEach((run, idx) => {{
+        const option = document.createElement('option');
+        option.value = String(idx);
+        option.textContent = `${{run.run_name}} (${{run.run_id}})`;
+        if (run.run_id === selectedRunId) option.selected = true;
+        select.appendChild(option);
+      }});
+      if (!selectedRunId && data.runs.length) selectedRunId = data.runs[0].run_id;
+    }}
+    function renderSelectedRun() {{
+      if (!data.runs.length) return;
+      const selected = data.runs.find(run => run.run_id === selectedRunId) || data.runs[0];
+      selectedRunId = selected.run_id;
+      const select = document.getElementById('runSelect');
+      const idx = data.runs.findIndex(run => run.run_id === selectedRunId);
+      if (idx >= 0) select.value = String(idx);
+      render(selected);
+    }}
+    async function loadLatestData() {{
+      try {{
+        const response = await fetch('/api/results', {{headers: {{'Accept': 'application/json'}}}});
+        if (response.ok) data = await response.json();
+      }} catch (error) {{
+        // Static file mode: use embedded data.
+      }}
+      renderRunOptions();
+      renderSelectedRun();
+    }}
+    async function saveOfficialScore(run) {{
+      const status = document.getElementById('officialSaveStatus');
+      const button = document.getElementById('saveOfficialScore');
+      try {{
+        const oneMinusNmae = parseOptionalFloat(document.getElementById('officialOneMinusNmae').value);
+        const ficr = parseOptionalFloat(document.getElementById('officialFicr').value);
+        const score = parseOptionalFloat(document.getElementById('officialScore').value);
+        status.textContent = '저장 중...';
+        button.disabled = true;
+        const response = await fetch(`/api/runs/${{encodeURIComponent(run.run_id)}}/official`, {{
+          method: 'POST',
+          headers: {{'Content-Type': 'application/json', 'Accept': 'application/json'}},
+          body: JSON.stringify({{one_minus_nmae: oneMinusNmae, ficr, score}})
+        }});
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || '저장 실패');
+        data = payload;
+        selectedRunId = run.run_id;
+        renderRunOptions();
+        renderSelectedRun();
+      }} catch (error) {{
+        status.textContent = `저장 실패: ${{error.message}}`;
+      }} finally {{
+        button.disabled = false;
+      }}
+    }}
+    document.getElementById('runSelect').addEventListener('change', event => {{
+      selectedRunId = data.runs[Number(event.target.value)].run_id;
+      renderSelectedRun();
     }});
-    select.addEventListener('change', () => render(data.runs[Number(select.value)]));
-    render(data.runs[0]);
+    loadLatestData();
   </script>
 </body>
 </html>
@@ -676,10 +980,16 @@ def build_dashboard() -> None:
     for path in sorted(RUN_DIR.glob("*.json"), reverse=True):
         with path.open(encoding="utf-8") as f:
             runs.append(json.load(f))
+    runs = apply_official_scores(runs)
+    for run in runs:
+        run_path = RUN_DIR / f"{run['run_id']}.json"
+        if run_path.exists():
+            run_path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
 
     data = {
         "generated_at_utc": utc_now().strftime("%Y-%m-%d %H:%M:%S UTC"),
         "dacon_evaluation_url": DACON_EVAL_URL,
+        "official_scores_path": str(OFFICIAL_SCORES_PATH),
         "runs": runs,
     }
     MANIFEST_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
@@ -714,14 +1024,27 @@ def create_run_report(
             "source": None,
             "mean_nmae": None,
             "one_minus_nmae": None,
+            "ficr": None,
+            "score": None,
             "groups": [],
             "note": "No actual labels were provided. Hidden test labels are not available locally.",
         }
     )
 
-    official_score = official_score if official_score is not None else score_from_official(
-        official_one_minus_nmae, official_ficr
+    provided_official = any(
+        value is not None for value in [official_one_minus_nmae, official_ficr, official_score]
     )
+    if provided_official:
+        official = save_official_score(
+            run_id,
+            one_minus_nmae=official_one_minus_nmae,
+            ficr=official_ficr,
+            score=official_score,
+            source="report_results.py",
+            rebuild=False,
+        )
+    else:
+        official = official_for_run(run_id)
 
     daily_path = RUN_DIR / f"{run_id}_daily.csv"
     monthly_path = RUN_DIR / f"{run_id}_monthly.csv"
@@ -748,12 +1071,7 @@ def create_run_report(
         "prediction_summary": summary,
         "validation": validation,
         "actual_metrics": actual_metrics,
-        "official": {
-            "one_minus_nmae": official_one_minus_nmae,
-            "ficr": official_ficr,
-            "score": official_score,
-            "note": "Official values can be entered after DACON submission.",
-        },
+        "official": official,
         "monthly": monthly.to_dict(orient="records"),
         "hourly": hourly.to_dict(orient="records"),
         "sample_predictions": sample_predictions,

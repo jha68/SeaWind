@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import joblib
 import lightgbm as lgb
@@ -130,7 +131,7 @@ def validate_target(
     target: str,
     train_df: pd.DataFrame,
     x_train_imp: pd.DataFrame,
-) -> dict[str, float]:
+) -> dict[str, Any]:
     has_label = train_df[target].notna()
     is_valid = train_df["forecast_kst_dtm"] >= VALID_START
     fit_mask = has_label & ~is_valid
@@ -153,14 +154,41 @@ def validate_target(
     y_true = train_df.loc[valid_mask, target]
     mae = mean_absolute_error(y_true, pred)
     rmse = mean_squared_error(y_true, pred) ** 0.5
+
+    capacity = CAPACITY_KWH[target]
+    actual = y_true.to_numpy(dtype=float)
+    forecast = pred.astype(float)
+    official_valid = actual >= capacity * 0.10
+    actual_eval = actual[official_valid]
+    forecast_eval = forecast[official_valid]
+    if len(actual_eval):
+        error_rate = np.abs(forecast_eval - actual_eval) / capacity
+        official_nmae = float(np.mean(error_rate))
+        unit_price = np.select(
+            [error_rate <= 0.06, error_rate <= 0.08],
+            [4.0, 3.0],
+            default=0.0,
+        )
+        official_ficr = float(np.sum(actual_eval * unit_price) / np.sum(actual_eval * 4.0))
+        official_score = float(0.5 * (1 - official_nmae) + 0.5 * official_ficr)
+    else:
+        official_nmae = None
+        official_ficr = None
+        official_score = None
+
     return {
         "target": target,
         "train_rows": int(fit_mask.sum()),
         "valid_rows": int(valid_mask.sum()),
+        "official_eval_rows": int(official_valid.sum()),
         "best_iteration": int(model.best_iteration_ or model.n_estimators),
         "mae": float(mae),
         "rmse": float(rmse),
         "normalized_mae": float(mae / CAPACITY_KWH[target]),
+        "official_nmae": official_nmae,
+        "official_one_minus_nmae": None if official_nmae is None else float(1 - official_nmae),
+        "official_ficr": official_ficr,
+        "official_score": official_score,
     }
 
 
@@ -202,7 +230,9 @@ def main() -> None:
         print(
             f"{target}: holdout_mae={metrics['mae']:.3f}, "
             f"holdout_rmse={metrics['rmse']:.3f}, "
-            f"normalized_mae={metrics['normalized_mae']:.5f}, "
+            f"official_1_nmae={metrics['official_one_minus_nmae']:.5f}, "
+            f"official_ficr={metrics['official_ficr']:.5f}, "
+            f"official_score={metrics['official_score']:.5f}, "
             f"best_iteration={metrics['best_iteration']}"
         )
 
