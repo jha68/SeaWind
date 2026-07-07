@@ -230,6 +230,16 @@ def main() -> None:
     print(f"Saved: {OUTPUT_PATH}")
     print(submission.head().to_string(index=False))
 
+    from report_results import create_run_report
+
+    report_run = create_run_report(
+        run_name="LightGBM",
+        model_name="LightGBM",
+        prediction_path=OUTPUT_PATH,
+        validation_metrics_path=MODEL_DIR / "validation_metrics.csv",
+    )
+    print(f"Updated dashboard: reports/dashboard.html ({report_run['run_id']})")
+
 
 if __name__ == "__main__":
     main()
