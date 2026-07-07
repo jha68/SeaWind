@@ -8,14 +8,18 @@
 - LightGBM initial: `open/lightgbm_submit.csv`
 - GBDT ensemble: `open/gbdt_ensemble_submit.csv`
 
-결과 보고서와 대시보드는 아래 파일에서 확인할 수 있습니다.
+결과 보고서와 대시보드는 아래 파일에서 확인할 수 있습니다. `*_report.md`는 영어 버전 호환 파일이고, 각 run마다 `*_report_en.md`, `*_report_ko.md`가 함께 생성됩니다.
 
 - 보고서: `reports/lightgbm_initial_report.md`
+- 한국어 보고서: `reports/lightgbm_initial_report_ko.md`
+- 영어 보고서: `reports/lightgbm_initial_report_en.md`
 - 보고서: `reports/gbdt_ensemble_report.md`
+- 한국어 보고서: `reports/gbdt_ensemble_report_ko.md`
+- 영어 보고서: `reports/gbdt_ensemble_report_en.md`
 - 대시보드: `reports/dashboard.html`
 
-대시보드는 validation holdout 기준의 `예측값 - 실제값` 편차를 월별/시간대별 차트와 요약표로 보여줍니다.
-Markdown 보고서는 대시보드 하단에 바로 렌더링됩니다.
+대시보드는 월별/시간대별 test 예측 발전량과 validation 편차를 한 그래프에 함께 보여주고, validation holdout 기준의 `예측값 - 실제값` 편차를 요약표로 보여줍니다.
+한국어 Markdown 보고서는 대시보드 하단에 바로 렌더링됩니다.
 
 새 제출 파일을 대시보드에 추가하려면 아래처럼 실행합니다.
 
