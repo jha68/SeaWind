@@ -1,6 +1,6 @@
 # LightGBM initial Result Report
 
-Generated at: 2026-07-07 01:04:50 UTC
+Generated at: 2026-07-07 01:32:43 UTC
 
 ## Summary
 
@@ -22,7 +22,11 @@ Official scoring reference: https://dacon.io/competitions/official/236727/overvi
 | Official FiCR | N/A |
 | Official Score | N/A |
 | Local actual-file 1-nMAE | N/A |
-| Local validation 1-nMAE proxy | 0.90113 |
+| Local actual-file FiCR | N/A |
+| Local actual-file Score | N/A |
+| Local validation 1-nMAE | 0.86532 |
+| Local validation FiCR | 0.32595 |
+| Local validation Score | 0.59563 |
 
 ## Prediction Distribution
 
@@ -34,11 +38,11 @@ Official scoring reference: https://dacon.io/competitions/official/236727/overvi
 
 ## Local Validation
 
-| Group | MAE | RMSE | normalized MAE | 1 - normalized MAE |
-|---|---:|---:|---:|---:|
-| kpx_group_1 | 2113.177 | 3117.287 | 0.09783 | 0.90217 |
-| kpx_group_2 | 2060.751 | 3086.070 | 0.09541 | 0.90459 |
-| kpx_group_3 | 2170.573 | 3264.388 | 0.10336 | 0.89664 |
+| Group | Eval rows | MAE | RMSE | nMAE | 1-nMAE | FiCR |
+|---|---:|---:|---:|---:|---:|---:|
+| kpx_group_1 | 4990 | 2113.177 | 3117.287 | 0.12512 | 0.87488 | 0.31969 |
+| kpx_group_2 | 4977 | 2060.751 | 3086.070 | 0.12411 | 0.87589 | 0.40400 |
+| kpx_group_3 | 4567 | 2170.573 | 3264.388 | 0.15483 | 0.84517 | 0.25416 |
 
 ## Output Files
 

@@ -2,7 +2,7 @@
   "run_id": "lightgbm_initial",
   "run_name": "LightGBM initial",
   "model_name": "LightGBM",
-  "created_at_utc": "2026-07-07 01:04:50 UTC",
+  "created_at_utc": "2026-07-07 01:32:43 UTC",
   "prediction_path": "open/lightgbm_submit.csv",
   "validation_metrics_path": "open/lightgbm_models/validation_metrics.csv",
   "prediction_summary": {
@@ -71,42 +71,58 @@
         "target": "kpx_group_1",
         "train_rows": 17422,
         "valid_rows": 8778,
+        "official_eval_rows": 4990,
         "best_iteration": 276,
         "mae": 2113.177036954451,
         "rmse": 3117.2871232685434,
         "normalized_mae": 0.0978322702293727,
-        "one_minus_nmae": 0.9021677297706273
+        "official_nmae": 0.1251152083464626,
+        "one_minus_nmae": 0.8748847916535374,
+        "ficr": 0.3196892687139946,
+        "score": 0.597287030183766
       },
       {
         "target": "kpx_group_2",
         "train_rows": 17423,
         "valid_rows": 8778,
+        "official_eval_rows": 4977,
         "best_iteration": 239,
         "mae": 2060.7511093912717,
         "rmse": 3086.069632046829,
         "normalized_mae": 0.0954051439532995,
-        "one_minus_nmae": 0.9045948560467005
+        "official_nmae": 0.1241094630869093,
+        "one_minus_nmae": 0.8758905369130907,
+        "ficr": 0.4040047380337604,
+        "score": 0.6399476374734255
       },
       {
         "target": "kpx_group_3",
         "train_rows": 8760,
         "valid_rows": 8778,
+        "official_eval_rows": 4567,
         "best_iteration": 221,
         "mae": 2170.5731063809462,
         "rmse": 3264.388424315418,
         "normalized_mae": 0.1033606241133783,
-        "one_minus_nmae": 0.8966393758866217
+        "official_nmae": 0.154827854433117,
+        "one_minus_nmae": 0.845172145566883,
+        "ficr": 0.2541550261900069,
+        "score": 0.549663585878445
       }
     ],
-    "average_normalized_mae": 0.09886601276535018,
-    "local_validation_one_minus_nmae": 0.9011339872346498,
-    "note": "This is a local 2024 holdout summary from the training run. It is useful for comparison, but it is not the hidden DACON test score."
+    "average_normalized_mae": 0.13468417528882962,
+    "local_validation_one_minus_nmae": 0.8653158247111704,
+    "local_validation_ficr": 0.3259496776459207,
+    "local_validation_score": 0.5956327511785455,
+    "note": "This is a local 2024 holdout summary from the training run. When official_nmae and official_ficr are present, it uses the same formula as DACON. It is still not the hidden DACON test score."
   },
   "actual_metrics": {
     "available": false,
     "source": null,
     "mean_nmae": null,
     "one_minus_nmae": null,
+    "ficr": null,
+    "score": null,
     "groups": [],
     "note": "No actual labels were provided. Hidden test labels are not available locally."
   },
@@ -114,6 +130,8 @@
     "one_minus_nmae": null,
     "ficr": null,
     "score": null,
+    "updated_at_utc": null,
+    "source": null,
     "note": "Official values can be entered after DACON submission."
   },
   "monthly": [
