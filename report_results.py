@@ -17,6 +17,7 @@ CAPACITY_KWH = {
 }
 REPORT_DIR = Path("reports")
 RUN_DIR = REPORT_DIR / "runs"
+ANALYSIS_RUN_DIR = REPORT_DIR / "analysis_runs"
 DASHBOARD_PATH = REPORT_DIR / "dashboard.html"
 MANIFEST_PATH = REPORT_DIR / "results_manifest.json"
 OFFICIAL_SCORES_PATH = Path(os.environ.get("OFFICIAL_SCORES_PATH", REPORT_DIR / "official_scores.json"))
@@ -1154,10 +1155,18 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
     .chart {{
       min-height: 280px;
     }}
+    .bar-chart {{
+      min-height: 320px;
+    }}
     svg {{
       width: 100%;
-      height: 280px;
       display: block;
+    }}
+    .chart svg {{
+      height: 280px;
+    }}
+    .bar-chart svg {{
+      height: 320px;
     }}
     .legend {{
       display: flex;
@@ -1183,6 +1192,28 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
     }}
     .markdown-report {{
       padding: 4px 2px;
+    }}
+    .markdown-toolbar {{
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }}
+    .markdown-lang-button {{
+      padding: 7px 11px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #fff;
+      color: var(--text);
+      font: inherit;
+      font-weight: 650;
+      cursor: pointer;
+    }}
+    .markdown-lang-button.active {{
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
     }}
     .markdown-report h1 {{
       font-size: 19px;
@@ -1224,6 +1255,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
     </div>
   </header>
   <main>
+    <div id="predictionView">
     <div id="notice" class="note"></div>
     <section class="overview-block">
       {section_heading("요약 카드", "현재 선택된 run의 핵심 수치를 빠르게 보는 영역입니다. Rows는 제출 파일 행 수와 예측 기간, Total Prediction은 test 기간 전체 예측 발전량 합계, Local Val 1-nMAE는 train 데이터를 나눠 만든 validation 점수, Official Score는 DACON 제출 후 직접 입력한 공식 점수입니다.")}
@@ -1275,13 +1307,81 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
     </section>
     <section class="panel wide">
       {section_heading("Markdown Report", "현재 run의 요약 보고서를 클릭 없이 바로 보여주는 영역입니다. 대시보드의 주요 수치와 validation 편차 요약을 문서 형태로 정리해 둔 것이며, 제출 전후 결과를 한 화면에서 검토하기 위한 용도입니다.")}
-      <div class="panel-body" id="markdownReport"></div>
+      <div class="panel-body">
+        <div class="markdown-toolbar" aria-label="Markdown report language selector">
+          <button class="markdown-lang-button active" id="markdownKoButton" type="button" aria-pressed="true">한국어</button>
+          <button class="markdown-lang-button" id="markdownEnButton" type="button" aria-pressed="false">English</button>
+        </div>
+        <div id="markdownReport"></div>
+      </div>
     </section>
+    </div>
+    <div id="analysisView" hidden>
+      <div id="analysisNotice" class="note"></div>
+      <section class="overview-block">
+        {section_heading("데이터 분석 요약 카드", "현재 선택된 데이터 분석 run의 핵심 수치를 보여줍니다. SCADA point 수, 시간별 그룹 row 수, SCADA 집계 발전량과 KPX 라벨의 상관, regime이 발전량을 설명하는 정도를 빠르게 확인합니다.")}
+        <section class="grid cards" id="analysisCards"></section>
+      </section>
+      <section class="grid two">
+        <div class="panel">
+          {section_heading("SCADA 상태 분포", "발전기별 10분 SCADA row를 rule-based regime으로 라벨링한 뒤, 그룹별 상태 비중을 보여줍니다. 특정 그룹에서 정지/고장 의심 또는 센서 이상 비중이 과도한지 확인합니다.")}
+          <div class="panel-body">
+            <div id="analysisRegimeDistributionChart" class="bar-chart"></div>
+          </div>
+        </div>
+        <div class="panel">
+          {section_heading("상태별 평균 발전량", "시간별 dominant regime 기준으로 KPX 실제 발전량 평균을 비교합니다. 상태가 발전량과 직접 관련이 있으면 상태별 평균 capacity factor 차이가 뚜렷하게 나타납니다.")}
+          <div class="panel-body">
+            <div id="analysisGenerationByRegimeChart" class="bar-chart"></div>
+          </div>
+        </div>
+      </section>
+      <section class="grid two">
+        <div class="panel">
+          {section_heading("상태 비중과 발전량 상관", "각 시간의 regime share와 실제 capacity factor의 상관계수를 그룹별로 보여줍니다. 양수는 해당 상태 비중이 높을수록 발전량이 큰 경향, 음수는 발전량이 낮은 경향입니다.")}
+          <div class="panel-body">
+            <div id="analysisCorrelationChart" class="bar-chart"></div>
+          </div>
+        </div>
+        <div class="panel">
+          {section_heading("SCADA Power Curve", "SCADA 풍속 bin별 median/expected 발전량 비율을 그룹별로 보여줍니다. 이 곡선과 실제 발전량의 잔차를 이용해 출력제한 의심, 정지/고장 의심 같은 상태를 분리합니다.")}
+          <div class="panel-body">
+            <div id="analysisPowerCurveChart" class="chart"></div>
+            <div class="legend">
+              <span style="--c:#0f766e">group 1 expected power norm</span>
+              <span style="--c:#2563eb">group 2 expected power norm</span>
+              <span style="--c:#b45309">group 3 expected power norm</span>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="grid two">
+        <div class="panel">
+          {section_heading("그룹별 관계 요약", "SCADA 집계 발전량과 KPX 라벨의 상관, dominant regime의 eta squared, 상태별 capacity factor 차이를 그룹별로 정리합니다. eta squared가 높을수록 상태 구분이 발전량 차이를 많이 설명합니다.")}
+          <div class="panel-body" id="analysisGroupRelationSummary"></div>
+        </div>
+        <div class="panel">
+          {section_heading("상태별 상세 표", "상태별 시간 수, 평균 발전량, 평균 capacity factor를 표로 정리합니다. 그래프에서 눈에 띄는 상태의 실제 수치를 확인하는 영역입니다.")}
+          <div class="panel-body" id="analysisRegimeSummary"></div>
+        </div>
+      </section>
+      <section class="panel wide">
+        {section_heading("Data Analysis Markdown Report", "현재 데이터 분석 run의 한국어/영어 보고서를 클릭 없이 바로 보여줍니다. 분석 방법, 정제 기준, 상태 라벨 규칙, 핵심 해석을 문서 형태로 확인합니다.")}
+        <div class="panel-body">
+          <div class="markdown-toolbar" aria-label="Data analysis markdown report language selector">
+            <button class="markdown-lang-button active" id="analysisMarkdownKoButton" type="button" aria-pressed="true">한국어</button>
+            <button class="markdown-lang-button" id="analysisMarkdownEnButton" type="button" aria-pressed="false">English</button>
+          </div>
+          <div id="analysisMarkdownReport"></div>
+        </div>
+      </section>
+    </div>
   </main>
   <script id="dashboard-data" type="application/json">{payload}</script>
   <script>
     let data = JSON.parse(document.getElementById('dashboard-data').textContent);
     let selectedRunId = null;
+    let markdownLanguage = 'ko';
     const colors = {{
       kpx_group_1: '#0f766e',
       kpx_group_2: '#2563eb',
@@ -1289,6 +1389,14 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       total: '#475569'
     }};
     const targets = ['kpx_group_1', 'kpx_group_2', 'kpx_group_3'];
+    const regimeColors = {{
+      low_wind: '#64748b',
+      normal_ramp_up: '#0f766e',
+      rated_or_saturated: '#2563eb',
+      curtailment_suspected: '#b45309',
+      stopped_or_fault: '#b42318',
+      unstable_or_sensor_abnormal: '#7c3aed'
+    }};
 
     function num(value, digits = 2) {{
       if (value === null || value === undefined || Number.isNaN(value)) return 'N/A';
@@ -1316,7 +1424,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         '</tr></thead><tbody>' + rows.map(row => '<tr>' + row.map(v => '<td>' + v + '</td>').join('') + '</tr>').join('') +
         '</tbody></table>';
     }}
-    function renderLineChart(el, rows, xKey, series, yLabel) {{
+    function renderLineChart(el, rows, xKey, series, yLabel, yTickFormatter) {{
       if (!rows.length) {{
         el.innerHTML = '<div class="sub">No chart data</div>';
         return;
@@ -1340,7 +1448,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       const grid = [0, .25, .5, .75, 1].map(t => {{
         const yy = top + plotH * t;
         const val = maxY - ((maxY - minY) * t);
-        return `<line x1="${{left}}" y1="${{yy}}" x2="${{width-right}}" y2="${{yy}}" stroke="#d9e2ec"/><text x="${{left-8}}" y="${{yy+4}}" text-anchor="end" fill="#697586" font-size="11">${{Math.round(val/1000)}}k</text>`;
+        const tickLabel = yTickFormatter ? yTickFormatter(val) : Math.round(val/1000) + 'k';
+        return `<line x1="${{left}}" y1="${{yy}}" x2="${{width-right}}" y2="${{yy}}" stroke="#d9e2ec"/><text x="${{left-8}}" y="${{yy+4}}" text-anchor="end" fill="#697586" font-size="11">${{esc(tickLabel)}}</text>`;
       }}).join('');
       const zeroLine = minY < 0 && maxY > 0
         ? `<line x1="${{left}}" y1="${{y(0)}}" x2="${{width-right}}" y2="${{y(0)}}" stroke="#94a3b8" stroke-dasharray="4 4"/>`
@@ -1365,6 +1474,40 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         return `<text x="${{x(i)}}" y="${{height-16}}" text-anchor="middle" fill="#697586" font-size="11">${{esc(r[xKey])}}</text>`;
       }}).join('');
       el.innerHTML = `<svg viewBox="0 0 ${{width}} ${{height}}" role="img" aria-label="${{esc(yLabel)}}">${{grid}}${{zeroLine}}${{paths}}${{ticks}}<line x1="${{left}}" y1="${{top}}" x2="${{left}}" y2="${{height-bottom}}" stroke="#aab7c4"/><line x1="${{left}}" y1="${{height-bottom}}" x2="${{width-right}}" y2="${{height-bottom}}" stroke="#aab7c4"/></svg>`;
+    }}
+    function renderBarChart(el, rows, labelFn, valueFn, colorFn, valueLabelFn, ariaLabel) {{
+      if (!rows.length) {{
+        el.innerHTML = '<div class="sub">No chart data</div>';
+        return;
+      }}
+      const width = 840, left = 188, right = 86, top = 18, rowH = 24, bottom = 26;
+      const height = Math.max(180, top + bottom + rows.length * rowH);
+      const values = rows.map(row => Number(valueFn(row))).filter(value => Number.isFinite(value));
+      if (!values.length) {{
+        el.innerHTML = '<div class="sub">No numeric chart data</div>';
+        return;
+      }}
+      const rawMin = Math.min(0, ...values);
+      const rawMax = Math.max(0, ...values);
+      const pad = Math.max((rawMax - rawMin) * 0.08, 0.01);
+      const minV = rawMin - pad;
+      const maxV = rawMax + pad;
+      const plotW = width - left - right;
+      const x = value => left + (value - minV) * plotW / (maxV - minV);
+      const zeroX = x(0);
+      const bars = rows.map((row, idx) => {{
+        const value = Number(valueFn(row));
+        if (!Number.isFinite(value)) return '';
+        const y = top + idx * rowH + 4;
+        const barX = Math.min(zeroX, x(value));
+        const barW = Math.max(2, Math.abs(x(value) - zeroX));
+        const label = labelFn(row);
+        const valueLabel = valueLabelFn ? valueLabelFn(value, row) : num(value, 2);
+        const textX = value >= 0 ? barX + barW + 5 : barX - 5;
+        const textAnchor = value >= 0 ? 'start' : 'end';
+        return `<text x="${{left-8}}" y="${{y+12}}" text-anchor="end" fill="#334155" font-size="11">${{esc(label)}}</text><rect x="${{barX.toFixed(1)}}" y="${{y}}" width="${{barW.toFixed(1)}}" height="15" fill="${{colorFn(row)}}" rx="2"/><text x="${{textX.toFixed(1)}}" y="${{y+12}}" text-anchor="${{textAnchor}}" fill="#697586" font-size="11">${{esc(valueLabel)}}</text>`;
+      }}).join('');
+      el.innerHTML = `<svg viewBox="0 0 ${{width}} ${{height}}" role="img" aria-label="${{esc(ariaLabel || 'bar chart')}}"><line x1="${{zeroX}}" y1="${{top}}" x2="${{zeroX}}" y2="${{height-bottom}}" stroke="#94a3b8" stroke-dasharray="4 4"/>${{bars}}</svg>`;
     }}
     function markdownInline(value) {{
       return esc(value).replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -1411,6 +1554,31 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         parts.push('<p>' + markdownInline(line) + '</p>');
       }}
       return '<div class="markdown-report">' + parts.join('') + '</div>';
+    }}
+    function markdownForLanguage(run) {{
+      if (markdownLanguage === 'en') {{
+        return run.report_markdown_en || run.report_markdown || run.report_markdown_ko;
+      }}
+      return run.report_markdown_ko || run.report_markdown || run.report_markdown_en;
+    }}
+    function updateMarkdownLanguageButtons() {{
+      const isKo = markdownLanguage === 'ko';
+      [
+        ['markdownKoButton', isKo],
+        ['markdownEnButton', !isKo],
+        ['analysisMarkdownKoButton', isKo],
+        ['analysisMarkdownEnButton', !isKo]
+      ].forEach(([id, active]) => {{
+        const button = document.getElementById(id);
+        if (!button) return;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', String(active));
+      }});
+    }}
+    function renderMarkdownReport(run, elementId = 'markdownReport') {{
+      updateMarkdownLanguageButtons();
+      const target = document.getElementById(elementId);
+      if (target) target.innerHTML = renderMarkdown(markdownForLanguage(run));
     }}
     function setupTooltips() {{
       document.querySelectorAll('.tip-button').forEach(button => {{
@@ -1517,7 +1685,119 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         ])
       );
     }}
-    function render(run) {{
+    function showRunView(runType) {{
+      const isAnalysis = runType === 'analysis';
+      document.getElementById('predictionView').hidden = isAnalysis;
+      document.getElementById('analysisView').hidden = !isAnalysis;
+    }}
+    function cardValue(card) {{
+      if (card.format === 'integer') return num(card.value, 0);
+      if (card.format === 'number') return num(card.value, 4);
+      return esc(card.value);
+    }}
+    function groupShort(value) {{
+      return String(value || '').replace('kpx_group_', 'G');
+    }}
+    function regimeLabel(row) {{
+      return row.regime_ko || row.dominant_regime_ko || row.regime || row.dominant_regime || 'N/A';
+    }}
+    function buildPowerCurveRows(run) {{
+      const rowsByWs = new Map();
+      (run.power_curve || []).forEach(row => {{
+        const ws = Number(row.ws_bin);
+        if (!Number.isFinite(ws)) return;
+        const key = ws.toFixed(1);
+        if (!rowsByWs.has(key)) rowsByWs.set(key, {{ws_bin: key + 'm/s', ws_value: ws}});
+        rowsByWs.get(key)[`expected_${{row.group}}`] = row.expected_power_norm;
+      }});
+      return Array.from(rowsByWs.values()).sort((a, b) => a.ws_value - b.ws_value);
+    }}
+    function renderAnalysis(run) {{
+      showRunView('analysis');
+      document.getElementById('analysisNotice').innerHTML = '이 화면은 test 제출 결과가 아니라 train SCADA 데이터 분석 결과입니다. 발전기별 10분 SCADA 상태를 추정하고, 해당 상태가 시간별 KPX 발전량과 얼마나 직접적으로 연결되는지 확인합니다.';
+      document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
+      )).join('');
+
+      const distributionRows = (run.regime_distribution || [])
+        .filter(row => Number(row.point_share) > 0)
+        .sort((a, b) => a.group.localeCompare(b.group) || Number(b.point_share) - Number(a.point_share));
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        distributionRows,
+        row => `${{groupShort(row.group)}} ${{regimeLabel(row)}}`,
+        row => row.point_share,
+        row => regimeColors[row.regime] || '#64748b',
+        value => pct(value, 1),
+        'SCADA regime distribution'
+      );
+
+      const generationRows = (run.generation_by_regime || [])
+        .filter(row => Number(row.hours) > 0)
+        .sort((a, b) => a.group.localeCompare(b.group) || Number(b.mean_capacity_factor) - Number(a.mean_capacity_factor));
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        generationRows,
+        row => `${{groupShort(row.group)}} ${{regimeLabel(row)}}`,
+        row => row.mean_capacity_factor,
+        row => regimeColors[row.regime] || '#64748b',
+        value => pct(value, 1),
+        'Mean generation by dominant regime'
+      );
+
+      const correlationRows = (run.correlation_by_regime || [])
+        .filter(row => row.correlation_with_capacity_factor !== null && row.correlation_with_capacity_factor !== undefined)
+        .sort((a, b) => a.group.localeCompare(b.group) || Math.abs(Number(b.correlation_with_capacity_factor)) - Math.abs(Number(a.correlation_with_capacity_factor)));
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        correlationRows,
+        row => `${{groupShort(row.group)}} ${{regimeLabel(row)}}`,
+        row => row.correlation_with_capacity_factor,
+        row => regimeColors[row.regime] || '#64748b',
+        value => num(value, 3),
+        'Correlation between regime share and capacity factor'
+      );
+
+      renderLineChart(
+        document.getElementById('analysisPowerCurveChart'),
+        buildPowerCurveRows(run),
+        'ws_bin',
+        targets.map(target => ({{
+          key: `expected_${{target}}`,
+          color: colors[target],
+          width: 2.3
+        }})),
+        'SCADA expected power norm by wind speed',
+        value => Math.round(value * 100) + '%'
+      );
+
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Group','Label hours','SCADA-label corr','Regime eta^2','CF spread','Strongest relation','Corr'],
+        (run.group_relation_summary || []).map(row => [
+          esc(row.group),
+          num(row.hours_with_label, 0),
+          num(row.scada_actual_corr, 4),
+          num(row.dominant_regime_eta_squared, 4),
+          num(row.capacity_factor_spread_by_regime, 4),
+          esc(row.strongest_regime_relation_ko || row.strongest_regime_relation || 'N/A'),
+          num(row.strongest_regime_corr, 4)
+        ])
+      );
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Group','Dominant regime','Hours','Mean kWh','Mean CF','Dominant share'],
+        generationRows.map(row => [
+          esc(row.group),
+          esc(regimeLabel(row)),
+          num(row.hours, 0),
+          num(row.mean_generation_kwh, 1),
+          pct(row.mean_capacity_factor, 1),
+          pct(row.mean_dominant_regime_share, 1)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
+    function renderPrediction(run) {{
+      showRunView('prediction');
       document.getElementById('notice').innerHTML = 'test 실제 발전량은 공개되지 않았기 때문에 test의 실제 1-nMAE와 FiCR은 로컬에서 계산할 수 없습니다. 이 대시보드는 예측 분포, local validation, DACON 제출 후 기록한 공식 점수를 함께 관리합니다.';
       const ps = run.prediction_summary;
       const val = run.validation;
@@ -1587,7 +1867,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         officialForm +
         table(['Metric','Value','Note'], scoreRows);
       document.getElementById('saveOfficialScore').addEventListener('click', () => saveOfficialScore(run));
-      document.getElementById('markdownReport').innerHTML = renderMarkdown(run.report_markdown);
+      renderMarkdownReport(run);
     }}
     function renderRunOptions() {{
       const select = document.getElementById('runSelect');
@@ -1595,7 +1875,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       data.runs.forEach((run, idx) => {{
         const option = document.createElement('option');
         option.value = String(idx);
-        option.textContent = `${{run.run_name}} (${{run.run_id}})`;
+        const typeLabel = run.run_type === 'analysis' ? 'Data Analysis' : 'Prediction';
+        option.textContent = `[${{typeLabel}}] ${{run.run_name}} (${{run.run_id}})`;
         if (run.run_id === selectedRunId) option.selected = true;
         select.appendChild(option);
       }});
@@ -1608,7 +1889,11 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       const select = document.getElementById('runSelect');
       const idx = data.runs.findIndex(run => run.run_id === selectedRunId);
       if (idx >= 0) select.value = String(idx);
-      render(selected);
+      if (selected.run_type === 'analysis') {{
+        renderAnalysis(selected);
+      }} else {{
+        renderPrediction(selected);
+      }}
     }}
     async function loadLatestData() {{
       try {{
@@ -1650,6 +1935,22 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       selectedRunId = data.runs[Number(event.target.value)].run_id;
       renderSelectedRun();
     }});
+    document.getElementById('markdownKoButton').addEventListener('click', () => {{
+      markdownLanguage = 'ko';
+      renderSelectedRun();
+    }});
+    document.getElementById('markdownEnButton').addEventListener('click', () => {{
+      markdownLanguage = 'en';
+      renderSelectedRun();
+    }});
+    document.getElementById('analysisMarkdownKoButton').addEventListener('click', () => {{
+      markdownLanguage = 'ko';
+      renderSelectedRun();
+    }});
+    document.getElementById('analysisMarkdownEnButton').addEventListener('click', () => {{
+      markdownLanguage = 'en';
+      renderSelectedRun();
+    }});
     setupTooltips();
     loadLatestData();
   </script>
@@ -1660,18 +1961,30 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
 
 def build_dashboard() -> None:
     RUN_DIR.mkdir(parents=True, exist_ok=True)
-    runs = []
+    ANALYSIS_RUN_DIR.mkdir(parents=True, exist_ok=True)
+    prediction_runs = []
     for path in sorted(RUN_DIR.glob("*.json"), reverse=True):
         with path.open(encoding="utf-8") as f:
-            runs.append(json.load(f))
-    runs = apply_official_scores(runs)
-    runs.sort(key=lambda run: run.get("created_at_utc", ""), reverse=True)
-    for run in runs:
+            run = json.load(f)
+        run.setdefault("run_type", "prediction")
+        prediction_runs.append(run)
+    prediction_runs = apply_official_scores(prediction_runs)
+    for run in prediction_runs:
         legacy_report_path = Path(run.get("report_path") or REPORT_DIR / f"{run['run_id']}_report.md")
         write_markdown_reports(run, legacy_report_path)
         run_path = RUN_DIR / f"{run['run_id']}.json"
         if run_path.exists():
             run_path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+
+    analysis_runs = []
+    for path in sorted(ANALYSIS_RUN_DIR.glob("*.json"), reverse=True):
+        with path.open(encoding="utf-8") as f:
+            run = json.load(f)
+        run.setdefault("run_type", "analysis")
+        analysis_runs.append(run)
+
+    runs = [*prediction_runs, *analysis_runs]
+    runs.sort(key=lambda run: run.get("created_at_utc", ""), reverse=True)
 
     data = {
         "generated_at_utc": utc_now().strftime("%Y-%m-%d %H:%M:%S UTC"),
@@ -1754,6 +2067,7 @@ def create_run_report(
     run = {
         "run_id": run_id,
         "run_name": run_name,
+        "run_type": "prediction",
         "model_name": model_name or run_name,
         "model_info": build_model_info(model_name or run_name, model_version, model_description),
         "created_at_utc": created_at.strftime("%Y-%m-%d %H:%M:%S UTC"),

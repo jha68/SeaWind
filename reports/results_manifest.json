@@ -1,8 +1,1923 @@
 {
-  "generated_at_utc": "2026-07-07 06:46:17 UTC",
+  "generated_at_utc": "2026-07-07 11:24:48 UTC",
   "dacon_evaluation_url": "https://dacon.io/competitions/official/236727/overview/evaluation",
   "official_scores_path": "reports/official_scores.json",
   "runs": [
+    {
+      "run_id": "scada_regime_analysis",
+      "run_name": "SCADA Regime Analysis",
+      "run_type": "analysis",
+      "analysis_type": "scada_regime",
+      "created_at_utc": "2026-07-07 11:23:49 UTC",
+      "description": "SCADA rule-based generator regime analysis and relation to KPX group generation.",
+      "method": {
+        "power_cleaning": "VESTAS clipped to 0-600kWh/10m, UNISON clipped to 0-700kWh/10m; extreme raw records flagged separately.",
+        "power_curve": "Group-level median SCADA power_norm by 0.5m/s wind-speed bins with centered rolling median smoothing.",
+        "regime_rules": {
+          "low_wind": "wind_speed < 3.0 and power_norm < 0.05",
+          "stopped_or_fault": "wind_speed >= 4.0 and power_norm <= 0.03",
+          "rated_or_saturated": "wind_speed >= 11.5 and power_norm >= 0.80",
+          "curtailment_suspected": "wind_speed >= 6.0, expected_power_norm >= 0.25, residual_norm <= -0.25, and power_norm > 0.03",
+          "unstable_or_sensor_abnormal": "extreme raw power, invalid wind speed, or physically inconsistent low wind with high power"
+        }
+      },
+      "summary_cards": [
+        {
+          "label": "Analyzed SCADA points",
+          "value": 2420148,
+          "note": "turbine x 10-minute rows",
+          "format": "integer"
+        },
+        {
+          "label": "Hourly group rows",
+          "value": 70152,
+          "note": "group x hour rows",
+          "format": "integer"
+        },
+        {
+          "label": "Mean SCADA-label corr",
+          "value": 0.998698,
+          "note": "hourly generation check",
+          "format": "number"
+        },
+        {
+          "label": "Mean regime eta^2",
+          "value": 0.52821,
+          "note": "generation variance explained",
+          "format": "number"
+        },
+        {
+          "label": "Most common regime",
+          "value": "정상 증가 구간",
+          "note": "kpx_group_1 / 66.9%",
+          "format": "text"
+        }
+      ],
+      "regime_distribution": [
+        {
+          "group": "kpx_group_1",
+          "regime": "low_wind",
+          "regime_ko": "저풍속",
+          "points": 132457,
+          "point_share": 0.139883
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "normal_ramp_up",
+          "regime_ko": "정상 증가 구간",
+          "points": 633335,
+          "point_share": 0.668841
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "rated_or_saturated",
+          "regime_ko": "정격/포화 구간",
+          "points": 100315,
+          "point_share": 0.105939
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "curtailment_suspected",
+          "regime_ko": "출력제한 의심",
+          "points": 4129,
+          "point_share": 0.00436
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "stopped_or_fault",
+          "regime_ko": "정지/고장 의심",
+          "points": 76270,
+          "point_share": 0.080546
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "unstable_or_sensor_abnormal",
+          "regime_ko": "불안정/센서 이상",
+          "points": 408,
+          "point_share": 0.000431
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "low_wind",
+          "regime_ko": "저풍속",
+          "points": 123157,
+          "point_share": 0.130061
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "normal_ramp_up",
+          "regime_ko": "정상 증가 구간",
+          "points": 601868,
+          "point_share": 0.63561
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "rated_or_saturated",
+          "regime_ko": "정격/포화 구간",
+          "points": 132156,
+          "point_share": 0.139565
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "curtailment_suspected",
+          "regime_ko": "출력제한 의심",
+          "points": 12902,
+          "point_share": 0.013625
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "stopped_or_fault",
+          "regime_ko": "정지/고장 의심",
+          "points": 76371,
+          "point_share": 0.080653
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "unstable_or_sensor_abnormal",
+          "regime_ko": "불안정/센서 이상",
+          "points": 460,
+          "point_share": 0.000486
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "low_wind",
+          "regime_ko": "저풍속",
+          "points": 148663,
+          "point_share": 0.282457
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "normal_ramp_up",
+          "regime_ko": "정상 증가 구간",
+          "points": 285636,
+          "point_share": 0.542704
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "rated_or_saturated",
+          "regime_ko": "정격/포화 구간",
+          "points": 40813,
+          "point_share": 0.077544
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "curtailment_suspected",
+          "regime_ko": "출력제한 의심",
+          "points": 7904,
+          "point_share": 0.015017
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "stopped_or_fault",
+          "regime_ko": "정지/고장 의심",
+          "points": 38165,
+          "point_share": 0.072513
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "unstable_or_sensor_abnormal",
+          "regime_ko": "불안정/센서 이상",
+          "points": 5139,
+          "point_share": 0.009764
+        }
+      ],
+      "generation_by_regime": [
+        {
+          "group": "kpx_group_1",
+          "regime": "curtailment_suspected",
+          "regime_ko": "출력제한 의심",
+          "hours": 40,
+          "mean_generation_kwh": 5515.525,
+          "median_generation_kwh": 5423.684,
+          "mean_capacity_factor": 0.255348,
+          "median_capacity_factor": 0.251096,
+          "mean_scada_generation_kwh": 5638.95,
+          "mean_dominant_regime_share": 0.53125
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "low_wind",
+          "regime_ko": "저풍속",
+          "hours": 3113,
+          "mean_generation_kwh": 28.68,
+          "median_generation_kwh": 0.0,
+          "mean_capacity_factor": 0.001328,
+          "median_capacity_factor": 0.0,
+          "mean_scada_generation_kwh": 46.323,
+          "mean_dominant_regime_share": 0.820074
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "normal_ramp_up",
+          "regime_ko": "정상 증가 구간",
+          "hours": 19359,
+          "mean_generation_kwh": 6320.505,
+          "median_generation_kwh": 4758.379,
+          "mean_capacity_factor": 0.292616,
+          "median_capacity_factor": 0.220295,
+          "mean_scada_generation_kwh": 6413.735,
+          "mean_dominant_regime_share": 0.847148
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "rated_or_saturated",
+          "regime_ko": "정격/포화 구간",
+          "hours": 2805,
+          "mean_generation_kwh": 17915.949,
+          "median_generation_kwh": 18324.821,
+          "mean_capacity_factor": 0.829442,
+          "median_capacity_factor": 0.848371,
+          "mean_scada_generation_kwh": 18187.841,
+          "mean_dominant_regime_share": 0.714547
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "stopped_or_fault",
+          "regime_ko": "정지/고장 의심",
+          "hours": 883,
+          "mean_generation_kwh": 649.04,
+          "median_generation_kwh": 0.0,
+          "mean_capacity_factor": 0.030048,
+          "median_capacity_factor": 0.0,
+          "mean_scada_generation_kwh": 692.37,
+          "mean_dominant_regime_share": 0.824902
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "curtailment_suspected",
+          "regime_ko": "출력제한 의심",
+          "hours": 71,
+          "mean_generation_kwh": 7924.181,
+          "median_generation_kwh": 6146.842,
+          "mean_capacity_factor": 0.36686,
+          "median_capacity_factor": 0.284576,
+          "mean_scada_generation_kwh": 8047.465,
+          "mean_dominant_regime_share": 0.559859
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "low_wind",
+          "regime_ko": "저풍속",
+          "hours": 3131,
+          "mean_generation_kwh": 28.778,
+          "median_generation_kwh": 0.0,
+          "mean_capacity_factor": 0.001332,
+          "median_capacity_factor": 0.0,
+          "mean_scada_generation_kwh": 50.363,
+          "mean_dominant_regime_share": 0.799895
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "normal_ramp_up",
+          "regime_ko": "정상 증가 구간",
+          "hours": 18289,
+          "mean_generation_kwh": 6201.43,
+          "median_generation_kwh": 4454.653,
+          "mean_capacity_factor": 0.287103,
+          "median_capacity_factor": 0.206234,
+          "mean_scada_generation_kwh": 6279.286,
+          "mean_dominant_regime_share": 0.833895
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "rated_or_saturated",
+          "regime_ko": "정격/포화 구간",
+          "hours": 3826,
+          "mean_generation_kwh": 18551.714,
+          "median_generation_kwh": 18845.495,
+          "mean_capacity_factor": 0.858876,
+          "median_capacity_factor": 0.872477,
+          "mean_scada_generation_kwh": 18749.127,
+          "mean_dominant_regime_share": 0.717641
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "stopped_or_fault",
+          "regime_ko": "정지/고장 의심",
+          "hours": 884,
+          "mean_generation_kwh": 419.481,
+          "median_generation_kwh": 0.0,
+          "mean_capacity_factor": 0.01942,
+          "median_capacity_factor": 0.0,
+          "mean_scada_generation_kwh": 463.172,
+          "mean_dominant_regime_share": 0.851024
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "curtailment_suspected",
+          "regime_ko": "출력제한 의심",
+          "hours": 50,
+          "mean_generation_kwh": 8903.52,
+          "median_generation_kwh": 9299.81,
+          "mean_capacity_factor": 0.423977,
+          "median_capacity_factor": 0.442848,
+          "mean_scada_generation_kwh": 9091.62,
+          "mean_dominant_regime_share": 0.614
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "low_wind",
+          "regime_ko": "저풍속",
+          "hours": 5097,
+          "mean_generation_kwh": 97.868,
+          "median_generation_kwh": 0.0,
+          "mean_capacity_factor": 0.00466,
+          "median_capacity_factor": 0.0,
+          "mean_scada_generation_kwh": 96.099,
+          "mean_dominant_regime_share": 0.840789
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "normal_ramp_up",
+          "regime_ko": "정상 증가 구간",
+          "hours": 10443,
+          "mean_generation_kwh": 6702.029,
+          "median_generation_kwh": 5307.979,
+          "mean_capacity_factor": 0.319144,
+          "median_capacity_factor": 0.252761,
+          "mean_scada_generation_kwh": 6694.132,
+          "mean_dominant_regime_share": 0.813164
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "rated_or_saturated",
+          "regime_ko": "정격/포화 구간",
+          "hours": 1415,
+          "mean_generation_kwh": 18046.147,
+          "median_generation_kwh": 18859.958,
+          "mean_capacity_factor": 0.85934,
+          "median_capacity_factor": 0.898093,
+          "mean_scada_generation_kwh": 17822.517,
+          "mean_dominant_regime_share": 0.691119
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "stopped_or_fault",
+          "regime_ko": "정지/고장 의심",
+          "hours": 526,
+          "mean_generation_kwh": 2093.143,
+          "median_generation_kwh": 57.853,
+          "mean_capacity_factor": 0.099673,
+          "median_capacity_factor": 0.002755,
+          "mean_scada_generation_kwh": 2055.306,
+          "mean_dominant_regime_share": 0.752028
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "unstable_or_sensor_abnormal",
+          "regime_ko": "불안정/센서 이상",
+          "hours": 7,
+          "mean_generation_kwh": 1239.699,
+          "median_generation_kwh": 0.0,
+          "mean_capacity_factor": 0.059033,
+          "median_capacity_factor": 0.0,
+          "mean_scada_generation_kwh": 1271.429,
+          "mean_dominant_regime_share": 0.87619
+        }
+      ],
+      "correlation_by_regime": [
+        {
+          "group": "kpx_group_1",
+          "regime": "low_wind",
+          "regime_ko": "저풍속",
+          "correlation_with_capacity_factor": -0.444051
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "normal_ramp_up",
+          "regime_ko": "정상 증가 구간",
+          "correlation_with_capacity_factor": -0.027833
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "rated_or_saturated",
+          "regime_ko": "정격/포화 구간",
+          "correlation_with_capacity_factor": 0.740423
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "curtailment_suspected",
+          "regime_ko": "출력제한 의심",
+          "correlation_with_capacity_factor": 0.073711
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "stopped_or_fault",
+          "regime_ko": "정지/고장 의심",
+          "correlation_with_capacity_factor": -0.278422
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "unstable_or_sensor_abnormal",
+          "regime_ko": "불안정/센서 이상",
+          "correlation_with_capacity_factor": -0.021065
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "low_wind",
+          "regime_ko": "저풍속",
+          "correlation_with_capacity_factor": -0.463524
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "normal_ramp_up",
+          "regime_ko": "정상 증가 구간",
+          "correlation_with_capacity_factor": -0.157182
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "rated_or_saturated",
+          "regime_ko": "정격/포화 구간",
+          "correlation_with_capacity_factor": 0.825002
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "curtailment_suspected",
+          "regime_ko": "출력제한 의심",
+          "correlation_with_capacity_factor": 0.280865
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "stopped_or_fault",
+          "regime_ko": "정지/고장 의심",
+          "correlation_with_capacity_factor": -0.315339
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "unstable_or_sensor_abnormal",
+          "regime_ko": "불안정/센서 이상",
+          "correlation_with_capacity_factor": -0.003146
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "low_wind",
+          "regime_ko": "저풍속",
+          "correlation_with_capacity_factor": -0.628211
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "normal_ramp_up",
+          "regime_ko": "정상 증가 구간",
+          "correlation_with_capacity_factor": 0.253346
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "rated_or_saturated",
+          "regime_ko": "정격/포화 구간",
+          "correlation_with_capacity_factor": 0.731242
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "curtailment_suspected",
+          "regime_ko": "출력제한 의심",
+          "correlation_with_capacity_factor": 0.279307
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "stopped_or_fault",
+          "regime_ko": "정지/고장 의심",
+          "correlation_with_capacity_factor": -0.112641
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "unstable_or_sensor_abnormal",
+          "regime_ko": "불안정/센서 이상",
+          "correlation_with_capacity_factor": 0.037366
+        }
+      ],
+      "group_relation_summary": [
+        {
+          "group": "kpx_group_1",
+          "hours_with_label": 26200,
+          "scada_actual_corr": 0.999753,
+          "dominant_regime_eta_squared": 0.463744,
+          "capacity_factor_spread_by_regime": 0.828114,
+          "strongest_regime_relation": "rated_or_saturated",
+          "strongest_regime_relation_ko": "정격/포화 구간",
+          "strongest_regime_corr": 0.740423
+        },
+        {
+          "group": "kpx_group_2",
+          "hours_with_label": 26201,
+          "scada_actual_corr": 0.999758,
+          "dominant_regime_eta_squared": 0.554857,
+          "capacity_factor_spread_by_regime": 0.857543,
+          "strongest_regime_relation": "rated_or_saturated",
+          "strongest_regime_relation_ko": "정격/포화 구간",
+          "strongest_regime_corr": 0.825002
+        },
+        {
+          "group": "kpx_group_3",
+          "hours_with_label": 17538,
+          "scada_actual_corr": 0.996582,
+          "dominant_regime_eta_squared": 0.566029,
+          "capacity_factor_spread_by_regime": 0.85468,
+          "strongest_regime_relation": "rated_or_saturated",
+          "strongest_regime_relation_ko": "정격/포화 구간",
+          "strongest_regime_corr": 0.731242
+        }
+      ],
+      "power_curve": [
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 0.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 16593
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 0.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 2897
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 1.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 8889
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 1.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 18191
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 2.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 1e-06,
+          "expected_power_norm": 0.0,
+          "samples": 29709
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 2.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 3.6e-05,
+          "expected_power_norm": 0.0,
+          "samples": 36902
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 3.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.000695,
+          "expected_power_norm": 0.0,
+          "samples": 41570
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 3.5,
+          "median_power_norm": 0.003333,
+          "mean_power_norm": 0.006217,
+          "expected_power_norm": 0.003333,
+          "samples": 46561
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 4.0,
+          "median_power_norm": 0.02,
+          "mean_power_norm": 0.020641,
+          "expected_power_norm": 0.02,
+          "samples": 55683
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 4.5,
+          "median_power_norm": 0.046667,
+          "mean_power_norm": 0.043744,
+          "expected_power_norm": 0.046667,
+          "samples": 66932
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 5.0,
+          "median_power_norm": 0.081667,
+          "mean_power_norm": 0.076527,
+          "expected_power_norm": 0.081667,
+          "samples": 59499
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 5.5,
+          "median_power_norm": 0.12,
+          "mean_power_norm": 0.113796,
+          "expected_power_norm": 0.12,
+          "samples": 49352
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 6.0,
+          "median_power_norm": 0.165,
+          "mean_power_norm": 0.155256,
+          "expected_power_norm": 0.165,
+          "samples": 46157
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 6.5,
+          "median_power_norm": 0.216667,
+          "mean_power_norm": 0.202873,
+          "expected_power_norm": 0.216667,
+          "samples": 43498
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 7.0,
+          "median_power_norm": 0.276667,
+          "mean_power_norm": 0.259298,
+          "expected_power_norm": 0.276667,
+          "samples": 42640
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 7.5,
+          "median_power_norm": 0.341667,
+          "mean_power_norm": 0.323687,
+          "expected_power_norm": 0.341667,
+          "samples": 40648
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 8.0,
+          "median_power_norm": 0.416667,
+          "mean_power_norm": 0.394874,
+          "expected_power_norm": 0.416667,
+          "samples": 39225
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 8.5,
+          "median_power_norm": 0.496667,
+          "mean_power_norm": 0.471079,
+          "expected_power_norm": 0.496667,
+          "samples": 36450
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 9.0,
+          "median_power_norm": 0.581667,
+          "mean_power_norm": 0.552396,
+          "expected_power_norm": 0.581667,
+          "samples": 34267
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 9.5,
+          "median_power_norm": 0.663333,
+          "mean_power_norm": 0.632768,
+          "expected_power_norm": 0.663333,
+          "samples": 31863
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 10.0,
+          "median_power_norm": 0.741667,
+          "mean_power_norm": 0.706636,
+          "expected_power_norm": 0.741667,
+          "samples": 29557
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 10.5,
+          "median_power_norm": 0.811667,
+          "mean_power_norm": 0.770251,
+          "expected_power_norm": 0.811667,
+          "samples": 25979
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 11.0,
+          "median_power_norm": 0.87,
+          "mean_power_norm": 0.820668,
+          "expected_power_norm": 0.87,
+          "samples": 23260
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 11.5,
+          "median_power_norm": 0.913333,
+          "mean_power_norm": 0.852913,
+          "expected_power_norm": 0.913333,
+          "samples": 20003
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 12.0,
+          "median_power_norm": 0.943333,
+          "mean_power_norm": 0.87759,
+          "expected_power_norm": 0.943333,
+          "samples": 17901
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 12.5,
+          "median_power_norm": 0.96,
+          "mean_power_norm": 0.893605,
+          "expected_power_norm": 0.96,
+          "samples": 14881
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 13.0,
+          "median_power_norm": 0.97,
+          "mean_power_norm": 0.893571,
+          "expected_power_norm": 0.97,
+          "samples": 12550
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 13.5,
+          "median_power_norm": 0.978333,
+          "mean_power_norm": 0.90011,
+          "expected_power_norm": 0.978333,
+          "samples": 10640
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 14.0,
+          "median_power_norm": 0.986667,
+          "mean_power_norm": 0.911432,
+          "expected_power_norm": 0.986667,
+          "samples": 8969
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 14.5,
+          "median_power_norm": 0.986667,
+          "mean_power_norm": 0.9094,
+          "expected_power_norm": 0.986667,
+          "samples": 7148
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 15.0,
+          "median_power_norm": 0.99,
+          "mean_power_norm": 0.911108,
+          "expected_power_norm": 0.99,
+          "samples": 6228
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 15.5,
+          "median_power_norm": 0.993333,
+          "mean_power_norm": 0.919002,
+          "expected_power_norm": 0.993333,
+          "samples": 5106
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 16.0,
+          "median_power_norm": 0.995,
+          "mean_power_norm": 0.920951,
+          "expected_power_norm": 0.995,
+          "samples": 4131
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 16.5,
+          "median_power_norm": 0.995,
+          "mean_power_norm": 0.91674,
+          "expected_power_norm": 0.995,
+          "samples": 3231
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 17.0,
+          "median_power_norm": 0.996667,
+          "mean_power_norm": 0.908608,
+          "expected_power_norm": 0.996667,
+          "samples": 2600
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 17.5,
+          "median_power_norm": 0.996667,
+          "mean_power_norm": 0.908076,
+          "expected_power_norm": 0.996667,
+          "samples": 1888
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 18.0,
+          "median_power_norm": 0.996667,
+          "mean_power_norm": 0.885271,
+          "expected_power_norm": 0.996667,
+          "samples": 1346
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 18.5,
+          "median_power_norm": 0.996667,
+          "mean_power_norm": 0.8717,
+          "expected_power_norm": 0.996667,
+          "samples": 1096
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 19.0,
+          "median_power_norm": 0.996667,
+          "mean_power_norm": 0.862028,
+          "expected_power_norm": 0.996667,
+          "samples": 714
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 19.5,
+          "median_power_norm": 0.995,
+          "mean_power_norm": 0.835927,
+          "expected_power_norm": 0.995,
+          "samples": 554
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 20.0,
+          "median_power_norm": 0.986667,
+          "mean_power_norm": 0.823807,
+          "expected_power_norm": 0.986667,
+          "samples": 401
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 20.5,
+          "median_power_norm": 0.973333,
+          "mean_power_norm": 0.796209,
+          "expected_power_norm": 0.973333,
+          "samples": 277
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 21.0,
+          "median_power_norm": 0.946667,
+          "mean_power_norm": 0.752019,
+          "expected_power_norm": 0.946667,
+          "samples": 180
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 21.5,
+          "median_power_norm": 0.915833,
+          "mean_power_norm": 0.799345,
+          "expected_power_norm": 0.915833,
+          "samples": 112
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 22.0,
+          "median_power_norm": 0.885,
+          "mean_power_norm": 0.727088,
+          "expected_power_norm": 0.885,
+          "samples": 83
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 22.5,
+          "median_power_norm": 0.855,
+          "mean_power_norm": 0.802029,
+          "expected_power_norm": 0.855,
+          "samples": 46
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 23.0,
+          "median_power_norm": 0.816667,
+          "mean_power_norm": 0.714744,
+          "expected_power_norm": 0.816667,
+          "samples": 39
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 23.5,
+          "median_power_norm": 0.8,
+          "mean_power_norm": 0.747063,
+          "expected_power_norm": 0.8,
+          "samples": 21
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 24.0,
+          "median_power_norm": 0.701667,
+          "mean_power_norm": 0.633205,
+          "expected_power_norm": 0.701667,
+          "samples": 13
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 24.5,
+          "median_power_norm": 0.615,
+          "mean_power_norm": 0.601167,
+          "expected_power_norm": 0.615,
+          "samples": 10
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 25.0,
+          "median_power_norm": 0.578333,
+          "mean_power_norm": 0.476667,
+          "expected_power_norm": 0.578333,
+          "samples": 7
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 25.5,
+          "median_power_norm": 0.315,
+          "mean_power_norm": 0.315,
+          "expected_power_norm": 0.435,
+          "samples": 2
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 26.0,
+          "median_power_norm": 0.340833,
+          "mean_power_norm": 0.340833,
+          "expected_power_norm": 0.340833,
+          "samples": 2
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 26.5,
+          "median_power_norm": 0.435,
+          "mean_power_norm": 0.435,
+          "expected_power_norm": 0.321667,
+          "samples": 2
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 27.0,
+          "median_power_norm": 0.321667,
+          "mean_power_norm": 0.321667,
+          "expected_power_norm": 0.33125,
+          "samples": 1
+        },
+        {
+          "group": "kpx_group_1",
+          "ws_bin": 27.5,
+          "median_power_norm": 0.261667,
+          "mean_power_norm": 0.261667,
+          "expected_power_norm": 0.321667,
+          "samples": 2
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 0.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 4683
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 0.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 3574
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 1.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 10261
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 1.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 19204
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 2.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 1e-06,
+          "expected_power_norm": 0.0,
+          "samples": 29317
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 2.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 2.5e-05,
+          "expected_power_norm": 0.0,
+          "samples": 36785
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 3.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.000528,
+          "expected_power_norm": 0.0,
+          "samples": 42299
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 3.5,
+          "median_power_norm": 0.003333,
+          "mean_power_norm": 0.005391,
+          "expected_power_norm": 0.003333,
+          "samples": 46959
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 4.0,
+          "median_power_norm": 0.02,
+          "mean_power_norm": 0.019284,
+          "expected_power_norm": 0.02,
+          "samples": 56847
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 4.5,
+          "median_power_norm": 0.046667,
+          "mean_power_norm": 0.042589,
+          "expected_power_norm": 0.046667,
+          "samples": 69388
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 5.0,
+          "median_power_norm": 0.08,
+          "mean_power_norm": 0.07566,
+          "expected_power_norm": 0.08,
+          "samples": 58016
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 5.5,
+          "median_power_norm": 0.12,
+          "mean_power_norm": 0.112406,
+          "expected_power_norm": 0.12,
+          "samples": 47006
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 6.0,
+          "median_power_norm": 0.163333,
+          "mean_power_norm": 0.153775,
+          "expected_power_norm": 0.163333,
+          "samples": 43461
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 6.5,
+          "median_power_norm": 0.216667,
+          "mean_power_norm": 0.202217,
+          "expected_power_norm": 0.216667,
+          "samples": 40255
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 7.0,
+          "median_power_norm": 0.275,
+          "mean_power_norm": 0.25828,
+          "expected_power_norm": 0.275,
+          "samples": 38823
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 7.5,
+          "median_power_norm": 0.341667,
+          "mean_power_norm": 0.320772,
+          "expected_power_norm": 0.341667,
+          "samples": 36250
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 8.0,
+          "median_power_norm": 0.415,
+          "mean_power_norm": 0.392135,
+          "expected_power_norm": 0.415,
+          "samples": 35318
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 8.5,
+          "median_power_norm": 0.493333,
+          "mean_power_norm": 0.467252,
+          "expected_power_norm": 0.493333,
+          "samples": 33153
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 9.0,
+          "median_power_norm": 0.573333,
+          "mean_power_norm": 0.541554,
+          "expected_power_norm": 0.573333,
+          "samples": 31217
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 9.5,
+          "median_power_norm": 0.65,
+          "mean_power_norm": 0.614726,
+          "expected_power_norm": 0.65,
+          "samples": 28577
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 10.0,
+          "median_power_norm": 0.721667,
+          "mean_power_norm": 0.68117,
+          "expected_power_norm": 0.721667,
+          "samples": 26391
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 10.5,
+          "median_power_norm": 0.783333,
+          "mean_power_norm": 0.743004,
+          "expected_power_norm": 0.783333,
+          "samples": 23881
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 11.0,
+          "median_power_norm": 0.838333,
+          "mean_power_norm": 0.796529,
+          "expected_power_norm": 0.838333,
+          "samples": 22144
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 11.5,
+          "median_power_norm": 0.885,
+          "mean_power_norm": 0.83979,
+          "expected_power_norm": 0.885,
+          "samples": 19771
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 12.0,
+          "median_power_norm": 0.916667,
+          "mean_power_norm": 0.863437,
+          "expected_power_norm": 0.916667,
+          "samples": 18410
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 12.5,
+          "median_power_norm": 0.94,
+          "mean_power_norm": 0.879729,
+          "expected_power_norm": 0.94,
+          "samples": 16583
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 13.0,
+          "median_power_norm": 0.958333,
+          "mean_power_norm": 0.892312,
+          "expected_power_norm": 0.958333,
+          "samples": 15301
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 13.5,
+          "median_power_norm": 0.971667,
+          "mean_power_norm": 0.901938,
+          "expected_power_norm": 0.971667,
+          "samples": 13678
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 14.0,
+          "median_power_norm": 0.98,
+          "mean_power_norm": 0.90656,
+          "expected_power_norm": 0.98,
+          "samples": 12436
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 14.5,
+          "median_power_norm": 0.986667,
+          "mean_power_norm": 0.907597,
+          "expected_power_norm": 0.986667,
+          "samples": 11087
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 15.0,
+          "median_power_norm": 0.99,
+          "mean_power_norm": 0.908236,
+          "expected_power_norm": 0.99,
+          "samples": 10060
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 15.5,
+          "median_power_norm": 0.993333,
+          "mean_power_norm": 0.905475,
+          "expected_power_norm": 0.993333,
+          "samples": 8535
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 16.0,
+          "median_power_norm": 0.993333,
+          "mean_power_norm": 0.910953,
+          "expected_power_norm": 0.993333,
+          "samples": 7479
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 16.5,
+          "median_power_norm": 0.995,
+          "mean_power_norm": 0.916301,
+          "expected_power_norm": 0.995,
+          "samples": 6155
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 17.0,
+          "median_power_norm": 0.995,
+          "mean_power_norm": 0.923947,
+          "expected_power_norm": 0.995,
+          "samples": 5182
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 17.5,
+          "median_power_norm": 0.995,
+          "mean_power_norm": 0.923096,
+          "expected_power_norm": 0.995,
+          "samples": 4161
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 18.0,
+          "median_power_norm": 0.996667,
+          "mean_power_norm": 0.924241,
+          "expected_power_norm": 0.996667,
+          "samples": 3385
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 18.5,
+          "median_power_norm": 0.996667,
+          "mean_power_norm": 0.931522,
+          "expected_power_norm": 0.996667,
+          "samples": 2585
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 19.0,
+          "median_power_norm": 0.996667,
+          "mean_power_norm": 0.933048,
+          "expected_power_norm": 0.996667,
+          "samples": 2093
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 19.5,
+          "median_power_norm": 0.995,
+          "mean_power_norm": 0.938396,
+          "expected_power_norm": 0.995,
+          "samples": 1592
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 20.0,
+          "median_power_norm": 0.995,
+          "mean_power_norm": 0.937463,
+          "expected_power_norm": 0.995,
+          "samples": 1206
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 20.5,
+          "median_power_norm": 0.985,
+          "mean_power_norm": 0.932133,
+          "expected_power_norm": 0.985,
+          "samples": 843
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 21.0,
+          "median_power_norm": 0.963333,
+          "mean_power_norm": 0.9216,
+          "expected_power_norm": 0.963333,
+          "samples": 604
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 21.5,
+          "median_power_norm": 0.931667,
+          "mean_power_norm": 0.897117,
+          "expected_power_norm": 0.931667,
+          "samples": 433
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 22.0,
+          "median_power_norm": 0.893333,
+          "mean_power_norm": 0.864034,
+          "expected_power_norm": 0.893333,
+          "samples": 345
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 22.5,
+          "median_power_norm": 0.861667,
+          "mean_power_norm": 0.844788,
+          "expected_power_norm": 0.861667,
+          "samples": 197
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 23.0,
+          "median_power_norm": 0.82,
+          "mean_power_norm": 0.799671,
+          "expected_power_norm": 0.82,
+          "samples": 167
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 23.5,
+          "median_power_norm": 0.773333,
+          "mean_power_norm": 0.753148,
+          "expected_power_norm": 0.773333,
+          "samples": 99
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 24.0,
+          "median_power_norm": 0.709167,
+          "mean_power_norm": 0.672021,
+          "expected_power_norm": 0.709167,
+          "samples": 80
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 24.5,
+          "median_power_norm": 0.609167,
+          "mean_power_norm": 0.582721,
+          "expected_power_norm": 0.609167,
+          "samples": 68
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 25.0,
+          "median_power_norm": 0.510833,
+          "mean_power_norm": 0.481125,
+          "expected_power_norm": 0.510833,
+          "samples": 40
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 25.5,
+          "median_power_norm": 0.446667,
+          "mean_power_norm": 0.442302,
+          "expected_power_norm": 0.446667,
+          "samples": 21
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 26.0,
+          "median_power_norm": 0.303333,
+          "mean_power_norm": 0.276923,
+          "expected_power_norm": 0.35,
+          "samples": 13
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 26.5,
+          "median_power_norm": 0.35,
+          "mean_power_norm": 0.338148,
+          "expected_power_norm": 0.303333,
+          "samples": 9
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 27.0,
+          "median_power_norm": 0.19,
+          "mean_power_norm": 0.116,
+          "expected_power_norm": 0.19,
+          "samples": 5
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 27.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.080667,
+          "expected_power_norm": 0.0,
+          "samples": 5
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 28.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 2
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 28.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 4
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 29.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.033611,
+          "expected_power_norm": 0.0,
+          "samples": 6
+        },
+        {
+          "group": "kpx_group_2",
+          "ws_bin": 29.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 1
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 0.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 69
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 0.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 4427
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 1.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 13568
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 1.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 7.1e-05,
+          "expected_power_norm": 0.0,
+          "samples": 23871
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 2.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.000965,
+          "expected_power_norm": 0.0,
+          "samples": 41992
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 2.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.005116,
+          "expected_power_norm": 0.0,
+          "samples": 47640
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 3.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.017478,
+          "expected_power_norm": 0.0,
+          "samples": 38303
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 3.5,
+          "median_power_norm": 0.01,
+          "mean_power_norm": 0.041189,
+          "expected_power_norm": 0.01,
+          "samples": 28325
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 4.0,
+          "median_power_norm": 0.054286,
+          "mean_power_norm": 0.068579,
+          "expected_power_norm": 0.054286,
+          "samples": 27986
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 4.5,
+          "median_power_norm": 0.107143,
+          "mean_power_norm": 0.100119,
+          "expected_power_norm": 0.107143,
+          "samples": 26572
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 5.0,
+          "median_power_norm": 0.142857,
+          "mean_power_norm": 0.136214,
+          "expected_power_norm": 0.142857,
+          "samples": 25610
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 5.5,
+          "median_power_norm": 0.142857,
+          "mean_power_norm": 0.180176,
+          "expected_power_norm": 0.142857,
+          "samples": 22381
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 6.0,
+          "median_power_norm": 0.228571,
+          "mean_power_norm": 0.228016,
+          "expected_power_norm": 0.228571,
+          "samples": 21871
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 6.5,
+          "median_power_norm": 0.285714,
+          "mean_power_norm": 0.284558,
+          "expected_power_norm": 0.285714,
+          "samples": 20736
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 7.0,
+          "median_power_norm": 0.33,
+          "mean_power_norm": 0.342515,
+          "expected_power_norm": 0.33,
+          "samples": 20223
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 7.5,
+          "median_power_norm": 0.428571,
+          "mean_power_norm": 0.407573,
+          "expected_power_norm": 0.428571,
+          "samples": 16856
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 8.0,
+          "median_power_norm": 0.49,
+          "mean_power_norm": 0.472787,
+          "expected_power_norm": 0.49,
+          "samples": 15291
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 8.5,
+          "median_power_norm": 0.571429,
+          "mean_power_norm": 0.533287,
+          "expected_power_norm": 0.571429,
+          "samples": 13527
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 9.0,
+          "median_power_norm": 0.63,
+          "mean_power_norm": 0.59674,
+          "expected_power_norm": 0.63,
+          "samples": 13192
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 9.5,
+          "median_power_norm": 0.714286,
+          "mean_power_norm": 0.652782,
+          "expected_power_norm": 0.714286,
+          "samples": 11744
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 10.0,
+          "median_power_norm": 0.76,
+          "mean_power_norm": 0.714733,
+          "expected_power_norm": 0.76,
+          "samples": 11682
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 10.5,
+          "median_power_norm": 0.857143,
+          "mean_power_norm": 0.758071,
+          "expected_power_norm": 0.857143,
+          "samples": 10505
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 11.0,
+          "median_power_norm": 0.857143,
+          "mean_power_norm": 0.802191,
+          "expected_power_norm": 0.857143,
+          "samples": 10164
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 11.5,
+          "median_power_norm": 0.898571,
+          "mean_power_norm": 0.828264,
+          "expected_power_norm": 0.898571,
+          "samples": 8780
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 12.0,
+          "median_power_norm": 0.957143,
+          "mean_power_norm": 0.846524,
+          "expected_power_norm": 0.957143,
+          "samples": 7869
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 12.5,
+          "median_power_norm": 0.987143,
+          "mean_power_norm": 0.854529,
+          "expected_power_norm": 0.987143,
+          "samples": 6464
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 13.0,
+          "median_power_norm": 1.0,
+          "mean_power_norm": 0.850583,
+          "expected_power_norm": 1.0,
+          "samples": 5822
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 13.5,
+          "median_power_norm": 1.0,
+          "mean_power_norm": 0.844897,
+          "expected_power_norm": 1.0,
+          "samples": 4707
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 14.0,
+          "median_power_norm": 1.0,
+          "mean_power_norm": 0.863468,
+          "expected_power_norm": 1.0,
+          "samples": 4086
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 14.5,
+          "median_power_norm": 1.0,
+          "mean_power_norm": 0.837742,
+          "expected_power_norm": 1.0,
+          "samples": 3279
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 15.0,
+          "median_power_norm": 1.0,
+          "mean_power_norm": 0.848925,
+          "expected_power_norm": 1.0,
+          "samples": 2910
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 15.5,
+          "median_power_norm": 1.0,
+          "mean_power_norm": 0.848611,
+          "expected_power_norm": 1.0,
+          "samples": 2220
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 16.0,
+          "median_power_norm": 1.0,
+          "mean_power_norm": 0.846782,
+          "expected_power_norm": 1.0,
+          "samples": 1858
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 16.5,
+          "median_power_norm": 1.0,
+          "mean_power_norm": 0.814975,
+          "expected_power_norm": 1.0,
+          "samples": 1380
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 17.0,
+          "median_power_norm": 1.0,
+          "mean_power_norm": 0.800918,
+          "expected_power_norm": 1.0,
+          "samples": 1293
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 17.5,
+          "median_power_norm": 1.0,
+          "mean_power_norm": 0.793894,
+          "expected_power_norm": 1.0,
+          "samples": 900
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 18.0,
+          "median_power_norm": 1.0,
+          "mean_power_norm": 0.778043,
+          "expected_power_norm": 1.0,
+          "samples": 765
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 18.5,
+          "median_power_norm": 1.0,
+          "mean_power_norm": 0.725627,
+          "expected_power_norm": 1.0,
+          "samples": 573
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 19.0,
+          "median_power_norm": 1.0,
+          "mean_power_norm": 0.761997,
+          "expected_power_norm": 1.0,
+          "samples": 457
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 19.5,
+          "median_power_norm": 1.0,
+          "mean_power_norm": 0.726495,
+          "expected_power_norm": 1.0,
+          "samples": 346
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 20.0,
+          "median_power_norm": 0.999286,
+          "mean_power_norm": 0.628689,
+          "expected_power_norm": 0.999286,
+          "samples": 244
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 20.5,
+          "median_power_norm": 0.662857,
+          "mean_power_norm": 0.546397,
+          "expected_power_norm": 0.662857,
+          "samples": 203
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 21.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.376739,
+          "expected_power_norm": 0.0,
+          "samples": 138
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 21.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.226327,
+          "expected_power_norm": 0.0,
+          "samples": 98
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 22.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.061286,
+          "expected_power_norm": 0.0,
+          "samples": 100
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 22.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.008242,
+          "expected_power_norm": 0.0,
+          "samples": 52
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 23.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 44
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 23.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 32
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 24.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 18
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 24.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 15
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 25.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 10
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 25.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 4
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 26.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 6
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 26.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 3
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 27.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 2
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 27.5,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 1
+        },
+        {
+          "group": "kpx_group_3",
+          "ws_bin": 28.0,
+          "median_power_norm": 0.0,
+          "mean_power_norm": 0.0,
+          "expected_power_norm": 0.0,
+          "samples": 3
+        }
+      ],
+      "artifacts": {
+        "run_json_path": "reports/analysis_runs/scada_regime_analysis.json",
+        "hourly_csv_path": "reports/analysis_runs/scada_regime_analysis_hourly.csv",
+        "regime_distribution_csv_path": "reports/analysis_runs/scada_regime_analysis_regime_distribution.csv",
+        "generation_by_regime_csv_path": "reports/analysis_runs/scada_regime_analysis_generation_by_regime.csv",
+        "correlation_by_regime_csv_path": "reports/analysis_runs/scada_regime_analysis_correlation_by_regime.csv",
+        "power_curve_csv_path": "reports/analysis_runs/scada_regime_analysis_power_curve.csv",
+        "report_path": "reports/scada_regime_analysis_report.md",
+        "report_ko_path": "reports/scada_regime_analysis_report_ko.md",
+        "report_en_path": "reports/scada_regime_analysis_report_en.md"
+      },
+      "report_markdown_ko": "# SCADA 발전기 상태 분석 보고서\n\n## 분석 모델 설명\n- 목적: SCADA 10분 실측값으로 발전기 상태(regime)를 추정하고, 이 상태가 시간별 KPX 발전량과 직접적인 관련이 있는지 확인합니다.\n- 입력: VESTAS/UNISON SCADA 발전량, 풍속, 풍향과 `train_labels.csv`의 kpx_group 발전량입니다.\n- 정제: VESTAS 발전기는 10분당 0~600kWh, UNISON 발전기는 0~700kWh 범위로 발전량을 clip했습니다. 매우 큰 음수/양수와 비정상 풍속은 센서 이상 후보로 분리했습니다.\n- 상태 라벨링: 그룹별 SCADA 풍속 bin의 median power curve를 만들고, 풍속/발전량/기대 발전량 대비 residual을 이용해 저풍속, 정상 증가, 정격/포화, 출력제한 의심, 정지/고장 의심, 불안정/센서 이상으로 라벨링했습니다.\n- 시간 결합: 발전기별 10분 상태를 `ceil('h')` 기준으로 시간별 그룹 상태 비중으로 집계한 뒤 KPX 시간별 라벨과 결합했습니다.\n\n## 요약\n- 분석한 발전기-10분 row: 2,420,148\n- 시간별 그룹 row: 70,152\n- SCADA 집계 발전량과 KPX 라벨의 평균 상관계수: 0.9987\n- dominant regime만으로 설명되는 발전량 분산 비율 eta^2 평균: 0.5282\n- 가장 흔한 상태: 정상 증가 구간 (kpx_group_1 / 66.9%)\n\n## 그룹별 관계 요약\n| Group | Label hours | SCADA-label corr | Regime eta^2 | CF spread by regime | Strongest regime relation | Corr |\n|---|---:|---:|---:|---:|---|---:|\n| kpx_group_1 | 26,200 | 0.9998 | 0.4637 | 0.8281 | 정격/포화 구간 | 0.7404 |\n| kpx_group_2 | 26,201 | 0.9998 | 0.5549 | 0.8575 | 정격/포화 구간 | 0.8250 |\n| kpx_group_3 | 17,538 | 0.9966 | 0.5660 | 0.8547 | 정격/포화 구간 | 0.7312 |\n\n## 상태별 평균 발전량\n| Group | Dominant regime | Hours | Mean kWh | Median kWh | Mean CF | Dominant share |\n|---|---|---:|---:|---:|---:|---:|\n| kpx_group_1 | 출력제한 의심 | 40 | 5515.5 | 5423.7 | 25.5% | 53.1% |\n| kpx_group_1 | 저풍속 | 3,113 | 28.7 | 0.0 | 0.1% | 82.0% |\n| kpx_group_1 | 정상 증가 구간 | 19,359 | 6320.5 | 4758.4 | 29.3% | 84.7% |\n| kpx_group_1 | 정격/포화 구간 | 2,805 | 17915.9 | 18324.8 | 82.9% | 71.5% |\n| kpx_group_1 | 정지/고장 의심 | 883 | 649.0 | 0.0 | 3.0% | 82.5% |\n| kpx_group_2 | 출력제한 의심 | 71 | 7924.2 | 6146.8 | 36.7% | 56.0% |\n| kpx_group_2 | 저풍속 | 3,131 | 28.8 | 0.0 | 0.1% | 80.0% |\n| kpx_group_2 | 정상 증가 구간 | 18,289 | 6201.4 | 4454.7 | 28.7% | 83.4% |\n| kpx_group_2 | 정격/포화 구간 | 3,826 | 18551.7 | 18845.5 | 85.9% | 71.8% |\n| kpx_group_2 | 정지/고장 의심 | 884 | 419.5 | 0.0 | 1.9% | 85.1% |\n| kpx_group_3 | 출력제한 의심 | 50 | 8903.5 | 9299.8 | 42.4% | 61.4% |\n| kpx_group_3 | 저풍속 | 5,097 | 97.9 | 0.0 | 0.5% | 84.1% |\n| kpx_group_3 | 정상 증가 구간 | 10,443 | 6702.0 | 5308.0 | 31.9% | 81.3% |\n| kpx_group_3 | 정격/포화 구간 | 1,415 | 18046.1 | 18860.0 | 85.9% | 69.1% |\n| kpx_group_3 | 정지/고장 의심 | 526 | 2093.1 | 57.9 | 10.0% | 75.2% |\n| kpx_group_3 | 불안정/센서 이상 | 7 | 1239.7 | 0.0 | 5.9% | 87.6% |\n\n## 가장 강한 상태 비중 상관\n| Group | Regime share | Corr with capacity factor |\n|---|---|---:|\n| kpx_group_1 | 정격/포화 구간 | 0.7404 |\n| kpx_group_2 | 정격/포화 구간 | 0.8250 |\n| kpx_group_3 | 정격/포화 구간 | 0.7312 |\n\n## 해석\n- SCADA 집계 발전량과 KPX 라벨의 상관이 매우 높으면 SCADA 기반 상태 라벨이 KPX 발전량을 설명하는 데 쓸 수 있는 신호라는 뜻입니다.\n- `rated_or_saturated` 비중은 보통 발전량과 양의 관계를 보이고, `low_wind`와 `stopped_or_fault` 비중은 낮은 발전량과 연결됩니다.\n- `curtailment_suspected`는 풍속 대비 발전량이 기대 power curve보다 낮은 구간입니다. 이후에는 GFS/LDAPS만으로 이 상태 확률을 예측하는 classifier를 만들고, 그 확률을 발전량 예측 모델 feature로 넣는 실험이 가능합니다.\n",
+      "report_markdown_en": "# SCADA Generator Regime Analysis Report\n\n## Analysis Model\n- Objective: estimate generator operating regimes from 10-minute SCADA records and test whether those regimes are directly related to hourly KPX generation.\n- Inputs: VESTAS/UNISON SCADA power, wind speed, wind direction, and `train_labels.csv` KPX group generation.\n- Cleaning: VESTAS power was clipped to 0-600kWh per 10 minutes and UNISON power to 0-700kWh per 10 minutes. Extreme raw power and invalid wind-speed records were separated as sensor-abnormal candidates.\n- Regime labeling: group-level median power curves were built by SCADA wind-speed bins. Wind speed, clipped power, and residual to expected power were then used to label low wind, normal ramp-up, rated/saturated, curtailment suspected, stopped/fault suspected, and unstable/sensor-abnormal regimes.\n- Hourly join: turbine-level 10-minute regimes were aggregated with `ceil('h')` and joined to the hourly KPX labels.\n\n## Summary\n- Analyzed turbine-10-minute rows: 2,420,148\n- Hourly group rows: 70,152\n- Mean correlation between SCADA aggregated generation and KPX labels: 0.9987\n- Mean eta^2 of dominant regime against capacity factor: 0.5282\n- Most common regime: 정상 증가 구간 (kpx_group_1 / 66.9%)\n\n## Group Relationship Summary\n| Group | Label hours | SCADA-label corr | Regime eta^2 | CF spread by regime | Strongest regime relation | Corr |\n|---|---:|---:|---:|---:|---|---:|\n| kpx_group_1 | 26,200 | 0.9998 | 0.4637 | 0.8281 | rated_or_saturated | 0.7404 |\n| kpx_group_2 | 26,201 | 0.9998 | 0.5549 | 0.8575 | rated_or_saturated | 0.8250 |\n| kpx_group_3 | 17,538 | 0.9966 | 0.5660 | 0.8547 | rated_or_saturated | 0.7312 |\n\n## Generation By Regime\n| Group | Dominant regime | Hours | Mean kWh | Median kWh | Mean CF | Dominant share |\n|---|---|---:|---:|---:|---:|---:|\n| kpx_group_1 | curtailment_suspected | 40 | 5515.5 | 5423.7 | 25.5% | 53.1% |\n| kpx_group_1 | low_wind | 3,113 | 28.7 | 0.0 | 0.1% | 82.0% |\n| kpx_group_1 | normal_ramp_up | 19,359 | 6320.5 | 4758.4 | 29.3% | 84.7% |\n| kpx_group_1 | rated_or_saturated | 2,805 | 17915.9 | 18324.8 | 82.9% | 71.5% |\n| kpx_group_1 | stopped_or_fault | 883 | 649.0 | 0.0 | 3.0% | 82.5% |\n| kpx_group_2 | curtailment_suspected | 71 | 7924.2 | 6146.8 | 36.7% | 56.0% |\n| kpx_group_2 | low_wind | 3,131 | 28.8 | 0.0 | 0.1% | 80.0% |\n| kpx_group_2 | normal_ramp_up | 18,289 | 6201.4 | 4454.7 | 28.7% | 83.4% |\n| kpx_group_2 | rated_or_saturated | 3,826 | 18551.7 | 18845.5 | 85.9% | 71.8% |\n| kpx_group_2 | stopped_or_fault | 884 | 419.5 | 0.0 | 1.9% | 85.1% |\n| kpx_group_3 | curtailment_suspected | 50 | 8903.5 | 9299.8 | 42.4% | 61.4% |\n| kpx_group_3 | low_wind | 5,097 | 97.9 | 0.0 | 0.5% | 84.1% |\n| kpx_group_3 | normal_ramp_up | 10,443 | 6702.0 | 5308.0 | 31.9% | 81.3% |\n| kpx_group_3 | rated_or_saturated | 1,415 | 18046.1 | 18860.0 | 85.9% | 69.1% |\n| kpx_group_3 | stopped_or_fault | 526 | 2093.1 | 57.9 | 10.0% | 75.2% |\n| kpx_group_3 | unstable_or_sensor_abnormal | 7 | 1239.7 | 0.0 | 5.9% | 87.6% |\n\n## Strongest Regime-Share Correlation\n| Group | Regime share | Corr with capacity factor |\n|---|---|---:|\n| kpx_group_1 | rated_or_saturated | 0.7404 |\n| kpx_group_2 | rated_or_saturated | 0.8250 |\n| kpx_group_3 | rated_or_saturated | 0.7312 |\n\n## Interpretation\n- High correlation between SCADA aggregated generation and KPX labels means the SCADA-derived regime labels are aligned with the target generation signal.\n- `rated_or_saturated` usually carries a positive relationship with generation, while `low_wind` and `stopped_or_fault` are tied to low generation.\n- `curtailment_suspected` marks cases where power is lower than the empirical SCADA power curve would expect for the observed wind speed. The next modeling step is to train a GFS/LDAPS-only regime classifier and feed predicted regime probabilities into the power forecasting model.\n",
+      "report_markdown": "# SCADA 발전기 상태 분석 보고서\n\n## 분석 모델 설명\n- 목적: SCADA 10분 실측값으로 발전기 상태(regime)를 추정하고, 이 상태가 시간별 KPX 발전량과 직접적인 관련이 있는지 확인합니다.\n- 입력: VESTAS/UNISON SCADA 발전량, 풍속, 풍향과 `train_labels.csv`의 kpx_group 발전량입니다.\n- 정제: VESTAS 발전기는 10분당 0~600kWh, UNISON 발전기는 0~700kWh 범위로 발전량을 clip했습니다. 매우 큰 음수/양수와 비정상 풍속은 센서 이상 후보로 분리했습니다.\n- 상태 라벨링: 그룹별 SCADA 풍속 bin의 median power curve를 만들고, 풍속/발전량/기대 발전량 대비 residual을 이용해 저풍속, 정상 증가, 정격/포화, 출력제한 의심, 정지/고장 의심, 불안정/센서 이상으로 라벨링했습니다.\n- 시간 결합: 발전기별 10분 상태를 `ceil('h')` 기준으로 시간별 그룹 상태 비중으로 집계한 뒤 KPX 시간별 라벨과 결합했습니다.\n\n## 요약\n- 분석한 발전기-10분 row: 2,420,148\n- 시간별 그룹 row: 70,152\n- SCADA 집계 발전량과 KPX 라벨의 평균 상관계수: 0.9987\n- dominant regime만으로 설명되는 발전량 분산 비율 eta^2 평균: 0.5282\n- 가장 흔한 상태: 정상 증가 구간 (kpx_group_1 / 66.9%)\n\n## 그룹별 관계 요약\n| Group | Label hours | SCADA-label corr | Regime eta^2 | CF spread by regime | Strongest regime relation | Corr |\n|---|---:|---:|---:|---:|---|---:|\n| kpx_group_1 | 26,200 | 0.9998 | 0.4637 | 0.8281 | 정격/포화 구간 | 0.7404 |\n| kpx_group_2 | 26,201 | 0.9998 | 0.5549 | 0.8575 | 정격/포화 구간 | 0.8250 |\n| kpx_group_3 | 17,538 | 0.9966 | 0.5660 | 0.8547 | 정격/포화 구간 | 0.7312 |\n\n## 상태별 평균 발전량\n| Group | Dominant regime | Hours | Mean kWh | Median kWh | Mean CF | Dominant share |\n|---|---|---:|---:|---:|---:|---:|\n| kpx_group_1 | 출력제한 의심 | 40 | 5515.5 | 5423.7 | 25.5% | 53.1% |\n| kpx_group_1 | 저풍속 | 3,113 | 28.7 | 0.0 | 0.1% | 82.0% |\n| kpx_group_1 | 정상 증가 구간 | 19,359 | 6320.5 | 4758.4 | 29.3% | 84.7% |\n| kpx_group_1 | 정격/포화 구간 | 2,805 | 17915.9 | 18324.8 | 82.9% | 71.5% |\n| kpx_group_1 | 정지/고장 의심 | 883 | 649.0 | 0.0 | 3.0% | 82.5% |\n| kpx_group_2 | 출력제한 의심 | 71 | 7924.2 | 6146.8 | 36.7% | 56.0% |\n| kpx_group_2 | 저풍속 | 3,131 | 28.8 | 0.0 | 0.1% | 80.0% |\n| kpx_group_2 | 정상 증가 구간 | 18,289 | 6201.4 | 4454.7 | 28.7% | 83.4% |\n| kpx_group_2 | 정격/포화 구간 | 3,826 | 18551.7 | 18845.5 | 85.9% | 71.8% |\n| kpx_group_2 | 정지/고장 의심 | 884 | 419.5 | 0.0 | 1.9% | 85.1% |\n| kpx_group_3 | 출력제한 의심 | 50 | 8903.5 | 9299.8 | 42.4% | 61.4% |\n| kpx_group_3 | 저풍속 | 5,097 | 97.9 | 0.0 | 0.5% | 84.1% |\n| kpx_group_3 | 정상 증가 구간 | 10,443 | 6702.0 | 5308.0 | 31.9% | 81.3% |\n| kpx_group_3 | 정격/포화 구간 | 1,415 | 18046.1 | 18860.0 | 85.9% | 69.1% |\n| kpx_group_3 | 정지/고장 의심 | 526 | 2093.1 | 57.9 | 10.0% | 75.2% |\n| kpx_group_3 | 불안정/센서 이상 | 7 | 1239.7 | 0.0 | 5.9% | 87.6% |\n\n## 가장 강한 상태 비중 상관\n| Group | Regime share | Corr with capacity factor |\n|---|---|---:|\n| kpx_group_1 | 정격/포화 구간 | 0.7404 |\n| kpx_group_2 | 정격/포화 구간 | 0.8250 |\n| kpx_group_3 | 정격/포화 구간 | 0.7312 |\n\n## 해석\n- SCADA 집계 발전량과 KPX 라벨의 상관이 매우 높으면 SCADA 기반 상태 라벨이 KPX 발전량을 설명하는 데 쓸 수 있는 신호라는 뜻입니다.\n- `rated_or_saturated` 비중은 보통 발전량과 양의 관계를 보이고, `low_wind`와 `stopped_or_fault` 비중은 낮은 발전량과 연결됩니다.\n- `curtailment_suspected`는 풍속 대비 발전량이 기대 power curve보다 낮은 구간입니다. 이후에는 GFS/LDAPS만으로 이 상태 확률을 예측하는 classifier를 만들고, 그 확률을 발전량 예측 모델 feature로 넣는 실험이 가능합니다.\n"
+    },
     {
       "run_id": "gbdt_ensemble",
       "run_name": "GBDT Ensemble",
@@ -1018,7 +2933,8 @@
       "report_en_path": "reports/gbdt_ensemble_report_en.md",
       "report_ko_path": "reports/gbdt_ensemble_report_ko.md",
       "report_markdown_en": "# GBDT Ensemble Result Report\n\nGenerated at: 2026-07-07 05:53:42 UTC\n\n## Model Run Description\n\n- Model name: `GBDT Ensemble`\n- Model version: `gbdt_ensemble_v1`\n- Run ID: `gbdt_ensemble`\n- Created at: 2026-07-07 05:53:42 UTC\n\nThis run implements the requested `gbdt_ensemble` model family. It uses capacity factor as the target, trains separate models for each KPX group, and blends those group-specific models with a shared capacity-factor model.\n\nModel structure:\n- Target transformation: each group target is converted to capacity factor (`generation_kWh / group_capacity_kWh`) during training.\n- Group models: one LightGBM L1, one LightGBM L2, and one CatBoost MAE model are trained independently for each of `kpx_group_1`, `kpx_group_2`, and `kpx_group_3`.\n- Shared model: one LightGBM L1 model is trained on vertically stacked `(timestamp, group)` rows with `group_id` and `group_capacity` features.\n- Final blend: `0.70 * group_model_blend + 0.30 * shared_model`, where the group blend is `0.50 * lgb_l1 + 0.25 * lgb_l2 + 0.25 * cat_mae`.\n\nFeature engineering:\n- LDAPS and GFS grid forecasts are aggregated by forecast timestamp using mean, std, min, and max.\n- Wind-vector features are added from U/V components: wind speed magnitude, direction sine/cosine, squared speed, clipped cubed speed, and shear features.\n- Hub-height proxy features include GFS 80m/100m wind speed and LDAPS 50m mean wind estimates.\n- Spatial features include recommended nearby LDAPS grids per group and GFS grid 5, with selected grid-level wind features and nearby-grid statistics.\n- LDAPS/GFS disagreement features are added for wind-speed differences and ratios.\n- Time features include hour, month, day, day of week, day of year, cyclic hour/month/day-of-year encodings, and weekend flag.\n- Historical climatology features are added from past labels by month-hour, day-of-year-hour, month, and hour. For 2024 validation these are built only from pre-2024 labels to avoid validation leakage.\n\nValidation:\n- Validation is a time holdout, not random split.\n- Rows before `2024-01-01 01:00:00` are used for validation training and rows at or after that timestamp are used for validation scoring.\n- Group 3 naturally uses only rows with available labels, so its 2022 missing-label period is excluded.\n- Reported local validation metrics use the public DACON-style 10% capacity filter and FiCR thresholds.\n\nArtifacts:\n- Submission CSV: `open/gbdt_ensemble_submit.csv`\n- Model directory: `open/gbdt_ensemble_models`\n- Validation metrics: `open/gbdt_ensemble_models/validation_metrics.csv`\n- Validation residuals: `open/gbdt_ensemble_models/validation_predictions.csv`\n\n\n\n## Summary\n\n- Prediction file: `open/gbdt_ensemble_submit.csv`\n- Rows: 8760\n- Period: 2025-01-01 01:00:00 ~ 2026-01-01 00:00:00\n- Portfolio total prediction: 162230.26 MWh\n- Peak total hour: 2025-11-29 22:00:00 (56770.62 kWh)\n\n## Official Score Status\n\nThe hidden test labels are not available locally, so the actual test `1-nMAE` and `FiCR` cannot be calculated before DACON scoring.\n\nOfficial scoring reference: https://dacon.io/competitions/official/236727/overview/evaluation\n\n| Metric | Value |\n|---|---:|\n| Official 1-nMAE | N/A |\n| Official FiCR | N/A |\n| Official Score | N/A |\n| Local validation 1-nMAE | 0.75860 |\n| Local validation FiCR | 0.17843 |\n| Local validation Score | 0.46851 |\n\n## Prediction Distribution\n\n| Group | Mean kWh | Max kWh | Total MWh | Mean Capacity Factor |\n|---|---:|---:|---:|---:|\n| kpx_group_1 | 6573.65 | 19397.63 | 57585.14 | 30.43% |\n| kpx_group_2 | 7004.81 | 19375.98 | 61362.15 | 32.43% |\n| kpx_group_3 | 4940.98 | 18149.65 | 43282.97 | 23.53% |\n\n## Local Validation\n\n| Group | Eval rows | MAE | RMSE | nMAE | 1-nMAE | FiCR |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | 4990 | 3487.958 | 5132.989 | 0.21185 | 0.78815 | 0.20798 |\n| kpx_group_2 | 4977 | 3641.959 | 5337.143 | 0.21442 | 0.78558 | 0.23854 |\n| kpx_group_3 | 4567 | 4712.215 | 6263.315 | 0.29794 | 0.70206 | 0.08877 |\n\n## Local Validation Deviation\n\nResidual means `prediction - actual` on the local validation holdout.\n\n| Group | Bias kWh | MAE kWh | P90 Abs Error kWh | Mean Error Rate | Over-pred Hours | Under-pred Hours |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | -797.872 | 3487.958 | 8992.639 | 0.16148 | 4785 | 3993 |\n| kpx_group_2 | -457.258 | 3641.959 | 9401.602 | 0.16861 | 4932 | 3846 |\n| kpx_group_3 | -1372.171 | 4712.215 | 11218.105 | 0.22439 | 5014 | 3764 |\n\n## Largest Validation Deviations\n\n| Time | Group | Actual | Prediction | Residual | Abs Error |\n|---|---|---:|---:|---:|---:|\n| 2024-02-14 04:00:00 | kpx_group_1 | 21217.45 | 1611.48 | -19605.97 | 19605.97 |\n| 2024-02-14 05:00:00 | kpx_group_1 | 21217.45 | 1616.42 | -19601.03 | 19601.03 |\n| 2024-02-14 03:00:00 | kpx_group_1 | 21188.53 | 1641.87 | -19546.66 | 19546.66 |\n| 2024-02-14 06:00:00 | kpx_group_1 | 21202.99 | 1688.24 | -19514.75 | 19514.75 |\n| 2024-02-13 22:00:00 | kpx_group_2 | 21072.82 | 1633.59 | -19439.23 | 19439.23 |\n| 2024-02-13 17:00:00 | kpx_group_2 | 21072.82 | 1660.85 | -19411.97 | 19411.97 |\n| 2024-02-13 23:00:00 | kpx_group_2 | 21043.90 | 1632.41 | -19411.48 | 19411.48 |\n| 2024-02-14 02:00:00 | kpx_group_1 | 21014.97 | 1667.64 | -19347.32 | 19347.32 |\n",
-      "report_markdown_ko": "# GBDT Ensemble 결과 보고서\n\n생성 시각: 2026-07-07 05:53:42 UTC\n\n## 모델 Run 설명\n\n- 모델명: `GBDT Ensemble`\n- 모델 버전: `gbdt_ensemble_v1`\n- Run ID: `gbdt_ensemble`\n- 생성 시각: 2026-07-07 05:53:42 UTC\n\n이 run은 요청한 `gbdt_ensemble` 모델 계열입니다. 발전량 원값 대신 capacity factor를 타깃으로 사용하고, KPX 그룹별 개별 모델을 학습한 뒤 shared capacity-factor 모델과 ensemble합니다.\n\n모델 구조:\n- 타깃 변환: 각 그룹의 발전량을 `generation_kWh / group_capacity_kWh` 형태의 capacity factor로 변환해 학습합니다.\n- 그룹별 모델: `kpx_group_1`, `kpx_group_2`, `kpx_group_3` 각각에 대해 LightGBM L1, LightGBM L2, CatBoost MAE 모델을 독립적으로 학습합니다.\n- Shared 모델: `(timestamp, group)` row를 세로로 쌓고 `group_id`, `group_capacity` feature를 추가해 LightGBM L1 shared 모델을 학습합니다.\n- 최종 blend: `0.70 * group_model_blend + 0.30 * shared_model`입니다. group blend는 `0.50 * lgb_l1 + 0.25 * lgb_l2 + 0.25 * cat_mae`입니다.\n\nFeature engineering:\n- LDAPS/GFS grid 예보를 forecast timestamp 기준으로 mean, std, min, max 집계합니다.\n- U/V 성분으로 wind speed magnitude, direction sine/cosine, squared speed, clipped cubed speed, shear feature를 생성합니다.\n- 허브고도 근처 proxy로 GFS 80m/100m wind speed와 LDAPS 50m mean wind estimate를 사용합니다.\n- 그룹별 권장 LDAPS 근접 grid와 GFS grid 5를 사용해 grid-level wind feature와 근접 grid 통계를 추가합니다.\n- LDAPS와 GFS의 풍속 차이/비율 feature를 추가해 예보 불확실성을 반영합니다.\n- hour, month, day, day of week, day of year, cyclic encoding, weekend flag 등의 시간 feature를 추가합니다.\n- 과거 라벨로 month-hour, day-of-year-hour, month, hour 기반 climatology feature를 만듭니다. 2024 validation에서는 validation leakage를 막기 위해 pre-2024 라벨만 사용합니다.\n\nValidation:\n- validation은 random split이 아니라 시간 기준 holdout입니다.\n- `2024-01-01 01:00:00` 이전 row로 validation training을 하고, 이후 row로 validation score를 계산합니다.\n- group 3은 2022 라벨 결측 기간을 자연스럽게 제외하고 사용 가능한 labeled row만 학습/검증에 사용합니다.\n- local validation metric은 공개 DACON 산식처럼 10% capacity filter와 FiCR threshold를 적용합니다.\n\n생성 산출물:\n- 제출 파일: `open/gbdt_ensemble_submit.csv`\n- 모델 디렉터리: `open/gbdt_ensemble_models`\n- validation metrics: `open/gbdt_ensemble_models/validation_metrics.csv`\n- validation residuals: `open/gbdt_ensemble_models/validation_predictions.csv`\n\n\n\n## 요약\n\n- 예측 파일: `open/gbdt_ensemble_submit.csv`\n- 행 수: 8760\n- 기간: 2025-01-01 01:00:00 ~ 2026-01-01 00:00:00\n- 전체 예측 발전량 합계: 162230.26 MWh\n- 최대 전체 발전량 시간: 2025-11-29 22:00:00 (56770.62 kWh)\n\n## 공식 점수 상태\n\nhidden test 정답은 로컬에 공개되어 있지 않으므로 DACON 채점 전에는 test 기준 실제 `1-nMAE`와 `FiCR`을 계산할 수 없습니다.\n\n공식 평가 산식 참고: https://dacon.io/competitions/official/236727/overview/evaluation\n\n| 지표 | 값 |\n|---|---:|\n| Official 1-nMAE | N/A |\n| Official FiCR | N/A |\n| Official Score | N/A |\n| Local validation 1-nMAE | 0.75860 |\n| Local validation FiCR | 0.17843 |\n| Local validation Score | 0.46851 |\n\n## 예측 분포\n\n| 그룹 | 평균 kWh | 최대 kWh | 총 MWh | 평균 설비 이용률 |\n|---|---:|---:|---:|---:|\n| kpx_group_1 | 6573.65 | 19397.63 | 57585.14 | 30.43% |\n| kpx_group_2 | 7004.81 | 19375.98 | 61362.15 | 32.43% |\n| kpx_group_3 | 4940.98 | 18149.65 | 43282.97 | 23.53% |\n\n## Local Validation\n\n| 그룹 | 평가 row | MAE | RMSE | nMAE | 1-nMAE | FiCR |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | 4990 | 3487.958 | 5132.989 | 0.21185 | 0.78815 | 0.20798 |\n| kpx_group_2 | 4977 | 3641.959 | 5337.143 | 0.21442 | 0.78558 | 0.23854 |\n| kpx_group_3 | 4567 | 4712.215 | 6263.315 | 0.29794 | 0.70206 | 0.08877 |\n\n## Local Validation 편차\n\n잔차는 validation holdout 기준 `예측값 - 실제값`입니다.\n\n| 그룹 | Bias kWh | MAE kWh | P90 절대오차 kWh | 평균 Error Rate | 과대예측 시간 | 과소예측 시간 |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | -797.872 | 3487.958 | 8992.639 | 0.16148 | 4785 | 3993 |\n| kpx_group_2 | -457.258 | 3641.959 | 9401.602 | 0.16861 | 4932 | 3846 |\n| kpx_group_3 | -1372.171 | 4712.215 | 11218.105 | 0.22439 | 5014 | 3764 |\n\n## Validation 오차가 큰 구간\n\n| 시간 | 그룹 | 실제값 | 예측값 | 잔차 | 절대오차 |\n|---|---|---:|---:|---:|---:|\n| 2024-02-14 04:00:00 | kpx_group_1 | 21217.45 | 1611.48 | -19605.97 | 19605.97 |\n| 2024-02-14 05:00:00 | kpx_group_1 | 21217.45 | 1616.42 | -19601.03 | 19601.03 |\n| 2024-02-14 03:00:00 | kpx_group_1 | 21188.53 | 1641.87 | -19546.66 | 19546.66 |\n| 2024-02-14 06:00:00 | kpx_group_1 | 21202.99 | 1688.24 | -19514.75 | 19514.75 |\n| 2024-02-13 22:00:00 | kpx_group_2 | 21072.82 | 1633.59 | -19439.23 | 19439.23 |\n| 2024-02-13 17:00:00 | kpx_group_2 | 21072.82 | 1660.85 | -19411.97 | 19411.97 |\n| 2024-02-13 23:00:00 | kpx_group_2 | 21043.90 | 1632.41 | -19411.48 | 19411.48 |\n| 2024-02-14 02:00:00 | kpx_group_1 | 21014.97 | 1667.64 | -19347.32 | 19347.32 |\n"
+      "report_markdown_ko": "# GBDT Ensemble 결과 보고서\n\n생성 시각: 2026-07-07 05:53:42 UTC\n\n## 모델 Run 설명\n\n- 모델명: `GBDT Ensemble`\n- 모델 버전: `gbdt_ensemble_v1`\n- Run ID: `gbdt_ensemble`\n- 생성 시각: 2026-07-07 05:53:42 UTC\n\n이 run은 요청한 `gbdt_ensemble` 모델 계열입니다. 발전량 원값 대신 capacity factor를 타깃으로 사용하고, KPX 그룹별 개별 모델을 학습한 뒤 shared capacity-factor 모델과 ensemble합니다.\n\n모델 구조:\n- 타깃 변환: 각 그룹의 발전량을 `generation_kWh / group_capacity_kWh` 형태의 capacity factor로 변환해 학습합니다.\n- 그룹별 모델: `kpx_group_1`, `kpx_group_2`, `kpx_group_3` 각각에 대해 LightGBM L1, LightGBM L2, CatBoost MAE 모델을 독립적으로 학습합니다.\n- Shared 모델: `(timestamp, group)` row를 세로로 쌓고 `group_id`, `group_capacity` feature를 추가해 LightGBM L1 shared 모델을 학습합니다.\n- 최종 blend: `0.70 * group_model_blend + 0.30 * shared_model`입니다. group blend는 `0.50 * lgb_l1 + 0.25 * lgb_l2 + 0.25 * cat_mae`입니다.\n\nFeature engineering:\n- LDAPS/GFS grid 예보를 forecast timestamp 기준으로 mean, std, min, max 집계합니다.\n- U/V 성분으로 wind speed magnitude, direction sine/cosine, squared speed, clipped cubed speed, shear feature를 생성합니다.\n- 허브고도 근처 proxy로 GFS 80m/100m wind speed와 LDAPS 50m mean wind estimate를 사용합니다.\n- 그룹별 권장 LDAPS 근접 grid와 GFS grid 5를 사용해 grid-level wind feature와 근접 grid 통계를 추가합니다.\n- LDAPS와 GFS의 풍속 차이/비율 feature를 추가해 예보 불확실성을 반영합니다.\n- hour, month, day, day of week, day of year, cyclic encoding, weekend flag 등의 시간 feature를 추가합니다.\n- 과거 라벨로 month-hour, day-of-year-hour, month, hour 기반 climatology feature를 만듭니다. 2024 validation에서는 validation leakage를 막기 위해 pre-2024 라벨만 사용합니다.\n\nValidation:\n- validation은 random split이 아니라 시간 기준 holdout입니다.\n- `2024-01-01 01:00:00` 이전 row로 validation training을 하고, 이후 row로 validation score를 계산합니다.\n- group 3은 2022 라벨 결측 기간을 자연스럽게 제외하고 사용 가능한 labeled row만 학습/검증에 사용합니다.\n- local validation metric은 공개 DACON 산식처럼 10% capacity filter와 FiCR threshold를 적용합니다.\n\n생성 산출물:\n- 제출 파일: `open/gbdt_ensemble_submit.csv`\n- 모델 디렉터리: `open/gbdt_ensemble_models`\n- validation metrics: `open/gbdt_ensemble_models/validation_metrics.csv`\n- validation residuals: `open/gbdt_ensemble_models/validation_predictions.csv`\n\n\n\n## 요약\n\n- 예측 파일: `open/gbdt_ensemble_submit.csv`\n- 행 수: 8760\n- 기간: 2025-01-01 01:00:00 ~ 2026-01-01 00:00:00\n- 전체 예측 발전량 합계: 162230.26 MWh\n- 최대 전체 발전량 시간: 2025-11-29 22:00:00 (56770.62 kWh)\n\n## 공식 점수 상태\n\nhidden test 정답은 로컬에 공개되어 있지 않으므로 DACON 채점 전에는 test 기준 실제 `1-nMAE`와 `FiCR`을 계산할 수 없습니다.\n\n공식 평가 산식 참고: https://dacon.io/competitions/official/236727/overview/evaluation\n\n| 지표 | 값 |\n|---|---:|\n| Official 1-nMAE | N/A |\n| Official FiCR | N/A |\n| Official Score | N/A |\n| Local validation 1-nMAE | 0.75860 |\n| Local validation FiCR | 0.17843 |\n| Local validation Score | 0.46851 |\n\n## 예측 분포\n\n| 그룹 | 평균 kWh | 최대 kWh | 총 MWh | 평균 설비 이용률 |\n|---|---:|---:|---:|---:|\n| kpx_group_1 | 6573.65 | 19397.63 | 57585.14 | 30.43% |\n| kpx_group_2 | 7004.81 | 19375.98 | 61362.15 | 32.43% |\n| kpx_group_3 | 4940.98 | 18149.65 | 43282.97 | 23.53% |\n\n## Local Validation\n\n| 그룹 | 평가 row | MAE | RMSE | nMAE | 1-nMAE | FiCR |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | 4990 | 3487.958 | 5132.989 | 0.21185 | 0.78815 | 0.20798 |\n| kpx_group_2 | 4977 | 3641.959 | 5337.143 | 0.21442 | 0.78558 | 0.23854 |\n| kpx_group_3 | 4567 | 4712.215 | 6263.315 | 0.29794 | 0.70206 | 0.08877 |\n\n## Local Validation 편차\n\n잔차는 validation holdout 기준 `예측값 - 실제값`입니다.\n\n| 그룹 | Bias kWh | MAE kWh | P90 절대오차 kWh | 평균 Error Rate | 과대예측 시간 | 과소예측 시간 |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | -797.872 | 3487.958 | 8992.639 | 0.16148 | 4785 | 3993 |\n| kpx_group_2 | -457.258 | 3641.959 | 9401.602 | 0.16861 | 4932 | 3846 |\n| kpx_group_3 | -1372.171 | 4712.215 | 11218.105 | 0.22439 | 5014 | 3764 |\n\n## Validation 오차가 큰 구간\n\n| 시간 | 그룹 | 실제값 | 예측값 | 잔차 | 절대오차 |\n|---|---|---:|---:|---:|---:|\n| 2024-02-14 04:00:00 | kpx_group_1 | 21217.45 | 1611.48 | -19605.97 | 19605.97 |\n| 2024-02-14 05:00:00 | kpx_group_1 | 21217.45 | 1616.42 | -19601.03 | 19601.03 |\n| 2024-02-14 03:00:00 | kpx_group_1 | 21188.53 | 1641.87 | -19546.66 | 19546.66 |\n| 2024-02-14 06:00:00 | kpx_group_1 | 21202.99 | 1688.24 | -19514.75 | 19514.75 |\n| 2024-02-13 22:00:00 | kpx_group_2 | 21072.82 | 1633.59 | -19439.23 | 19439.23 |\n| 2024-02-13 17:00:00 | kpx_group_2 | 21072.82 | 1660.85 | -19411.97 | 19411.97 |\n| 2024-02-13 23:00:00 | kpx_group_2 | 21043.90 | 1632.41 | -19411.48 | 19411.48 |\n| 2024-02-14 02:00:00 | kpx_group_1 | 21014.97 | 1667.64 | -19347.32 | 19347.32 |\n",
+      "run_type": "prediction"
     },
     {
       "run_id": "lightgbm_initial",
@@ -2035,7 +3951,8 @@
       "report_en_path": "reports/lightgbm_initial_report_en.md",
       "report_ko_path": "reports/lightgbm_initial_report_ko.md",
       "report_markdown_en": "# LightGBM Result Report\n\nGenerated at: 2026-07-07 04:56:54 UTC\n\n## Model Run Description\n\n- Model name: `LightGBM`\n- Model version: `lightgbm_initial_v1`\n- Run ID: `lightgbm_initial`\n- Created at: 2026-07-07 04:56:54 UTC\n\nThis run is the initial LightGBM tabular baseline for the SeaWind wind-power forecasting task. It trains one independent LightGBM regression model per KPX evaluation group (`kpx_group_1`, `kpx_group_2`, `kpx_group_3`) and writes a submission-style hourly prediction file for the hidden test period.\n\nTarget group meaning:\n- `kpx_group_1`, `kpx_group_2`, and `kpx_group_3` are KPX evaluation groups, not necessarily separate wind-farm site names.\n- According to `open/info.xlsx`, group 1 contains six VESTAS V126 turbines from phase 1 of 태백가덕산, with total capacity 21.6 MW.\n- Group 2 contains the other six VESTAS V126 turbines from phase 1 of 태백가덕산, with total capacity 21.6 MW.\n- Group 3 contains five UNISON U136 turbines from phase 2 across 태백가덕산 and 태백원동, with total capacity 21.0 MW.\n\nKey pipeline details:\n- Input labels come from `open/train/train_labels.csv`; forecast inputs come from LDAPS and GFS train/test weather files.\n- LDAPS and GFS weather rows are aggregated by `forecast_kst_dtm` using grid-level means, then merged with labels or sample submission timestamps.\n- Calendar features are added: month, day, hour, day of week, weekend flag, hour sine/cosine, and month sine/cosine.\n- Missing feature values are handled with a median `SimpleImputer` fitted on training features.\n- Validation uses a fixed time holdout starting at `2024-01-01 01:00:00`; rows before that are used for validation training and rows at or after that timestamp are used for local validation.\n- The local validation score uses the public DACON-style formula when available: only actual generation at or above 10% of group capacity is evaluated, 1-nMAE is capacity-normalized, and FiCR settlement uses 4.0 / 3.0 / 0.0 unit prices at 6% / 8% error thresholds.\n- Final submitted models are retrained per target on all available labeled rows using each target's best validation iteration, then predictions are clipped to each group's capacity.\n\nMain LightGBM settings:\n- Objective: regression; metric: MAE; boosting: GBDT.\n- Initial validation estimators: 3000 with early stopping after 100 rounds.\n- Learning rate: 0.03; num_leaves: 63; max_depth: -1; min_child_samples: 40.\n- Subsample: 0.9 with subsample_freq 1; colsample_bytree: 0.85.\n- Regularization: reg_alpha 0.1, reg_lambda 0.5.\n- Random state: 42; force_col_wise enabled; n_jobs: -1.\n\nArtifacts generated by this run:\n- Submission: `open/lightgbm_submit.csv`\n- Models: `open/lightgbm_models/kpx_group_1.txt`, `kpx_group_2.txt`, `kpx_group_3.txt`\n- Preprocessing artifacts: `open/lightgbm_models/imputer.joblib`, `features.csv`\n- Validation artifacts: `validation_metrics.csv`, `validation_predictions.csv`\n\n\n\n## Summary\n\n- Prediction file: `open/lightgbm_submit.csv`\n- Rows: 8760\n- Period: 2025-01-01 01:00:00 ~ 2026-01-01 00:00:00\n- Portfolio total prediction: 189172.95 MWh\n- Peak total hour: 2025-01-13 06:00:00 (59044.15 kWh)\n\n## Official Score Status\n\nThe hidden test labels are not available locally, so the actual test `1-nMAE` and `FiCR` cannot be calculated before DACON scoring.\n\nOfficial scoring reference: https://dacon.io/competitions/official/236727/overview/evaluation\n\n| Metric | Value |\n|---|---:|\n| Official 1-nMAE | N/A |\n| Official FiCR | N/A |\n| Official Score | N/A |\n| Local validation 1-nMAE | 0.86532 |\n| Local validation FiCR | 0.32595 |\n| Local validation Score | 0.59563 |\n\n## Prediction Distribution\n\n| Group | Mean kWh | Max kWh | Total MWh | Mean Capacity Factor |\n|---|---:|---:|---:|---:|\n| kpx_group_1 | 7392.69 | 20240.37 | 64759.98 | 34.23% |\n| kpx_group_2 | 7937.66 | 20866.19 | 69533.92 | 36.75% |\n| kpx_group_3 | 6264.73 | 18967.95 | 54879.06 | 29.83% |\n\n## Local Validation\n\n| Group | Eval rows | MAE | RMSE | nMAE | 1-nMAE | FiCR |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | 4990 | 2113.177 | 3117.287 | 0.12512 | 0.87488 | 0.31969 |\n| kpx_group_2 | 4977 | 2060.751 | 3086.070 | 0.12411 | 0.87589 | 0.40400 |\n| kpx_group_3 | 4567 | 2170.573 | 3264.388 | 0.15483 | 0.84517 | 0.25416 |\n\n## Local Validation Deviation\n\nResidual means `prediction - actual` on the local validation holdout.\n\n| Group | Bias kWh | MAE kWh | P90 Abs Error kWh | Mean Error Rate | Over-pred Hours | Under-pred Hours |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | -83.864 | 2113.177 | 5010.856 | 0.09783 | 4938 | 3800 |\n| kpx_group_2 | 349.466 | 2060.751 | 5036.209 | 0.09541 | 5362 | 3371 |\n| kpx_group_3 | -202.436 | 2170.573 | 5865.688 | 0.10336 | 5345 | 3419 |\n\n## Largest Validation Deviations\n\n| Time | Group | Actual | Prediction | Residual | Abs Error |\n|---|---|---:|---:|---:|---:|\n| 2024-01-22 08:00:00 | kpx_group_2 | 101.24 | 18179.23 | 18077.99 | 18077.99 |\n| 2024-01-22 07:00:00 | kpx_group_2 | 28.93 | 18054.99 | 18026.06 | 18026.06 |\n| 2024-01-22 05:00:00 | kpx_group_2 | 0.00 | 17966.00 | 17966.00 | 17966.00 |\n| 2024-01-22 06:00:00 | kpx_group_2 | 0.00 | 17955.55 | 17955.55 | 17955.55 |\n| 2024-01-22 09:00:00 | kpx_group_2 | 173.56 | 17563.54 | 17389.98 | 17389.98 |\n| 2024-01-23 09:00:00 | kpx_group_1 | 0.00 | 17016.94 | 17016.94 | 17016.94 |\n| 2024-01-22 04:00:00 | kpx_group_2 | 0.00 | 16858.09 | 16858.09 | 16858.09 |\n| 2024-01-23 08:00:00 | kpx_group_1 | 0.00 | 16852.86 | 16852.86 | 16852.86 |\n",
-      "report_markdown_ko": "# LightGBM 결과 보고서\n\n생성 시각: 2026-07-07 04:56:54 UTC\n\n## 모델 Run 설명\n\n- 모델명: `LightGBM`\n- 모델 버전: `lightgbm_initial_v1`\n- Run ID: `lightgbm_initial`\n- 생성 시각: 2026-07-07 04:56:54 UTC\n\n이 run은 SeaWind 풍력발전량 예측을 위한 초기 LightGBM tabular baseline입니다. `kpx_group_1`, `kpx_group_2`, `kpx_group_3`별로 독립적인 LightGBM 회귀 모델을 하나씩 학습하고, hidden test 기간에 대한 제출 형식의 시간별 예측 파일을 생성합니다.\n\n타깃 그룹 의미:\n- `kpx_group_1`, `kpx_group_2`, `kpx_group_3`는 KPX 평가용 발전기 그룹이며, 반드시 서로 다른 풍력단지명과 1:1로 대응된다는 뜻은 아닙니다.\n- `open/info.xlsx` 기준 group 1은 태백가덕산 1단계의 VESTAS V126 터빈 6기로 구성되며 총 설비용량은 21.6 MW입니다.\n- group 2는 태백가덕산 1단계의 나머지 VESTAS V126 터빈 6기로 구성되며 총 설비용량은 21.6 MW입니다.\n- group 3은 태백가덕산/태백원동 2단계의 UNISON U136 터빈 5기로 구성되며 총 설비용량은 21.0 MW입니다.\n\n주요 학습 파이프라인:\n- 라벨은 `open/train/train_labels.csv`, 예보 입력은 LDAPS/GFS train/test weather 파일을 사용합니다.\n- LDAPS와 GFS 예보는 `forecast_kst_dtm` 기준으로 grid 평균을 낸 뒤 라벨 또는 sample submission 시간과 병합합니다.\n- month, day, hour, day of week, weekend flag, hour/month sine/cosine 등의 시간 feature를 추가합니다.\n- 결측 feature는 training feature에 맞춘 median `SimpleImputer`로 처리합니다.\n- validation은 random split이 아니라 `2024-01-01 01:00:00` 이후를 holdout으로 두는 시간 기준 split입니다.\n- local validation 점수는 공개 DACON 산식과 맞춰 실제 발전량이 설비용량의 10% 이상인 시간만 평가하고, 1-nMAE와 FiCR을 계산합니다.\n- 최종 제출 모델은 각 target의 best validation iteration을 사용해 가능한 모든 labeled row로 다시 학습한 뒤, 예측값을 그룹별 설비용량 범위로 clip합니다.\n\n주요 LightGBM 설정:\n- Objective: regression, metric: MAE, boosting: GBDT.\n- Validation 학습은 최대 3000 estimators와 early stopping 100 rounds를 사용합니다.\n- Learning rate: 0.03, num_leaves: 63, max_depth: -1, min_child_samples: 40.\n- Subsample: 0.9, colsample_bytree: 0.85.\n- Regularization: reg_alpha 0.1, reg_lambda 0.5.\n- Random state: 42, force_col_wise enabled, n_jobs: -1.\n\n생성 산출물:\n- 제출 파일: `open/lightgbm_submit.csv`\n- 모델 파일: `open/lightgbm_models/kpx_group_1.txt`, `kpx_group_2.txt`, `kpx_group_3.txt`\n- 전처리 산출물: `open/lightgbm_models/imputer.joblib`, `features.csv`\n- validation 산출물: `validation_metrics.csv`, `validation_predictions.csv`\n\n\n\n## 요약\n\n- 예측 파일: `open/lightgbm_submit.csv`\n- 행 수: 8760\n- 기간: 2025-01-01 01:00:00 ~ 2026-01-01 00:00:00\n- 전체 예측 발전량 합계: 189172.95 MWh\n- 최대 전체 발전량 시간: 2025-01-13 06:00:00 (59044.15 kWh)\n\n## 공식 점수 상태\n\nhidden test 정답은 로컬에 공개되어 있지 않으므로 DACON 채점 전에는 test 기준 실제 `1-nMAE`와 `FiCR`을 계산할 수 없습니다.\n\n공식 평가 산식 참고: https://dacon.io/competitions/official/236727/overview/evaluation\n\n| 지표 | 값 |\n|---|---:|\n| Official 1-nMAE | N/A |\n| Official FiCR | N/A |\n| Official Score | N/A |\n| Local validation 1-nMAE | 0.86532 |\n| Local validation FiCR | 0.32595 |\n| Local validation Score | 0.59563 |\n\n## 예측 분포\n\n| 그룹 | 평균 kWh | 최대 kWh | 총 MWh | 평균 설비 이용률 |\n|---|---:|---:|---:|---:|\n| kpx_group_1 | 7392.69 | 20240.37 | 64759.98 | 34.23% |\n| kpx_group_2 | 7937.66 | 20866.19 | 69533.92 | 36.75% |\n| kpx_group_3 | 6264.73 | 18967.95 | 54879.06 | 29.83% |\n\n## Local Validation\n\n| 그룹 | 평가 row | MAE | RMSE | nMAE | 1-nMAE | FiCR |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | 4990 | 2113.177 | 3117.287 | 0.12512 | 0.87488 | 0.31969 |\n| kpx_group_2 | 4977 | 2060.751 | 3086.070 | 0.12411 | 0.87589 | 0.40400 |\n| kpx_group_3 | 4567 | 2170.573 | 3264.388 | 0.15483 | 0.84517 | 0.25416 |\n\n## Local Validation 편차\n\n잔차는 validation holdout 기준 `예측값 - 실제값`입니다.\n\n| 그룹 | Bias kWh | MAE kWh | P90 절대오차 kWh | 평균 Error Rate | 과대예측 시간 | 과소예측 시간 |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | -83.864 | 2113.177 | 5010.856 | 0.09783 | 4938 | 3800 |\n| kpx_group_2 | 349.466 | 2060.751 | 5036.209 | 0.09541 | 5362 | 3371 |\n| kpx_group_3 | -202.436 | 2170.573 | 5865.688 | 0.10336 | 5345 | 3419 |\n\n## Validation 오차가 큰 구간\n\n| 시간 | 그룹 | 실제값 | 예측값 | 잔차 | 절대오차 |\n|---|---|---:|---:|---:|---:|\n| 2024-01-22 08:00:00 | kpx_group_2 | 101.24 | 18179.23 | 18077.99 | 18077.99 |\n| 2024-01-22 07:00:00 | kpx_group_2 | 28.93 | 18054.99 | 18026.06 | 18026.06 |\n| 2024-01-22 05:00:00 | kpx_group_2 | 0.00 | 17966.00 | 17966.00 | 17966.00 |\n| 2024-01-22 06:00:00 | kpx_group_2 | 0.00 | 17955.55 | 17955.55 | 17955.55 |\n| 2024-01-22 09:00:00 | kpx_group_2 | 173.56 | 17563.54 | 17389.98 | 17389.98 |\n| 2024-01-23 09:00:00 | kpx_group_1 | 0.00 | 17016.94 | 17016.94 | 17016.94 |\n| 2024-01-22 04:00:00 | kpx_group_2 | 0.00 | 16858.09 | 16858.09 | 16858.09 |\n| 2024-01-23 08:00:00 | kpx_group_1 | 0.00 | 16852.86 | 16852.86 | 16852.86 |\n"
+      "report_markdown_ko": "# LightGBM 결과 보고서\n\n생성 시각: 2026-07-07 04:56:54 UTC\n\n## 모델 Run 설명\n\n- 모델명: `LightGBM`\n- 모델 버전: `lightgbm_initial_v1`\n- Run ID: `lightgbm_initial`\n- 생성 시각: 2026-07-07 04:56:54 UTC\n\n이 run은 SeaWind 풍력발전량 예측을 위한 초기 LightGBM tabular baseline입니다. `kpx_group_1`, `kpx_group_2`, `kpx_group_3`별로 독립적인 LightGBM 회귀 모델을 하나씩 학습하고, hidden test 기간에 대한 제출 형식의 시간별 예측 파일을 생성합니다.\n\n타깃 그룹 의미:\n- `kpx_group_1`, `kpx_group_2`, `kpx_group_3`는 KPX 평가용 발전기 그룹이며, 반드시 서로 다른 풍력단지명과 1:1로 대응된다는 뜻은 아닙니다.\n- `open/info.xlsx` 기준 group 1은 태백가덕산 1단계의 VESTAS V126 터빈 6기로 구성되며 총 설비용량은 21.6 MW입니다.\n- group 2는 태백가덕산 1단계의 나머지 VESTAS V126 터빈 6기로 구성되며 총 설비용량은 21.6 MW입니다.\n- group 3은 태백가덕산/태백원동 2단계의 UNISON U136 터빈 5기로 구성되며 총 설비용량은 21.0 MW입니다.\n\n주요 학습 파이프라인:\n- 라벨은 `open/train/train_labels.csv`, 예보 입력은 LDAPS/GFS train/test weather 파일을 사용합니다.\n- LDAPS와 GFS 예보는 `forecast_kst_dtm` 기준으로 grid 평균을 낸 뒤 라벨 또는 sample submission 시간과 병합합니다.\n- month, day, hour, day of week, weekend flag, hour/month sine/cosine 등의 시간 feature를 추가합니다.\n- 결측 feature는 training feature에 맞춘 median `SimpleImputer`로 처리합니다.\n- validation은 random split이 아니라 `2024-01-01 01:00:00` 이후를 holdout으로 두는 시간 기준 split입니다.\n- local validation 점수는 공개 DACON 산식과 맞춰 실제 발전량이 설비용량의 10% 이상인 시간만 평가하고, 1-nMAE와 FiCR을 계산합니다.\n- 최종 제출 모델은 각 target의 best validation iteration을 사용해 가능한 모든 labeled row로 다시 학습한 뒤, 예측값을 그룹별 설비용량 범위로 clip합니다.\n\n주요 LightGBM 설정:\n- Objective: regression, metric: MAE, boosting: GBDT.\n- Validation 학습은 최대 3000 estimators와 early stopping 100 rounds를 사용합니다.\n- Learning rate: 0.03, num_leaves: 63, max_depth: -1, min_child_samples: 40.\n- Subsample: 0.9, colsample_bytree: 0.85.\n- Regularization: reg_alpha 0.1, reg_lambda 0.5.\n- Random state: 42, force_col_wise enabled, n_jobs: -1.\n\n생성 산출물:\n- 제출 파일: `open/lightgbm_submit.csv`\n- 모델 파일: `open/lightgbm_models/kpx_group_1.txt`, `kpx_group_2.txt`, `kpx_group_3.txt`\n- 전처리 산출물: `open/lightgbm_models/imputer.joblib`, `features.csv`\n- validation 산출물: `validation_metrics.csv`, `validation_predictions.csv`\n\n\n\n## 요약\n\n- 예측 파일: `open/lightgbm_submit.csv`\n- 행 수: 8760\n- 기간: 2025-01-01 01:00:00 ~ 2026-01-01 00:00:00\n- 전체 예측 발전량 합계: 189172.95 MWh\n- 최대 전체 발전량 시간: 2025-01-13 06:00:00 (59044.15 kWh)\n\n## 공식 점수 상태\n\nhidden test 정답은 로컬에 공개되어 있지 않으므로 DACON 채점 전에는 test 기준 실제 `1-nMAE`와 `FiCR`을 계산할 수 없습니다.\n\n공식 평가 산식 참고: https://dacon.io/competitions/official/236727/overview/evaluation\n\n| 지표 | 값 |\n|---|---:|\n| Official 1-nMAE | N/A |\n| Official FiCR | N/A |\n| Official Score | N/A |\n| Local validation 1-nMAE | 0.86532 |\n| Local validation FiCR | 0.32595 |\n| Local validation Score | 0.59563 |\n\n## 예측 분포\n\n| 그룹 | 평균 kWh | 최대 kWh | 총 MWh | 평균 설비 이용률 |\n|---|---:|---:|---:|---:|\n| kpx_group_1 | 7392.69 | 20240.37 | 64759.98 | 34.23% |\n| kpx_group_2 | 7937.66 | 20866.19 | 69533.92 | 36.75% |\n| kpx_group_3 | 6264.73 | 18967.95 | 54879.06 | 29.83% |\n\n## Local Validation\n\n| 그룹 | 평가 row | MAE | RMSE | nMAE | 1-nMAE | FiCR |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | 4990 | 2113.177 | 3117.287 | 0.12512 | 0.87488 | 0.31969 |\n| kpx_group_2 | 4977 | 2060.751 | 3086.070 | 0.12411 | 0.87589 | 0.40400 |\n| kpx_group_3 | 4567 | 2170.573 | 3264.388 | 0.15483 | 0.84517 | 0.25416 |\n\n## Local Validation 편차\n\n잔차는 validation holdout 기준 `예측값 - 실제값`입니다.\n\n| 그룹 | Bias kWh | MAE kWh | P90 절대오차 kWh | 평균 Error Rate | 과대예측 시간 | 과소예측 시간 |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | -83.864 | 2113.177 | 5010.856 | 0.09783 | 4938 | 3800 |\n| kpx_group_2 | 349.466 | 2060.751 | 5036.209 | 0.09541 | 5362 | 3371 |\n| kpx_group_3 | -202.436 | 2170.573 | 5865.688 | 0.10336 | 5345 | 3419 |\n\n## Validation 오차가 큰 구간\n\n| 시간 | 그룹 | 실제값 | 예측값 | 잔차 | 절대오차 |\n|---|---|---:|---:|---:|---:|\n| 2024-01-22 08:00:00 | kpx_group_2 | 101.24 | 18179.23 | 18077.99 | 18077.99 |\n| 2024-01-22 07:00:00 | kpx_group_2 | 28.93 | 18054.99 | 18026.06 | 18026.06 |\n| 2024-01-22 05:00:00 | kpx_group_2 | 0.00 | 17966.00 | 17966.00 | 17966.00 |\n| 2024-01-22 06:00:00 | kpx_group_2 | 0.00 | 17955.55 | 17955.55 | 17955.55 |\n| 2024-01-22 09:00:00 | kpx_group_2 | 173.56 | 17563.54 | 17389.98 | 17389.98 |\n| 2024-01-23 09:00:00 | kpx_group_1 | 0.00 | 17016.94 | 17016.94 | 17016.94 |\n| 2024-01-22 04:00:00 | kpx_group_2 | 0.00 | 16858.09 | 16858.09 | 16858.09 |\n| 2024-01-23 08:00:00 | kpx_group_1 | 0.00 | 16852.86 | 16852.86 | 16852.86 |\n",
+      "run_type": "prediction"
     }
   ]
 }
