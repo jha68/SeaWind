@@ -607,6 +607,15 @@ def write_markdown_report(run: dict[str, Any], path: Path) -> str:
 def build_dashboard_html(data: dict[str, Any]) -> str:
     payload = json.dumps(data, ensure_ascii=False, allow_nan=False)
     payload = payload.replace("</", "<\\/")
+    def section_heading(title: str, tip: str) -> str:
+        return (
+            '<div class="section-heading">'
+            f'<h2>{title}</h2>'
+            f'<button class="tip-button" type="button" aria-expanded="false" aria-label="{title} 설명 보기">?</button>'
+            '</div>'
+            f'<div class="tip-content" hidden>{tip}</div>'
+        )
+
     return f"""<!doctype html>
 <html lang="ko">
 <head>
@@ -751,10 +760,49 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       font-size: 12px;
       margin-top: 4px;
     }}
-    .panel h2 {{
+    .overview-block {{
+      margin-bottom: 14px;
+    }}
+    .overview-block .section-heading {{
+      padding: 0 0 10px;
+    }}
+    .overview-block .tip-content {{
+      margin: 0 0 12px;
+    }}
+    .section-heading {{
       margin: 0;
       padding: 14px 14px 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }}
+    .section-heading h2 {{
+      margin: 0;
       font-size: 15px;
+    }}
+    .tip-button {{
+      width: 22px;
+      height: 22px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: #fff;
+      color: var(--accent-2);
+      font-weight: 800;
+      line-height: 1;
+      cursor: pointer;
+    }}
+    .tip-button:hover {{
+      background: #eef6ff;
+      border-color: #bfdbfe;
+    }}
+    .tip-content {{
+      margin: 10px 14px 0;
+      padding: 10px 12px;
+      border: 1px solid #cfe0f5;
+      border-radius: 6px;
+      background: #f3f7fc;
+      color: #334155;
+      font-size: 13px;
     }}
     .panel-body {{
       padding: 12px 14px 14px;
@@ -860,10 +908,13 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
   </header>
   <main>
     <div id="notice" class="note"></div>
-    <section class="grid cards" id="cards"></section>
+    <section class="overview-block">
+      {section_heading("요약 카드", "현재 선택된 run의 핵심 수치를 빠르게 보는 영역입니다. Rows는 제출 파일 행 수와 예측 기간, Total Prediction은 test 기간 전체 예측 발전량 합계, Local Val 1-nMAE는 train 데이터를 나눠 만든 validation 점수, Official Score는 DACON 제출 후 직접 입력한 공식 점수입니다.")}
+      <section class="grid cards" id="cards"></section>
+    </section>
     <section class="grid two">
       <div class="panel">
-        <h2>월별 평균 예측 발전량</h2>
+        {section_heading("월별 평균 예측 발전량", "test 제출 파일의 예측값을 월 단위로 평균낸 그래프입니다. 실제 test 정답이 없는 구간이므로 정확도 그래프가 아니라 예측 패턴 확인용입니다. 특정 월의 발전량이 비정상적으로 높거나 낮은지, 세 발전소 그룹과 전체 합계가 계절적으로 자연스러운지 보는 데 사용합니다.")}
         <div class="panel-body">
           <div id="monthlyChart" class="chart"></div>
           <div class="legend">
@@ -875,7 +926,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         </div>
       </div>
       <div class="panel">
-        <h2>시간대별 평균 예측 발전량</h2>
+        {section_heading("시간대별 평균 예측 발전량", "test 제출 파일의 예측값을 하루 24시간 기준으로 평균낸 그래프입니다. 시간대별 예측 패턴이 급격하게 튀거나 특정 시간대에만 과도하게 낮아지는지 확인합니다. 풍력은 태양광처럼 명확한 낮/밤 패턴이 필수는 아니지만, 모델 입력과 후처리 오류가 있으면 이 차트에서 반복적인 시간대 이상이 보일 수 있습니다.")}
         <div class="panel-body">
           <div id="hourlyChart" class="chart"></div>
           <div class="legend">
@@ -888,17 +939,17 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
     </section>
     <section class="grid two">
       <div class="panel">
-        <h2>그룹별 예측 요약</h2>
+        {section_heading("그룹별 예측 요약", "각 kpx_group별 예측값의 평균, P90, 최대값, 총 발전량, 평균 설비 이용률, 0 예측 시간 수를 표로 정리한 영역입니다. Max가 설비용량을 넘지 않는지, Zero hours가 과도하지 않은지, 그룹 간 총량 차이가 너무 큰지 확인합니다.")}
         <div class="panel-body" id="groupSummary"></div>
       </div>
       <div class="panel">
-        <h2>대회 점수 / 검증 지표</h2>
+        {section_heading("대회 점수 / 검증 지표", "DACON 공식 점수 입력값과 local validation 점수를 함께 보는 영역입니다. Official 값은 대회 사이트에 제출한 뒤 받은 총점, 1-nMAE, FiCR을 직접 저장하는 값입니다. Local Val 값은 2024년 holdout validation에서 계산한 참고 점수이며 hidden test 점수와 같다고 보장되지는 않습니다.")}
         <div class="panel-body" id="scoreSummary"></div>
       </div>
     </section>
     <section class="grid two">
       <div class="panel">
-        <h2>Validation 월별 평균 절대오차</h2>
+        {section_heading("Validation 월별 평균 절대오차", "validation 구간에서 실제 발전량과 예측 발전량의 절대오차를 월별 평균으로 보여줍니다. 이 그래프는 test가 아니라 정답이 있는 validation 기준입니다. 특정 월의 MAE가 크게 치솟으면 해당 계절이나 기상 패턴에서 모델이 약하다는 신호입니다.")}
         <div class="panel-body">
           <div id="validationMaeChart" class="chart"></div>
           <div class="legend">
@@ -909,7 +960,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         </div>
       </div>
       <div class="panel">
-        <h2>Validation 시간대별 평균 잔차</h2>
+        {section_heading("Validation 시간대별 평균 잔차", "validation 구간에서 잔차를 시간대별로 평균낸 그래프입니다. 잔차는 예측값 - 실제값입니다. 0보다 크면 해당 시간대에 과대예측하는 경향, 0보다 작으면 과소예측하는 경향입니다. 0선에서 멀리 떨어진 시간대가 반복적으로 보이면 시간 피처나 후처리 조정 대상을 찾는 데 도움이 됩니다.")}
         <div class="panel-body">
           <div id="validationBiasChart" class="chart"></div>
           <div class="legend">
@@ -923,20 +974,16 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
     </section>
     <section class="grid two">
       <div class="panel">
-        <h2>Validation 편차 요약</h2>
+        {section_heading("Validation 편차 요약", "validation 전체 기간의 편차를 그룹별로 요약합니다. Bias kWh는 평균 잔차라서 방향성을 보여주고, MAE kWh와 P90 Abs Error는 오차 크기를 보여줍니다. Over/Under는 과대예측/과소예측 시간 수로 모델이 한쪽으로 치우치는지 확인하는 데 씁니다.")}
         <div class="panel-body" id="validationDeviationSummary"></div>
       </div>
       <div class="panel">
-        <h2>Validation 오차 큰 구간</h2>
+        {section_heading("Validation 오차 큰 구간", "validation에서 절대오차가 가장 컸던 시간대를 보여줍니다. 실제값, 예측값, 잔차를 함께 확인해서 특정 날짜의 기상 데이터 매칭 문제, 급격한 출력 변동, 비정상적인 실제값 구간 등을 점검할 수 있습니다.")}
         <div class="panel-body" id="validationWorstRows"></div>
       </div>
     </section>
     <section class="panel wide">
-      <h2>처음 24시간 예측값</h2>
-      <div class="panel-body" id="sampleRows"></div>
-    </section>
-    <section class="panel wide">
-      <h2>Markdown Report</h2>
+      {section_heading("Markdown Report", "현재 run의 요약 보고서를 클릭 없이 바로 보여주는 영역입니다. 대시보드의 주요 수치와 validation 편차 요약을 문서 형태로 정리해 둔 것이며, 제출 전후 결과를 한 화면에서 검토하기 위한 용도입니다.")}
       <div class="panel-body" id="markdownReport"></div>
     </section>
   </main>
@@ -1058,6 +1105,18 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       }}
       return '<div class="markdown-report">' + parts.join('') + '</div>';
     }}
+    function setupTooltips() {{
+      document.querySelectorAll('.tip-button').forEach(button => {{
+        button.addEventListener('click', () => {{
+          const section = button.closest('.panel, .overview-block');
+          const tip = section ? section.querySelector('.tip-content') : null;
+          if (!tip) return;
+          const shouldOpen = tip.hidden;
+          tip.hidden = !shouldOpen;
+          button.setAttribute('aria-expanded', String(shouldOpen));
+        }});
+      }});
+    }}
     function renderValidationDeviation(run) {{
       const deviation = run.validation_deviation || {{}};
       const noData = '<div class="empty">Validation residual 파일이 아직 없습니다. train_lightgbm.py를 다시 실행하면 생성됩니다.</div>';
@@ -1164,10 +1223,6 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         '<h2 style="padding:16px 0 6px">Validation by group</h2>' +
         table(['Group','MAE','RMSE','nMAE','1-nMAE','FiCR','Eval rows'], valRows);
       document.getElementById('saveOfficialScore').addEventListener('click', () => saveOfficialScore(run));
-      document.getElementById('sampleRows').innerHTML = table(
-        ['Time','Group 1','Group 2','Group 3','Total'],
-        run.sample_predictions.map(r => [esc(r.forecast_kst_dtm), num(r.kpx_group_1), num(r.kpx_group_2), num(r.kpx_group_3), num(r.total)])
-      );
       document.getElementById('markdownReport').innerHTML = renderMarkdown(run.report_markdown);
     }}
     function renderRunOptions() {{
@@ -1231,6 +1286,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       selectedRunId = data.runs[Number(event.target.value)].run_id;
       renderSelectedRun();
     }});
+    setupTooltips();
     loadLatestData();
   </script>
 </body>
@@ -1327,11 +1383,6 @@ def create_run_report(
     monthly.to_csv(monthly_path, index=False, encoding="utf-8-sig")
     hourly.to_csv(hourly_path, index=False, encoding="utf-8-sig")
 
-    display_prediction = prediction.copy()
-    display_prediction["total"] = display_prediction[TARGET_COLS].sum(axis=1)
-    display_prediction["forecast_kst_dtm"] = display_prediction["forecast_kst_dtm"].dt.strftime("%Y-%m-%d %H:%M:%S")
-    sample_predictions = display_prediction.head(24).to_dict(orient="records")
-
     run = {
         "run_id": run_id,
         "run_name": run_name,
@@ -1349,7 +1400,6 @@ def create_run_report(
         "official": official,
         "monthly": monthly.to_dict(orient="records"),
         "hourly": hourly.to_dict(orient="records"),
-        "sample_predictions": sample_predictions,
         "run_json_path": str(run_json_path),
         "report_path": str(report_path),
         "daily_csv_path": str(daily_path),
