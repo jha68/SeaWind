@@ -8,9 +8,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import pandas as pd
-
 
 TARGET_COLS = ["kpx_group_1", "kpx_group_2", "kpx_group_3"]
 CAPACITY_KWH = {
@@ -40,9 +37,13 @@ def slugify(value: str) -> str:
 def finite_float(value: Any) -> float | None:
     if value is None:
         return None
-    if pd.isna(value):
+    try:
+        converted = float(value)
+    except (TypeError, ValueError):
         return None
-    return float(value)
+    if converted != converted:
+        return None
+    return converted
 
 
 def fmt(value: float | None, digits: int = 4) -> str:
@@ -52,6 +53,8 @@ def fmt(value: float | None, digits: int = 4) -> str:
 
 
 def read_prediction(path: Path) -> pd.DataFrame:
+    import pandas as pd
+
     df = pd.read_csv(path, encoding="utf-8-sig")
     required_cols = ["forecast_id", "forecast_kst_dtm", *TARGET_COLS]
     missing = [col for col in required_cols if col not in df.columns]
@@ -65,6 +68,8 @@ def read_prediction(path: Path) -> pd.DataFrame:
 
 
 def competition_metric_from_arrays(answer: pd.DataFrame, prediction: pd.DataFrame) -> dict[str, Any]:
+    import numpy as np
+
     group_nmae = []
     group_ficr = []
     groups = []
@@ -140,6 +145,8 @@ def competition_metric_from_arrays(answer: pd.DataFrame, prediction: pd.DataFram
 
 
 def compute_actual_metrics(prediction: pd.DataFrame, actual_path: Path) -> dict[str, Any]:
+    import pandas as pd
+
     actual = pd.read_csv(actual_path, encoding="utf-8-sig")
     time_col = "forecast_kst_dtm" if "forecast_kst_dtm" in actual.columns else "kst_dtm"
     if time_col not in actual.columns:
@@ -169,6 +176,8 @@ def compute_actual_metrics(prediction: pd.DataFrame, actual_path: Path) -> dict[
 
 
 def summarize_predictions(df: pd.DataFrame) -> tuple[dict[str, Any], pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    import pandas as pd
+
     pred = df.copy()
     pred["date"] = pred["forecast_kst_dtm"].dt.date.astype(str)
     pred["month"] = pred["forecast_kst_dtm"].dt.to_period("M").astype(str)
@@ -239,6 +248,9 @@ def load_validation_metrics(path: Path | None) -> dict[str, Any]:
             "local_validation_ficr": None,
             "local_validation_score": None,
         }
+
+    import numpy as np
+    import pandas as pd
 
     df = pd.read_csv(path)
     targets = []
