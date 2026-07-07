@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-07-07 01:39:32 UTC",
+  "generated_at_utc": "2026-07-07 01:46:07 UTC",
   "dacon_evaluation_url": "https://dacon.io/competitions/official/236727/overview/evaluation",
   "official_scores_path": "reports/official_scores.json",
   "runs": [
@@ -7,7 +7,7 @@
       "run_id": "lightgbm_initial",
       "run_name": "LightGBM initial",
       "model_name": "LightGBM",
-      "created_at_utc": "2026-07-07 01:39:31 UTC",
+      "created_at_utc": "2026-07-07 01:46:06 UTC",
       "prediction_path": "open/lightgbm_submit.csv",
       "validation_metrics_path": "open/lightgbm_models/validation_metrics.csv",
       "prediction_summary": {
