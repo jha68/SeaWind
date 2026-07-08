@@ -3,6 +3,8 @@
 
 ## 모델 결과 확인
 
+대시보드 실행, smoke test, 새 run 추가, SCADA 데이터 분석 재생성, Coolify 배포 절차는 [docs/dashboard_usage.md](docs/dashboard_usage.md)에 정리되어 있습니다.
+
 현재 생성된 제출 파일은 아래와 같습니다.
 
 - LightGBM initial: `open/lightgbm_submit.csv`

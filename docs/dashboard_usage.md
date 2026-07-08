@@ -1,0 +1,288 @@
+# SeaWind Dashboard Usage Guide
+
+이 문서는 SeaWind 결과 확인 대시보드를 다른 사람 또는 다른 Codex 세션이 바로 실행, 검증, 갱신할 수 있도록 정리한 운영 설명서입니다.
+
+## 대시보드가 보여주는 것
+
+대시보드는 두 종류의 run을 한 화면에서 관리합니다.
+
+- `Prediction`: 모델이 만든 test 제출용 예측 결과입니다. 예측 분포, validation 편차, local validation 점수, DACON 제출 후 입력한 공식 점수를 보여줍니다.
+- `Data Analysis`: 모델 제출 결과가 아니라 데이터 분석 결과입니다. 현재는 SCADA 기반 발전기 상태(regime) 분석 결과를 보여줍니다.
+
+우측 상단 run selector에서 `[Prediction]` 또는 `[Data Analysis]` 태그로 run 종류를 구분할 수 있습니다.
+
+## 주요 파일
+
+- 서버: `serve_dashboard.py`
+- 대시보드/manifest 생성: `report_results.py`
+- SCADA 상태 분석 생성: `analyze_scada_regimes.py`
+- 정적 대시보드 HTML: `reports/dashboard.html`
+- 대시보드 manifest: `reports/results_manifest.json`
+- 예측 run JSON: `reports/runs/*.json`
+- 데이터 분석 run JSON: `reports/analysis_runs/*.json`
+- DACON 공식 점수 저장 파일: `reports/official_scores.json`
+- Coolify 설정: `nixpacks.toml`
+
+현재 포함된 run은 다음과 같습니다.
+
+- `[Prediction] LightGBM`: `lightgbm_initial`
+- `[Prediction] GBDT Ensemble`: `gbdt_ensemble`
+- `[Data Analysis] SCADA Regime Analysis`: `scada_regime_analysis`
+
+## 필요한 데이터
+
+대시보드 보기만 할 때는 이미 생성된 `reports/` 파일만 있으면 됩니다.
+
+run을 새로 만들거나 SCADA 분석/모델 학습을 다시 하려면 아래 파일들이 필요합니다.
+
+- `open/train/gfs_train.csv`
+- `open/train/ldaps_train.csv`
+- `open/train/scada_vestas_train.csv`
+- `open/train/scada_unison_train.csv`
+- `open/train/train_labels.csv`
+- `open/test/gfs_test.csv`
+- `open/test/ldaps_test.csv`
+- `open/sample_submission.csv`
+
+주의: `open/train/`과 `open/test/`는 원본 대회 데이터라 크기가 큽니다. 새 파일을 Git에 추가하기 전에 `git status --short`로 대용량 원본 CSV가 새로 잡히지 않았는지 확인하세요.
+
+## 로컬 환경 준비
+
+이미 `/config/workspace/.tools/seawind-lgbm/bin/python` 환경이 있으면 그것을 사용하면 됩니다.
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python -m py_compile report_results.py serve_dashboard.py analyze_scada_regimes.py
+```
+
+새로 clone한 환경이라면 venv를 만들어도 됩니다.
+
+```bash
+cd /config/workspace/SeaWind
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e .
+```
+
+대시보드 보기와 SCADA 분석에는 `numpy`, `pandas`가 필요합니다. 모델 재학습까지 하려면 추가 패키지가 필요합니다.
+
+```bash
+python -m pip install lightgbm catboost scikit-learn joblib openpyxl
+```
+
+## 대시보드 실행
+
+로컬에서 서버를 띄웁니다.
+
+```bash
+cd /config/workspace/SeaWind
+PORT=3000 /config/workspace/.tools/seawind-lgbm/bin/python serve_dashboard.py
+```
+
+브라우저에서 아래 주소를 엽니다.
+
+```text
+http://127.0.0.1:3000
+```
+
+서버 없이 정적 파일로만 볼 수도 있습니다.
+
+```text
+/config/workspace/SeaWind/reports/dashboard.html
+```
+
+단, 공식 점수 입력 저장 API는 서버 모드에서만 동작합니다.
+
+## Codex용 Smoke Test
+
+다른 Codex가 변경 후 최소 검증을 할 때는 아래 순서로 확인하면 됩니다.
+
+1. Python 문법 확인
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python -m py_compile report_results.py serve_dashboard.py analyze_scada_regimes.py
+```
+
+2. 대시보드 manifest 재생성
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python - <<'PY'
+from report_results import build_dashboard
+build_dashboard()
+PY
+```
+
+3. manifest에 prediction/data analysis run이 모두 있는지 확인
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python - <<'PY'
+import json
+from pathlib import Path
+
+payload = json.loads(Path("reports/results_manifest.json").read_text(encoding="utf-8"))
+print([(run.get("run_type"), run["run_id"]) for run in payload["runs"]])
+assert any(run.get("run_type") == "prediction" for run in payload["runs"])
+assert any(run.get("run_type") == "analysis" for run in payload["runs"])
+PY
+```
+
+4. HTTP API 확인
+
+```bash
+cd /config/workspace/SeaWind
+PORT=3000 /config/workspace/.tools/seawind-lgbm/bin/python serve_dashboard.py
+```
+
+다른 터미널에서:
+
+```bash
+curl -sS http://127.0.0.1:3000/api/results \
+  | /config/workspace/.tools/seawind-lgbm/bin/python -c "import json,sys; p=json.load(sys.stdin); print([(r.get('run_type'), r['run_id']) for r in p['runs']])"
+```
+
+기대 결과에는 최소한 아래 run들이 포함되어야 합니다.
+
+```text
+('analysis', 'scada_regime_analysis')
+('prediction', 'gbdt_ensemble')
+('prediction', 'lightgbm_initial')
+```
+
+## 새 Prediction Run 추가
+
+제출 형식 CSV와 validation 결과 파일이 있을 때 아래 명령으로 대시보드 run을 추가합니다.
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python report_results.py \
+  --run-name "experiment name" \
+  --run-id "experiment_id" \
+  --prediction path/to/submission.csv \
+  --validation-metrics path/to/validation_metrics.csv \
+  --validation-predictions path/to/validation_predictions.csv \
+  --model-name "Model Name" \
+  --model-version "model_version_name" \
+  --model-description "데이터, 피처, 검증 방식, 하이퍼파라미터, 후처리 설명"
+```
+
+생성되는 주요 산출물:
+
+- `reports/runs/{run_id}.json`
+- `reports/{run_id}_report.md`
+- `reports/{run_id}_report_ko.md`
+- `reports/{run_id}_report_en.md`
+- `reports/dashboard.html`
+- `reports/results_manifest.json`
+
+`--model-description`은 대시보드 Markdown Report의 Summary 위에 표시됩니다. 새 실험을 추가할 때는 어떤 모델 버전인지 나중에 구분할 수 있게 자세히 적어야 합니다.
+
+## DACON 공식 점수 입력
+
+test 정답은 로컬에 없으므로 hidden test 기준 `1-nMAE`, `FiCR`, `총점`은 대시보드가 직접 계산할 수 없습니다.
+
+DACON 제출 후 받은 값을 대시보드의 `대회 점수 / 검증 지표` 섹션에서 직접 입력할 수 있습니다. 서버 모드에서 저장하면 기본적으로 아래 파일에 기록됩니다.
+
+```text
+reports/official_scores.json
+```
+
+Coolify redeploy 후에도 값이 유지되어야 하면 persistent storage를 붙이고 아래 환경변수를 설정하세요.
+
+```text
+OFFICIAL_SCORES_PATH=/app/data/official_scores.json
+```
+
+## SCADA Data Analysis Run 재생성
+
+SCADA 상태 분석을 다시 만들려면 아래 명령을 실행합니다.
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python analyze_scada_regimes.py \
+  --train-dir open/train \
+  --report-dir reports \
+  --run-id scada_regime_analysis
+```
+
+그 다음 대시보드를 재생성합니다.
+
+```bash
+/config/workspace/.tools/seawind-lgbm/bin/python - <<'PY'
+from report_results import build_dashboard
+build_dashboard()
+PY
+```
+
+SCADA 분석 방식:
+
+- VESTAS 발전기 10분 발전량은 0~600kWh로 clip합니다.
+- UNISON 발전기 10분 발전량은 0~700kWh로 clip합니다.
+- 그룹별 SCADA 풍속 bin의 median power curve를 만듭니다.
+- 풍속, 발전량, power curve residual을 이용해 발전기 상태를 rule-based로 라벨링합니다.
+- 10분 발전기 상태를 `ceil("h")` 기준 시간별 group 상태 비중으로 집계하고 `train_labels.csv`의 KPX 발전량과 결합합니다.
+
+대시보드에서 확인할 수 있는 분석 결과:
+
+- SCADA 상태 분포
+- 상태별 평균 발전량
+- 상태 비중과 capacity factor 상관
+- SCADA power curve
+- 그룹별 관계 요약
+- 한국어/영어 분석 보고서
+
+## 모델 재학습
+
+LightGBM baseline:
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python train_lightgbm.py
+```
+
+GBDT ensemble:
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python train_gbdt_ensemble.py
+```
+
+재학습은 데이터 파일과 ML 패키지가 모두 있어야 하고 시간이 걸릴 수 있습니다. 단순 대시보드 UI 변경 검증에는 재학습이 필요하지 않습니다.
+
+## Coolify 배포 설정
+
+Coolify에서 GitHub App으로 배포할 때는 아래 설정을 사용합니다.
+
+- Build Pack: `Nixpacks`
+- Port Exposes: `3000`
+- Static Site 옵션: 꺼짐
+
+`nixpacks.toml`은 `python serve_dashboard.py`를 실행합니다. 서버는 `PORT` 환경변수가 있으면 그 값을 쓰고 기본값은 `3000`입니다.
+
+배포 후 루트 URL(`/`)은 자동으로 `/reports/dashboard.html`로 redirect됩니다.
+
+## Git 작업 전 체크리스트
+
+커밋 전:
+
+```bash
+git status --short
+git diff --stat
+```
+
+대용량 원본 CSV가 새로 추가되지 않았는지 확인하세요. 일반적으로 커밋 대상은 아래 정도여야 합니다.
+
+- 코드 변경: `report_results.py`, `serve_dashboard.py`, `analyze_scada_regimes.py`, 학습 스크립트
+- 문서: `README.md`, `docs/*.md`
+- 결과 산출물: `reports/*.md`, `reports/*.html`, `reports/*.json`, `reports/runs/*`, `reports/analysis_runs/*`
+
+push:
+
+```bash
+git push origin main
+```
+
+현재 작업 브랜치가 `main`이면 별도 merge commit 없이 main에 직접 반영됩니다. 별도 실험 브랜치에서 작업했다면 `main`으로 merge한 뒤 push하세요.
