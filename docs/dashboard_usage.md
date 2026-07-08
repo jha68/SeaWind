@@ -29,6 +29,7 @@
 - `[Prediction] GBDT Ensemble`: `gbdt_ensemble`
 - `[Prediction] LightGBM Regime`: `lightgbm_regime`
 - `[Data Analysis] Monthly Error Diagnostics`: `monthly_error_diagnostics`
+- `[Data Analysis] Forecast Source Comparison`: `forecast_source_comparison`
 - `[Data Analysis] SCADA Regime Analysis`: `scada_regime_analysis`
 - `[Data Analysis] Weather Regime Classifier Analysis`: `weather_regime_classifier`
 
@@ -305,6 +306,35 @@ cd /config/workspace/SeaWind
 - month-hour 고오차 구간
 - 월별 원인 요약 표
 - SCADA 운영상태 proxy 표
+
+## Forecast Source Comparison Run 재생성
+
+LDAPS와 GFS 예보 격차가 큰 월에서 어느 예보원만 사용한 LightGBM이 실제 발전량에 더 가까운지 비교하려면 아래 명령을 실행합니다.
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python analyze_forecast_source_comparison.py \
+  --train-dir open/train \
+  --report-dir reports \
+  --run-id forecast_source_comparison
+```
+
+분석 방식:
+
+- focus month는 `1, 2, 5, 7, 12월`입니다.
+- LDAPS-only 모델은 LDAPS 예보 feature, LDAPS 근접 grid feature, calendar/group feature만 사용합니다.
+- GFS-only 모델은 GFS 예보 feature, GFS 근접 grid feature, calendar/group feature만 사용합니다.
+- SCADA, regime feature, hidden test label, 반대쪽 예보원 feature는 사용하지 않습니다.
+- `2024-01-01 01:00:00` 이전 row로 학습하고 2024 validation row에서 MAE를 비교합니다.
+
+대시보드에서 확인할 수 있는 분석 결과:
+
+- 월별 LDAPS-only vs GFS-only MAE
+- focus month별 승자 margin
+- target별 focus month MAE
+- focus month × group 상세 winner
+- 월별 source 비교 요약
+- target별 모델 성능
 
 ## 모델 재학습
 

@@ -2057,11 +2057,114 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderForecastSourceComparison(run) {{
+      showRunView('analysis');
+      setAnalysisSectionText({{
+        analysisChart1Title: '월별 LDAPS-only vs GFS-only MAE',
+        analysisChart1Tip: '2024 validation에서 LDAPS 예보만 사용한 LightGBM과 GFS 예보만 사용한 LightGBM의 월별 MAE를 비교합니다. 낮을수록 실제 발전량에 더 가까운 예측입니다.',
+        analysisChart2Title: 'Focus Month별 승자 Margin',
+        analysisChart2Tip: '1/2/5/7/12월에서 이긴 예보원의 MAE 우위 폭입니다. 색상은 해당 월 winner를 나타냅니다.',
+        analysisChart3Title: '그룹별 Focus Month MAE',
+        analysisChart3Tip: '각 KPX group에서 focus month 기준 LDAPS-only와 GFS-only 모델의 평균 MAE를 비교합니다.',
+        analysisChart4Title: 'Focus Month x Group 상세',
+        analysisChart4Tip: '월별/그룹별로 어느 예보원만 사용했을 때 더 낮은 MAE가 나왔는지 보여줍니다.',
+        analysisTable1Title: '월별 Source 비교 요약',
+        analysisTable1Tip: '전체 target을 합친 월별 LDAPS-only/GFS-only MAE, bias, winner를 정리합니다.',
+        analysisTable2Title: 'Target별 모델 성능',
+        analysisTable2Tip: 'source와 KPX group별 전체 validation MAE, focus month MAE, best iteration, feature 수를 보여줍니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '<span style="--c:#0f766e">LDAPS winner</span><span style="--c:#2563eb">GFS winner</span>';
+      document.getElementById('analysisNotice').innerHTML = '이 화면은 LDAPS/GFS 예보 격차가 큰 1/2/5/7/12월에서, 각 예보원만 사용한 LightGBM이 실제 발전량에 얼마나 가까운지 비교한 validation 분석입니다. SCADA, regime feature, hidden test 정답은 사용하지 않습니다.';
+      document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
+      )).join('');
+
+      const monthly = (run.monthly_comparison || []).slice().sort((a, b) => Number(a.month) - Number(b.month));
+      renderLineChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        monthly,
+        'month_label',
+        [
+          {{key: 'ldaps_mae_kwh', color: '#0f766e', width: 2.4}},
+          {{key: 'gfs_mae_kwh', color: '#2563eb', width: 2.4}}
+        ],
+        'Monthly LDAPS-only and GFS-only MAE',
+        value => num(value, 0)
+      );
+      const focusMonthly = monthly.filter(row => Number(row.is_focus_month));
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        focusMonthly,
+        row => `${{row.month_label}} ${{row.winner}}`,
+        row => row.winner_margin_kwh,
+        row => row.winner === 'LDAPS' ? '#0f766e' : '#2563eb',
+        value => num(value, 0),
+        'Focus month winner margin'
+      );
+
+      const targetRows = [];
+      (run.target_metrics || []).forEach(row => {{
+        targetRows.push({{...row, label: `${{groupShort(row.target)}} ${{row.source === 'ldaps' ? 'LDAPS' : 'GFS'}}`, value: row.focus_mae_kwh}});
+      }});
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        targetRows.sort((a, b) => String(a.target).localeCompare(String(b.target)) || String(a.source).localeCompare(String(b.source))),
+        row => row.label,
+        row => row.value,
+        row => row.source === 'ldaps' ? '#0f766e' : '#2563eb',
+        value => num(value, 0),
+        'Target focus-month MAE by source'
+      );
+
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Month','Group','LDAPS MAE','GFS MAE','Winner','Margin','LDAPS Bias','GFS Bias'],
+        (run.focus_month_target_comparison || []).map(row => [
+          esc(row.month_label),
+          esc(row.target),
+          num(row.ldaps_mae_kwh, 1),
+          num(row.gfs_mae_kwh, 1),
+          esc(row.winner),
+          num(row.winner_margin_kwh, 1),
+          num(row.ldaps_bias_kwh, 1),
+          num(row.gfs_bias_kwh, 1)
+        ])
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Month','LDAPS MAE','GFS MAE','Winner','Margin','LDAPS Bias','GFS Bias','Rows'],
+        monthly.map(row => [
+          esc(row.month_label),
+          num(row.ldaps_mae_kwh, 1),
+          num(row.gfs_mae_kwh, 1),
+          esc(row.winner),
+          num(row.winner_margin_kwh, 1),
+          num(row.ldaps_bias_kwh, 1),
+          num(row.gfs_bias_kwh, 1),
+          num(row.rows, 0)
+        ])
+      );
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Source','Group','Train rows','Valid rows','Features','Best iter','MAE','Focus MAE','Bias'],
+        (run.target_metrics || []).map(row => [
+          esc(row.source === 'ldaps' ? 'LDAPS' : 'GFS'),
+          esc(row.target),
+          num(row.train_rows, 0),
+          num(row.valid_rows, 0),
+          num(row.feature_count, 0),
+          num(row.best_iteration, 0),
+          num(row.mae_kwh, 1),
+          num(row.focus_mae_kwh, 1),
+          num(row.bias_kwh, 1)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'weather_regime_classifier') {{
         renderWeatherRegimeAnalysis(run);
       }} else if (run.analysis_type === 'monthly_error_diagnostics') {{
         renderMonthlyErrorDiagnostics(run);
+      }} else if (run.analysis_type === 'forecast_source_comparison') {{
+        renderForecastSourceComparison(run);
       }} else {{
         renderScadaRegimeAnalysis(run);
       }}
