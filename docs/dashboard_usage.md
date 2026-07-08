@@ -28,6 +28,7 @@
 - `[Prediction] LightGBM`: `lightgbm_initial`
 - `[Prediction] GBDT Ensemble`: `gbdt_ensemble`
 - `[Data Analysis] SCADA Regime Analysis`: `scada_regime_analysis`
+- `[Data Analysis] Weather Regime Classifier Analysis`: `weather_regime_classifier`
 
 ## 필요한 데이터
 
@@ -233,6 +234,43 @@ SCADA 분석 방식:
 - SCADA power curve
 - 그룹별 관계 요약
 - 한국어/영어 분석 보고서
+
+## Weather Regime Classifier Analysis Run 재생성
+
+기상 데이터만으로 SCADA 기반 발전기 상태 pseudo-label을 얼마나 맞히는지 검증하려면 아래 명령을 실행합니다.
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python analyze_weather_regime_classifier.py \
+  --train-dir open/train \
+  --report-dir reports \
+  --run-id weather_regime_classifier
+```
+
+그 다음 대시보드를 재생성합니다.
+
+```bash
+/config/workspace/.tools/seawind-lgbm/bin/python - <<'PY'
+from report_results import build_dashboard
+build_dashboard()
+PY
+```
+
+분석 방식:
+
+- SCADA 10분 데이터로 시간별 dominant regime pseudo-label을 만듭니다.
+- GFS/LDAPS train 기상 데이터와 SCADA가 겹치는 시간만 사용합니다.
+- `2024-01-01 01:00:00` 이전 겹침 구간으로 LightGBM multiclass classifier를 학습합니다.
+- 2024년 겹침 구간에서 기상 기반 예측 상태와 SCADA 기반 상태의 일치율을 계산합니다.
+
+대시보드에서 확인할 수 있는 분석 결과:
+
+- SCADA 상태 분포와 기상 예측 상태 분포 비교
+- 그룹별 상태 일치율
+- 상태별 recall
+- confusion matrix
+- 그룹별 accuracy, balanced accuracy, macro F1
+- 상태별 precision, recall, F1
 
 ## 모델 재학습
 

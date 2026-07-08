@@ -925,13 +925,15 @@ def write_markdown_reports(run: dict[str, Any], legacy_path: Path) -> dict[str, 
 def build_dashboard_html(data: dict[str, Any]) -> str:
     payload = json.dumps(data, ensure_ascii=False, allow_nan=False)
     payload = payload.replace("</", "<\\/")
-    def section_heading(title: str, tip: str) -> str:
+    def section_heading(title: str, tip: str, heading_id: str | None = None, tip_id: str | None = None) -> str:
+        heading_attr = "" if heading_id is None else f' id="{heading_id}"'
+        tip_attr = "" if tip_id is None else f' id="{tip_id}"'
         return (
             '<div class="section-heading">'
-            f'<h2>{title}</h2>'
+            f'<h2{heading_attr}>{title}</h2>'
             f'<button class="tip-button" type="button" aria-expanded="false" aria-label="{title} 설명 보기">?</button>'
             '</div>'
-            f'<div class="tip-content" hidden>{tip}</div>'
+            f'<div class="tip-content" hidden{tip_attr}>{tip}</div>'
         )
 
     return f"""<!doctype html>
@@ -1324,13 +1326,13 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       </section>
       <section class="grid two">
         <div class="panel">
-          {section_heading("SCADA 상태 분포", "발전기별 10분 SCADA row를 rule-based regime으로 라벨링한 뒤, 그룹별 상태 비중을 보여줍니다. 특정 그룹에서 정지/고장 의심 또는 센서 이상 비중이 과도한지 확인합니다.")}
+          {section_heading("SCADA 상태 분포", "발전기별 10분 SCADA row를 rule-based regime으로 라벨링한 뒤, 그룹별 상태 비중을 보여줍니다. 특정 그룹에서 정지/고장 의심 또는 센서 이상 비중이 과도한지 확인합니다.", "analysisChart1Title", "analysisChart1Tip")}
           <div class="panel-body">
             <div id="analysisRegimeDistributionChart" class="bar-chart"></div>
           </div>
         </div>
         <div class="panel">
-          {section_heading("상태별 평균 발전량", "시간별 dominant regime 기준으로 KPX 실제 발전량 평균을 비교합니다. 상태가 발전량과 직접 관련이 있으면 상태별 평균 capacity factor 차이가 뚜렷하게 나타납니다.")}
+          {section_heading("상태별 평균 발전량", "시간별 dominant regime 기준으로 KPX 실제 발전량 평균을 비교합니다. 상태가 발전량과 직접 관련이 있으면 상태별 평균 capacity factor 차이가 뚜렷하게 나타납니다.", "analysisChart2Title", "analysisChart2Tip")}
           <div class="panel-body">
             <div id="analysisGenerationByRegimeChart" class="bar-chart"></div>
           </div>
@@ -1338,16 +1340,16 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       </section>
       <section class="grid two">
         <div class="panel">
-          {section_heading("상태 비중과 발전량 상관", "각 시간의 regime share와 실제 capacity factor의 상관계수를 그룹별로 보여줍니다. 양수는 해당 상태 비중이 높을수록 발전량이 큰 경향, 음수는 발전량이 낮은 경향입니다.")}
+          {section_heading("상태 비중과 발전량 상관", "각 시간의 regime share와 실제 capacity factor의 상관계수를 그룹별로 보여줍니다. 양수는 해당 상태 비중이 높을수록 발전량이 큰 경향, 음수는 발전량이 낮은 경향입니다.", "analysisChart3Title", "analysisChart3Tip")}
           <div class="panel-body">
             <div id="analysisCorrelationChart" class="bar-chart"></div>
           </div>
         </div>
         <div class="panel">
-          {section_heading("SCADA Power Curve", "SCADA 풍속 bin별 median/expected 발전량 비율을 그룹별로 보여줍니다. 이 곡선과 실제 발전량의 잔차를 이용해 출력제한 의심, 정지/고장 의심 같은 상태를 분리합니다.")}
+          {section_heading("SCADA Power Curve", "SCADA 풍속 bin별 median/expected 발전량 비율을 그룹별로 보여줍니다. 이 곡선과 실제 발전량의 잔차를 이용해 출력제한 의심, 정지/고장 의심 같은 상태를 분리합니다.", "analysisChart4Title", "analysisChart4Tip")}
           <div class="panel-body">
             <div id="analysisPowerCurveChart" class="chart"></div>
-            <div class="legend">
+            <div class="legend" id="analysisChart4Legend">
               <span style="--c:#0f766e">group 1 expected power norm</span>
               <span style="--c:#2563eb">group 2 expected power norm</span>
               <span style="--c:#b45309">group 3 expected power norm</span>
@@ -1357,11 +1359,11 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       </section>
       <section class="grid two">
         <div class="panel">
-          {section_heading("그룹별 관계 요약", "SCADA 집계 발전량과 KPX 라벨의 상관, dominant regime의 eta squared, 상태별 capacity factor 차이를 그룹별로 정리합니다. eta squared가 높을수록 상태 구분이 발전량 차이를 많이 설명합니다.")}
+          {section_heading("그룹별 관계 요약", "SCADA 집계 발전량과 KPX 라벨의 상관, dominant regime의 eta squared, 상태별 capacity factor 차이를 그룹별로 정리합니다. eta squared가 높을수록 상태 구분이 발전량 차이를 많이 설명합니다.", "analysisTable1Title", "analysisTable1Tip")}
           <div class="panel-body" id="analysisGroupRelationSummary"></div>
         </div>
         <div class="panel">
-          {section_heading("상태별 상세 표", "상태별 시간 수, 평균 발전량, 평균 capacity factor를 표로 정리합니다. 그래프에서 눈에 띄는 상태의 실제 수치를 확인하는 영역입니다.")}
+          {section_heading("상태별 상세 표", "상태별 시간 수, 평균 발전량, 평균 capacity factor를 표로 정리합니다. 그래프에서 눈에 띄는 상태의 실제 수치를 확인하는 영역입니다.", "analysisTable2Title", "analysisTable2Tip")}
           <div class="panel-body" id="analysisRegimeSummary"></div>
         </div>
       </section>
@@ -1693,6 +1695,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
     function cardValue(card) {{
       if (card.format === 'integer') return num(card.value, 0);
       if (card.format === 'number') return num(card.value, 4);
+      if (card.format === 'percent') return pct(card.value, 2);
       return esc(card.value);
     }}
     function groupShort(value) {{
@@ -1712,8 +1715,52 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       }});
       return Array.from(rowsByWs.values()).sort((a, b) => a.ws_value - b.ws_value);
     }}
-    function renderAnalysis(run) {{
+    function setAnalysisSectionText(values) {{
+      Object.entries(values).forEach(([id, text]) => {{
+        const el = document.getElementById(id);
+        if (el) el.textContent = text;
+      }});
+    }}
+    function renderConfusionMatrix(run) {{
+      const regimes = ['low_wind', 'normal_ramp_up', 'rated_or_saturated', 'curtailment_suspected', 'stopped_or_fault', 'unstable_or_sensor_abnormal'];
+      const labels = {{
+        low_wind: '저풍속',
+        normal_ramp_up: '정상 운전',
+        rated_or_saturated: '정격/포화',
+        curtailment_suspected: '출력제한',
+        stopped_or_fault: '정지/고장',
+        unstable_or_sensor_abnormal: '센서 이상'
+      }};
+      const lookup = new Map((run.confusion_matrix || []).map(row => [`${{row.actual_regime}}|${{row.predicted_regime}}`, row]));
+      const rows = regimes.map(actual => [
+        esc(labels[actual] || actual),
+        ...regimes.map(pred => {{
+          const item = lookup.get(`${{actual}}|${{pred}}`);
+          if (!item) return '0';
+          const value = item.count || 0;
+          const share = item.row_share === null || item.row_share === undefined ? '' : ` (${{pct(item.row_share, 0)}})`;
+          return `${{num(value, 0)}}${{share}}`;
+        }})
+      ]);
+      return table(['Actual \\ Pred', ...regimes.map(regime => labels[regime] || regime)], rows);
+    }}
+    function renderScadaRegimeAnalysis(run) {{
       showRunView('analysis');
+      setAnalysisSectionText({{
+        analysisChart1Title: 'SCADA 상태 분포',
+        analysisChart1Tip: '발전기별 10분 SCADA row를 rule-based regime으로 라벨링한 뒤, 그룹별 상태 비중을 보여줍니다. 특정 그룹에서 정지/고장 의심 또는 센서 이상 비중이 과도한지 확인합니다.',
+        analysisChart2Title: '상태별 평균 발전량',
+        analysisChart2Tip: '시간별 dominant regime 기준으로 KPX 실제 발전량 평균을 비교합니다. 상태가 발전량과 직접 관련이 있으면 상태별 평균 capacity factor 차이가 뚜렷하게 나타납니다.',
+        analysisChart3Title: '상태 비중과 발전량 상관',
+        analysisChart3Tip: '각 시간의 regime share와 실제 capacity factor의 상관계수를 그룹별로 보여줍니다. 양수는 해당 상태 비중이 높을수록 발전량이 큰 경향, 음수는 발전량이 낮은 경향입니다.',
+        analysisChart4Title: 'SCADA Power Curve',
+        analysisChart4Tip: 'SCADA 풍속 bin별 median/expected 발전량 비율을 그룹별로 보여줍니다. 이 곡선과 실제 발전량의 잔차를 이용해 출력제한 의심, 정지/고장 의심 같은 상태를 분리합니다.',
+        analysisTable1Title: '그룹별 관계 요약',
+        analysisTable1Tip: 'SCADA 집계 발전량과 KPX 라벨의 상관, dominant regime의 eta squared, 상태별 capacity factor 차이를 그룹별로 정리합니다. eta squared가 높을수록 상태 구분이 발전량 차이를 많이 설명합니다.',
+        analysisTable2Title: '상태별 상세 표',
+        analysisTable2Tip: '상태별 시간 수, 평균 발전량, 평균 capacity factor를 표로 정리합니다. 그래프에서 눈에 띄는 상태의 실제 수치를 확인하는 영역입니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '<span style="--c:#0f766e">group 1 expected power norm</span><span style="--c:#2563eb">group 2 expected power norm</span><span style="--c:#b45309">group 3 expected power norm</span>';
       document.getElementById('analysisNotice').innerHTML = '이 화면은 test 제출 결과가 아니라 train SCADA 데이터 분석 결과입니다. 발전기별 10분 SCADA 상태를 추정하고, 해당 상태가 시간별 KPX 발전량과 얼마나 직접적으로 연결되는지 확인합니다.';
       document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
         `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
@@ -1795,6 +1842,95 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         ])
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
+    function renderWeatherRegimeAnalysis(run) {{
+      showRunView('analysis');
+      setAnalysisSectionText({{
+        analysisChart1Title: 'SCADA vs 기상 예측 상태 분포',
+        analysisChart1Tip: '2024 validation 겹침 구간에서 SCADA 기반 상태 비중과 기상 기반 classifier 예측 상태 비중을 그룹별로 비교합니다.',
+        analysisChart2Title: '그룹별 상태 일치율',
+        analysisChart2Tip: '각 kpx_group별로 기상 기반 예측 상태가 SCADA 기반 상태와 정확히 일치한 비율입니다.',
+        analysisChart3Title: '상태별 Recall',
+        analysisChart3Tip: 'SCADA 기반 실제 상태별로 classifier가 해당 상태를 얼마나 잘 찾아냈는지 보여줍니다. 저빈도 상태는 accuracy보다 recall/F1을 함께 봐야 합니다.',
+        analysisChart4Title: 'Confusion Matrix',
+        analysisChart4Tip: '행은 SCADA 기반 상태, 열은 기상 기반 예측 상태입니다. 괄호 안 비율은 해당 실제 상태 row 안에서의 비중입니다.',
+        analysisTable1Title: '그룹별 분류 성능',
+        analysisTable1Tip: 'Accuracy는 전체 일치율, Balanced accuracy와 Macro F1은 상태별 불균형을 보정해서 보는 지표입니다.',
+        analysisTable2Title: '상태별 분류 성능',
+        analysisTable2Tip: '각 상태별 precision, recall, F1, 실제 support, 예측 count를 정리합니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML = '이 화면은 SCADA와 GFS/LDAPS 기상 데이터가 겹치는 train 기간에서, 기상 데이터만으로 SCADA 기반 발전기 상태 pseudo-label을 얼마나 맞히는지 검증한 결과입니다.';
+      document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
+      )).join('');
+
+      const distributionRows = [];
+      (run.regime_distribution_comparison || []).forEach(row => {{
+        distributionRows.push({{...row, kind: 'SCADA', value: row.actual_share}});
+        distributionRows.push({{...row, kind: 'Weather', value: row.predicted_share}});
+      }});
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        distributionRows.filter(row => Number(row.value) > 0).sort((a, b) => a.group.localeCompare(b.group) || a.regime.localeCompare(b.regime) || a.kind.localeCompare(b.kind)),
+        row => `${{groupShort(row.group)}} ${{row.kind}} ${{regimeLabel(row)}}`,
+        row => row.value,
+        row => row.kind === 'SCADA' ? (regimeColors[row.regime] || '#64748b') : '#94a3b8',
+        value => pct(value, 1),
+        'SCADA and weather predicted regime distribution'
+      );
+
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        (run.group_metrics || []).sort((a, b) => a.group.localeCompare(b.group)),
+        row => groupShort(row.group),
+        row => row.accuracy,
+        () => '#2563eb',
+        value => pct(value, 2),
+        'Group regime agreement accuracy'
+      );
+
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        (run.class_metrics || []).filter(row => Number(row.support) > 0).sort((a, b) => Number(b.support) - Number(a.support)),
+        row => regimeLabel(row),
+        row => row.recall,
+        row => regimeColors[row.regime] || '#64748b',
+        value => pct(value, 2),
+        'Regime recall'
+      );
+
+      document.getElementById('analysisPowerCurveChart').innerHTML = renderConfusionMatrix(run);
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Group','Rows','Accuracy','Balanced Acc','Macro F1','Weighted F1'],
+        (run.group_metrics || []).map(row => [
+          esc(row.group),
+          num(row.rows, 0),
+          pct(row.accuracy, 2),
+          pct(row.balanced_accuracy, 2),
+          num(row.macro_f1, 4),
+          num(row.weighted_f1, 4)
+        ])
+      );
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Regime','Support','Predicted','Precision','Recall','F1'],
+        (run.class_metrics || []).map(row => [
+          esc(regimeLabel(row)),
+          num(row.support, 0),
+          num(row.predicted_count, 0),
+          num(row.precision, 4),
+          num(row.recall, 4),
+          num(row.f1, 4)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
+    function renderAnalysis(run) {{
+      if (run.analysis_type === 'weather_regime_classifier') {{
+        renderWeatherRegimeAnalysis(run);
+      }} else {{
+        renderScadaRegimeAnalysis(run);
+      }}
     }}
     function renderPrediction(run) {{
       showRunView('prediction');

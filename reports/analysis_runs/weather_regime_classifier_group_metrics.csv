@@ -1,0 +1,4 @@
+﻿rows,accuracy,balanced_accuracy,macro_f1,weighted_f1,group
+8784,0.772199,0.570016,0.543532,0.778721,kpx_group_1
+8784,0.74408,0.562064,0.534005,0.750899,kpx_group_2
+8784,0.788821,0.530019,0.501878,0.789898,kpx_group_3

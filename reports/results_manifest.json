@@ -1,8 +1,779 @@
 {
-  "generated_at_utc": "2026-07-07 11:24:48 UTC",
+  "generated_at_utc": "2026-07-08 11:02:22 UTC",
   "dacon_evaluation_url": "https://dacon.io/competitions/official/236727/overview/evaluation",
   "official_scores_path": "reports/official_scores.json",
   "runs": [
+    {
+      "run_id": "weather_regime_classifier",
+      "run_name": "Weather Regime Classifier Analysis",
+      "run_type": "analysis",
+      "analysis_type": "weather_regime_classifier",
+      "created_at_utc": "2026-07-08 11:01:26 UTC",
+      "description": "Weather-only multiclass classifier agreement against SCADA-derived regime pseudo-labels.",
+      "method": {
+        "target": "Hourly dominant regime from SCADA pseudo-labels.",
+        "features": "GFS/LDAPS aggregate weather, nearby-grid wind features, forecast horizon, time features, group id, group capacity.",
+        "split": "train < 2024-01-01 01:00:00, validation >= 2024-01-01 01:00:00",
+        "model": "LightGBM LGBMClassifier objective=multiclass, class_weight=balanced"
+      },
+      "summary_cards": [
+        {
+          "label": "Validation rows",
+          "value": 26352,
+          "note": "2024 overlap rows",
+          "format": "integer"
+        },
+        {
+          "label": "Accuracy",
+          "value": 0.768367,
+          "note": "exact regime match",
+          "format": "percent"
+        },
+        {
+          "label": "Balanced Accuracy",
+          "value": 0.496958,
+          "note": "class-balanced agreement",
+          "format": "percent"
+        },
+        {
+          "label": "Macro F1",
+          "value": 0.475372,
+          "note": "rare regimes weighted equally",
+          "format": "number"
+        },
+        {
+          "label": "Feature Count",
+          "value": 747,
+          "note": "weather/time/group features",
+          "format": "integer"
+        }
+      ],
+      "overall_metrics": {
+        "rows": 26352,
+        "accuracy": 0.768367,
+        "balanced_accuracy": 0.496958,
+        "macro_f1": 0.475372,
+        "weighted_f1": 0.772977,
+        "train_rows": 43800,
+        "valid_rows": 26352,
+        "feature_count": 747,
+        "best_iteration": 195,
+        "valid_start": "2024-01-01 01:00:00"
+      },
+      "group_metrics": [
+        {
+          "rows": 8784,
+          "accuracy": 0.772199,
+          "balanced_accuracy": 0.570016,
+          "macro_f1": 0.543532,
+          "weighted_f1": 0.778721,
+          "group": "kpx_group_1"
+        },
+        {
+          "rows": 8784,
+          "accuracy": 0.74408,
+          "balanced_accuracy": 0.562064,
+          "macro_f1": 0.534005,
+          "weighted_f1": 0.750899,
+          "group": "kpx_group_2"
+        },
+        {
+          "rows": 8784,
+          "accuracy": 0.788821,
+          "balanced_accuracy": 0.530019,
+          "macro_f1": 0.501878,
+          "weighted_f1": 0.789898,
+          "group": "kpx_group_3"
+        }
+      ],
+      "class_metrics": [
+        {
+          "regime": "low_wind",
+          "regime_ko": "저풍속",
+          "precision": 0.615869,
+          "recall": 0.78626,
+          "f1": 0.690711,
+          "support": 4847,
+          "predicted_count": 6188
+        },
+        {
+          "regime": "normal_ramp_up",
+          "regime_ko": "정상 증가 구간",
+          "precision": 0.88282,
+          "recall": 0.775056,
+          "f1": 0.825436,
+          "support": 17351,
+          "predicted_count": 15233
+        },
+        {
+          "regime": "rated_or_saturated",
+          "regime_ko": "정격/포화 구간",
+          "precision": 0.592371,
+          "recall": 0.789684,
+          "f1": 0.676942,
+          "support": 2753,
+          "predicted_count": 3670
+        },
+        {
+          "regime": "curtailment_suspected",
+          "regime_ko": "출력제한 의심",
+          "precision": 0.5,
+          "recall": 0.014085,
+          "f1": 0.027397,
+          "support": 71,
+          "predicted_count": 2
+        },
+        {
+          "regime": "stopped_or_fault",
+          "regime_ko": "정지/고장 의심",
+          "precision": 0.647574,
+          "recall": 0.616667,
+          "f1": 0.631742,
+          "support": 1320,
+          "predicted_count": 1257
+        },
+        {
+          "regime": "unstable_or_sensor_abnormal",
+          "regime_ko": "불안정/센서 이상",
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 10,
+          "predicted_count": 2
+        }
+      ],
+      "confusion_matrix": [
+        {
+          "actual_regime": "low_wind",
+          "actual_regime_ko": "저풍속",
+          "predicted_regime": "low_wind",
+          "predicted_regime_ko": "저풍속",
+          "count": 3811,
+          "row_share": 0.78626
+        },
+        {
+          "actual_regime": "low_wind",
+          "actual_regime_ko": "저풍속",
+          "predicted_regime": "normal_ramp_up",
+          "predicted_regime_ko": "정상 증가 구간",
+          "count": 993,
+          "row_share": 0.204869
+        },
+        {
+          "actual_regime": "low_wind",
+          "actual_regime_ko": "저풍속",
+          "predicted_regime": "rated_or_saturated",
+          "predicted_regime_ko": "정격/포화 구간",
+          "count": 2,
+          "row_share": 0.000413
+        },
+        {
+          "actual_regime": "low_wind",
+          "actual_regime_ko": "저풍속",
+          "predicted_regime": "curtailment_suspected",
+          "predicted_regime_ko": "출력제한 의심",
+          "count": 0,
+          "row_share": 0.0
+        },
+        {
+          "actual_regime": "low_wind",
+          "actual_regime_ko": "저풍속",
+          "predicted_regime": "stopped_or_fault",
+          "predicted_regime_ko": "정지/고장 의심",
+          "count": 40,
+          "row_share": 0.008253
+        },
+        {
+          "actual_regime": "low_wind",
+          "actual_regime_ko": "저풍속",
+          "predicted_regime": "unstable_or_sensor_abnormal",
+          "predicted_regime_ko": "불안정/센서 이상",
+          "count": 1,
+          "row_share": 0.000206
+        },
+        {
+          "actual_regime": "normal_ramp_up",
+          "actual_regime_ko": "정상 증가 구간",
+          "predicted_regime": "low_wind",
+          "predicted_regime_ko": "저풍속",
+          "count": 2274,
+          "row_share": 0.131059
+        },
+        {
+          "actual_regime": "normal_ramp_up",
+          "actual_regime_ko": "정상 증가 구간",
+          "predicted_regime": "normal_ramp_up",
+          "predicted_regime_ko": "정상 증가 구간",
+          "count": 13448,
+          "row_share": 0.775056
+        },
+        {
+          "actual_regime": "normal_ramp_up",
+          "actual_regime_ko": "정상 증가 구간",
+          "predicted_regime": "rated_or_saturated",
+          "predicted_regime_ko": "정격/포화 구간",
+          "count": 1331,
+          "row_share": 0.07671
+        },
+        {
+          "actual_regime": "normal_ramp_up",
+          "actual_regime_ko": "정상 증가 구간",
+          "predicted_regime": "curtailment_suspected",
+          "predicted_regime_ko": "출력제한 의심",
+          "count": 0,
+          "row_share": 0.0
+        },
+        {
+          "actual_regime": "normal_ramp_up",
+          "actual_regime_ko": "정상 증가 구간",
+          "predicted_regime": "stopped_or_fault",
+          "predicted_regime_ko": "정지/고장 의심",
+          "count": 297,
+          "row_share": 0.017117
+        },
+        {
+          "actual_regime": "normal_ramp_up",
+          "actual_regime_ko": "정상 증가 구간",
+          "predicted_regime": "unstable_or_sensor_abnormal",
+          "predicted_regime_ko": "불안정/센서 이상",
+          "count": 1,
+          "row_share": 5.8e-05
+        },
+        {
+          "actual_regime": "rated_or_saturated",
+          "actual_regime_ko": "정격/포화 구간",
+          "predicted_regime": "low_wind",
+          "predicted_regime_ko": "저풍속",
+          "count": 1,
+          "row_share": 0.000363
+        },
+        {
+          "actual_regime": "rated_or_saturated",
+          "actual_regime_ko": "정격/포화 구간",
+          "predicted_regime": "normal_ramp_up",
+          "predicted_regime_ko": "정상 증가 구간",
+          "count": 488,
+          "row_share": 0.177261
+        },
+        {
+          "actual_regime": "rated_or_saturated",
+          "actual_regime_ko": "정격/포화 구간",
+          "predicted_regime": "rated_or_saturated",
+          "predicted_regime_ko": "정격/포화 구간",
+          "count": 2174,
+          "row_share": 0.789684
+        },
+        {
+          "actual_regime": "rated_or_saturated",
+          "actual_regime_ko": "정격/포화 구간",
+          "predicted_regime": "curtailment_suspected",
+          "predicted_regime_ko": "출력제한 의심",
+          "count": 1,
+          "row_share": 0.000363
+        },
+        {
+          "actual_regime": "rated_or_saturated",
+          "actual_regime_ko": "정격/포화 구간",
+          "predicted_regime": "stopped_or_fault",
+          "predicted_regime_ko": "정지/고장 의심",
+          "count": 89,
+          "row_share": 0.032328
+        },
+        {
+          "actual_regime": "rated_or_saturated",
+          "actual_regime_ko": "정격/포화 구간",
+          "predicted_regime": "unstable_or_sensor_abnormal",
+          "predicted_regime_ko": "불안정/센서 이상",
+          "count": 0,
+          "row_share": 0.0
+        },
+        {
+          "actual_regime": "curtailment_suspected",
+          "actual_regime_ko": "출력제한 의심",
+          "predicted_regime": "low_wind",
+          "predicted_regime_ko": "저풍속",
+          "count": 0,
+          "row_share": 0.0
+        },
+        {
+          "actual_regime": "curtailment_suspected",
+          "actual_regime_ko": "출력제한 의심",
+          "predicted_regime": "normal_ramp_up",
+          "predicted_regime_ko": "정상 증가 구간",
+          "count": 15,
+          "row_share": 0.211268
+        },
+        {
+          "actual_regime": "curtailment_suspected",
+          "actual_regime_ko": "출력제한 의심",
+          "predicted_regime": "rated_or_saturated",
+          "predicted_regime_ko": "정격/포화 구간",
+          "count": 38,
+          "row_share": 0.535211
+        },
+        {
+          "actual_regime": "curtailment_suspected",
+          "actual_regime_ko": "출력제한 의심",
+          "predicted_regime": "curtailment_suspected",
+          "predicted_regime_ko": "출력제한 의심",
+          "count": 1,
+          "row_share": 0.014085
+        },
+        {
+          "actual_regime": "curtailment_suspected",
+          "actual_regime_ko": "출력제한 의심",
+          "predicted_regime": "stopped_or_fault",
+          "predicted_regime_ko": "정지/고장 의심",
+          "count": 17,
+          "row_share": 0.239437
+        },
+        {
+          "actual_regime": "curtailment_suspected",
+          "actual_regime_ko": "출력제한 의심",
+          "predicted_regime": "unstable_or_sensor_abnormal",
+          "predicted_regime_ko": "불안정/센서 이상",
+          "count": 0,
+          "row_share": 0.0
+        },
+        {
+          "actual_regime": "stopped_or_fault",
+          "actual_regime_ko": "정지/고장 의심",
+          "predicted_regime": "low_wind",
+          "predicted_regime_ko": "저풍속",
+          "count": 98,
+          "row_share": 0.074242
+        },
+        {
+          "actual_regime": "stopped_or_fault",
+          "actual_regime_ko": "정지/고장 의심",
+          "predicted_regime": "normal_ramp_up",
+          "predicted_regime_ko": "정상 증가 구간",
+          "count": 283,
+          "row_share": 0.214394
+        },
+        {
+          "actual_regime": "stopped_or_fault",
+          "actual_regime_ko": "정지/고장 의심",
+          "predicted_regime": "rated_or_saturated",
+          "predicted_regime_ko": "정격/포화 구간",
+          "count": 125,
+          "row_share": 0.094697
+        },
+        {
+          "actual_regime": "stopped_or_fault",
+          "actual_regime_ko": "정지/고장 의심",
+          "predicted_regime": "curtailment_suspected",
+          "predicted_regime_ko": "출력제한 의심",
+          "count": 0,
+          "row_share": 0.0
+        },
+        {
+          "actual_regime": "stopped_or_fault",
+          "actual_regime_ko": "정지/고장 의심",
+          "predicted_regime": "stopped_or_fault",
+          "predicted_regime_ko": "정지/고장 의심",
+          "count": 814,
+          "row_share": 0.616667
+        },
+        {
+          "actual_regime": "stopped_or_fault",
+          "actual_regime_ko": "정지/고장 의심",
+          "predicted_regime": "unstable_or_sensor_abnormal",
+          "predicted_regime_ko": "불안정/센서 이상",
+          "count": 0,
+          "row_share": 0.0
+        },
+        {
+          "actual_regime": "unstable_or_sensor_abnormal",
+          "actual_regime_ko": "불안정/센서 이상",
+          "predicted_regime": "low_wind",
+          "predicted_regime_ko": "저풍속",
+          "count": 4,
+          "row_share": 0.4
+        },
+        {
+          "actual_regime": "unstable_or_sensor_abnormal",
+          "actual_regime_ko": "불안정/센서 이상",
+          "predicted_regime": "normal_ramp_up",
+          "predicted_regime_ko": "정상 증가 구간",
+          "count": 6,
+          "row_share": 0.6
+        },
+        {
+          "actual_regime": "unstable_or_sensor_abnormal",
+          "actual_regime_ko": "불안정/센서 이상",
+          "predicted_regime": "rated_or_saturated",
+          "predicted_regime_ko": "정격/포화 구간",
+          "count": 0,
+          "row_share": 0.0
+        },
+        {
+          "actual_regime": "unstable_or_sensor_abnormal",
+          "actual_regime_ko": "불안정/센서 이상",
+          "predicted_regime": "curtailment_suspected",
+          "predicted_regime_ko": "출력제한 의심",
+          "count": 0,
+          "row_share": 0.0
+        },
+        {
+          "actual_regime": "unstable_or_sensor_abnormal",
+          "actual_regime_ko": "불안정/센서 이상",
+          "predicted_regime": "stopped_or_fault",
+          "predicted_regime_ko": "정지/고장 의심",
+          "count": 0,
+          "row_share": 0.0
+        },
+        {
+          "actual_regime": "unstable_or_sensor_abnormal",
+          "actual_regime_ko": "불안정/센서 이상",
+          "predicted_regime": "unstable_or_sensor_abnormal",
+          "predicted_regime_ko": "불안정/센서 이상",
+          "count": 0,
+          "row_share": 0.0
+        }
+      ],
+      "regime_distribution_comparison": [
+        {
+          "group": "kpx_group_1",
+          "regime": "low_wind",
+          "regime_ko": "저풍속",
+          "actual_count": 1082,
+          "predicted_count": 1408,
+          "actual_share": 0.123179,
+          "predicted_share": 0.160291
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "normal_ramp_up",
+          "regime_ko": "정상 증가 구간",
+          "actual_count": 6329,
+          "predicted_count": 5753,
+          "actual_share": 0.720515,
+          "predicted_share": 0.654941
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "rated_or_saturated",
+          "regime_ko": "정격/포화 구간",
+          "actual_count": 847,
+          "predicted_count": 1216,
+          "actual_share": 0.096425,
+          "predicted_share": 0.138434
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "curtailment_suspected",
+          "regime_ko": "출력제한 의심",
+          "actual_count": 19,
+          "predicted_count": 0,
+          "actual_share": 0.002163,
+          "predicted_share": 0.0
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "stopped_or_fault",
+          "regime_ko": "정지/고장 의심",
+          "actual_count": 507,
+          "predicted_count": 407,
+          "actual_share": 0.057719,
+          "predicted_share": 0.046334
+        },
+        {
+          "group": "kpx_group_1",
+          "regime": "unstable_or_sensor_abnormal",
+          "regime_ko": "불안정/센서 이상",
+          "actual_count": 0,
+          "predicted_count": 0,
+          "actual_share": 0.0,
+          "predicted_share": 0.0
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "low_wind",
+          "regime_ko": "저풍속",
+          "actual_count": 1072,
+          "predicted_count": 1455,
+          "actual_share": 0.12204,
+          "predicted_share": 0.165642
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "normal_ramp_up",
+          "regime_ko": "정상 증가 구간",
+          "actual_count": 6038,
+          "predicted_count": 5297,
+          "actual_share": 0.687386,
+          "predicted_share": 0.603028
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "rated_or_saturated",
+          "regime_ko": "정격/포화 구간",
+          "actual_count": 1102,
+          "predicted_count": 1602,
+          "actual_share": 0.125455,
+          "predicted_share": 0.182377
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "curtailment_suspected",
+          "regime_ko": "출력제한 의심",
+          "actual_count": 35,
+          "predicted_count": 0,
+          "actual_share": 0.003985,
+          "predicted_share": 0.0
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "stopped_or_fault",
+          "regime_ko": "정지/고장 의심",
+          "actual_count": 537,
+          "predicted_count": 430,
+          "actual_share": 0.061134,
+          "predicted_share": 0.048953
+        },
+        {
+          "group": "kpx_group_2",
+          "regime": "unstable_or_sensor_abnormal",
+          "regime_ko": "불안정/센서 이상",
+          "actual_count": 0,
+          "predicted_count": 0,
+          "actual_share": 0.0,
+          "predicted_share": 0.0
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "low_wind",
+          "regime_ko": "저풍속",
+          "actual_count": 2693,
+          "predicted_count": 3325,
+          "actual_share": 0.30658,
+          "predicted_share": 0.378529
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "normal_ramp_up",
+          "regime_ko": "정상 증가 구간",
+          "actual_count": 4984,
+          "predicted_count": 4183,
+          "actual_share": 0.567395,
+          "predicted_share": 0.476207
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "rated_or_saturated",
+          "regime_ko": "정격/포화 구간",
+          "actual_count": 804,
+          "predicted_count": 852,
+          "actual_share": 0.09153,
+          "predicted_share": 0.096995
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "curtailment_suspected",
+          "regime_ko": "출력제한 의심",
+          "actual_count": 17,
+          "predicted_count": 2,
+          "actual_share": 0.001935,
+          "predicted_share": 0.000228
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "stopped_or_fault",
+          "regime_ko": "정지/고장 의심",
+          "actual_count": 276,
+          "predicted_count": 420,
+          "actual_share": 0.031421,
+          "predicted_share": 0.047814
+        },
+        {
+          "group": "kpx_group_3",
+          "regime": "unstable_or_sensor_abnormal",
+          "regime_ko": "불안정/센서 이상",
+          "actual_count": 10,
+          "predicted_count": 2,
+          "actual_share": 0.001138,
+          "predicted_share": 0.000228
+        }
+      ],
+      "feature_importance": [
+        {
+          "feature": "day",
+          "importance": 586
+        },
+        {
+          "feature": "gfs_isobaricInhPa_850_u_mean",
+          "importance": 489
+        },
+        {
+          "feature": "doy_sin",
+          "importance": 464
+        },
+        {
+          "feature": "gfs_isobaricInhPa_850_u_max",
+          "importance": 461
+        },
+        {
+          "feature": "doy_cos",
+          "importance": 449
+        },
+        {
+          "feature": "gfs_isobaricInhPa_850_u_min",
+          "importance": 392
+        },
+        {
+          "feature": "dayofyear",
+          "importance": 380
+        },
+        {
+          "feature": "gfs_isobaricInhPa_850_t_std",
+          "importance": 376
+        },
+        {
+          "feature": "gfs_heightAboveGround_2_2sh_std",
+          "importance": 369
+        },
+        {
+          "feature": "gfs_surface_0_dlwrf_std",
+          "importance": 368
+        },
+        {
+          "feature": "ldaps_kpx_group_3_near_ws50_std",
+          "importance": 345
+        },
+        {
+          "feature": "gfs_isobaricInhPa_500_t_std",
+          "importance": 343
+        },
+        {
+          "feature": "gfs_isobaricInhPa_850_u_std",
+          "importance": 341
+        },
+        {
+          "feature": "gfs_meanSea_0_prmsl_std",
+          "importance": 331
+        },
+        {
+          "feature": "gfs_isobaricInhPa_700_u_std",
+          "importance": 303
+        },
+        {
+          "feature": "ldaps_heightAboveGround_2_dpt_std",
+          "importance": 300
+        },
+        {
+          "feature": "gfs_isobaricInhPa_850_r_std",
+          "importance": 292
+        },
+        {
+          "feature": "gfs_isobaricInhPa_500_u_min",
+          "importance": 285
+        },
+        {
+          "feature": "gfs_surface_0_tp_mean",
+          "importance": 275
+        },
+        {
+          "feature": "gfs_isobaricInhPa_700_v_std",
+          "importance": 274
+        },
+        {
+          "feature": "gfs_isobaricInhPa_500_v_max",
+          "importance": 274
+        },
+        {
+          "feature": "gfs_isobaricInhPa_500_gh_std",
+          "importance": 270
+        },
+        {
+          "feature": "gfs_isobaricInhPa_850_v_max",
+          "importance": 269
+        },
+        {
+          "feature": "gfs_isobaricInhPa_700_u_min",
+          "importance": 269
+        },
+        {
+          "feature": "gfs_isobaricInhPa_700_v_min",
+          "importance": 266
+        },
+        {
+          "feature": "ldaps_surface_0_NDNLW_std",
+          "importance": 263
+        },
+        {
+          "feature": "gfs_heightAboveGround_2_2r_std",
+          "importance": 258
+        },
+        {
+          "feature": "gfs_isobaricInhPa_700_t_std",
+          "importance": 252
+        },
+        {
+          "feature": "gfs_isobaricInhPa_500_v_min",
+          "importance": 252
+        },
+        {
+          "feature": "gfs_isobaricInhPa_500_v_std",
+          "importance": 249
+        },
+        {
+          "feature": "gfs_isobaricInhPa_500_u_max",
+          "importance": 245
+        },
+        {
+          "feature": "gfs_isobaricInhPa_700_u_max",
+          "importance": 243
+        },
+        {
+          "feature": "ldaps_heightAboveGround_5_XBLWS_min",
+          "importance": 242
+        },
+        {
+          "feature": "gfs_isobaricInhPa_850_v_std",
+          "importance": 241
+        },
+        {
+          "feature": "ldaps_kpx_group_1_grid5_minus_grid6_ws50",
+          "importance": 241
+        },
+        {
+          "feature": "gfs_atmosphere_0_tcc_std",
+          "importance": 239
+        },
+        {
+          "feature": "ldaps_heightAboveGround_2_r_std",
+          "importance": 238
+        },
+        {
+          "feature": "gfs_isobaricInhPa_850_r_min",
+          "importance": 235
+        },
+        {
+          "feature": "hour_sin",
+          "importance": 234
+        },
+        {
+          "feature": "ldaps_kpx_group_3_near_shear_10_50_std",
+          "importance": 231
+        }
+      ],
+      "artifacts": {
+        "run_json_path": "reports/analysis_runs/weather_regime_classifier.json",
+        "validation_predictions_csv_path": "reports/analysis_runs/weather_regime_classifier_validation_predictions.csv",
+        "group_metrics_csv_path": "reports/analysis_runs/weather_regime_classifier_group_metrics.csv",
+        "class_metrics_csv_path": "reports/analysis_runs/weather_regime_classifier_class_metrics.csv",
+        "confusion_matrix_csv_path": "reports/analysis_runs/weather_regime_classifier_confusion_matrix.csv",
+        "distribution_comparison_csv_path": "reports/analysis_runs/weather_regime_classifier_distribution_comparison.csv",
+        "feature_importance_csv_path": "reports/analysis_runs/weather_regime_classifier_feature_importance.csv",
+        "report_path": "reports/weather_regime_classifier_report.md",
+        "report_ko_path": "reports/weather_regime_classifier_report_ko.md",
+        "report_en_path": "reports/weather_regime_classifier_report_en.md"
+      },
+      "report_markdown_ko": "# Weather Regime Classifier 분석 보고서\n\n## 분석 모델 설명\n- 목적: SCADA와 GFS/LDAPS 기상 데이터가 겹치는 구간에서 SCADA 기반 발전기 상태를 pseudo-label로 만들고, 기상 데이터만으로 그 상태를 얼마나 맞히는지 검증합니다.\n- 입력 feature: GFS/LDAPS grid 집계 feature, 그룹별 근접 grid 풍속 feature, LDAPS-GFS 차이 feature, 시간 feature, group id/capacity입니다.\n- 타깃: SCADA 10분 데이터로 만든 시간별 dominant regime입니다.\n- 검증 방식: `2024-01-01 01:00:00` 이전 겹치는 구간으로 LightGBM multiclass classifier를 학습하고, 2024년 겹치는 구간에서 SCADA 기반 상태와 기상 기반 예측 상태의 일치율을 계산합니다.\n- 주의: `normal_ramp_up` 이름은 기존 SCADA 분석 라벨을 그대로 쓴 것이며, 실제 의미는 정상 부분부하/정상 운전 구간에 가깝습니다.\n\n## 요약\n- Train rows: 43,800\n- Validation rows: 26,352\n- Feature count: 747\n- Overall accuracy: 76.84%\n- Balanced accuracy: 49.70%\n- Macro F1: 0.4754\n- Weighted F1: 0.7730\n\n## 그룹별 일치율\n| Group | Rows | Accuracy | Balanced accuracy | Macro F1 | Weighted F1 |\n|---|---:|---:|---:|---:|---:|\n| kpx_group_1 | 8,784 | 77.22% | 57.00% | 0.5435 | 0.7787 |\n| kpx_group_2 | 8,784 | 74.41% | 56.21% | 0.5340 | 0.7509 |\n| kpx_group_3 | 8,784 | 78.88% | 53.00% | 0.5019 | 0.7899 |\n\n## 상태별 성능\n| Regime | Support | Predicted | Precision | Recall | F1 |\n|---|---:|---:|---:|---:|---:|\n| 저풍속 | 4,847 | 6,188 | 0.6159 | 0.7863 | 0.6907 |\n| 정상 증가 구간 | 17,351 | 15,233 | 0.8828 | 0.7751 | 0.8254 |\n| 정격/포화 구간 | 2,753 | 3,670 | 0.5924 | 0.7897 | 0.6769 |\n| 출력제한 의심 | 71 | 2 | 0.5000 | 0.0141 | 0.0274 |\n| 정지/고장 의심 | 1,320 | 1,257 | 0.6476 | 0.6167 | 0.6317 |\n| 불안정/센서 이상 | 10 | 2 | 0.0000 | 0.0000 | 0.0000 |\n\n## 해석\n- Overall accuracy는 전체 시간 중 기상 기반 예측 상태가 SCADA 기반 상태와 정확히 일치한 비율입니다.\n- Balanced accuracy와 Macro F1은 저빈도 상태까지 같은 비중으로 반영하므로, class imbalance가 큰 regime 문제에서는 accuracy보다 더 엄격한 지표입니다.\n- 이 분석의 결과가 충분히 좋으면, 다음 단계에서 classifier의 class probability를 발전량 예측 모델의 추가 feature로 사용할 수 있습니다.\n",
+      "report_markdown_en": "# Weather Regime Classifier Analysis Report\n\n## Analysis Model\n- Objective: use overlapping SCADA and GFS/LDAPS weather periods to create SCADA-derived regime pseudo-labels, then test how well weather-only features can predict those regimes.\n- Input features: GFS/LDAPS grid aggregates, group-specific nearby-grid wind features, LDAPS-GFS disagreement features, calendar features, group id, and group capacity.\n- Target: hourly dominant regime derived from 10-minute SCADA records.\n- Validation: train a LightGBM multiclass classifier before `2024-01-01 01:00:00` and evaluate agreement against SCADA-derived regimes in 2024.\n- Note: `normal_ramp_up` keeps the existing SCADA label name, but its meaning is closer to normal partial-load operation.\n\n## Summary\n- Train rows: 43,800\n- Validation rows: 26,352\n- Feature count: 747\n- Overall accuracy: 76.84%\n- Balanced accuracy: 49.70%\n- Macro F1: 0.4754\n- Weighted F1: 0.7730\n\n## Group Agreement\n| Group | Rows | Accuracy | Balanced accuracy | Macro F1 | Weighted F1 |\n|---|---:|---:|---:|---:|---:|\n| kpx_group_1 | 8,784 | 77.22% | 57.00% | 0.5435 | 0.7787 |\n| kpx_group_2 | 8,784 | 74.41% | 56.21% | 0.5340 | 0.7509 |\n| kpx_group_3 | 8,784 | 78.88% | 53.00% | 0.5019 | 0.7899 |\n\n## Class Metrics\n| Regime | Support | Predicted | Precision | Recall | F1 |\n|---|---:|---:|---:|---:|---:|\n| low_wind | 4,847 | 6,188 | 0.6159 | 0.7863 | 0.6907 |\n| normal_ramp_up | 17,351 | 15,233 | 0.8828 | 0.7751 | 0.8254 |\n| rated_or_saturated | 2,753 | 3,670 | 0.5924 | 0.7897 | 0.6769 |\n| curtailment_suspected | 71 | 2 | 0.5000 | 0.0141 | 0.0274 |\n| stopped_or_fault | 1,320 | 1,257 | 0.6476 | 0.6167 | 0.6317 |\n| unstable_or_sensor_abnormal | 10 | 2 | 0.0000 | 0.0000 | 0.0000 |\n\n## Interpretation\n- Overall accuracy is the exact-match rate between weather-predicted regimes and SCADA-derived regimes.\n- Balanced accuracy and Macro F1 give rare regimes equal weight, so they are stricter than raw accuracy for this imbalanced classification problem.\n- If this analysis is strong enough, the next step is to use classifier probabilities as extra features in the final power forecasting model.\n",
+      "report_markdown": "# Weather Regime Classifier 분석 보고서\n\n## 분석 모델 설명\n- 목적: SCADA와 GFS/LDAPS 기상 데이터가 겹치는 구간에서 SCADA 기반 발전기 상태를 pseudo-label로 만들고, 기상 데이터만으로 그 상태를 얼마나 맞히는지 검증합니다.\n- 입력 feature: GFS/LDAPS grid 집계 feature, 그룹별 근접 grid 풍속 feature, LDAPS-GFS 차이 feature, 시간 feature, group id/capacity입니다.\n- 타깃: SCADA 10분 데이터로 만든 시간별 dominant regime입니다.\n- 검증 방식: `2024-01-01 01:00:00` 이전 겹치는 구간으로 LightGBM multiclass classifier를 학습하고, 2024년 겹치는 구간에서 SCADA 기반 상태와 기상 기반 예측 상태의 일치율을 계산합니다.\n- 주의: `normal_ramp_up` 이름은 기존 SCADA 분석 라벨을 그대로 쓴 것이며, 실제 의미는 정상 부분부하/정상 운전 구간에 가깝습니다.\n\n## 요약\n- Train rows: 43,800\n- Validation rows: 26,352\n- Feature count: 747\n- Overall accuracy: 76.84%\n- Balanced accuracy: 49.70%\n- Macro F1: 0.4754\n- Weighted F1: 0.7730\n\n## 그룹별 일치율\n| Group | Rows | Accuracy | Balanced accuracy | Macro F1 | Weighted F1 |\n|---|---:|---:|---:|---:|---:|\n| kpx_group_1 | 8,784 | 77.22% | 57.00% | 0.5435 | 0.7787 |\n| kpx_group_2 | 8,784 | 74.41% | 56.21% | 0.5340 | 0.7509 |\n| kpx_group_3 | 8,784 | 78.88% | 53.00% | 0.5019 | 0.7899 |\n\n## 상태별 성능\n| Regime | Support | Predicted | Precision | Recall | F1 |\n|---|---:|---:|---:|---:|---:|\n| 저풍속 | 4,847 | 6,188 | 0.6159 | 0.7863 | 0.6907 |\n| 정상 증가 구간 | 17,351 | 15,233 | 0.8828 | 0.7751 | 0.8254 |\n| 정격/포화 구간 | 2,753 | 3,670 | 0.5924 | 0.7897 | 0.6769 |\n| 출력제한 의심 | 71 | 2 | 0.5000 | 0.0141 | 0.0274 |\n| 정지/고장 의심 | 1,320 | 1,257 | 0.6476 | 0.6167 | 0.6317 |\n| 불안정/센서 이상 | 10 | 2 | 0.0000 | 0.0000 | 0.0000 |\n\n## 해석\n- Overall accuracy는 전체 시간 중 기상 기반 예측 상태가 SCADA 기반 상태와 정확히 일치한 비율입니다.\n- Balanced accuracy와 Macro F1은 저빈도 상태까지 같은 비중으로 반영하므로, class imbalance가 큰 regime 문제에서는 accuracy보다 더 엄격한 지표입니다.\n- 이 분석의 결과가 충분히 좋으면, 다음 단계에서 classifier의 class probability를 발전량 예측 모델의 추가 feature로 사용할 수 있습니다.\n"
+    },
     {
       "run_id": "scada_regime_analysis",
       "run_name": "SCADA Regime Analysis",
