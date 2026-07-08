@@ -28,6 +28,7 @@
 - `[Prediction] LightGBM`: `lightgbm_initial`
 - `[Prediction] GBDT Ensemble`: `gbdt_ensemble`
 - `[Prediction] LightGBM Regime`: `lightgbm_regime`
+- `[Data Analysis] Monthly Error Diagnostics`: `monthly_error_diagnostics`
 - `[Data Analysis] SCADA Regime Analysis`: `scada_regime_analysis`
 - `[Data Analysis] Weather Regime Classifier Analysis`: `weather_regime_classifier`
 
@@ -272,6 +273,38 @@ PY
 - confusion matrix
 - 그룹별 accuracy, balanced accuracy, macro F1
 - 상태별 precision, recall, F1
+
+## Monthly Error Diagnostics Run 재생성
+
+`lightgbm_regime` validation 기준으로 월별 MAE 원인을 분석하려면 아래 명령을 실행합니다.
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python analyze_monthly_error_diagnostics.py \
+  --train-dir open/train \
+  --report-dir reports \
+  --validation-predictions open/lightgbm_regime_models/validation_predictions.csv \
+  --source-run-id lightgbm_regime \
+  --run-id monthly_error_diagnostics
+```
+
+분석 방식:
+
+- 2024 validation residual에서 월별 MAE, bias, 실제 발전량/capacity factor 분포를 계산합니다.
+- 월별 low generation, rated generation, middle generation 비율을 비교합니다.
+- 그룹별 근접 LDAPS 50m 풍속과 GFS 100m 풍속 차이로 예보 불일치를 계산합니다.
+- 풍속/발전량 1h·3h ramp 상위 10% 구간 비율과 ramp/non-ramp MAE를 비교합니다.
+- month × hour × group별 MAE와 bias를 계산해 특정 시간대 오차 집중 여부를 확인합니다.
+- 2024 SCADA에서 결측/이상치, near-zero 발전, high-wind-low-power, NWP-SCADA 풍속 괴리 비율을 월별로 비교합니다.
+
+대시보드에서 확인할 수 있는 분석 결과:
+
+- 월별 validation MAE
+- 월별 LDAPS-GFS high disagreement 비율
+- 월별 ramp event 비율
+- month-hour 고오차 구간
+- 월별 원인 요약 표
+- SCADA 운영상태 proxy 표
 
 ## 모델 재학습
 

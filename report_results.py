@@ -1962,9 +1962,106 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderMonthlyErrorDiagnostics(run) {{
+      showRunView('analysis');
+      setAnalysisSectionText({{
+        analysisChart1Title: '월별 Validation MAE',
+        analysisChart1Tip: '기준 prediction run의 2024 validation residual을 월별로 평균낸 MAE입니다. 빨간색은 사용자가 지목한 focus month(1/3/6/12월)입니다.',
+        analysisChart2Title: '월별 LDAPS-GFS 불일치',
+        analysisChart2Tip: '그룹별 근접 LDAPS 50m 풍속과 GFS 100m 풍속의 절대 차이가 target별 상위 10%에 들어간 시간 비율입니다. 높을수록 예보 모델 간 의견이 자주 갈린 달입니다.',
+        analysisChart3Title: '월별 Ramp Event 비율',
+        analysisChart3Tip: '풍속 1h/3h 변화 또는 실제 capacity factor 1h/3h 변화가 target별 상위 10%에 들어간 시간 비율입니다. 높을수록 갑작스러운 변화가 많은 달입니다.',
+        analysisChart4Title: 'Month x Hour 고오차 구간',
+        analysisChart4Tip: 'month-hour-target 조합 중 validation MAE가 가장 큰 구간입니다. 특정 월의 특정 시간대에 오차가 집중되는지 확인합니다.',
+        analysisTable1Title: '월별 원인 요약',
+        analysisTable1Tip: '월별 MAE, 실제 발전량 분포, 예보 불일치, ramp 비율, SCADA 운영상태 proxy를 한 표에서 비교합니다.',
+        analysisTable2Title: 'SCADA 운영상태 Proxy',
+        analysisTable2Tip: '월별/그룹별 SCADA 결측/이상치, near-zero 발전, 풍속 충분하지만 발전량 낮은 비율, NWP-SCADA 풍속 괴리 비율입니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML = `이 화면은 ${{esc(run.source_prediction_run_id || 'prediction run')}}의 validation MAE가 1/3/6/12월에 높게 나타난 원인을 분해한 데이터 분석 결과입니다. test hidden 정답을 사용하지 않고 2024 validation residual, train weather, train SCADA만 사용합니다.`;
+      document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
+      )).join('');
+
+      const monthly = (run.monthly_overall || []).slice().sort((a, b) => Number(a.month) - Number(b.month));
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        monthly,
+        row => row.month_label || String(row.month).padStart(2, '0'),
+        row => row.mae_kwh,
+        row => Number(row.is_focus_month) ? '#b42318' : '#2563eb',
+        value => num(value, 0),
+        'Monthly validation MAE'
+      );
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        monthly,
+        row => row.month_label || String(row.month).padStart(2, '0'),
+        row => row.high_disagreement_share,
+        row => Number(row.is_focus_month) ? '#b45309' : '#0f766e',
+        value => pct(value, 1),
+        'Monthly LDAPS-GFS high disagreement share'
+      );
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        monthly,
+        row => row.month_label || String(row.month).padStart(2, '0'),
+        row => row.ramp_event_share,
+        row => Number(row.is_focus_month) ? '#b42318' : '#64748b',
+        value => pct(value, 1),
+        'Monthly ramp event share'
+      );
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Month','Hour','Group','Rows','MAE','Bias','Actual Mean','CF Mean'],
+        (run.month_hour_error_top || []).slice(0, 18).map(row => [
+          esc(row.month_label || String(row.month).padStart(2, '0')),
+          String(row.hour).padStart(2, '0'),
+          esc(row.target),
+          num(row.rows, 0),
+          num(row.mae_kwh, 1),
+          num(row.bias_kwh, 1),
+          num(row.actual_mean_kwh, 1),
+          pct(row.cf_mean, 1)
+        ])
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Month','MAE','Bias','CF Mean','Low Gen','Middle Gen','Rated','High Disagree','Ramp','SCADA HWLP'],
+        monthly.map(row => [
+          esc(row.month_label || String(row.month).padStart(2, '0')),
+          num(row.mae_kwh, 1),
+          num(row.bias_kwh, 1),
+          pct(row.cf_mean, 1),
+          pct(row.low_generation_share, 1),
+          pct(row.middle_generation_share, 1),
+          pct(row.rated_generation_share, 1),
+          pct(row.high_disagreement_share, 1),
+          pct(row.ramp_event_share, 1),
+          pct(row.high_wind_low_power_share, 1)
+        ])
+      );
+      const scadaRows = (run.scada_monthly_operations || []).slice().sort((a, b) => Number(b.is_focus_month) - Number(a.is_focus_month) || Number(a.month) - Number(b.month) || String(a.target).localeCompare(String(b.target)));
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Month','Group','Missing/Extreme','Near-zero','High wind low power','Rated','Availability','NWP over','NWP under'],
+        scadaRows.map(row => [
+          esc(row.month_label || String(row.month).padStart(2, '0')),
+          esc(row.target),
+          pct(row.missing_or_extreme_share, 1),
+          pct(row.near_zero_power_share, 1),
+          pct(row.high_wind_low_power_share, 1),
+          pct(row.rated_power_share, 1),
+          pct(row.availability_proxy, 1),
+          pct(row.nwp_over_scada_share, 1),
+          pct(row.nwp_under_scada_share, 1)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'weather_regime_classifier') {{
         renderWeatherRegimeAnalysis(run);
+      }} else if (run.analysis_type === 'monthly_error_diagnostics') {{
+        renderMonthlyErrorDiagnostics(run);
       }} else {{
         renderScadaRegimeAnalysis(run);
       }}
