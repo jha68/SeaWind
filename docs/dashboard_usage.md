@@ -27,6 +27,7 @@
 
 - `[Prediction] LightGBM`: `lightgbm_initial`
 - `[Prediction] GBDT Ensemble`: `gbdt_ensemble`
+- `[Prediction] LightGBM Regime`: `lightgbm_regime`
 - `[Data Analysis] SCADA Regime Analysis`: `scada_regime_analysis`
 - `[Data Analysis] Weather Regime Classifier Analysis`: `weather_regime_classifier`
 
@@ -280,6 +281,15 @@ LightGBM baseline:
 cd /config/workspace/SeaWind
 /config/workspace/.tools/seawind-lgbm/bin/python train_lightgbm.py
 ```
+
+LightGBM with weather-predicted regime features:
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python train_lightgbm_regime.py
+```
+
+이 run은 SCADA로 만든 발전기 상태 pseudo-label을 직접 test feature로 쓰지 않습니다. 먼저 GFS/LDAPS 기상 데이터만으로 상태 확률을 예측하는 LightGBM classifier를 학습하고, 그 확률값을 발전량 예측 LightGBM의 feature로 추가합니다.
 
 GBDT ensemble:
 

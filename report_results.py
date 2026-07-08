@@ -590,6 +590,41 @@ Validation:
 """
 
 
+def lightgbm_regime_description_ko() -> str:
+    return """이 run은 기상 데이터 기반 발전기 상태 추정값을 feature로 추가한 LightGBM-only 발전량 예측 모델입니다.
+
+모델 구조:
+- 1단계 모델은 GFS/LDAPS 기상 feature만 사용해 발전기 운전 상태 regime 확률을 예측하는 LightGBM multiclass classifier입니다.
+- SCADA는 train 기간에서만 regime pseudo-label을 만들기 위해 사용합니다. hidden test 예측 시점에는 SCADA 실측값을 사용하지 않습니다.
+- 2단계 모델은 `kpx_group_1`, `kpx_group_2`, `kpx_group_3` 각각에 대해 독립적으로 학습한 LightGBM 회귀 모델입니다.
+- 발전량 원값 대신 capacity factor(`generation_kWh / group_capacity_kWh`)를 타깃으로 학습하고, 예측 후 그룹별 설비용량을 곱한 뒤 물리적 상한으로 clip합니다.
+
+Regime feature:
+- `regime_proba_low_wind`
+- `regime_proba_normal_ramp_up`
+- `regime_proba_rated_or_saturated`
+- `regime_proba_curtailment_suspected`
+- `regime_proba_stopped_or_fault`
+- `regime_proba_unstable_or_sensor_abnormal`
+- `regime_pred_class_id`, `regime_pred_max_proba`, `regime_pred_entropy`
+
+Validation:
+- validation은 random split이 아니라 시간 기준 holdout입니다.
+- validation에서는 regime classifier를 `2024-01-01 01:00:00` 이전의 SCADA/기상 겹침 row로만 학습한 뒤, 2024 validation 기간의 regime 확률을 예측합니다.
+- 발전량 예측 LightGBM도 같은 기준으로 2024 이전 row를 학습하고 2024 row에서 검증합니다.
+- 최종 제출 파일은 regime classifier와 발전량 모델을 사용 가능한 전체 train label 기간으로 다시 학습한 뒤 2025 test weather에 적용해 생성합니다.
+
+Base feature:
+- GFS/LDAPS 예보 집계 feature, 풍속 magnitude/direction/speed-power/shear feature, 그룹별 근접 grid feature, LDAPS-GFS 차이 feature, 시간 feature, group id/capacity, historical climatology feature를 사용합니다.
+
+생성 산출물:
+- 제출 파일: `open/lightgbm_regime_submit.csv`
+- 모델 디렉터리: `open/lightgbm_regime_models`
+- validation metrics: `open/lightgbm_regime_models/validation_metrics.csv`
+- validation residuals: `open/lightgbm_regime_models/validation_predictions.csv`
+"""
+
+
 def build_model_info(
     model_name: str,
     model_version: str | None = None,
@@ -609,6 +644,8 @@ def model_description_for_language(run: dict[str, Any], language: str) -> str:
         model_name = (model_info.get("model_name") or run.get("model_name") or run["run_name"]).lower()
         if "gbdt_ensemble" in model_version or run.get("run_id") == "gbdt_ensemble":
             return gbdt_ensemble_description_ko()
+        if "lightgbm_regime" in model_version or run.get("run_id") == "lightgbm_regime":
+            return lightgbm_regime_description_ko()
         if "lightgbm" in model_name:
             return default_model_description_ko(model_info.get("model_name") or run.get("model_name") or run["run_name"])
     return model_info.get("description") or "No model description was provided for this run."
