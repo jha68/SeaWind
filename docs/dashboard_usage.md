@@ -29,6 +29,7 @@
 - `[Prediction] LightGBM Time Features`: `lightgbm_time_features`
 - `[Prediction] LightGBM Wind Features`: `lightgbm_wind_features`
 - `[Prediction] LightGBM High Wind Features`: `lightgbm_high_wind_features`
+- `[Prediction] LightGBM Disagreement Features`: `lightgbm_disagreement_features`
 - `[Prediction] GBDT Ensemble`: `gbdt_ensemble`
 - `[Prediction] LightGBM Regime`: `lightgbm_regime`
 - `[Data Analysis] Monthly Error Diagnostics`: `monthly_error_diagnostics`
@@ -403,6 +404,15 @@ cd /config/workspace/SeaWind
 ```
 
 이 run은 `lightgbm_initial`과 같은 그룹별 LightGBM 3개 구조를 유지하고, 15/18/20/21/22m/s 고풍속 threshold flag, high-wind grid ratio/count, gust-minus-mean-wind, cutout risk score feature를 추가합니다. 그룹 3의 21m/s 이상 발전 저하 인사이트를 확인하기 위한 `group3_cutout_risk_score`도 포함합니다.
+
+LightGBM baseline with LDAPS-GFS disagreement features:
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python train_lightgbm_disagreement_features.py
+```
+
+이 run은 `lightgbm_initial`과 같은 그룹별 LightGBM 3개 구조를 유지하고, LDAPS 50m와 GFS 100m 기준 풍속/풍향 차이, vector diff, `forecast_disagreement_index`, 1/2/3/5/7/12월 disagreement interaction feature를 추가합니다.
 
 LightGBM with weather-predicted regime features:
 
