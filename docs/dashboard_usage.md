@@ -30,6 +30,7 @@
 - `[Prediction] LightGBM Wind Features`: `lightgbm_wind_features`
 - `[Prediction] LightGBM High Wind Features`: `lightgbm_high_wind_features`
 - `[Prediction] LightGBM Disagreement Features`: `lightgbm_disagreement_features`
+- `[Prediction] LightGBM Weighted Ensemble`: `lightgbm_weighted_ensemble`
 - `[Prediction] GBDT Ensemble`: `gbdt_ensemble`
 - `[Prediction] LightGBM Regime`: `lightgbm_regime`
 - `[Data Analysis] Monthly Error Diagnostics`: `monthly_error_diagnostics`
@@ -413,6 +414,15 @@ cd /config/workspace/SeaWind
 ```
 
 이 run은 `lightgbm_initial`과 같은 그룹별 LightGBM 3개 구조를 유지하고, LDAPS 50m와 GFS 100m 기준 풍속/풍향 차이, vector diff, `forecast_disagreement_index`, 1/2/3/5/7/12월 disagreement interaction feature를 추가합니다.
+
+LightGBM validation-weighted ensemble:
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python train_lightgbm_weighted_ensemble.py
+```
+
+이 run은 `lightgbm_initial`, `lightgbm_wind_features`, `lightgbm_high_wind_features`, `lightgbm_disagreement_features`의 validation/test 예측값을 사용합니다. 2024 validation 기준 DACON local score를 그룹별로 최대화하는 non-negative weighted ensemble weight를 찾고, 같은 weight를 test 제출 예측에 적용합니다.
 
 LightGBM with weather-predicted regime features:
 
