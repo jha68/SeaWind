@@ -938,25 +938,28 @@ hidden test 정답은 로컬에 공개되어 있지 않으므로 DACON 채점 �
 """
 
 
-def write_markdown_report(run: dict[str, Any], path: Path, language: str = "en") -> str:
-    text = render_markdown_report_ko(run) if language == "ko" else render_markdown_report(run)
+def write_markdown_report(run: dict[str, Any], path: Path, language: str = "ko") -> str:
+    text = render_markdown_report_ko(run)
     path.write_text(text, encoding="utf-8")
     return text
 
 
 def write_markdown_reports(run: dict[str, Any], legacy_path: Path) -> dict[str, str]:
-    en_path = REPORT_DIR / f"{run['run_id']}_report_en.md"
     ko_path = REPORT_DIR / f"{run['run_id']}_report_ko.md"
-    en_text = write_markdown_report(run, en_path, "en")
     ko_text = write_markdown_report(run, ko_path, "ko")
-    legacy_path.write_text(en_text, encoding="utf-8")
+    legacy_path.write_text(ko_text, encoding="utf-8")
     run["report_path"] = str(legacy_path)
-    run["report_en_path"] = str(en_path)
     run["report_ko_path"] = str(ko_path)
-    run["report_markdown_en"] = en_text
     run["report_markdown_ko"] = ko_text
     run["report_markdown"] = ko_text
-    return {"en": en_text, "ko": ko_text}
+    run.pop("report_en_path", None)
+    run.pop("report_markdown_en", None)
+    if isinstance(run.get("artifacts"), dict):
+        run["artifacts"].pop("report_en_path", None)
+    en_path = REPORT_DIR / f"{run['run_id']}_report_en.md"
+    if en_path.exists():
+        en_path.unlink()
+    return {"ko": ko_text}
 
 
 def build_dashboard_html(data: dict[str, Any]) -> str:
@@ -1347,10 +1350,6 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
     <section class="panel wide">
       {section_heading("Markdown Report", "현재 run의 요약 보고서를 클릭 없이 바로 보여주는 영역입니다. 대시보드의 주요 수치와 validation 편차 요약을 문서 형태로 정리해 둔 것이며, 제출 전후 결과를 한 화면에서 검토하기 위한 용도입니다.")}
       <div class="panel-body">
-        <div class="markdown-toolbar" aria-label="Markdown report language selector">
-          <button class="markdown-lang-button active" id="markdownKoButton" type="button" aria-pressed="true">한국어</button>
-          <button class="markdown-lang-button" id="markdownEnButton" type="button" aria-pressed="false">English</button>
-        </div>
         <div id="markdownReport"></div>
       </div>
     </section>
@@ -1405,12 +1404,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         </div>
       </section>
       <section class="panel wide">
-        {section_heading("Data Analysis Markdown Report", "현재 데이터 분석 run의 한국어/영어 보고서를 클릭 없이 바로 보여줍니다. 분석 방법, 정제 기준, 상태 라벨 규칙, 핵심 해석을 문서 형태로 확인합니다.")}
+        {section_heading("Data Analysis Markdown Report", "현재 데이터 분석 run의 한국어 보고서를 클릭 없이 바로 보여줍니다. 분석 방법, 정제 기준, 핵심 해석을 문서 형태로 확인합니다.")}
         <div class="panel-body">
-          <div class="markdown-toolbar" aria-label="Data analysis markdown report language selector">
-            <button class="markdown-lang-button active" id="analysisMarkdownKoButton" type="button" aria-pressed="true">한국어</button>
-            <button class="markdown-lang-button" id="analysisMarkdownEnButton" type="button" aria-pressed="false">English</button>
-          </div>
           <div id="analysisMarkdownReport"></div>
         </div>
       </section>
@@ -1420,7 +1415,6 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
   <script>
     let data = JSON.parse(document.getElementById('dashboard-data').textContent);
     let selectedRunId = null;
-    let markdownLanguage = 'ko';
     const colors = {{
       kpx_group_1: '#0f766e',
       kpx_group_2: '#2563eb',
@@ -1594,30 +1588,12 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       }}
       return '<div class="markdown-report">' + parts.join('') + '</div>';
     }}
-    function markdownForLanguage(run) {{
-      if (markdownLanguage === 'en') {{
-        return run.report_markdown_en || run.report_markdown || run.report_markdown_ko;
-      }}
-      return run.report_markdown_ko || run.report_markdown || run.report_markdown_en;
-    }}
-    function updateMarkdownLanguageButtons() {{
-      const isKo = markdownLanguage === 'ko';
-      [
-        ['markdownKoButton', isKo],
-        ['markdownEnButton', !isKo],
-        ['analysisMarkdownKoButton', isKo],
-        ['analysisMarkdownEnButton', !isKo]
-      ].forEach(([id, active]) => {{
-        const button = document.getElementById(id);
-        if (!button) return;
-        button.classList.toggle('active', active);
-        button.setAttribute('aria-pressed', String(active));
-      }});
+    function markdownForRun(run) {{
+      return run.report_markdown_ko || run.report_markdown;
     }}
     function renderMarkdownReport(run, elementId = 'markdownReport') {{
-      updateMarkdownLanguageButtons();
       const target = document.getElementById(elementId);
-      if (target) target.innerHTML = renderMarkdown(markdownForLanguage(run));
+      if (target) target.innerHTML = renderMarkdown(markdownForRun(run));
     }}
     function setupTooltips() {{
       document.querySelectorAll('.tip-button').forEach(button => {{
@@ -2158,6 +2134,105 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderActualGenerationWeatherStats(run) {{
+      showRunView('analysis');
+      setAnalysisSectionText({{
+        analysisChart1Title: '월별 실 발전량',
+        analysisChart1Tip: 'train_labels.csv의 실제 KPX 발전량을 월별로 합산한 값입니다. test 예측값이 아니라 학습 기간의 실제 발전량 분포를 확인하는 데이터 분석입니다.',
+        analysisChart2Title: '풍속 bin별 평균 발전량',
+        analysisChart2Tip: 'SCADA 실측 풍속을 시간 단위로 평균낸 뒤 같은 시각의 실제 발전량과 결합해 풍속 bin별 평균 발전량을 계산했습니다.',
+        analysisChart3Title: '풍향별 평균 발전량',
+        analysisChart3Tip: 'SCADA 실측 풍향을 sin/cos 원형 평균으로 시간 단위 집계한 뒤 8방위 sector별 평균 발전량을 계산했습니다.',
+        analysisChart4Title: '풍속 bin x 그룹 상세',
+        analysisChart4Tip: '각 풍속 bin에서 그룹별 row 수, 평균 풍속, 평균 발전량, 총 발전량, 평균 capacity factor를 표로 확인합니다.',
+        analysisTable1Title: '월별 그룹별 실 발전량',
+        analysisTable1Tip: '월별 총 발전량을 kpx_group별로 분해한 표입니다. 특정 월의 발전량 차이가 어느 그룹에서 크게 발생했는지 확인합니다.',
+        analysisTable2Title: '풍향별 그룹별 발전량',
+        analysisTable2Tip: '풍향 sector별 발전량을 kpx_group별로 분해한 표입니다. 특정 방향의 바람에서 어떤 그룹의 평균 발전량이 높거나 낮은지 확인합니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML = '이 화면은 train 실제 발전량과 SCADA 실측 풍속/풍향을 이용한 데이터 분석 결과입니다. 풍속/풍향 통계는 SCADA가 있는 학습 기간에 한정되며, hidden test 정답이나 test SCADA는 사용하지 않습니다.';
+      document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
+      )).join('');
+
+      const monthly = (run.monthly_generation || []).slice().sort((a, b) => Number(a.month) - Number(b.month));
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        monthly,
+        row => row.month_label || String(row.month).padStart(2, '0'),
+        row => row.total_mwh,
+        () => '#2563eb',
+        value => num(value, 0) + ' MWh',
+        'Monthly actual generation'
+      );
+
+      const speedOverall = (run.wind_speed_bin_overall || []).filter(row => Number(row.rows) > 0);
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        speedOverall,
+        row => `${{row.wind_speed_bin}} m/s`,
+        row => row.mean_generation_kwh,
+        () => '#0f766e',
+        value => num(value, 0) + ' kWh',
+        'Generation by SCADA wind speed bin'
+      );
+
+      const directionOverall = (run.wind_direction_overall || []).filter(row => Number(row.rows) > 0);
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        directionOverall,
+        row => `${{row.wind_direction_ko || ''}}(${{row.wind_direction_sector}})`,
+        row => row.mean_generation_kwh,
+        () => '#b45309',
+        value => num(value, 0) + ' kWh',
+        'Generation by SCADA wind direction'
+      );
+
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Wind bin','Group','Rows','Mean wind','Mean kWh','Median kWh','Total MWh','Mean CF'],
+        (run.wind_speed_bin_generation || []).filter(row => Number(row.rows) > 0).map(row => [
+          esc(`${{row.wind_speed_bin}} m/s`),
+          esc(row.group),
+          num(row.rows, 0),
+          num(row.mean_wind_speed, 2),
+          num(row.mean_generation_kwh, 1),
+          num(row.median_generation_kwh, 1),
+          num(row.total_mwh, 1),
+          pct(row.mean_capacity_factor, 1)
+        ])
+      );
+
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Month','Group','Rows','Total MWh','Mean kWh','Median kWh','Mean CF','Low Gen','Rated'],
+        (run.monthly_generation_by_group || []).map(row => [
+          esc(row.month_label || String(row.month).padStart(2, '0')),
+          esc(row.group),
+          num(row.rows, 0),
+          num(row.total_mwh, 1),
+          num(row.mean_generation_kwh, 1),
+          num(row.median_generation_kwh, 1),
+          pct(row.mean_capacity_factor, 1),
+          pct(row.low_generation_share, 1),
+          pct(row.rated_generation_share, 1)
+        ])
+      );
+
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Direction','Group','Rows','Mean wind','Mean kWh','Median kWh','Total MWh','Mean CF'],
+        (run.wind_direction_generation || []).filter(row => Number(row.rows) > 0).map(row => [
+          esc(`${{row.wind_direction_ko || ''}}(${{row.wind_direction_sector}})`),
+          esc(row.group),
+          num(row.rows, 0),
+          num(row.mean_wind_speed, 2),
+          num(row.mean_generation_kwh, 1),
+          num(row.median_generation_kwh, 1),
+          num(row.total_mwh, 1),
+          pct(row.mean_capacity_factor, 1)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'weather_regime_classifier') {{
         renderWeatherRegimeAnalysis(run);
@@ -2165,6 +2240,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         renderMonthlyErrorDiagnostics(run);
       }} else if (run.analysis_type === 'forecast_source_comparison') {{
         renderForecastSourceComparison(run);
+      }} else if (run.analysis_type === 'actual_generation_weather_stats') {{
+        renderActualGenerationWeatherStats(run);
       }} else {{
         renderScadaRegimeAnalysis(run);
       }}
@@ -2308,22 +2385,6 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       selectedRunId = data.runs[Number(event.target.value)].run_id;
       renderSelectedRun();
     }});
-    document.getElementById('markdownKoButton').addEventListener('click', () => {{
-      markdownLanguage = 'ko';
-      renderSelectedRun();
-    }});
-    document.getElementById('markdownEnButton').addEventListener('click', () => {{
-      markdownLanguage = 'en';
-      renderSelectedRun();
-    }});
-    document.getElementById('analysisMarkdownKoButton').addEventListener('click', () => {{
-      markdownLanguage = 'ko';
-      renderSelectedRun();
-    }});
-    document.getElementById('analysisMarkdownEnButton').addEventListener('click', () => {{
-      markdownLanguage = 'en';
-      renderSelectedRun();
-    }});
     setupTooltips();
     loadLatestData();
   </script>
@@ -2354,6 +2415,14 @@ def build_dashboard() -> None:
         with path.open(encoding="utf-8") as f:
             run = json.load(f)
         run.setdefault("run_type", "analysis")
+        run.pop("report_markdown_en", None)
+        run.pop("report_en_path", None)
+        if isinstance(run.get("artifacts"), dict):
+            run["artifacts"].pop("report_en_path", None)
+        en_path = REPORT_DIR / f"{run['run_id']}_report_en.md"
+        if en_path.exists():
+            en_path.unlink()
+        path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
         analysis_runs.append(run)
 
     runs = [*prediction_runs, *analysis_runs]

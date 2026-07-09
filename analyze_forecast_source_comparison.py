@@ -413,18 +413,15 @@ def create_analysis_run(train_dir: Path, report_dir: Path, run_id: str) -> dict[
             "run_json_path": str(analysis_dir / f"{run_id}.json"),
             "report_path": str(report_dir / f"{run_id}_report.md"),
             "report_ko_path": str(report_dir / f"{run_id}_report_ko.md"),
-            "report_en_path": str(report_dir / f"{run_id}_report_en.md"),
             **paths,
         },
     }
     run["report_markdown_ko"] = render_report_ko(run)
-    run["report_markdown_en"] = render_report_en(run)
     run["report_markdown"] = run["report_markdown_ko"]
 
     for key, text_key in [
         ("report_path", "report_markdown_ko"),
         ("report_ko_path", "report_markdown_ko"),
-        ("report_en_path", "report_markdown_en"),
     ]:
         Path(run["artifacts"][key]).write_text(run[text_key], encoding="utf-8")
     Path(run["artifacts"]["run_json_path"]).write_text(

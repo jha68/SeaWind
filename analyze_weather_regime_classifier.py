@@ -613,7 +613,6 @@ def create_analysis_run(train_dir: Path, report_dir: Path, run_id: str) -> dict[
     json_path = analysis_dir / f"{run_id}.json"
     report_path = report_dir / f"{run_id}_report.md"
     report_ko_path = report_dir / f"{run_id}_report_ko.md"
-    report_en_path = report_dir / f"{run_id}_report_en.md"
 
     export_predictions = results["validation_predictions"].copy()
     export_predictions["forecast_kst_dtm"] = export_predictions["forecast_kst_dtm"].dt.strftime("%Y-%m-%d %H:%M:%S")
@@ -670,16 +669,13 @@ def create_analysis_run(train_dir: Path, report_dir: Path, run_id: str) -> dict[
             "feature_importance_csv_path": str(importance_path),
             "report_path": str(report_path),
             "report_ko_path": str(report_ko_path),
-            "report_en_path": str(report_en_path),
         },
     }
     run["report_markdown_ko"] = render_report_ko(run)
-    run["report_markdown_en"] = render_report_en(run)
     run["report_markdown"] = run["report_markdown_ko"]
 
     report_path.write_text(run["report_markdown_ko"], encoding="utf-8")
     report_ko_path.write_text(run["report_markdown_ko"], encoding="utf-8")
-    report_en_path.write_text(run["report_markdown_en"], encoding="utf-8")
     json_path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     return run
 

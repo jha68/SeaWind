@@ -178,11 +178,11 @@ cd /config/workspace/SeaWind
 - `reports/runs/{run_id}.json`
 - `reports/{run_id}_report.md`
 - `reports/{run_id}_report_ko.md`
-- `reports/{run_id}_report_en.md`
 - `reports/dashboard.html`
 - `reports/results_manifest.json`
 
 `--model-description`은 대시보드 Markdown Report의 Summary 위에 표시됩니다. 새 실험을 추가할 때는 어떤 모델 버전인지 나중에 구분할 수 있게 자세히 적어야 합니다.
+Markdown Report는 한국어만 생성합니다.
 
 ## DACON 공식 점수 입력
 
@@ -236,7 +236,35 @@ SCADA 분석 방식:
 - 상태 비중과 capacity factor 상관
 - SCADA power curve
 - 그룹별 관계 요약
-- 한국어/영어 분석 보고서
+- 한국어 분석 보고서
+
+## Actual Generation Weather Stats Run 재생성
+
+월별 실 발전량, SCADA 풍속 bin별 발전량, SCADA 풍향별 발전량을 다시 집계하려면 아래 명령을 실행합니다.
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python analyze_actual_generation_weather_stats.py \
+  --train-dir open/train \
+  --report-dir reports \
+  --run-id actual_generation_weather_stats
+```
+
+분석 방식:
+
+- `train_labels.csv`의 `kpx_group_1/2/3` 실제 발전량을 월별로 집계합니다.
+- SCADA 발전기별 실측 풍속을 시간 단위 평균으로 집계하고, 같은 시각의 실제 KPX 발전량과 결합합니다.
+- 풍속은 2m/s 단위 bin으로 나눠 발전량 평균, 중앙값, 총량, capacity factor를 계산합니다.
+- 풍향은 sin/cos 원형 평균으로 시간 단위 대표 풍향을 만든 뒤 8방위 sector별 발전량을 계산합니다.
+
+대시보드에서 확인할 수 있는 분석 결과:
+
+- 월별 실 발전량
+- 풍속 bin별 평균 발전량
+- 풍향별 평균 발전량
+- 월별 그룹별 실 발전량 표
+- 풍속 bin x 그룹 상세 표
+- 풍향별 그룹별 발전량 표
 
 ## Weather Regime Classifier Analysis Run 재생성
 

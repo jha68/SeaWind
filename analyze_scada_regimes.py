@@ -637,7 +637,6 @@ def create_analysis_run(train_dir: Path, report_dir: Path, run_id: str) -> dict[
     curve_path = analysis_dir / f"{run_id}_power_curve.csv"
     json_path = analysis_dir / f"{run_id}.json"
     report_path = report_dir / f"{run_id}_report.md"
-    report_en_path = report_dir / f"{run_id}_report_en.md"
     report_ko_path = report_dir / f"{run_id}_report_ko.md"
 
     hourly_export = hourly.copy()
@@ -676,16 +675,13 @@ def create_analysis_run(train_dir: Path, report_dir: Path, run_id: str) -> dict[
             "power_curve_csv_path": str(curve_path),
             "report_path": str(report_path),
             "report_ko_path": str(report_ko_path),
-            "report_en_path": str(report_en_path),
         },
     }
     run["report_markdown_ko"] = render_report_ko(run)
-    run["report_markdown_en"] = render_report_en(run)
     run["report_markdown"] = run["report_markdown_ko"]
 
     report_path.write_text(run["report_markdown_ko"], encoding="utf-8")
     report_ko_path.write_text(run["report_markdown_ko"], encoding="utf-8")
-    report_en_path.write_text(run["report_markdown_en"], encoding="utf-8")
     json_path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     return run
 
