@@ -650,6 +650,10 @@ def model_description_for_language(run: dict[str, Any], language: str) -> str:
             return model_info.get("description") or default_model_description_ko(
                 model_info.get("model_name") or run.get("model_name") or run["run_name"]
             )
+        if "lightgbm_wind_features" in model_version or run.get("run_id") == "lightgbm_wind_features":
+            return model_info.get("description") or default_model_description_ko(
+                model_info.get("model_name") or run.get("model_name") or run["run_name"]
+            )
         if "lightgbm" in model_name:
             return default_model_description_ko(model_info.get("model_name") or run.get("model_name") or run["run_name"])
     return model_info.get("description") or "No model description was provided for this run."
