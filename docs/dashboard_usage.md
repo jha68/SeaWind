@@ -31,6 +31,10 @@
 - `[Prediction] LightGBM High Wind Features`: `lightgbm_high_wind_features`
 - `[Prediction] LightGBM Disagreement Features`: `lightgbm_disagreement_features`
 - `[Prediction] LightGBM Weighted Ensemble`: `lightgbm_weighted_ensemble`
+- `[Prediction] CatBoost High Wind Features`: `catboost_high_wind_features`
+- `[Prediction] CatBoost Weighted Ensemble`: `catboost_weighted_ensemble`
+- `[Prediction] XGBoost High Wind Features`: `xgboost_high_wind_features`
+- `[Prediction] XGBoost Weighted Ensemble`: `xgboost_weighted_ensemble`
 - `[Prediction] GBDT Ensemble`: `gbdt_ensemble`
 - `[Prediction] LightGBM Regime`: `lightgbm_regime`
 - `[Data Analysis] Monthly Error Diagnostics`: `monthly_error_diagnostics`
@@ -423,6 +427,43 @@ cd /config/workspace/SeaWind
 ```
 
 이 run은 `lightgbm_initial`, `lightgbm_wind_features`, `lightgbm_high_wind_features`, `lightgbm_disagreement_features`의 validation/test 예측값을 사용합니다. 2024 validation 기준 DACON local score를 그룹별로 최대화하는 non-negative weighted ensemble weight를 찾고, 같은 weight를 test 제출 예측에 적용합니다.
+
+CatBoost high-wind feature baseline:
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python train_catboost_high_wind_features.py
+```
+
+이 run은 `lightgbm_high_wind_features`와 같은 고풍속/cut-out risk feature set을 사용하고, 모델만 CatBoostRegressor로 바꾼 비교 run입니다.
+
+CatBoost-added validation-weighted ensemble:
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python train_catboost_weighted_ensemble.py
+```
+
+이 run은 기존 `lightgbm_weighted_ensemble` 후보 4개에 `catboost_high_wind_features` 후보를 추가하고, 2024 validation 기준 DACON local score를 그룹별로 최대화하는 weight를 다시 찾습니다.
+
+XGBoost high-wind feature baseline:
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/pip install xgboost
+/config/workspace/.tools/seawind-lgbm/bin/python train_xgboost_high_wind_features.py
+```
+
+이 run은 `lightgbm_high_wind_features`와 같은 고풍속/cut-out risk feature set을 사용하고, 모델만 XGBRegressor로 바꾼 비교 run입니다.
+
+XGBoost-added validation-weighted ensemble:
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python train_xgboost_weighted_ensemble.py
+```
+
+이 run은 기존 `lightgbm_weighted_ensemble` 후보 4개에 `xgboost_high_wind_features` 후보를 추가하고, 2024 validation 기준 DACON local score를 그룹별로 최대화하는 weight를 다시 찾습니다.
 
 LightGBM with weather-predicted regime features:
 
