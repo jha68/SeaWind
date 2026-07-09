@@ -26,10 +26,12 @@
 현재 포함된 run은 다음과 같습니다.
 
 - `[Prediction] LightGBM`: `lightgbm_initial`
+- `[Prediction] LightGBM Time Features`: `lightgbm_time_features`
 - `[Prediction] GBDT Ensemble`: `gbdt_ensemble`
 - `[Prediction] LightGBM Regime`: `lightgbm_regime`
 - `[Data Analysis] Monthly Error Diagnostics`: `monthly_error_diagnostics`
 - `[Data Analysis] Forecast Source Comparison`: `forecast_source_comparison`
+- `[Data Analysis] Actual Generation Weather Stats`: `actual_generation_weather_stats`
 - `[Data Analysis] SCADA Regime Analysis`: `scada_regime_analysis`
 - `[Data Analysis] Weather Regime Classifier Analysis`: `weather_regime_classifier`
 
@@ -372,6 +374,15 @@ LightGBM baseline:
 cd /config/workspace/SeaWind
 /config/workspace/.tools/seawind-lgbm/bin/python train_lightgbm.py
 ```
+
+LightGBM baseline with additional time-pattern features:
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python train_lightgbm_time_features.py
+```
+
+이 run은 `lightgbm_initial`과 같은 그룹별 LightGBM 3개 구조를 유지하고, `dayofyear`, `doy_sin`, `doy_cos`, `season`, `is_winter`, `is_daytime_10_19`, `is_winter_daytime_10_19` feature만 추가합니다.
 
 LightGBM with weather-predicted regime features:
 
