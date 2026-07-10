@@ -31,9 +31,13 @@
 - `[Prediction] LightGBM High Wind Features`: `lightgbm_high_wind_features`
 - `[Prediction] LightGBM Disagreement Features`: `lightgbm_disagreement_features`
 - `[Prediction] LightGBM Weighted Ensemble`: `lightgbm_weighted_ensemble`
+- `[Prediction] CatBoost Wind Features`: `catboost_wind_features`
 - `[Prediction] CatBoost High Wind Features`: `catboost_high_wind_features`
+- `[Prediction] CatBoost Disagreement Features`: `catboost_disagreement_features`
 - `[Prediction] CatBoost Weighted Ensemble`: `catboost_weighted_ensemble`
+- `[Prediction] XGBoost Wind Features`: `xgboost_wind_features`
 - `[Prediction] XGBoost High Wind Features`: `xgboost_high_wind_features`
+- `[Prediction] XGBoost Disagreement Features`: `xgboost_disagreement_features`
 - `[Prediction] XGBoost Weighted Ensemble`: `xgboost_weighted_ensemble`
 - `[Prediction] GBDT Ensemble`: `gbdt_ensemble`
 - `[Prediction] LightGBM Regime`: `lightgbm_regime`
@@ -437,6 +441,24 @@ cd /config/workspace/SeaWind
 
 이 run은 `lightgbm_high_wind_features`와 같은 고풍속/cut-out risk feature set을 사용하고, 모델만 CatBoostRegressor로 바꾼 비교 run입니다.
 
+CatBoost wind feature baseline:
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python train_catboost_wind_features.py
+```
+
+이 run은 `lightgbm_wind_features`와 같은 풍속/풍향 feature set을 사용하고, 모델만 CatBoostRegressor로 바꾼 비교 run입니다.
+
+CatBoost disagreement feature baseline:
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python train_catboost_disagreement_features.py
+```
+
+이 run은 `lightgbm_disagreement_features`와 같은 LDAPS-GFS disagreement feature set을 사용하고, 모델만 CatBoostRegressor로 바꾼 비교 run입니다.
+
 CatBoost-added validation-weighted ensemble:
 
 ```bash
@@ -455,6 +477,26 @@ cd /config/workspace/SeaWind
 ```
 
 이 run은 `lightgbm_high_wind_features`와 같은 고풍속/cut-out risk feature set을 사용하고, 모델만 XGBRegressor로 바꾼 비교 run입니다.
+
+XGBoost wind feature baseline:
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/pip install xgboost
+/config/workspace/.tools/seawind-lgbm/bin/python train_xgboost_wind_features.py
+```
+
+이 run은 `lightgbm_wind_features`와 같은 풍속/풍향 feature set을 사용하고, 모델만 XGBRegressor로 바꾼 비교 run입니다.
+
+XGBoost disagreement feature baseline:
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/pip install xgboost
+/config/workspace/.tools/seawind-lgbm/bin/python train_xgboost_disagreement_features.py
+```
+
+이 run은 `lightgbm_disagreement_features`와 같은 LDAPS-GFS disagreement feature set을 사용하고, 모델만 XGBRegressor로 바꾼 비교 run입니다.
 
 XGBoost-added validation-weighted ensemble:
 
