@@ -527,99 +527,6 @@ def render_report_ko(run: dict[str, Any]) -> str:
     )
     return "\n".join(lines) + "\n"
 
-
-def render_report_en(run: dict[str, Any]) -> str:
-    cards = {item["label"]: item for item in run["summary_cards"]}
-    group_rows = run["group_relation_summary"]
-    generation_rows = [row for row in run["generation_by_regime"] if row["hours"] > 0]
-    top_corr_rows = sorted(
-        [row for row in run["correlation_by_regime"] if row["correlation_with_capacity_factor"] is not None],
-        key=lambda row: (row["group"], -abs(row["correlation_with_capacity_factor"])),
-    )
-    top_corr_rows = [
-        next(row for row in top_corr_rows if row["group"] == group)
-        for group in TARGET_COLS
-        if any(row["group"] == group for row in top_corr_rows)
-    ]
-
-    lines = [
-        "# SCADA Generator Regime Analysis Report",
-        "",
-        "## Analysis Model",
-        "- Objective: estimate generator operating regimes from 10-minute SCADA records and test whether those regimes are directly related to hourly KPX generation.",
-        "- Inputs: VESTAS/UNISON SCADA power, wind speed, wind direction, and `train_labels.csv` KPX group generation.",
-        "- Cleaning: VESTAS power was clipped to 0-600kWh per 10 minutes and UNISON power to 0-700kWh per 10 minutes. Extreme raw power and invalid wind-speed records were separated as sensor-abnormal candidates.",
-        "- Regime labeling: group-level median power curves were built by SCADA wind-speed bins. Wind speed, clipped power, and residual to expected power were then used to label low wind, normal ramp-up, rated/saturated, curtailment suspected, stopped/fault suspected, and unstable/sensor-abnormal regimes.",
-        "- Hourly join: turbine-level 10-minute regimes were aggregated with `ceil('h')` and joined to the hourly KPX labels.",
-        "",
-        "## Summary",
-        f"- Analyzed turbine-10-minute rows: {cards['Analyzed SCADA points']['value']:,}",
-        f"- Hourly group rows: {cards['Hourly group rows']['value']:,}",
-        f"- Mean correlation between SCADA aggregated generation and KPX labels: {fmt(cards['Mean SCADA-label corr']['value'], 4)}",
-        f"- Mean eta^2 of dominant regime against capacity factor: {fmt(cards['Mean regime eta^2']['value'], 4)}",
-        f"- Most common regime: {cards['Most common regime']['value']} ({cards['Most common regime']['note']})",
-        "",
-        "## Group Relationship Summary",
-        "| Group | Label hours | SCADA-label corr | Regime eta^2 | CF spread by regime | Strongest regime relation | Corr |",
-        "|---|---:|---:|---:|---:|---|---:|",
-    ]
-    for row in group_rows:
-        lines.append(
-            "| {group} | {hours_with_label:,} | {corr} | {eta} | {spread} | {regime} | {regime_corr} |".format(
-                group=row["group"],
-                hours_with_label=row["hours_with_label"],
-                corr=fmt(row["scada_actual_corr"], 4),
-                eta=fmt(row["dominant_regime_eta_squared"], 4),
-                spread=fmt(row["capacity_factor_spread_by_regime"], 4),
-                regime=row["strongest_regime_relation"] or "N/A",
-                regime_corr=fmt(row["strongest_regime_corr"], 4),
-            )
-        )
-
-    lines.extend(
-        [
-            "",
-            "## Generation By Regime",
-            "| Group | Dominant regime | Hours | Mean kWh | Median kWh | Mean CF | Dominant share |",
-            "|---|---|---:|---:|---:|---:|---:|",
-        ]
-    )
-    for row in generation_rows:
-        lines.append(
-            "| {group} | {regime} | {hours:,} | {mean_kwh} | {median_kwh} | {mean_cf} | {share} |".format(
-                group=row["group"],
-                regime=row["regime"],
-                hours=row["hours"],
-                mean_kwh=fmt(row["mean_generation_kwh"], 1),
-                median_kwh=fmt(row["median_generation_kwh"], 1),
-                mean_cf=fmt_pct(row["mean_capacity_factor"], 1),
-                share=fmt_pct(row["mean_dominant_regime_share"], 1),
-            )
-        )
-
-    lines.extend(
-        [
-            "",
-            "## Strongest Regime-Share Correlation",
-            "| Group | Regime share | Corr with capacity factor |",
-            "|---|---|---:|",
-        ]
-    )
-    for row in top_corr_rows:
-        lines.append(f"| {row['group']} | {row['regime']} | {fmt(row['correlation_with_capacity_factor'], 4)} |")
-
-    lines.extend(
-        [
-            "",
-            "## Interpretation",
-            "- High correlation between SCADA aggregated generation and KPX labels means the SCADA-derived regime labels are aligned with the target generation signal.",
-            "- `rated_or_saturated` usually carries a positive relationship with generation, while `low_wind` and `stopped_or_fault` are tied to low generation.",
-            "- `curtailment_suspected` marks cases where power is lower than the empirical SCADA power curve would expect for the observed wind speed. The next modeling step is to train a GFS/LDAPS-only regime classifier and feed predicted regime probabilities into the power forecasting model.",
-        ]
-    )
-    return "\n".join(lines) + "\n"
-
-
 def create_analysis_run(train_dir: Path, report_dir: Path, run_id: str) -> dict[str, Any]:
     analysis_dir = report_dir / "analysis_runs"
     analysis_dir.mkdir(parents=True, exist_ok=True)
@@ -636,7 +543,6 @@ def create_analysis_run(train_dir: Path, report_dir: Path, run_id: str) -> dict[
     correlation_path = analysis_dir / f"{run_id}_correlation_by_regime.csv"
     curve_path = analysis_dir / f"{run_id}_power_curve.csv"
     json_path = analysis_dir / f"{run_id}.json"
-    report_path = report_dir / f"{run_id}_report.md"
     report_ko_path = report_dir / f"{run_id}_report_ko.md"
 
     hourly_export = hourly.copy()
@@ -673,14 +579,13 @@ def create_analysis_run(train_dir: Path, report_dir: Path, run_id: str) -> dict[
             "generation_by_regime_csv_path": str(generation_path),
             "correlation_by_regime_csv_path": str(correlation_path),
             "power_curve_csv_path": str(curve_path),
-            "report_path": str(report_path),
+            "report_path": str(report_ko_path),
             "report_ko_path": str(report_ko_path),
         },
     }
     run["report_markdown_ko"] = render_report_ko(run)
     run["report_markdown"] = run["report_markdown_ko"]
 
-    report_path.write_text(run["report_markdown_ko"], encoding="utf-8")
     report_ko_path.write_text(run["report_markdown_ko"], encoding="utf-8")
     json_path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     return run

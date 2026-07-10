@@ -191,11 +191,9 @@ def create_analysis_run(report_dir: Path, run_id: str, data_dir: Path) -> dict[s
     }
 
     report = render_report_ko(run)
-    report_path = report_dir / f"{run_id}_report.md"
     report_ko_path = report_dir / f"{run_id}_report_ko.md"
-    report_path.write_text(report, encoding="utf-8")
     report_ko_path.write_text(report, encoding="utf-8")
-    run["report_path"] = str(report_path)
+    run["report_path"] = str(report_ko_path)
     run["report_ko_path"] = str(report_ko_path)
     run["report_markdown"] = report
     run["report_markdown_ko"] = report

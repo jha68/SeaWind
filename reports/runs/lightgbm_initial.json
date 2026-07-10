@@ -1005,7 +1005,7 @@
     }
   ],
   "run_json_path": "reports/runs/lightgbm_initial.json",
-  "report_path": "reports/lightgbm_initial_report.md",
+  "report_path": "reports/lightgbm_initial_report_ko.md",
   "daily_csv_path": "reports/runs/lightgbm_initial_daily.csv",
   "monthly_csv_path": "reports/runs/lightgbm_initial_monthly.csv",
   "hourly_csv_path": "reports/runs/lightgbm_initial_hourly.csv",

@@ -1138,7 +1138,7 @@
     }
   ],
   "run_json_path": "reports/runs/lgb_spatial_l1_v2.json",
-  "report_path": "reports/lgb_spatial_l1_v2_report.md",
+  "report_path": "reports/lgb_spatial_l1_v2_report_ko.md",
   "daily_csv_path": "reports/runs/lgb_spatial_l1_v2_daily.csv",
   "monthly_csv_path": "reports/runs/lgb_spatial_l1_v2_monthly.csv",
   "hourly_csv_path": "reports/runs/lgb_spatial_l1_v2_hourly.csv",

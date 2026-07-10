@@ -30,9 +30,40 @@
 
 현재 진행 상태:
 
-- 1단계 진행 대상: rolling fold 정의와 현재 `gbdt_weighted_ensemble` 후보 16개의 validation prediction 감사
-- 1단계 한계: 기존 후보들은 대부분 2024 validation prediction만 저장되어 있으므로 2023 fold의 진짜 OOF는 아직 없다.
-- 1단계 이후 필요한 작업: 후보 모델을 fold별로 재학습해 `oof_predictions.csv`를 생성한다.
+- 1단계 완료: rolling fold 정의와 현재 `gbdt_weighted_ensemble` 후보 16개의 validation prediction 감사
+- 2단계 완료: `features_gbdt_v2.py` 공통 feature builder와 smoke test 작성
+- 3단계 완료: 최소 atomic 후보 `lgb_spatial_l1_v2`, `cat_spatial_mae_v2`, `xgb_spatial_abs_v2` 학습
+- 현재 한계: 2~3단계는 최소 동작 버전이다. interpolation, circular wind direction, exact duplicate, constant feature, strict audit gate 등은 아직 hardening되지 않았다.
+- 다음 단계 원칙: 이미 만든 최소 후보는 baseline으로 보존하고, 남은 후보 확장 전에 feature builder hardening gate를 추가한다.
+
+## 추가 지적사항 반영 기준
+
+2026-07-10 기준으로 추가 검토한 feature builder 지적사항은 아래 기준으로 나눈다.
+
+남은 단계에 바로 포함할 항목:
+
+- 앞으로 생성할 Phase 4 후보에는 `limit_direction="both"` 보간을 사용하지 않는다.
+- raw `direction_degrees`에 mean/std/min/max/p10/p90를 직접 적용하지 않는다.
+- `speed_check`처럼 원본 wind speed와 100% 동일한 검증용 feature는 모델 feature로 넣지 않는다.
+- `add_generic_aliases()`처럼 기존 컬럼을 그대로 복제하는 alias feature는 새 후보에서 제외한다.
+- target별 독립 모델에서는 `group_id`, `group_capacity`처럼 모든 row에서 상수인 feature를 제외한다.
+- `forecast_horizon_h`는 6개 통계로 복제하지 않고 단일 시간 feature로 유지한다.
+- distance-weighted aggregation은 NaN grid를 제외하고 column별 유효 weight를 재정규화한다.
+- target별 feature schema를 각각 저장한다.
+- smoke/audit gate에 exact duplicate, constant feature, inf, train/test schema, high-wind NaN 보존 검사를 추가한다.
+
+추후 개선점으로만 남길 항목:
+
+- 이미 완료된 Phase 3 최소 후보 3개를 hardened feature builder로 다시 학습한다.
+  - 이유: 기존 산출물을 폐기하고 Phase 3을 되돌리는 작업이다.
+- native NaN, forward-only interpolation, forecast-cycle 제한 interpolation을 전체 후보군에서 비교한다.
+  - 이유: 후보 수와 학습 시간이 크게 늘어난다.
+- `spatial_core`, `spatial_full`, `highwind`, `disagreement` bundle을 완전히 분리해 모든 family/model 조합을 다시 학습한다.
+  - 이유: 좋은 실험이지만 후보 수가 크게 늘어난다.
+- exact duplicate count를 무조건 0으로 강제하기 전에 whitelist 설계를 정교화한다.
+  - 이유: 일부 의도적 비교 feature가 생길 수 있어 hard fail 조건은 별도 설계가 필요하다.
+- 상수 feature 제거 정책을 shared model까지 포함해 전역 규칙으로 만든다.
+  - 이유: target별 독립 모델에서는 제거가 맞지만, shared model에서는 `group_id`, `group_capacity`가 의미를 가질 수 있다.
 
 현재 `gbdt_weighted_ensemble` 후보는 아래 16개다.
 
@@ -638,6 +669,177 @@ v2 규칙:
    - 1.15 * median best_iteration
 3. final model은 all available label로 train.
 4. final model은 별도 early stopping 없이 위 n_estimators 사용.
+
+## Phase 3.5. Feature Builder Hardening Gate
+
+파일:
+
+- `features_gbdt_v2.py`
+- `analyze_gbdt_feature_builder_v2.py`
+- `train_gbdt_candidates_v2.py`
+
+목적:
+
+- 이미 생성한 최소 후보 3개는 baseline으로 보존한다.
+- Phase 4에서 새로 생성할 high-wind/disagreement/objective 후보는 hardening된 feature builder만 사용한다.
+- 이 단계는 기존 Phase 3 후보를 다시 학습하지 않는다. 다시 학습이 필요하면 추후 개선점으로 분리한다.
+
+### 3.5.1 interpolation 정책
+
+현재 문제:
+
+```python
+interpolate(method="time", limit_direction="both")
+```
+
+는 train rolling fold 경계와 test 시계열에서 미래 시점 값을 사용할 수 있다.
+
+남은 단계 적용 규칙:
+
+1. 새 후보의 default는 `interpolate=False`로 둔다.
+2. 보간이 필요한 후보는 별도 run id에 명시한다.
+   - 예: `lgb_highwind_l1_v2_forward_interp`
+3. `limit_direction="both"`는 금지한다.
+4. forward-only 보간을 쓰더라도 train/test는 독립 처리하고, rolling fold 내부에서 validation 정보를 이용해 train feature를 만들지 않는다.
+5. native NaN handling을 우선 사용한다.
+
+추후 개선:
+
+- native NaN, forward-only interpolation, forecast-cycle 제한 interpolation의 전체 후보 비교는 별도 개선 과제로 둔다.
+
+### 3.5.2 풍향 circular aggregation
+
+현재 문제:
+
+- `*_direction_degrees`를 numeric feature로 두면 global aggregation에서 mean/std/min/max/p10/p90가 직접 계산될 수 있다.
+- 풍향 359도와 1도는 거의 같은 방향이지만 단순 평균은 180도가 된다.
+
+남은 단계 적용 규칙:
+
+1. raw `direction_degrees`는 모델 feature에서 제외한다.
+2. 방향 정보는 `sin`, `cos` 또는 평균 U/V 기반으로만 aggregate한다.
+3. direction disagreement는 아래 중 하나로 계산한다.
+   - 평균 U/V에서 복원한 방향 차이
+   - `sin/cos` 평균으로 만든 circular mean 방향 차이
+4. `direction_degrees_mean`, `direction_degrees_std`, `direction_degrees_min`, `direction_degrees_max`, `direction_degrees_p10`, `direction_degrees_p90` 패턴은 forbidden feature로 둔다.
+
+### 3.5.3 exact duplicate 제거
+
+현재 문제:
+
+- `add_generic_aliases()`가 기존 컬럼과 100% 동일한 alias를 만들 수 있다.
+- `speed_check`는 원본 `ws*`와 같은 값이므로 feature sampling bias를 만들 수 있다.
+
+남은 단계 적용 규칙:
+
+1. `speed_check`는 feature가 아니라 assert/debug check로만 사용한다.
+2. generic alias는 새 후보 feature에서 제외한다.
+3. feature builder audit에 exact duplicate 탐지를 추가한다.
+4. hardening 이후 새 후보는 exact duplicate count가 0이어야 한다.
+5. 단, 향후 shared model이나 feature ablation에서 의도적 duplicate가 필요한 경우 whitelist에 명시한다.
+
+### 3.5.4 상수/중복 시간 feature 정리
+
+target별 독립 모델에서 제거:
+
+- `group_id`
+- `group_capacity`
+
+단일 feature로만 유지:
+
+- `forecast_horizon_h`
+
+생성하지 않을 중복 통계:
+
+- `forecast_horizon_h_mean`
+- `forecast_horizon_h_min`
+- `forecast_horizon_h_max`
+- `forecast_horizon_h_p10`
+- `forecast_horizon_h_p90`
+- `forecast_horizon_h_std`
+
+주의:
+
+- `group_id`, `group_capacity`는 shared capacity-factor model을 만들 때만 다시 사용한다.
+
+### 3.5.5 distance-weighted NaN 재정규화
+
+현재 문제:
+
+거리 weight를 timestamp 기준으로 먼저 정규화한 뒤 value에 곱하면, value가 NaN인 grid의 weight가 사라지면서 weighted average가 과소평가될 수 있다.
+
+수정 규칙:
+
+각 column별로 non-null grid만 사용해 weight를 재정규화한다.
+
+```python
+valid = part[col].notna()
+weighted_mean = (part[col] * weight).where(valid).sum() / weight.where(valid).sum()
+```
+
+검사:
+
+- NaN grid가 하나 있는 synthetic case에서 non-null grid 기준 평균과 일치해야 한다.
+- 모든 grid가 NaN이면 결과는 NaN으로 유지한다.
+
+### 3.5.6 target별 feature schema 저장
+
+현재 문제:
+
+`feature_schema.csv`가 group 1 schema만 저장한다.
+
+수정 규칙:
+
+각 candidate model directory에 아래 파일을 모두 저장한다.
+
+- `feature_schema_kpx_group_1.csv`
+- `feature_schema_kpx_group_2.csv`
+- `feature_schema_kpx_group_3.csv`
+
+공통 schema를 쓰는 경우에도 target별 파일을 저장해 나중에 diff가 가능하게 한다.
+
+### 3.5.7 audit gate 강화
+
+`gbdt_feature_builder_v2_audit`의 PASS 조건에 아래를 추가한다.
+
+필수 hard gate:
+
+- train/test columns가 완전히 일치
+- duplicated column name 없음
+- inf / -inf 없음
+- high-wind raw missing row가 flag 0으로 바뀌지 않음
+- forbidden direction degree aggregation feature 없음
+- exact duplicate feature count = 0
+
+soft warning:
+
+- constant feature count
+- missing cell count
+- target별 feature count 차이
+- train/test dtype mismatch
+
+dashboard 추가 표시:
+
+- duplicate feature count
+- constant feature count
+- inf cell count
+- schema mismatch 여부
+- forbidden direction degree feature count
+
+### 3.5.8 Phase 4 진입 조건
+
+Phase 4 후보 확장 전에 아래 조건을 만족해야 한다.
+
+| check | 기준 |
+|---|---|
+| exact duplicate | 0 |
+| forbidden direction degree aggregation | 0 |
+| high-wind missing bug | 0건 |
+| train/test schema mismatch | 0 |
+| inf cells | 0 |
+| target feature schema files | 3개 모두 존재 |
+
+위 조건을 만족하지 못하면 새 후보 학습을 진행하지 않는다.
 
 ## Phase 4. Clipping 정책 검증
 

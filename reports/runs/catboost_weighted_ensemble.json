@@ -1006,7 +1006,7 @@
     }
   ],
   "run_json_path": "reports/runs/catboost_weighted_ensemble.json",
-  "report_path": "reports/catboost_weighted_ensemble_report.md",
+  "report_path": "reports/catboost_weighted_ensemble_report_ko.md",
   "daily_csv_path": "reports/runs/catboost_weighted_ensemble_daily.csv",
   "monthly_csv_path": "reports/runs/catboost_weighted_ensemble_monthly.csv",
   "hourly_csv_path": "reports/runs/catboost_weighted_ensemble_hourly.csv",

@@ -197,7 +197,6 @@ cd /config/workspace/SeaWind
 생성되는 주요 산출물:
 
 - `reports/runs/{run_id}.json`
-- `reports/{run_id}_report.md`
 - `reports/{run_id}_report_ko.md`
 - `reports/dashboard.html`
 - `reports/results_manifest.json`

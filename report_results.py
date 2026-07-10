@@ -981,11 +981,12 @@ def write_markdown_report(run: dict[str, Any], path: Path, language: str = "ko")
     return text
 
 
-def write_markdown_reports(run: dict[str, Any], legacy_path: Path) -> dict[str, str]:
+def write_markdown_reports(run: dict[str, Any], legacy_path: Path | None = None) -> dict[str, str]:
     ko_path = REPORT_DIR / f"{run['run_id']}_report_ko.md"
     ko_text = write_markdown_report(run, ko_path, "ko")
-    legacy_path.write_text(ko_text, encoding="utf-8")
-    run["report_path"] = str(legacy_path)
+    if legacy_path is not None and legacy_path != ko_path and legacy_path.exists():
+        legacy_path.unlink()
+    run["report_path"] = str(ko_path)
     run["report_ko_path"] = str(ko_path)
     run["report_markdown_ko"] = ko_text
     run["report_markdown"] = ko_text
@@ -2738,7 +2739,7 @@ def build_dashboard() -> None:
         prediction_runs.append(run)
     prediction_runs = apply_official_scores(prediction_runs)
     for run in prediction_runs:
-        legacy_report_path = Path(run.get("report_path") or REPORT_DIR / f"{run['run_id']}_report.md")
+        legacy_report_path = REPORT_DIR / f"{run['run_id']}_report.md"
         write_markdown_reports(run, legacy_report_path)
         run = json_safe(run)
         run_path = RUN_DIR / f"{run['run_id']}.json"
@@ -2750,6 +2751,18 @@ def build_dashboard() -> None:
         with path.open(encoding="utf-8") as f:
             run = json.load(f)
         run.setdefault("run_type", "analysis")
+        ko_path = REPORT_DIR / f"{run['run_id']}_report_ko.md"
+        legacy_report_path = REPORT_DIR / f"{run['run_id']}_report.md"
+        if legacy_report_path.exists():
+            legacy_report_path.unlink()
+        run["report_path"] = str(ko_path)
+        run["report_ko_path"] = str(ko_path)
+        if isinstance(run.get("artifacts"), dict):
+            run["artifacts"]["report_path"] = str(ko_path)
+            run["artifacts"]["report_ko_path"] = str(ko_path)
+        report_text = run.get("report_markdown_ko") or run.get("report_markdown")
+        if report_text and not ko_path.exists():
+            ko_path.write_text(report_text, encoding="utf-8")
         run.pop("report_markdown_en", None)
         run.pop("report_en_path", None)
         if isinstance(run.get("artifacts"), dict):
@@ -2837,7 +2850,7 @@ def create_run_report(
     monthly_path = RUN_DIR / f"{run_id}_monthly.csv"
     hourly_path = RUN_DIR / f"{run_id}_hourly.csv"
     run_json_path = RUN_DIR / f"{run_id}.json"
-    report_path = REPORT_DIR / f"{run_id}_report.md"
+    report_path = REPORT_DIR / f"{run_id}_report_ko.md"
 
     daily.to_csv(daily_path, index=False, encoding="utf-8-sig")
     monthly.to_csv(monthly_path, index=False, encoding="utf-8-sig")

@@ -528,76 +528,6 @@ def render_report_ko(run: dict[str, Any]) -> str:
     )
     return "\n".join(lines) + "\n"
 
-
-def render_report_en(run: dict[str, Any]) -> str:
-    overall = run["overall_metrics"]
-    lines = [
-        "# Weather Regime Classifier Analysis Report",
-        "",
-        "## Analysis Model",
-        "- Objective: use overlapping SCADA and GFS/LDAPS weather periods to create SCADA-derived regime pseudo-labels, then test how well weather-only features can predict those regimes.",
-        "- Input features: GFS/LDAPS grid aggregates, group-specific nearby-grid wind features, LDAPS-GFS disagreement features, calendar features, group id, and group capacity.",
-        "- Target: hourly dominant regime derived from 10-minute SCADA records.",
-        "- Validation: train a LightGBM multiclass classifier before `2024-01-01 01:00:00` and evaluate agreement against SCADA-derived regimes in 2024.",
-        "- Note: `normal_ramp_up` keeps the existing SCADA label name, but its meaning is closer to normal partial-load operation.",
-        "",
-        "## Summary",
-        f"- Train rows: {overall['train_rows']:,}",
-        f"- Validation rows: {overall['valid_rows']:,}",
-        f"- Feature count: {overall['feature_count']:,}",
-        f"- Overall accuracy: {fmt_pct(overall['accuracy'], 2)}",
-        f"- Balanced accuracy: {fmt_pct(overall['balanced_accuracy'], 2)}",
-        f"- Macro F1: {fmt(overall['macro_f1'], 4)}",
-        f"- Weighted F1: {fmt(overall['weighted_f1'], 4)}",
-        "",
-        "## Group Agreement",
-        "| Group | Rows | Accuracy | Balanced accuracy | Macro F1 | Weighted F1 |",
-        "|---|---:|---:|---:|---:|---:|",
-    ]
-    for row in run["group_metrics"]:
-        lines.append(
-            "| {group} | {rows:,} | {acc} | {bal} | {macro} | {weighted} |".format(
-                group=row["group"],
-                rows=row["rows"],
-                acc=fmt_pct(row["accuracy"], 2),
-                bal=fmt_pct(row["balanced_accuracy"], 2),
-                macro=fmt(row["macro_f1"], 4),
-                weighted=fmt(row["weighted_f1"], 4),
-            )
-        )
-
-    lines.extend(
-        [
-            "",
-            "## Class Metrics",
-            "| Regime | Support | Predicted | Precision | Recall | F1 |",
-            "|---|---:|---:|---:|---:|---:|",
-        ]
-    )
-    for row in run["class_metrics"]:
-        lines.append(
-            "| {regime} | {support:,} | {predicted_count:,} | {precision} | {recall} | {f1} |".format(
-                regime=row["regime"],
-                support=row["support"],
-                predicted_count=row["predicted_count"],
-                precision=fmt(row["precision"], 4),
-                recall=fmt(row["recall"], 4),
-                f1=fmt(row["f1"], 4),
-            )
-        )
-
-    lines.extend(
-        [
-            "",
-            "## Interpretation",
-            "- Overall accuracy is the exact-match rate between weather-predicted regimes and SCADA-derived regimes.",
-            "- Balanced accuracy and Macro F1 give rare regimes equal weight, so they are stricter than raw accuracy for this imbalanced classification problem.",
-            "- If this analysis is strong enough, the next step is to use classifier probabilities as extra features in the final power forecasting model.",
-        ]
-    )
-    return "\n".join(lines) + "\n"
-
-
 def create_analysis_run(train_dir: Path, report_dir: Path, run_id: str) -> dict[str, Any]:
     analysis_dir = report_dir / "analysis_runs"
     analysis_dir.mkdir(parents=True, exist_ok=True)
@@ -611,7 +541,6 @@ def create_analysis_run(train_dir: Path, report_dir: Path, run_id: str) -> dict[
     distribution_path = analysis_dir / f"{run_id}_distribution_comparison.csv"
     importance_path = analysis_dir / f"{run_id}_feature_importance.csv"
     json_path = analysis_dir / f"{run_id}.json"
-    report_path = report_dir / f"{run_id}_report.md"
     report_ko_path = report_dir / f"{run_id}_report_ko.md"
 
     export_predictions = results["validation_predictions"].copy()
@@ -667,14 +596,13 @@ def create_analysis_run(train_dir: Path, report_dir: Path, run_id: str) -> dict[
             "confusion_matrix_csv_path": str(confusion_path),
             "distribution_comparison_csv_path": str(distribution_path),
             "feature_importance_csv_path": str(importance_path),
-            "report_path": str(report_path),
+            "report_path": str(report_ko_path),
             "report_ko_path": str(report_ko_path),
         },
     }
     run["report_markdown_ko"] = render_report_ko(run)
     run["report_markdown"] = run["report_markdown_ko"]
 
-    report_path.write_text(run["report_markdown_ko"], encoding="utf-8")
     report_ko_path.write_text(run["report_markdown_ko"], encoding="utf-8")
     json_path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     return run

@@ -325,24 +325,6 @@ def render_report_ko(run: dict[str, Any]) -> str:
     )
     return "\n".join(lines) + "\n"
 
-
-def render_report_en(run: dict[str, Any]) -> str:
-    summary = run["focus_summary"]
-    lines = [
-        "# LDAPS-only vs GFS-only LightGBM Comparison",
-        "",
-        "## Objective",
-        "- Compare which source-only LightGBM model is closer to actual validation generation in high LDAPS/GFS disagreement months: January, February, May, July, and December.",
-        "- Both models use only one forecast source plus calendar/group features. SCADA, regime features, and the other forecast source are excluded.",
-        "",
-        "## Key Result",
-        f"- Focus months LDAPS mean MAE: {fmt(summary['focus_ldaps_mae_kwh'], 2)} kWh",
-        f"- Focus months GFS mean MAE: {fmt(summary['focus_gfs_mae_kwh'], 2)} kWh",
-        f"- Focus winner: {summary['focus_winner']} ({fmt(summary['focus_margin_kwh'], 2)} kWh margin)",
-    ]
-    return "\n".join(lines) + "\n"
-
-
 def write_frame(frame: pd.DataFrame, path: Path) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     frame.to_csv(path, index=False, encoding="utf-8-sig")
@@ -411,7 +393,7 @@ def create_analysis_run(train_dir: Path, report_dir: Path, run_id: str) -> dict[
         "focus_month_target_comparison": focus_month_target.to_dict(orient="records"),
         "artifacts": {
             "run_json_path": str(analysis_dir / f"{run_id}.json"),
-            "report_path": str(report_dir / f"{run_id}_report.md"),
+            "report_path": str(report_dir / f"{run_id}_report_ko.md"),
             "report_ko_path": str(report_dir / f"{run_id}_report_ko.md"),
             **paths,
         },
@@ -419,11 +401,7 @@ def create_analysis_run(train_dir: Path, report_dir: Path, run_id: str) -> dict[
     run["report_markdown_ko"] = render_report_ko(run)
     run["report_markdown"] = run["report_markdown_ko"]
 
-    for key, text_key in [
-        ("report_path", "report_markdown_ko"),
-        ("report_ko_path", "report_markdown_ko"),
-    ]:
-        Path(run["artifacts"][key]).write_text(run[text_key], encoding="utf-8")
+    Path(run["artifacts"]["report_ko_path"]).write_text(run["report_markdown_ko"], encoding="utf-8")
     Path(run["artifacts"]["run_json_path"]).write_text(
         json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False),
         encoding="utf-8",

@@ -462,28 +462,6 @@ def render_report_ko(run: dict[str, Any]) -> str:
         )
     return "\n".join(lines) + "\n"
 
-
-def render_report_en(run: dict[str, Any]) -> str:
-    comp = run["high_month_comparison"]
-    lines = [
-        "# Monthly MAE Diagnostics Report",
-        "",
-        "## Objective",
-        f"- Source prediction run: `{run['source_prediction_run_id']}`",
-        "- Diagnose why January, March, June, and December validation MAE is high by comparing target distribution, LDAPS/GFS disagreement, ramp events, month-hour error, and SCADA operation proxies.",
-        "",
-        "## Key Comparison",
-        f"- Focus months: {', '.join(str(m) for m in comp['focus_months'])}",
-        f"- Focus-month mean MAE: {fmt(comp['focus_mae_kwh'], 2)} kWh",
-        f"- Other-month mean MAE: {fmt(comp['other_mae_kwh'], 2)} kWh",
-        f"- MAE gap: {fmt(comp['gap_mae_kwh'], 2)} kWh",
-        f"- LDAPS/GFS absolute wind-speed difference gap: {fmt(comp['gap_abs_ws_diff_mean'], 3)} m/s",
-        f"- Ramp event share gap: {fmt_pct(comp['gap_ramp_event_share'], 2)}",
-        f"- SCADA high-wind-low-power share gap: {fmt_pct(comp['gap_high_wind_low_power_share'], 2)}",
-    ]
-    return "\n".join(lines) + "\n"
-
-
 def write_frame(frame: pd.DataFrame, path: Path) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     frame.to_csv(path, index=False, encoding="utf-8-sig")
@@ -586,7 +564,7 @@ def create_analysis_run(
         "scada_monthly_operations": scada_ops.to_dict(orient="records"),
         "artifacts": {
             "run_json_path": str(analysis_dir / f"{run_id}.json"),
-            "report_path": str(report_dir / f"{run_id}_report.md"),
+            "report_path": str(report_dir / f"{run_id}_report_ko.md"),
             "report_ko_path": str(report_dir / f"{run_id}_report_ko.md"),
             **paths,
         },
@@ -594,9 +572,7 @@ def create_analysis_run(
     run["report_markdown_ko"] = render_report_ko(run)
     run["report_markdown"] = run["report_markdown_ko"]
 
-    report_path = Path(run["artifacts"]["report_path"])
     report_ko_path = Path(run["artifacts"]["report_ko_path"])
-    report_path.write_text(run["report_markdown_ko"], encoding="utf-8")
     report_ko_path.write_text(run["report_markdown_ko"], encoding="utf-8")
     Path(run["artifacts"]["run_json_path"]).write_text(
         json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False),

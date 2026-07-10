@@ -557,11 +557,9 @@ def create_candidates_summary(results: list[dict[str, Any]], report_dir: Path) -
         },
     }
     report = render_candidates_report(run)
-    report_path = report_dir / "gbdt_candidates_v2_audit_report.md"
     report_ko_path = report_dir / "gbdt_candidates_v2_audit_report_ko.md"
-    report_path.write_text(report, encoding="utf-8")
     report_ko_path.write_text(report, encoding="utf-8")
-    run["report_path"] = str(report_path)
+    run["report_path"] = str(report_ko_path)
     run["report_ko_path"] = str(report_ko_path)
     run["report_markdown"] = report
     run["report_markdown_ko"] = report

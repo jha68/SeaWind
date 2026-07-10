@@ -283,7 +283,7 @@ def create_analysis_run(report_dir: Path, run_id: str) -> dict[str, Any]:
         "candidate_summary": clean_records(candidate_summary),
         "artifacts": {
             "run_json_path": str(analysis_dir / f"{run_id}.json"),
-            "report_path": str(report_dir / f"{run_id}_report.md"),
+            "report_path": str(report_dir / f"{run_id}_report_ko.md"),
             "report_ko_path": str(report_dir / f"{run_id}_report_ko.md"),
             **paths,
         },
@@ -291,7 +291,6 @@ def create_analysis_run(report_dir: Path, run_id: str) -> dict[str, Any]:
     run["report_markdown_ko"] = render_report_ko(run)
     run["report_markdown"] = run["report_markdown_ko"]
 
-    Path(run["artifacts"]["report_path"]).write_text(run["report_markdown_ko"], encoding="utf-8")
     Path(run["artifacts"]["report_ko_path"]).write_text(run["report_markdown_ko"], encoding="utf-8")
     Path(run["artifacts"]["run_json_path"]).write_text(
         json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False),

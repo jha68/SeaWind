@@ -342,7 +342,7 @@ def create_analysis_run(train_dir: Path, report_dir: Path, run_id: str) -> dict[
         "monthly_generation_by_group_csv_path": str(analysis_dir / f"{run_id}_monthly_generation_by_group.csv"),
         "wind_speed_bin_generation_csv_path": str(analysis_dir / f"{run_id}_wind_speed_bin_generation.csv"),
         "wind_direction_generation_csv_path": str(analysis_dir / f"{run_id}_wind_direction_generation.csv"),
-        "report_path": str(report_dir / f"{run_id}_report.md"),
+        "report_path": str(report_dir / f"{run_id}_report_ko.md"),
         "report_ko_path": str(report_dir / f"{run_id}_report_ko.md"),
     }
 
@@ -375,7 +375,6 @@ def create_analysis_run(train_dir: Path, report_dir: Path, run_id: str) -> dict[
     run["report_markdown_ko"] = render_report_ko(run)
     run["report_markdown"] = run["report_markdown_ko"]
 
-    Path(paths["report_path"]).write_text(run["report_markdown_ko"], encoding="utf-8")
     Path(paths["report_ko_path"]).write_text(run["report_markdown_ko"], encoding="utf-8")
     Path(paths["run_json_path"]).write_text(
         json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False),

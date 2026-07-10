@@ -1006,7 +1006,7 @@
     }
   ],
   "run_json_path": "reports/runs/xgboost_high_wind_features.json",
-  "report_path": "reports/xgboost_high_wind_features_report.md",
+  "report_path": "reports/xgboost_high_wind_features_report_ko.md",
   "daily_csv_path": "reports/runs/xgboost_high_wind_features_daily.csv",
   "monthly_csv_path": "reports/runs/xgboost_high_wind_features_monthly.csv",
   "hourly_csv_path": "reports/runs/xgboost_high_wind_features_hourly.csv",
