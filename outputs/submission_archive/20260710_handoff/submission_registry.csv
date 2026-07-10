@@ -1,0 +1,8 @@
+rank,status,memo,public_total,public_1nmae,public_ficr,local_delta_total_vs_public_best,local_delta_1nmae_vs_public_best,local_delta_ficr_vs_public_best,path,judgment
+1,submitted_public_best,non-g2 g1 slice-protected probe,0.6311293225,0.8683970401,0.3938616049,0,0,0,outputs/submission_archive/20260710_handoff/public_best_non_g2_g1_slice_protected_score_0p6311293225.csv,Current anchor. Compare every future candidate against this.
+2,unsubmitted_probe,targetwise_weighted_eda_xgb_probe,,,,0.0004058354,0.0000044763,0.0008071945,outputs/submission_archive/20260710_handoff/unsubmitted_targetwise_weighted_eda_xgb_probe.csv,Strongest current unsubmitted local/guardrail probe but not confirmed by public.
+3,submitted_prior_best,earlier safe public candidate,0.6310336673,0.8683758021,0.3936915325,,,,,Previous public best before non-g2 g1 slice-protected probe.
+4,submitted_close,midpred group2 guard,0.6308613242,0.8683153488,0.3934072996,,,,,Close but below current public best.
+5,submitted_failed,public-aligned safe-ish probe,0.6262487375,0.8664708681,0.3860266069,,,,,Not competitive.
+6,submitted_failed,SCADA proxy low-output gate,0.6260671961,0.8663725915,0.3857618007,,,,,Analytically useful but direct submission failed.
+7,submitted_failed,failed local-strong,0.6259581753,,,,,,,Validation overfit signal; avoid as guide.
