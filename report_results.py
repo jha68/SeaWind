@@ -2253,6 +2253,104 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtValidationAudit(run) {{
+      showRunView('analysis');
+      const summary = run.summary || {{}};
+      setAnalysisSectionText({{
+        analysisChart1Title: 'True Holdout Robust Score',
+        analysisChart1Tip: '현재 저장된 prediction으로 train/valid window가 맞는 planned fold만 사용해 계산한 robust score입니다. mean(score) - 0.3 * std(score) 기준입니다.',
+        analysisChart2Title: '현재 2024 Validation Score',
+        analysisChart2Tip: '기존 후보 파일의 2024 full validation score입니다. 지금까지 모델 선택과 ensemble weight 탐색에 반복 사용된 기준이라 과적합 위험이 있습니다.',
+        analysisChart3Title: 'Planned Rolling Fold Row 수',
+        analysisChart3Tip: 'v2에서 사용할 target별 rolling validation fold의 validation row 수입니다. 빨강은 현재 저장 prediction이 없어 OOF 재학습이 필요한 fold입니다.',
+        analysisChart4Title: 'True Holdout 상세 Metric',
+        analysisChart4Tip: '현재 저장 prediction으로 true holdout 감사가 가능한 target/window별 score와 MAE입니다.',
+        analysisTable1Title: '후보별 검증체계 감사 요약',
+        analysisTable1Tip: '후보별 2024 full score와 true holdout robust score를 비교합니다.',
+        analysisTable2Title: 'Rolling Fold 계획',
+        analysisTable2Tip: 'target별 train/valid 기간, row 수, 현재 prediction 보유 상태를 보여줍니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML = '이 화면은 gbdt_weighted_ensemble 업그레이드 1단계 결과입니다. rolling validation fold를 정의하고, 현재 저장된 16개 후보의 2024 validation prediction을 새 검증체계 관점으로 감사합니다. 2023 fold의 진짜 OOF prediction은 아직 없으므로 다음 단계에서 후보 모델 재학습이 필요합니다.';
+      document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
+      )).join('');
+
+      const topRobust = (run.candidate_summary || []).slice(0, 12);
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        topRobust,
+        row => row.candidate,
+        row => row.true_holdout_robust_score,
+        row => row.candidate === summary.best_true_holdout_candidate ? '#0f766e' : '#2563eb',
+        value => num(value, 5),
+        'true holdout robust score'
+      );
+
+      const topCurrent = [...(run.candidate_summary || [])]
+        .sort((a, b) => Number(b.current_2024_mean_score || 0) - Number(a.current_2024_mean_score || 0))
+        .slice(0, 12);
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        topCurrent,
+        row => row.candidate,
+        row => row.current_2024_mean_score,
+        row => row.candidate === summary.best_current_2024_candidate ? '#0f766e' : '#64748b',
+        value => num(value, 5),
+        'current 2024 validation score'
+      );
+
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        run.fold_plan || [],
+        row => `${{row.fold_id}} ${{String(row.target).replace('kpx_group_', 'g')}}`,
+        row => row.valid_rows,
+        row => row.current_prediction_status === 'available_true_holdout' ? '#0f766e' : (row.current_prediction_status === 'available_audit_only' ? '#b45309' : '#b42318'),
+        value => num(value, 0),
+        'planned fold valid rows'
+      );
+
+      const detailRows = (run.window_metrics || [])
+        .filter(row => row.window_status === 'available_true_holdout')
+        .sort((a, b) => Number(b.official_score || 0) - Number(a.official_score || 0))
+        .slice(0, 24);
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Candidate', 'Target', 'Window', 'Score', 'MAE', 'Rows'],
+        detailRows.map(row => [
+          esc(row.candidate),
+          esc(row.target),
+          esc(row.window_id),
+          num(row.official_score, 5),
+          num(row.mae, 1),
+          num(row.rows, 0)
+        ])
+      );
+
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Candidate', '2024 Score', '2024 MAE', 'True Robust', 'True Mean', 'Std'],
+        (run.candidate_summary || []).slice(0, 16).map(row => [
+          esc(row.candidate),
+          num(row.current_2024_mean_score, 5),
+          num(row.current_2024_mean_mae, 1),
+          num(row.true_holdout_robust_score, 5),
+          num(row.true_holdout_mean_score, 5),
+          num(row.true_holdout_score_std, 5)
+        ])
+      );
+
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Fold', 'Target', 'Train Rows', 'Valid Rows', 'Current Pred Rows', 'Status'],
+        (run.fold_plan || []).map(row => [
+          esc(row.fold_id),
+          esc(row.target),
+          num(row.train_rows, 0),
+          num(row.valid_rows, 0),
+          num(row.current_saved_prediction_rows, 0),
+          esc(row.current_prediction_status)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'weather_regime_classifier') {{
         renderWeatherRegimeAnalysis(run);
@@ -2260,6 +2358,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         renderMonthlyErrorDiagnostics(run);
       }} else if (run.analysis_type === 'forecast_source_comparison') {{
         renderForecastSourceComparison(run);
+      }} else if (run.analysis_type === 'gbdt_validation_audit') {{
+        renderGbdtValidationAudit(run);
       }} else if (run.analysis_type === 'actual_generation_weather_stats') {{
         renderActualGenerationWeatherStats(run);
       }} else {{

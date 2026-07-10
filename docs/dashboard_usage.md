@@ -44,6 +44,7 @@
 - `[Prediction] LightGBM Regime`: `lightgbm_regime`
 - `[Data Analysis] Monthly Error Diagnostics`: `monthly_error_diagnostics`
 - `[Data Analysis] Forecast Source Comparison`: `forecast_source_comparison`
+- `[Data Analysis] GBDT Validation Audit`: `gbdt_validation_audit`
 - `[Data Analysis] Actual Generation Weather Stats`: `actual_generation_weather_stats`
 - `[Data Analysis] SCADA Regime Analysis`: `scada_regime_analysis`
 - `[Data Analysis] Weather Regime Classifier Analysis`: `weather_regime_classifier`
@@ -378,6 +379,32 @@ cd /config/workspace/SeaWind
 - focus month × group 상세 winner
 - 월별 source 비교 요약
 - target별 모델 성능
+
+## GBDT Validation Audit Run 재생성
+
+`gbdt_weighted_ensemble` 업그레이드 계획의 1단계 검증체계 감사를 다시 만들려면 아래 명령을 실행합니다.
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python analyze_gbdt_validation_audit.py \
+  --report-dir reports \
+  --run-id gbdt_validation_audit
+```
+
+분석 방식:
+
+- `validation_gbdt_v2.py`의 group별 rolling fold 정의를 사용합니다.
+- 현재 `gbdt_weighted_ensemble`에 들어가는 16개 후보의 저장된 validation prediction을 읽습니다.
+- 기존 후보 파일은 대부분 2024 validation prediction만 갖고 있으므로, 2023 fold는 `missing OOF`로 표시합니다.
+- 현재 prediction과 train/valid window가 맞는 fold만 `true holdout` 감사에 사용합니다.
+
+대시보드에서 확인할 수 있는 분석 결과:
+
+- planned rolling fold별 train/valid row 수
+- 현재 저장 prediction으로 감사 가능한 fold와 아직 재학습이 필요한 fold
+- 후보별 2024 full score
+- 후보별 true holdout robust score
+- 후보별/target별 validation window 상세 metric
 
 ## 모델 재학습
 
