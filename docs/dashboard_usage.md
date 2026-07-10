@@ -45,6 +45,7 @@
 - `[Data Analysis] Monthly Error Diagnostics`: `monthly_error_diagnostics`
 - `[Data Analysis] Forecast Source Comparison`: `forecast_source_comparison`
 - `[Data Analysis] GBDT Validation Audit`: `gbdt_validation_audit`
+- `[Data Analysis] GBDT Feature Builder V2 Audit`: `gbdt_feature_builder_v2_audit`
 - `[Data Analysis] Actual Generation Weather Stats`: `actual_generation_weather_stats`
 - `[Data Analysis] SCADA Regime Analysis`: `scada_regime_analysis`
 - `[Data Analysis] Weather Regime Classifier Analysis`: `weather_regime_classifier`
@@ -405,6 +406,32 @@ cd /config/workspace/SeaWind
 - 후보별 2024 full score
 - 후보별 true holdout robust score
 - 후보별/target별 validation window 상세 metric
+
+## GBDT Feature Builder V2 Audit Run 재생성
+
+`gbdt_weighted_ensemble` 업그레이드 계획의 2단계 공통 feature builder smoke test를 다시 만들려면 아래 명령을 실행합니다.
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python analyze_gbdt_feature_builder_v2.py \
+  --report-dir reports \
+  --run-id gbdt_feature_builder_v2_audit
+```
+
+분석 방식:
+
+- `features_gbdt_v2.py`로 train/test feature를 target별로 생성합니다.
+- `surface_0_lsm`, raw `latitude`, `longitude`, `grid_id`, `data_available_kst_dtm`가 최종 feature에 남아 있는지 검사합니다.
+- LDAPS/GFS 전체 격자 통계, target별 nearest/distance-weighted spatial feature, cleaned high-wind feature, LDAPS-GFS disagreement feature가 생성되는지 확인합니다.
+- 이 단계는 feature 생성 smoke test이며 모델 재학습이나 제출 파일 생성은 수행하지 않습니다.
+
+대시보드에서 확인할 수 있는 분석 결과:
+
+- target별 feature 수와 all-NA row 여부
+- feature family별 개수
+- forbidden feature check 결과
+- target/source별 nearest grid와 거리
+- high-wind 결측 flag 처리 결과
 
 ## 모델 재학습
 

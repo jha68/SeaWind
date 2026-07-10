@@ -2351,6 +2351,98 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtFeatureBuilderAudit(run) {{
+      showRunView('analysis');
+      const summary = run.summary || {{}};
+      setAnalysisSectionText({{
+        analysisChart1Title: 'Target별 Feature 수',
+        analysisChart1Tip: 'features_gbdt_v2.py가 kpx_group별로 생성한 train/test feature 수입니다. 세 그룹이 같은 schema를 갖는지 확인합니다.',
+        analysisChart2Title: 'Feature Family 구성',
+        analysisChart2Tip: 'calendar, LDAPS/GFS global, LDAPS/GFS local spatial, high-wind, disagreement 계열 feature 개수를 보여줍니다.',
+        analysisChart3Title: 'Forbidden Feature Check',
+        analysisChart3Tip: 'surface_0_lsm, raw latitude/longitude/grid_id/data_available_kst_dtm 같은 제거 대상 컬럼이 최종 feature에 남았는지 확인합니다.',
+        analysisChart4Title: 'Spatial Metadata',
+        analysisChart4Tip: '터빈 좌표와 기상 격자 좌표 기준으로 계산한 target별 nearest grid와 local spatial feature 수입니다.',
+        analysisTable1Title: 'Target Feature Summary',
+        analysisTable1Tip: 'row 수, feature 수, all-NA row, missing cell 수, spatial/global feature 수를 target별로 확인합니다.',
+        analysisTable2Title: 'High-Wind Missing Check',
+        analysisTable2Tip: 'raw weather 결측이 high-wind flag 0으로 바뀌지 않고 NaN으로 유지되는지 확인합니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML = '이 화면은 gbdt_weighted_ensemble 업그레이드 2단계 결과입니다. 공통 feature builder가 feature를 생성할 수 있는지 검증한 smoke test이며, 모델 재학습이나 제출 파일 생성은 아직 수행하지 않았습니다.';
+      document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
+      )).join('');
+
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        run.target_feature_summary || [],
+        row => String(row.target).replace('kpx_group_', 'g'),
+        row => row.feature_count,
+        () => '#2563eb',
+        value => num(value, 0),
+        'feature count by target'
+      );
+
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        run.feature_family_counts || [],
+        row => row.family,
+        row => row.feature_count,
+        row => String(row.family).includes('local') ? '#0f766e' : '#64748b',
+        value => num(value, 0),
+        'feature family counts'
+      );
+
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        run.forbidden_feature_checks || [],
+        row => row.check,
+        row => row.matched_count,
+        row => Number(row.matched_count || 0) === 0 ? '#0f766e' : '#b42318',
+        value => num(value, 0),
+        'forbidden feature matches'
+      );
+
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Target', 'Source', 'Nearest grids', 'Distances km', 'Local features'],
+        (run.spatial_metadata || []).map(row => [
+          esc(row.target),
+          esc(row.source),
+          esc(row.nearest_grids),
+          esc(row.nearest_distances_km),
+          num(row.local_feature_count, 0)
+        ])
+      );
+
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Target', 'Train rows', 'Test rows', 'Features', 'Spatial', 'Global', 'Train all-NA', 'Test all-NA', 'Train missing', 'Test missing'],
+        (run.target_feature_summary || []).map(row => [
+          esc(row.target),
+          num(row.train_rows, 0),
+          num(row.test_rows, 0),
+          num(row.feature_count, 0),
+          num(row.spatial_feature_count, 0),
+          num(row.global_feature_count, 0),
+          num(row.train_all_na_rows, 0),
+          num(row.test_all_na_rows, 0),
+          num(row.train_missing_cells, 0),
+          num(row.test_missing_cells, 0)
+        ])
+      );
+
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Source', 'Wind column', 'Raw missing rows', 'Flag NaN rows', 'Flag zero rows'],
+        (run.high_wind_missing_checks || []).map(row => [
+          esc(row.source),
+          esc(row.wind_column),
+          num(row.raw_missing_rows, 0),
+          num(row.flag_nan_rows, 0),
+          num(row.flag_zero_rows, 0)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'weather_regime_classifier') {{
         renderWeatherRegimeAnalysis(run);
@@ -2360,6 +2452,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         renderForecastSourceComparison(run);
       }} else if (run.analysis_type === 'gbdt_validation_audit') {{
         renderGbdtValidationAudit(run);
+      }} else if (run.analysis_type === 'gbdt_feature_builder_v2_audit') {{
+        renderGbdtFeatureBuilderAudit(run);
       }} else if (run.analysis_type === 'actual_generation_weather_stats') {{
         renderActualGenerationWeatherStats(run);
       }} else {{
