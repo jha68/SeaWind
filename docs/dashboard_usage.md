@@ -39,6 +39,7 @@
 - `[Prediction] XGBoost High Wind Features`: `xgboost_high_wind_features`
 - `[Prediction] XGBoost Disagreement Features`: `xgboost_disagreement_features`
 - `[Prediction] XGBoost Weighted Ensemble`: `xgboost_weighted_ensemble`
+- `[Prediction] GBDT Weighted Ensemble`: `gbdt_weighted_ensemble`
 - `[Prediction] GBDT Ensemble`: `gbdt_ensemble`
 - `[Prediction] LightGBM Regime`: `lightgbm_regime`
 - `[Data Analysis] Monthly Error Diagnostics`: `monthly_error_diagnostics`
@@ -506,6 +507,15 @@ cd /config/workspace/SeaWind
 ```
 
 이 run은 기존 `lightgbm_weighted_ensemble` 후보 4개에 `xgboost_high_wind_features` 후보를 추가하고, 2024 validation 기준 DACON local score를 그룹별로 최대화하는 weight를 다시 찾습니다.
+
+GBDT all-candidate validation-weighted ensemble:
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python train_gbdt_weighted_ensemble.py
+```
+
+이 run은 현재 생성되어 있는 LightGBM, CatBoost, XGBoost, 기존 GBDT, 기존 weighted ensemble prediction run을 모두 후보로 올리고, 2024 validation 기준 DACON local score를 그룹별로 최대화하는 weight를 찾습니다. 새 모델을 다시 학습하지 않고 기존 validation/test prediction 산출물을 조합합니다.
 
 LightGBM with weather-predicted regime features:
 
