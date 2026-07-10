@@ -1,0 +1,13 @@
+{
+  "run_id": "lgb_spatial_l1_v2",
+  "family": "lightgbm",
+  "objective": "regression_l1",
+  "max_estimators": 1400,
+  "learning_rate": 0.035,
+  "final_n_estimators": {
+    "kpx_group_1": 309,
+    "kpx_group_2": 276,
+    "kpx_group_3": 175
+  },
+  "created_at_utc": "2026-07-10 10:45:47 UTC"
+}

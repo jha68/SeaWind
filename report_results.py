@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 from datetime import datetime, timezone
+from numbers import Integral, Real
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +47,21 @@ def finite_float(value: Any) -> float | None:
     if converted != converted:
         return None
     return converted
+
+
+def json_safe(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: json_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [json_safe(item) for item in value]
+    if isinstance(value, tuple):
+        return [json_safe(item) for item in value]
+    if isinstance(value, Integral) and not isinstance(value, bool):
+        return int(value)
+    if isinstance(value, Real) and not isinstance(value, bool):
+        converted = float(value)
+        return converted if math.isfinite(converted) else None
+    return value
 
 
 def fmt(value: float | None, digits: int = 4) -> str:
@@ -983,6 +1000,7 @@ def write_markdown_reports(run: dict[str, Any], legacy_path: Path) -> dict[str, 
 
 
 def build_dashboard_html(data: dict[str, Any]) -> str:
+    data = json_safe(data)
     payload = json.dumps(data, ensure_ascii=False, allow_nan=False)
     payload = payload.replace("</", "<\\/")
     def section_heading(title: str, tip: str, heading_id: str | None = None, tip_id: str | None = None) -> str:
@@ -2443,6 +2461,106 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtCandidatesV2Audit(run) {{
+      showRunView('analysis');
+      const summary = run.summary || {{}};
+      setAnalysisSectionText({{
+        analysisChart1Title: '후보별 Robust Score',
+        analysisChart1Tip: 'rolling fold official-style score의 평균에서 0.3 * 표준편차를 뺀 값입니다. 단일 평균 점수보다 fold 안정성을 같이 봅니다.',
+        analysisChart2Title: '후보별 평균 Score',
+        analysisChart2Tip: '각 후보의 target별 OOF validation score 평균입니다. hidden test 점수가 아니라 local rolling validation 결과입니다.',
+        analysisChart3Title: 'Fold별 Score',
+        analysisChart3Tip: '후보, target, fold 조합별 score입니다. 특정 fold에서만 좋아진 후보인지 확인합니다.',
+        analysisChart4Title: '상위 Fold 상세',
+        analysisChart4Tip: 'fold별 score, MAE, best iteration을 표로 확인합니다.',
+        analysisTable1Title: '후보 요약',
+        analysisTable1Tip: '최소 atomic 후보들의 family, objective, 평균 score, robust score, 평균 MAE를 비교합니다.',
+        analysisTable2Title: 'Fold Metric',
+        analysisTable2Tip: '각 후보가 rolling validation fold에서 기록한 세부 metric입니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML = '이 화면은 gbdt_weighted_ensemble 업그레이드 3단계 결과입니다. LightGBM, CatBoost, XGBoost 최소 atomic 후보를 v2 spatial feature와 rolling validation으로 재학습했으며, 아직 최종 v2 weighted ensemble은 만들지 않았습니다.';
+      document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
+      )).join('');
+
+      const candidates = run.candidate_summary || [];
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        candidates,
+        row => row.candidate,
+        row => row.fold_robust_score,
+        row => row.candidate === summary.best_candidate ? '#0f766e' : '#2563eb',
+        value => num(value, 5),
+        'candidate robust score'
+      );
+
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        candidates,
+        row => row.candidate,
+        row => row.mean_score,
+        row => row.candidate === summary.best_candidate ? '#0f766e' : '#64748b',
+        value => num(value, 5),
+        'candidate mean score'
+      );
+
+      const foldRows = run.fold_metrics || [];
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        foldRows,
+        row => `${{row.candidate}} ${{String(row.target).replace('kpx_group_', 'g')}} ${{row.fold_id}}`,
+        row => row.official_score,
+        row => row.candidate === summary.best_candidate ? '#0f766e' : '#64748b',
+        value => num(value, 5),
+        'fold official-style score'
+      );
+
+      const topFolds = [...foldRows]
+        .sort((a, b) => Number(b.official_score || 0) - Number(a.official_score || 0))
+        .slice(0, 24);
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Candidate', 'Target', 'Fold', 'Score', 'MAE', 'Best Iter', 'Rows'],
+        topFolds.map(row => [
+          esc(row.candidate),
+          esc(row.target),
+          esc(row.fold_id),
+          num(row.official_score, 5),
+          num(row.mae, 1),
+          num(row.best_iteration, 0),
+          num(row.valid_rows, 0)
+        ])
+      );
+
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Candidate', 'Family', 'Objective', 'Mean Score', 'Robust', 'Mean MAE', 'Fold Std'],
+        candidates.map(row => [
+          esc(row.candidate),
+          esc(row.family),
+          esc(row.objective),
+          num(row.mean_score, 5),
+          num(row.fold_robust_score, 5),
+          num(row.mean_mae, 1),
+          num(row.fold_score_std, 5)
+        ])
+      );
+
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Candidate', 'Target', 'Fold', 'Train Rows', 'Valid Rows', 'Score', '1-nMAE', 'FiCR', 'MAE'],
+        foldRows.map(row => [
+          esc(row.candidate),
+          esc(row.target),
+          esc(row.fold_id),
+          num(row.train_rows, 0),
+          num(row.valid_rows, 0),
+          num(row.official_score, 5),
+          num(row.one_minus_nmae, 5),
+          num(row.ficr, 5),
+          num(row.mae, 1)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'weather_regime_classifier') {{
         renderWeatherRegimeAnalysis(run);
@@ -2454,6 +2572,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         renderGbdtValidationAudit(run);
       }} else if (run.analysis_type === 'gbdt_feature_builder_v2_audit') {{
         renderGbdtFeatureBuilderAudit(run);
+      }} else if (run.analysis_type === 'gbdt_candidates_v2_audit') {{
+        renderGbdtCandidatesV2Audit(run);
       }} else if (run.analysis_type === 'actual_generation_weather_stats') {{
         renderActualGenerationWeatherStats(run);
       }} else {{
@@ -2620,6 +2740,7 @@ def build_dashboard() -> None:
     for run in prediction_runs:
         legacy_report_path = Path(run.get("report_path") or REPORT_DIR / f"{run['run_id']}_report.md")
         write_markdown_reports(run, legacy_report_path)
+        run = json_safe(run)
         run_path = RUN_DIR / f"{run['run_id']}.json"
         if run_path.exists():
             run_path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
@@ -2636,6 +2757,7 @@ def build_dashboard() -> None:
         en_path = REPORT_DIR / f"{run['run_id']}_report_en.md"
         if en_path.exists():
             en_path.unlink()
+        run = json_safe(run)
         path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
         analysis_runs.append(run)
 
@@ -2648,6 +2770,7 @@ def build_dashboard() -> None:
         "official_scores_path": str(OFFICIAL_SCORES_PATH),
         "runs": runs,
     }
+    data = json_safe(data)
     MANIFEST_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     DASHBOARD_PATH.write_text(build_dashboard_html(data), encoding="utf-8")
 
@@ -2747,6 +2870,7 @@ def create_run_report(
     }
 
     write_markdown_reports(run, report_path)
+    run = json_safe(run)
     run_json_path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     build_dashboard()
 

@@ -42,10 +42,14 @@
 - `[Prediction] GBDT Weighted Ensemble`: `gbdt_weighted_ensemble`
 - `[Prediction] GBDT Ensemble`: `gbdt_ensemble`
 - `[Prediction] LightGBM Regime`: `lightgbm_regime`
+- `[Prediction] LightGBM Spatial L1 V2`: `lgb_spatial_l1_v2`
+- `[Prediction] CatBoost Spatial MAE V2`: `cat_spatial_mae_v2`
+- `[Prediction] XGBoost Spatial Absolute Error V2`: `xgb_spatial_abs_v2`
 - `[Data Analysis] Monthly Error Diagnostics`: `monthly_error_diagnostics`
 - `[Data Analysis] Forecast Source Comparison`: `forecast_source_comparison`
 - `[Data Analysis] GBDT Validation Audit`: `gbdt_validation_audit`
 - `[Data Analysis] GBDT Feature Builder V2 Audit`: `gbdt_feature_builder_v2_audit`
+- `[Data Analysis] GBDT Candidates V2 Audit`: `gbdt_candidates_v2_audit`
 - `[Data Analysis] Actual Generation Weather Stats`: `actual_generation_weather_stats`
 - `[Data Analysis] SCADA Regime Analysis`: `scada_regime_analysis`
 - `[Data Analysis] Weather Regime Classifier Analysis`: `weather_regime_classifier`
@@ -432,6 +436,36 @@ cd /config/workspace/SeaWind
 - forbidden feature check 결과
 - target/source별 nearest grid와 거리
 - high-wind 결측 flag 처리 결과
+
+## GBDT Candidates V2 Audit 및 최소 후보 재학습
+
+`gbdt_weighted_ensemble` 업그레이드 계획의 3단계 최소 atomic 후보를 다시 학습하려면 아래 명령을 실행합니다.
+
+```bash
+cd /config/workspace/SeaWind
+/config/workspace/.tools/seawind-lgbm/bin/python train_gbdt_candidates_v2.py \
+  --candidates minimal \
+  --output-root open \
+  --report-dir reports
+```
+
+생성되는 Prediction run:
+
+- `lgb_spatial_l1_v2`: LightGBM `regression_l1` 후보
+- `cat_spatial_mae_v2`: CatBoost `MAE` 후보
+- `xgb_spatial_abs_v2`: XGBoost `reg:absoluteerror` 후보
+
+생성되는 Data Analysis run:
+
+- `gbdt_candidates_v2_audit`: 세 후보의 rolling OOF score, robust score, fold별 metric 비교
+
+분석 방식:
+
+- `features_gbdt_v2.py`의 target별 spatial feature를 사용합니다.
+- target은 발전량 원값이 아니라 capacity factor로 학습합니다.
+- `validation_gbdt_v2.py`의 target별 rolling fold로 OOF prediction을 생성합니다.
+- 최종 제출 CSV는 사용 가능한 전체 label row로 다시 학습한 모델에서 만듭니다.
+- 이 단계는 최종 v2 weighted ensemble을 만들기 전의 후보 재학습 단계입니다.
 
 ## 모델 재학습
 
