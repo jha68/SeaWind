@@ -1,0 +1,4 @@
+﻿target,train_test_schema_match,duplicate_column_names,dtype_mismatch_count,feature_count
+kpx_group_1,True,0,0,1237
+kpx_group_2,True,0,0,1237
+kpx_group_3,True,0,0,1237

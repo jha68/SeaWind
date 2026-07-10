@@ -2380,8 +2380,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         analysisChart2Tip: 'calendar, LDAPS/GFS global, LDAPS/GFS local spatial, high-wind, disagreement 계열 feature 개수를 보여줍니다.',
         analysisChart3Title: 'Forbidden Feature Check',
         analysisChart3Tip: 'surface_0_lsm, raw latitude/longitude/grid_id/data_available_kst_dtm 같은 제거 대상 컬럼이 최종 feature에 남았는지 확인합니다.',
-        analysisChart4Title: 'Spatial Metadata',
-        analysisChart4Tip: '터빈 좌표와 기상 격자 좌표 기준으로 계산한 target별 nearest grid와 local spatial feature 수입니다.',
+        analysisChart4Title: 'Hardening Gate',
+        analysisChart4Tip: 'schema, duplicate, inf, high-wind missing 처리 같은 Phase 3.5 필수 gate가 통과했는지 확인합니다.',
         analysisTable1Title: 'Target Feature Summary',
         analysisTable1Tip: 'row 수, feature 수, all-NA row, missing cell 수, spatial/global feature 수를 target별로 확인합니다.',
         analysisTable2Title: 'High-Wind Missing Check',
@@ -2424,18 +2424,16 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
 
       document.getElementById('analysisPowerCurveChart').innerHTML = table(
-        ['Target', 'Source', 'Nearest grids', 'Distances km', 'Local features'],
-        (run.spatial_metadata || []).map(row => [
-          esc(row.target),
-          esc(row.source),
-          esc(row.nearest_grids),
-          esc(row.nearest_distances_km),
-          num(row.local_feature_count, 0)
+        ['Check', 'Passed', 'Count'],
+        (run.hardening_checks || []).map(row => [
+          esc(row.check),
+          esc(row.passed),
+          num(row.count, 0)
         ])
       );
 
       document.getElementById('analysisGroupRelationSummary').innerHTML = table(
-        ['Target', 'Train rows', 'Test rows', 'Features', 'Spatial', 'Global', 'Train all-NA', 'Test all-NA', 'Train missing', 'Test missing'],
+        ['Target', 'Train rows', 'Test rows', 'Features', 'Spatial', 'Global', 'Const', 'Dup dropped', 'Train all-NA', 'Test all-NA', 'Train missing', 'Test missing'],
         (run.target_feature_summary || []).map(row => [
           esc(row.target),
           num(row.train_rows, 0),
@@ -2443,6 +2441,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
           num(row.feature_count, 0),
           num(row.spatial_feature_count, 0),
           num(row.global_feature_count, 0),
+          num(row.constant_feature_count, 0),
+          num(row.exact_duplicate_dropped_count, 0),
           num(row.train_all_na_rows, 0),
           num(row.test_all_na_rows, 0),
           num(row.train_missing_cells, 0),
@@ -2451,13 +2451,14 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
 
       document.getElementById('analysisRegimeSummary').innerHTML = table(
-        ['Source', 'Wind column', 'Raw missing rows', 'Flag NaN rows', 'Flag zero rows'],
+        ['Source', 'Wind column', 'Raw missing rows', 'Flag NaN rows', 'Flag zero rows', 'Missing->Zero'],
         (run.high_wind_missing_checks || []).map(row => [
           esc(row.source),
           esc(row.wind_column),
           num(row.raw_missing_rows, 0),
           num(row.flag_nan_rows, 0),
-          num(row.flag_zero_rows, 0)
+          num(row.flag_zero_rows, 0),
+          num(row.missing_to_zero_rows, 0)
         ])
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
@@ -2480,7 +2481,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         analysisTable2Tip: '각 후보가 rolling validation fold에서 기록한 세부 metric입니다.'
       }});
       document.getElementById('analysisChart4Legend').innerHTML = '';
-      document.getElementById('analysisNotice').innerHTML = '이 화면은 gbdt_weighted_ensemble 업그레이드 3단계 결과입니다. LightGBM, CatBoost, XGBoost 최소 atomic 후보를 v2 spatial feature와 rolling validation으로 재학습했으며, 아직 최종 v2 weighted ensemble은 만들지 않았습니다.';
+      document.getElementById('analysisNotice').innerHTML = esc(run.description || 'GBDT v2 후보를 rolling validation 기준으로 비교한 결과입니다. 아직 최종 v2 weighted ensemble은 만들지 않았습니다.');
       document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
         `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
       )).join('');
@@ -2534,11 +2535,13 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
 
       document.getElementById('analysisGroupRelationSummary').innerHTML = table(
-        ['Candidate', 'Family', 'Objective', 'Mean Score', 'Robust', 'Mean MAE', 'Fold Std'],
+        ['Candidate', 'Family', 'Feature Set', 'Objective', 'Clip', 'Mean Score', 'Robust', 'Mean MAE', 'Fold Std'],
         candidates.map(row => [
           esc(row.candidate),
           esc(row.family),
+          esc(row.feature_family),
           esc(row.objective),
+          esc(row.clip_policy),
           num(row.mean_score, 5),
           num(row.fold_robust_score, 5),
           num(row.mean_mae, 1),
@@ -2562,6 +2565,108 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtClippingPolicyAudit(run) {{
+      showRunView('analysis');
+      const summary = run.summary || {{}};
+      setAnalysisSectionText({{
+        analysisChart1Title: '후보별 Best Clipping Score',
+        analysisChart1Tip: '각 후보에서 capacity, capacity*1.005, capacity*1.01, empirical max 중 가장 좋은 policy의 target 평균 score입니다.',
+        analysisChart2Title: 'Capacity 대비 개선폭',
+        analysisChart2Tip: '각 후보의 best policy score에서 기존 capacity clipping score를 뺀 값입니다.',
+        analysisChart3Title: '정책별 평균 Score',
+        analysisChart3Tip: 'candidate-policy 조합별 target 평균 score입니다. 특정 후보에서만 좋은 정책인지 확인합니다.',
+        analysisChart4Title: '상위 정책 상세',
+        analysisChart4Tip: 'candidate-policy 조합별 score, robust score, MAE를 표로 확인합니다.',
+        analysisTable1Title: '후보별 Clipping 요약',
+        analysisTable1Tip: '후보별 best policy와 기존 capacity clipping 대비 개선폭입니다.',
+        analysisTable2Title: 'Fold별 Clipping Metric',
+        analysisTable2Tip: 'target/fold/policy별 official-style metric입니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML = '이 화면은 gbdt_weighted_ensemble 업그레이드 Phase 4.5 결과입니다. Phase 4 후보의 raw OOF prediction을 재사용해 clipping 상한 정책만 바꿔 비교했습니다.';
+      document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
+      )).join('');
+
+      const candidates = run.candidate_policy_summary || [];
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        candidates,
+        row => row.candidate,
+        row => row.best_score,
+        row => row.candidate === summary.best_candidate ? '#0f766e' : '#2563eb',
+        value => num(value, 5),
+        'best clipping score by candidate'
+      );
+
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        candidates,
+        row => row.candidate,
+        row => row.delta_vs_capacity,
+        row => Number(row.delta_vs_capacity || 0) >= 0 ? '#0f766e' : '#b42318',
+        value => num(value, 6),
+        'delta vs capacity clipping'
+      );
+
+      const policies = run.policy_summary || [];
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        policies,
+        row => `${{row.candidate}} ${{row.policy}}`,
+        row => row.mean_score,
+        row => row.policy === 'capacity' ? '#64748b' : '#2563eb',
+        value => num(value, 5),
+        'candidate policy mean score'
+      );
+
+      const topPolicies = [...policies]
+        .sort((a, b) => Number(b.mean_score || 0) - Number(a.mean_score || 0))
+        .slice(0, 30);
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Candidate', 'Policy', 'Mean Score', 'Robust', 'Mean MAE', 'Fold Std'],
+        topPolicies.map(row => [
+          esc(row.candidate),
+          esc(row.policy),
+          num(row.mean_score, 5),
+          num(row.fold_robust_score, 5),
+          num(row.mean_mae, 1),
+          num(row.fold_score_std, 5)
+        ])
+      );
+
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Candidate', 'Family', 'Feature Set', 'Best Policy', 'Best Score', 'Capacity Score', 'Delta', 'Best MAE', 'Best Robust'],
+        candidates.map(row => [
+          esc(row.candidate),
+          esc(row.family),
+          esc(row.feature_family),
+          esc(row.best_policy),
+          num(row.best_score, 5),
+          num(row.capacity_score, 5),
+          num(row.delta_vs_capacity, 6),
+          num(row.best_mean_mae, 1),
+          num(row.best_robust_score, 5)
+        ])
+      );
+
+      const foldRows = run.fold_policy_metrics || [];
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Candidate', 'Target', 'Fold', 'Policy', 'Upper', 'Score', '1-nMAE', 'FiCR', 'MAE'],
+        foldRows.slice(0, 400).map(row => [
+          esc(row.candidate),
+          esc(row.target),
+          esc(row.fold_id),
+          esc(row.policy),
+          num(row.upper_bound, 1),
+          num(row.official_score, 5),
+          num(row.one_minus_nmae, 5),
+          num(row.ficr, 5),
+          num(row.mae, 1)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'weather_regime_classifier') {{
         renderWeatherRegimeAnalysis(run);
@@ -2575,6 +2680,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         renderGbdtFeatureBuilderAudit(run);
       }} else if (run.analysis_type === 'gbdt_candidates_v2_audit') {{
         renderGbdtCandidatesV2Audit(run);
+      }} else if (run.analysis_type === 'gbdt_clipping_policy_v2_audit') {{
+        renderGbdtClippingPolicyAudit(run);
       }} else if (run.analysis_type === 'actual_generation_weather_stats') {{
         renderActualGenerationWeatherStats(run);
       }} else {{

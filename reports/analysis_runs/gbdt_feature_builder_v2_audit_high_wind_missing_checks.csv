@@ -1,5 +1,5 @@
-﻿source,wind_column,raw_missing_rows,flag_nan_rows,flag_zero_rows
-ldaps_test_raw,ws50,48,48,138451
-gfs_test_raw,ws80,0,0,78752
-gfs_test_raw,ws100,0,0,78710
-gfs_test_raw,surface_0_gust,0,0,77840
+﻿source,wind_column,raw_missing_rows,flag_nan_rows,flag_zero_rows,missing_to_zero_rows
+ldaps_test_raw,ws50,48,48,138451,0
+gfs_test_raw,ws80,0,0,78752,0
+gfs_test_raw,ws100,0,0,78710,0
+gfs_test_raw,surface_0_gust,0,0,77840,0

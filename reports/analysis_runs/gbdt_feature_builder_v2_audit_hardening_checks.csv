@@ -1,0 +1,7 @@
+﻿check,passed,count
+forbidden_features,True,0
+schema_match,True,0
+duplicate_column_names,True,0
+remaining_exact_duplicates,True,0
+inf_cells,True,0
+high_wind_missing_to_zero,True,0

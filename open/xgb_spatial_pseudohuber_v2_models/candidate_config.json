@@ -1,0 +1,20 @@
+{
+  "run_id": "xgb_spatial_pseudohuber_v2",
+  "family": "xgboost",
+  "objective": "reg:pseudohubererror",
+  "feature_family": "spatial_full",
+  "clip_policy": "capacity",
+  "max_estimators": 1000,
+  "learning_rate": 0.04,
+  "final_n_estimators": {
+    "kpx_group_1": 206,
+    "kpx_group_2": 229,
+    "kpx_group_3": 180
+  },
+  "selected_feature_counts": {
+    "kpx_group_1": 1237,
+    "kpx_group_2": 1237,
+    "kpx_group_3": 1237
+  },
+  "created_at_utc": "2026-07-10 13:47:54 UTC"
+}

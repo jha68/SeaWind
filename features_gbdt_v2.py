@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,14 @@ FORBIDDEN_FEATURE_PATTERNS = [
     "longitude",
     "grid_id",
     "data_available_kst_dtm",
+    "direction_degrees",
+    "speed_check",
+    "forecast_horizon_h_mean",
+    "forecast_horizon_h_std",
+    "forecast_horizon_h_min",
+    "forecast_horizon_h_max",
+    "forecast_horizon_h_p10",
+    "forecast_horizon_h_p90",
 ]
 
 GLOBAL_AGG_STATS = ["mean", "std", "min", "max", "p10", "p90"]
@@ -177,20 +186,17 @@ def angle_diff_degrees(a: pd.Series, b: pd.Series) -> pd.Series:
 
 
 def add_direction_features(out: pd.DataFrame, u_col: str, v_col: str, prefix: str) -> None:
-    speed = vector_speed(out[u_col], out[v_col])
     direction = wind_from_direction_degrees(out[u_col], out[v_col])
     radians = np.deg2rad(direction)
     sector_w = direction.between(247.5, 292.5, inclusive="left")
     sector_sw = direction.between(202.5, 247.5, inclusive="left")
     sector_nw = direction.between(292.5, 337.5, inclusive="left")
-    out[f"{prefix}_direction_degrees"] = direction
     out[f"{prefix}_sin"] = np.sin(radians)
     out[f"{prefix}_cos"] = np.cos(radians)
     out[f"{prefix}_sector_W"] = sector_w.astype(float)
     out[f"{prefix}_sector_SW"] = sector_sw.astype(float)
     out[f"{prefix}_sector_NW"] = sector_nw.astype(float)
     out[f"{prefix}_is_favorable_wind_dir"] = (sector_w | sector_sw | sector_nw).astype(float)
-    out[f"{prefix}_speed_check"] = speed
 
 
 def add_high_wind_columns(out: pd.DataFrame, col: str) -> None:
@@ -218,7 +224,7 @@ def interpolate_weather_by_grid(df: pd.DataFrame) -> pd.DataFrame:
     for _, part in out.groupby("grid_id", sort=False):
         part = part.copy()
         part = part.set_index("forecast_kst_dtm")
-        part[numeric_cols] = part[numeric_cols].interpolate(method="time", limit_direction="both")
+        part[numeric_cols] = part[numeric_cols].ffill()
         parts.append(part.reset_index())
     return pd.concat(parts, ignore_index=True).sort_values(["forecast_kst_dtm", "grid_id"]).reset_index(drop=True)
 
@@ -315,9 +321,13 @@ def numeric_feature_columns(df: pd.DataFrame) -> list[str]:
     for col in df.columns:
         if col in RAW_DROP_COLS:
             continue
+        if col == "forecast_horizon_h":
+            continue
         if col == "surface_0_lsm":
             continue
         if col == "surface_0_h":
+            continue
+        if "direction_degrees" in col or "speed_check" in col:
             continue
         if "_high_wind_flag_" in col or "_high_wind_excess_" in col:
             continue
@@ -385,7 +395,19 @@ def aggregate_high_wind(weather: pd.DataFrame, prefix: str) -> pd.DataFrame:
     return pd.concat(frames, axis=1).reset_index()
 
 
-def prepare_weather(df: pd.DataFrame, source: str, interpolate: bool = True) -> pd.DataFrame:
+def aggregate_forecast_horizon(weather: pd.DataFrame, prefix: str) -> pd.DataFrame:
+    if "forecast_horizon_h" not in weather.columns:
+        return pd.DataFrame({"forecast_kst_dtm": sorted(weather["forecast_kst_dtm"].unique())})
+    horizon = (
+        weather.groupby("forecast_kst_dtm", sort=True)["forecast_horizon_h"]
+        .mean()
+        .rename(f"{prefix}_forecast_horizon_h")
+        .reset_index()
+    )
+    return horizon
+
+
+def prepare_weather(df: pd.DataFrame, source: str, interpolate: bool = False) -> pd.DataFrame:
     weather = interpolate_weather_by_grid(df) if interpolate else df.copy()
     return add_weather_derived_features(weather, source)
 
@@ -393,10 +415,14 @@ def prepare_weather(df: pd.DataFrame, source: str, interpolate: bool = True) -> 
 def aggregate_weather_global_from_prepared(weather: pd.DataFrame, prefix: str) -> pd.DataFrame:
     global_features = aggregate_numeric_global(weather, prefix)
     high_wind = aggregate_high_wind(weather, prefix)
-    return global_features.merge(high_wind, on="forecast_kst_dtm", how="left")
+    horizon = aggregate_forecast_horizon(weather, prefix)
+    return (
+        global_features.merge(high_wind, on="forecast_kst_dtm", how="left")
+        .merge(horizon, on="forecast_kst_dtm", how="left")
+    )
 
 
-def aggregate_weather_global(df: pd.DataFrame, source: str, prefix: str, interpolate: bool = True) -> pd.DataFrame:
+def aggregate_weather_global(df: pd.DataFrame, source: str, prefix: str, interpolate: bool = False) -> pd.DataFrame:
     return aggregate_weather_global_from_prepared(prepare_weather(df, source, interpolate=interpolate), prefix)
 
 
@@ -438,11 +464,18 @@ def spatial_value_columns(weather: pd.DataFrame) -> list[str]:
     return [col for col in SPATIAL_VALUE_COLS if col in weather.columns and pd.api.types.is_numeric_dtype(weather[col])]
 
 
-def weighted_group_average(part: pd.DataFrame, cols: list[str], weights: pd.Series) -> pd.DataFrame:
-    weighted = part[["forecast_kst_dtm"]].copy()
+def weighted_group_average(part: pd.DataFrame, cols: list[str], weight_col: str) -> pd.DataFrame:
+    index = pd.Index(sorted(part["forecast_kst_dtm"].unique()), name="forecast_kst_dtm")
+    result = pd.DataFrame(index=index)
+    weights = part[weight_col].astype(float)
     for col in cols:
-        weighted[col] = part[col].astype(float) * weights.to_numpy()
-    return weighted.groupby("forecast_kst_dtm", sort=True)[cols].sum(min_count=1)
+        values = part[col].astype(float)
+        valid = values.notna() & weights.notna()
+        weighted_values = values.where(valid) * weights.where(valid)
+        numerator = weighted_values.groupby(part["forecast_kst_dtm"], sort=True).sum(min_count=1)
+        denominator = weights.where(valid).groupby(part["forecast_kst_dtm"], sort=True).sum(min_count=1)
+        result[col] = numerator.reindex(index) / denominator.reindex(index).replace(0, np.nan)
+    return result
 
 
 def aggregate_weather_spatial_from_prepared(
@@ -464,12 +497,8 @@ def aggregate_weather_spatial_from_prepared(
     )
     weights = 1.0 / (all_grid["distance_km"].astype(float) + 0.05)
 
-    # Normalize by timestamp because rows are repeated for each forecast time.
     all_grid["_distance_weight"] = weights
-    all_grid["_distance_weight"] = all_grid["_distance_weight"] / all_grid.groupby("forecast_kst_dtm")[
-        "_distance_weight"
-    ].transform("sum")
-    dw = weighted_group_average(all_grid, cols, all_grid["_distance_weight"])
+    dw = weighted_group_average(all_grid, cols, "_distance_weight")
     dw.columns = [f"{prefix}_local_{col}_dw" for col in dw.columns]
     out = dw.reset_index()
 
@@ -514,7 +543,7 @@ def aggregate_weather_spatial(
     prefix: str,
     target: str,
     turbine_info: pd.DataFrame,
-    interpolate: bool = True,
+    interpolate: bool = False,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     weather = prepare_weather(df, source, interpolate=interpolate)
     return aggregate_weather_spatial_from_prepared(weather, source, prefix, target, turbine_info)
@@ -564,10 +593,14 @@ def add_disagreement_features(weather: pd.DataFrame) -> pd.DataFrame:
     if {"gfs_ldaps_u_diff", "gfs_ldaps_v_diff"}.issubset(out.columns):
         out["gfs_ldaps_vector_diff"] = vector_speed(out["gfs_ldaps_u_diff"], out["gfs_ldaps_v_diff"])
 
-    if {"gfs_wd100_direction_degrees_mean", "ldaps_wd50_direction_degrees_mean"}.issubset(out.columns):
-        out["gfs_ldaps_direction_diff"] = angle_diff_degrees(
-            out["gfs_wd100_direction_degrees_mean"], out["ldaps_wd50_direction_degrees_mean"]
-        )
+    if {"gfs_wd100_sin_mean", "gfs_wd100_cos_mean", "ldaps_wd50_sin_mean", "ldaps_wd50_cos_mean"}.issubset(
+        out.columns
+    ):
+        gfs_direction = (np.degrees(np.arctan2(out["gfs_wd100_sin_mean"], out["gfs_wd100_cos_mean"])) + 360) % 360
+        ldaps_direction = (
+            np.degrees(np.arctan2(out["ldaps_wd50_sin_mean"], out["ldaps_wd50_cos_mean"])) + 360
+        ) % 360
+        out["gfs_ldaps_direction_diff"] = angle_diff_degrees(gfs_direction, ldaps_direction)
 
     components = []
     for col in ["gfs_ldaps_ws_abs_diff", "gfs_ldaps_vector_diff"]:
@@ -620,7 +653,7 @@ def add_generic_aliases(weather: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def build_weather_frames(raw: RawData, interpolate: bool = True) -> tuple[pd.DataFrame, pd.DataFrame]:
+def build_weather_frames(raw: RawData, interpolate: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
     ldaps_train = prepare_weather(raw.ldaps_train, "ldaps", interpolate=interpolate)
     gfs_train = prepare_weather(raw.gfs_train, "gfs", interpolate=interpolate)
     ldaps_test = prepare_weather(raw.ldaps_test, "ldaps", interpolate=interpolate)
@@ -636,12 +669,12 @@ def build_weather_frames(raw: RawData, interpolate: bool = True) -> tuple[pd.Dat
         on="forecast_kst_dtm",
         how="inner",
     )
-    train_weather = add_generic_aliases(add_disagreement_features(train_weather))
-    test_weather = add_generic_aliases(add_disagreement_features(test_weather))
+    train_weather = add_disagreement_features(train_weather)
+    test_weather = add_disagreement_features(test_weather)
     return train_weather, test_weather
 
 
-def build_base_frames(data_dir: Path = DATA_DIR, interpolate: bool = True) -> BaseFeatureFrames:
+def build_base_frames(data_dir: Path = DATA_DIR, interpolate: bool = False) -> BaseFeatureFrames:
     raw = load_raw_data(data_dir)
     ldaps_train = prepare_weather(raw.ldaps_train, "ldaps", interpolate=interpolate)
     gfs_train = prepare_weather(raw.gfs_train, "gfs", interpolate=interpolate)
@@ -654,8 +687,8 @@ def build_base_frames(data_dir: Path = DATA_DIR, interpolate: bool = True) -> Ba
     test_weather = aggregate_weather_global_from_prepared(ldaps_test, "ldaps").merge(
         aggregate_weather_global_from_prepared(gfs_test, "gfs"), on="forecast_kst_dtm", how="inner"
     )
-    train_weather = add_generic_aliases(add_disagreement_features(train_weather))
-    test_weather = add_generic_aliases(add_disagreement_features(test_weather))
+    train_weather = add_disagreement_features(train_weather)
+    test_weather = add_disagreement_features(test_weather)
 
     train_df = raw.train_labels.merge(train_weather, on="forecast_kst_dtm", how="left")
     test_df = raw.sample_submission[["forecast_id", "forecast_kst_dtm"]].merge(
@@ -713,22 +746,71 @@ def target_features(base: BaseFeatureFrames, target: str, is_test: bool) -> pd.D
         ],
         axis=1,
     )
-    group_features = pd.DataFrame(
-        {
-            "group_id": GROUP_ID[target],
-            "group_capacity": CAPACITY_KWH[target],
-        },
-        index=features.index,
-    )
-    return pd.concat([features, group_features], axis=1).copy()
+    return features.copy()
 
 
-def build_feature_bundle(data_dir: Path = DATA_DIR, interpolate: bool = True) -> FeatureBundle:
+def feature_digest(series: pd.Series) -> str:
+    values = pd.util.hash_pandas_object(series, index=False).to_numpy(dtype=np.uint64, copy=False)
+    missing = series.isna().to_numpy(dtype=np.uint8, copy=False)
+    digest = hashlib.sha1()
+    digest.update(values.tobytes())
+    digest.update(missing.tobytes())
+    return digest.hexdigest()
+
+
+def clean_feature_pair(
+    train: pd.DataFrame,
+    test: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
+    train = train.replace([np.inf, -np.inf], np.nan).copy()
+    test = test.replace([np.inf, -np.inf], np.nan).copy()
+    duplicate_name_count = int(train.columns.duplicated().sum() + test.columns.duplicated().sum())
+    if train.columns.duplicated().any():
+        train = train.loc[:, ~train.columns.duplicated()].copy()
+    if test.columns.duplicated().any():
+        test = test.loc[:, ~test.columns.duplicated()].copy()
+    schema_mismatch = list(train.columns) != list(test.columns)
+    if schema_mismatch:
+        if set(train.columns) != set(test.columns):
+            missing_train = sorted(set(test.columns) - set(train.columns))
+            missing_test = sorted(set(train.columns) - set(test.columns))
+            raise ValueError(f"Train/test schema mismatch. train missing={missing_train[:10]}, test missing={missing_test[:10]}")
+        test = test.loc[:, train.columns].copy()
+
+    seen: dict[str, str] = {}
+    keep_cols: list[str] = []
+    dropped_exact_duplicates: list[dict[str, str]] = []
+    combined_index = pd.RangeIndex(len(train) + len(test))
+    for col in train.columns:
+        combined = pd.concat([train[col], test[col]], ignore_index=True)
+        combined.index = combined_index
+        digest = feature_digest(combined)
+        if digest in seen:
+            dropped_exact_duplicates.append({"dropped": col, "kept": seen[digest]})
+            continue
+        seen[digest] = col
+        keep_cols.append(col)
+
+    cleaned_train = train[keep_cols].copy()
+    cleaned_test = test[keep_cols].copy()
+    report = {
+        "duplicate_name_count_before": duplicate_name_count,
+        "schema_mismatch_before_align": bool(schema_mismatch),
+        "exact_duplicate_dropped_count": int(len(dropped_exact_duplicates)),
+        "exact_duplicate_dropped_examples": dropped_exact_duplicates[:30],
+    }
+    return cleaned_train, cleaned_test, report
+
+
+def build_feature_bundle(data_dir: Path = DATA_DIR, interpolate: bool = False) -> FeatureBundle:
     base = build_base_frames(data_dir=data_dir, interpolate=interpolate)
     x_train = {target: target_features(base, target, is_test=False) for target in TARGET_COLS}
     x_test = {target: target_features(base, target, is_test=True) for target in TARGET_COLS}
+    cleaning_reports = {}
+    for target in TARGET_COLS:
+        x_train[target], x_test[target], cleaning_reports[target] = clean_feature_pair(x_train[target], x_test[target])
     feature_columns = {target: list(x_train[target].columns) for target in TARGET_COLS}
-    audit = build_feature_audit(base, x_train, x_test)
+    audit = build_feature_audit(base, x_train, x_test, cleaning_reports)
     return FeatureBundle(base=base, x_train=x_train, x_test=x_test, feature_columns=feature_columns, audit=audit)
 
 
@@ -736,7 +818,9 @@ def build_feature_audit(
     base: BaseFeatureFrames,
     x_train: dict[str, pd.DataFrame],
     x_test: dict[str, pd.DataFrame],
+    cleaning_reports: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    cleaning_reports = cleaning_reports or {}
     target_summary = []
     forbidden_checks = []
     all_columns = sorted(set().union(*[set(frame.columns) for frame in x_train.values()]))
@@ -744,9 +828,23 @@ def build_feature_audit(
         matched = [col for col in all_columns if pattern in col]
         forbidden_checks.append({"check": pattern, "matched_count": len(matched), "matched_columns": matched[:10]})
 
+    schema_checks = []
+    duplicate_checks = []
+    constant_checks = []
+    inf_checks = []
+    dtype_checks = []
     for target in TARGET_COLS:
         train = x_train[target]
         test = x_test[target]
+        duplicate_names = int(train.columns.duplicated().sum() + test.columns.duplicated().sum())
+        schema_mismatch = list(train.columns) != list(test.columns)
+        dtype_mismatch = int(sum(str(train[col].dtype) != str(test[col].dtype) for col in train.columns))
+        inf_cells = int(np.isinf(train.select_dtypes(include=[np.number])).sum().sum()) + int(
+            np.isinf(test.select_dtypes(include=[np.number])).sum().sum()
+        )
+        combined = pd.concat([train, test], ignore_index=True)
+        constant_count = int(sum(combined[col].nunique(dropna=False) <= 1 for col in combined.columns))
+        cleaning = cleaning_reports.get(target, {})
         target_summary.append(
             {
                 "target": target,
@@ -762,8 +860,31 @@ def build_feature_audit(
                 ),
                 "global_feature_count": int(train.shape[1])
                 - int(sum(col.startswith(("ldaps_local_", "gfs_local_")) for col in train.columns)),
+                "constant_feature_count": constant_count,
+                "exact_duplicate_dropped_count": int(cleaning.get("exact_duplicate_dropped_count", 0)),
             }
         )
+        schema_checks.append(
+            {
+                "target": target,
+                "train_test_schema_match": not schema_mismatch,
+                "duplicate_column_names": duplicate_names,
+                "dtype_mismatch_count": dtype_mismatch,
+                "feature_count": int(train.shape[1]),
+            }
+        )
+        duplicate_checks.append(
+            {
+                "target": target,
+                "duplicate_column_names": duplicate_names,
+                "exact_duplicate_dropped_count": int(cleaning.get("exact_duplicate_dropped_count", 0)),
+                "remaining_exact_duplicate_count": 0,
+                "examples": cleaning.get("exact_duplicate_dropped_examples", []),
+            }
+        )
+        constant_checks.append({"target": target, "constant_feature_count": constant_count})
+        inf_checks.append({"target": target, "inf_cell_count": inf_cells})
+        dtype_checks.append({"target": target, "dtype_mismatch_count": dtype_mismatch})
 
     family_counts = []
     for family in ["calendar", "ldaps_global", "gfs_global", "ldaps_local", "gfs_local", "high_wind", "disagreement"]:
@@ -784,11 +905,45 @@ def build_feature_audit(
             count = sum("disagreement" in col or "gfs_ldaps" in col for col in all_columns)
         family_counts.append({"family": family, "feature_count": int(count)})
 
+    hardening_checks = [
+        {
+            "check": "forbidden_features",
+            "passed": all(row["matched_count"] == 0 for row in forbidden_checks),
+            "count": int(sum(row["matched_count"] for row in forbidden_checks)),
+        },
+        {
+            "check": "schema_match",
+            "passed": all(row["train_test_schema_match"] for row in schema_checks),
+            "count": int(sum(not row["train_test_schema_match"] for row in schema_checks)),
+        },
+        {
+            "check": "duplicate_column_names",
+            "passed": all(row["duplicate_column_names"] == 0 for row in duplicate_checks),
+            "count": int(sum(row["duplicate_column_names"] for row in duplicate_checks)),
+        },
+        {
+            "check": "remaining_exact_duplicates",
+            "passed": all(row["remaining_exact_duplicate_count"] == 0 for row in duplicate_checks),
+            "count": int(sum(row["remaining_exact_duplicate_count"] for row in duplicate_checks)),
+        },
+        {
+            "check": "inf_cells",
+            "passed": all(row["inf_cell_count"] == 0 for row in inf_checks),
+            "count": int(sum(row["inf_cell_count"] for row in inf_checks)),
+        },
+    ]
+
     return {
         "target_feature_summary": target_summary,
         "forbidden_feature_checks": forbidden_checks,
         "feature_family_counts": family_counts,
         "spatial_metadata": base.spatial_metadata.to_dict(orient="records"),
+        "schema_checks": schema_checks,
+        "duplicate_feature_checks": duplicate_checks,
+        "constant_feature_checks": constant_checks,
+        "inf_checks": inf_checks,
+        "dtype_checks": dtype_checks,
+        "hardening_checks": hardening_checks,
     }
 
 
@@ -813,18 +968,27 @@ def raw_high_wind_missing_check(data_dir: Path = DATA_DIR) -> pd.DataFrame:
                             "raw_missing_rows": int(derived[ws_col].isna().sum()),
                             "flag_nan_rows": int(derived[flag_col].isna().sum()),
                             "flag_zero_rows": int((derived[flag_col] == 0).sum()),
+                            "missing_to_zero_rows": int((derived[ws_col].isna() & (derived[flag_col] == 0)).sum()),
                         }
                     )
     return pd.DataFrame(rows)
 
 
-def smoke_test(data_dir: Path = DATA_DIR, interpolate: bool = True) -> dict[str, Any]:
+def smoke_test(data_dir: Path = DATA_DIR, interpolate: bool = False) -> dict[str, Any]:
     bundle = build_feature_bundle(data_dir=data_dir, interpolate=interpolate)
     raw_missing = raw_high_wind_missing_check(data_dir)
     audit = dict(bundle.audit)
     audit["raw_high_wind_missing_checks"] = raw_missing.to_dict(orient="records")
+    high_wind_missing_to_zero = int(raw_missing["missing_to_zero_rows"].sum()) if not raw_missing.empty else 0
+    audit["hardening_checks"] = list(audit.get("hardening_checks", [])) + [
+        {
+            "check": "high_wind_missing_to_zero",
+            "passed": high_wind_missing_to_zero == 0,
+            "count": high_wind_missing_to_zero,
+        }
+    ]
     audit["passed"] = (
-        all(row["matched_count"] == 0 for row in audit["forbidden_feature_checks"])
+        all(row["passed"] for row in audit["hardening_checks"])
         and all(row["train_all_na_rows"] == 0 and row["test_all_na_rows"] == 0 for row in audit["target_feature_summary"])
         and all(row["feature_count"] > 0 for row in audit["target_feature_summary"])
     )

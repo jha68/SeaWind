@@ -33,6 +33,8 @@ class CandidateSpec:
     model_version: str
     max_estimators: int
     learning_rate: float
+    feature_family: str = "spatial_full"
+    clip_policy: str = "capacity"
 
 
 CANDIDATES: dict[str, CandidateSpec] = {
@@ -63,6 +65,102 @@ CANDIDATES: dict[str, CandidateSpec] = {
         max_estimators=1000,
         learning_rate=0.04,
     ),
+    "lgb_spatial_l2_v2": CandidateSpec(
+        run_id="lgb_spatial_l2_v2",
+        run_name="LightGBM Spatial L2 V2",
+        family="lightgbm",
+        objective="regression",
+        model_version="lgb_spatial_l2_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+    ),
+    "lgb_spatial_huber_v2": CandidateSpec(
+        run_id="lgb_spatial_huber_v2",
+        run_name="LightGBM Spatial Huber V2",
+        family="lightgbm",
+        objective="huber",
+        model_version="lgb_spatial_huber_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+    ),
+    "lgb_highwind_l1_v2": CandidateSpec(
+        run_id="lgb_highwind_l1_v2",
+        run_name="LightGBM High-Wind L1 V2",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="lgb_highwind_l1_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="highwind",
+    ),
+    "lgb_disagreement_l1_v2": CandidateSpec(
+        run_id="lgb_disagreement_l1_v2",
+        run_name="LightGBM Disagreement L1 V2",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="lgb_disagreement_l1_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="disagreement",
+    ),
+    "cat_spatial_rmse_v2": CandidateSpec(
+        run_id="cat_spatial_rmse_v2",
+        run_name="CatBoost Spatial RMSE V2",
+        family="catboost",
+        objective="RMSE",
+        model_version="cat_spatial_rmse_v2",
+        max_estimators=900,
+        learning_rate=0.04,
+    ),
+    "cat_highwind_mae_v2": CandidateSpec(
+        run_id="cat_highwind_mae_v2",
+        run_name="CatBoost High-Wind MAE V2",
+        family="catboost",
+        objective="MAE",
+        model_version="cat_highwind_mae_v2",
+        max_estimators=900,
+        learning_rate=0.04,
+        feature_family="highwind",
+    ),
+    "cat_disagreement_mae_v2": CandidateSpec(
+        run_id="cat_disagreement_mae_v2",
+        run_name="CatBoost Disagreement MAE V2",
+        family="catboost",
+        objective="MAE",
+        model_version="cat_disagreement_mae_v2",
+        max_estimators=900,
+        learning_rate=0.04,
+        feature_family="disagreement",
+    ),
+    "xgb_spatial_pseudohuber_v2": CandidateSpec(
+        run_id="xgb_spatial_pseudohuber_v2",
+        run_name="XGBoost Spatial Pseudo-Huber V2",
+        family="xgboost",
+        objective="reg:pseudohubererror",
+        model_version="xgb_spatial_pseudohuber_v2",
+        max_estimators=1000,
+        learning_rate=0.04,
+    ),
+    "xgb_highwind_abs_v2": CandidateSpec(
+        run_id="xgb_highwind_abs_v2",
+        run_name="XGBoost High-Wind Absolute Error V2",
+        family="xgboost",
+        objective="reg:absoluteerror",
+        model_version="xgb_highwind_abs_v2",
+        max_estimators=1000,
+        learning_rate=0.04,
+        feature_family="highwind",
+    ),
+    "xgb_disagreement_abs_v2": CandidateSpec(
+        run_id="xgb_disagreement_abs_v2",
+        run_name="XGBoost Disagreement Absolute Error V2",
+        family="xgboost",
+        objective="reg:absoluteerror",
+        model_version="xgb_disagreement_abs_v2",
+        max_estimators=1000,
+        learning_rate=0.04,
+        feature_family="disagreement",
+    ),
 }
 
 
@@ -71,7 +169,92 @@ def utc_now_string() -> str:
 
 
 def clip_capacity_factor(pred_cf: np.ndarray, target: str) -> np.ndarray:
-    return np.clip(pred_cf.astype(float), 0.0, 1.0) * CAPACITY_KWH[target]
+    return clip_kwh(pred_cf.astype(float) * CAPACITY_KWH[target], target, "capacity")
+
+
+def clip_upper_bound(target: str, policy: str) -> float:
+    capacity = CAPACITY_KWH[target]
+    if policy == "capacity":
+        return float(capacity)
+    if policy == "capacity_1005":
+        return float(capacity * 1.005)
+    if policy == "capacity_101":
+        return float(capacity * 1.01)
+    raise ValueError(f"Unknown clip policy: {policy}")
+
+
+def clip_kwh(pred_kwh: np.ndarray, target: str, policy: str = "capacity") -> np.ndarray:
+    return np.clip(pred_kwh.astype(float), 0.0, clip_upper_bound(target, policy))
+
+
+def feature_family_columns(columns: list[str], family: str) -> list[str]:
+    if family == "spatial_full":
+        return columns
+
+    calendar_prefixes = (
+        "month",
+        "day",
+        "hour",
+        "dayofweek",
+        "dayofyear",
+        "season",
+        "is_weekend",
+        "is_winter",
+        "is_daytime_10_19",
+        "doy_",
+    )
+    core_tokens = (
+        "forecast_horizon_h",
+        "ws10",
+        "ws50",
+        "ws80",
+        "ws100",
+        "wd10_",
+        "wd50_",
+        "wd80_",
+        "wd100_",
+        "shear",
+        "gust",
+        "surface_0_sp",
+        "meanSea_0_prmsl",
+        "etc_0_blh",
+        "air_density",
+        "wind_power_density",
+        "heightAboveGround_100_100u",
+        "heightAboveGround_100_100v",
+        "heightAboveGround_80_u",
+        "heightAboveGround_80_v",
+        "heightAboveGround_10_10u",
+        "heightAboveGround_10_10v",
+        "heightAboveGround_2_t",
+        "heightAboveGround_2_2t",
+        "u50_mid",
+        "v50_mid",
+        "wind_component_spread",
+        "local_",
+    )
+    highwind_tokens = ("high_wind", "cutout_risk", "gust_high")
+    disagreement_tokens = ("disagreement", "gfs_ldaps", "is_high_disagreement", "is_extreme_disagreement")
+
+    selected = []
+    for col in columns:
+        is_calendar = col.startswith(calendar_prefixes)
+        is_core = is_calendar or any(token in col for token in core_tokens)
+        is_highwind = any(token in col for token in highwind_tokens)
+        is_disagreement = any(token in col for token in disagreement_tokens)
+        if family == "spatial_core" and is_core:
+            selected.append(col)
+        elif family == "highwind" and (is_core or is_highwind):
+            selected.append(col)
+        elif family == "disagreement" and (is_core or is_disagreement):
+            selected.append(col)
+    if not selected:
+        raise ValueError(f"Feature family {family} selected no columns")
+    return selected
+
+
+def select_feature_frame(frame: pd.DataFrame, family: str) -> pd.DataFrame:
+    return frame.loc[:, feature_family_columns(list(frame.columns), family)].copy()
 
 
 def fold_masks(labels: pd.DataFrame, target: str, fold: Any) -> tuple[pd.Series, pd.Series]:
@@ -209,6 +392,8 @@ def prediction_frame(
     mask: pd.Series,
     pred_kwh: np.ndarray,
     fold_id: str,
+    pred_raw_kwh: np.ndarray | None = None,
+    pred_cf_raw: np.ndarray | None = None,
 ) -> pd.DataFrame:
     actual = labels.loc[mask, target].to_numpy(dtype=float)
     out = pd.DataFrame(
@@ -220,6 +405,10 @@ def prediction_frame(
             "prediction": pred_kwh.astype(float),
         }
     )
+    if pred_raw_kwh is not None:
+        out["prediction_raw"] = pred_raw_kwh.astype(float)
+    if pred_cf_raw is not None:
+        out["prediction_cf_raw"] = pred_cf_raw.astype(float)
     out["residual"] = out["prediction"] - out["actual"]
     out["abs_error"] = out["residual"].abs()
     out["error_rate"] = out["abs_error"] / CAPACITY_KWH[target]
@@ -236,6 +425,23 @@ def metrics_from_predictions(target: str, pred: pd.DataFrame) -> dict[str, Any]:
         pred["prediction"].to_numpy(dtype=float),
     )
     return metrics
+
+
+def candidate_config_matches(path: Path, spec: CandidateSpec) -> bool:
+    if not path.exists():
+        return False
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    expected = {
+        "run_id": spec.run_id,
+        "family": spec.family,
+        "objective": spec.objective,
+        "feature_family": spec.feature_family,
+        "clip_policy": spec.clip_policy,
+    }
+    return all(config.get(key) == value for key, value in expected.items())
 
 
 def train_candidate(spec: CandidateSpec, bundle: Any, output_root: Path, report_dir: Path) -> dict[str, Any]:
@@ -257,7 +463,7 @@ def train_candidate(spec: CandidateSpec, bundle: Any, output_root: Path, report_
         validation_metrics_path,
         model_dir / "candidate_config.json",
     ]
-    if all(path.exists() for path in existing_outputs):
+    if all(path.exists() for path in existing_outputs) and candidate_config_matches(model_dir / "candidate_config.json", spec):
         print(f"{spec.run_id}: reusing existing artifacts", flush=True)
         validation_metrics = pd.read_csv(validation_metrics_path)
         fold_metrics = pd.read_csv(fold_metrics_path)
@@ -292,11 +498,14 @@ def train_candidate(spec: CandidateSpec, bundle: Any, output_root: Path, report_
     oof_rows = []
     fold_metric_rows = []
     final_predictions = sample_submission[["forecast_id", "forecast_kst_dtm"]].copy()
+    raw_final_predictions = sample_submission[["forecast_id", "forecast_kst_dtm"]].copy()
     final_n_estimators: dict[str, int] = {}
+    selected_feature_columns: dict[str, list[str]] = {}
 
     for target in TARGET_COLS:
-        x_train = bundle.x_train[target]
-        x_test = bundle.x_test[target]
+        x_train = select_feature_frame(bundle.x_train[target], spec.feature_family)
+        x_test = bundle.x_test[target].loc[:, x_train.columns].copy()
+        selected_feature_columns[target] = list(x_train.columns)
         target_best_iterations = []
         target_folds = [fold for fold in rolling_fold_definitions() if fold.target == target]
 
@@ -319,8 +528,18 @@ def train_candidate(spec: CandidateSpec, bundle: Any, output_root: Path, report_
             )
             best_iter = best_iteration(model, spec.max_estimators)
             target_best_iterations.append(best_iter)
-            pred_kwh = clip_capacity_factor(np.asarray(model.predict(x_train.loc[valid_mask])), target)
-            pred_frame = prediction_frame(labels, target, valid_mask, pred_kwh, fold.fold_id)
+            pred_cf_raw = np.asarray(model.predict(x_train.loc[valid_mask]), dtype=float)
+            pred_raw_kwh = pred_cf_raw * CAPACITY_KWH[target]
+            pred_kwh = clip_kwh(pred_raw_kwh, target, spec.clip_policy)
+            pred_frame = prediction_frame(
+                labels,
+                target,
+                valid_mask,
+                pred_kwh,
+                fold.fold_id,
+                pred_raw_kwh=pred_raw_kwh,
+                pred_cf_raw=pred_cf_raw,
+            )
             oof_rows.append(pred_frame)
             metrics = metrics_from_predictions(target, pred_frame)
             fold_metric_rows.append(
@@ -331,6 +550,8 @@ def train_candidate(spec: CandidateSpec, bundle: Any, output_root: Path, report_
                     "train_rows": int(train_mask.sum()),
                     "valid_rows": int(valid_mask.sum()),
                     "best_iteration": int(best_iter),
+                    "one_minus_nmae": metrics.get("official_one_minus_nmae"),
+                    "ficr": metrics.get("official_ficr"),
                     **metrics,
                 }
             )
@@ -354,8 +575,11 @@ def train_candidate(spec: CandidateSpec, bundle: Any, output_root: Path, report_
             n_estimators=final_iter,
             early_stopping=False,
         )
-        pred_test = clip_capacity_factor(np.asarray(final_model.predict(x_test)), target)
+        pred_test_cf_raw = np.asarray(final_model.predict(x_test), dtype=float)
+        pred_test_raw = pred_test_cf_raw * CAPACITY_KWH[target]
+        pred_test = clip_kwh(pred_test_raw, target, spec.clip_policy)
         final_predictions[target] = pred_test
+        raw_final_predictions[target] = pred_test_raw
         save_model(final_model, spec, model_dir / f"{target}")
 
     oof = pd.concat(oof_rows, ignore_index=True).sort_values(["target", "forecast_kst_dtm", "fold_id"])
@@ -367,16 +591,26 @@ def train_candidate(spec: CandidateSpec, bundle: Any, output_root: Path, report_
     fold_metrics.to_csv(fold_metrics_path, index=False, encoding="utf-8-sig")
     validation_metrics.to_csv(validation_metrics_path, index=False, encoding="utf-8-sig")
     final_predictions.to_csv(submit_path, index=False, encoding="utf-8-sig")
-    pd.Series(bundle.feature_columns[TARGET_COLS[0]], name="feature").to_csv(model_dir / "feature_schema.csv", index=False)
+    raw_final_predictions.to_csv(model_dir / "test_raw_predictions.csv", index=False, encoding="utf-8-sig")
+    for target in TARGET_COLS:
+        pd.Series(selected_feature_columns[target], name="feature").to_csv(
+            model_dir / f"feature_schema_{target}.csv", index=False
+        )
+    pd.Series(selected_feature_columns[TARGET_COLS[0]], name="feature").to_csv(
+        model_dir / "feature_schema.csv", index=False
+    )
     (model_dir / "candidate_config.json").write_text(
         json.dumps(
             {
                 "run_id": spec.run_id,
                 "family": spec.family,
                 "objective": spec.objective,
+                "feature_family": spec.feature_family,
+                "clip_policy": spec.clip_policy,
                 "max_estimators": spec.max_estimators,
                 "learning_rate": spec.learning_rate,
                 "final_n_estimators": final_n_estimators,
+                "selected_feature_counts": {target: len(cols) for target, cols in selected_feature_columns.items()},
                 "created_at_utc": utc_now_string(),
             },
             ensure_ascii=False,
@@ -453,6 +687,8 @@ def aggregate_target_metrics(
                 "fold_score_robust": float(
                     target_folds["official_score"].mean() - 0.3 * target_folds["official_score"].std(ddof=0)
                 ),
+                "one_minus_nmae": metrics.get("official_one_minus_nmae"),
+                "ficr": metrics.get("official_ficr"),
                 **metrics,
             }
         )
@@ -465,11 +701,13 @@ def model_description(spec: CandidateSpec, validation_metrics: pd.DataFrame, fol
     robust = float(
         fold_metrics["official_score"].mean() - 0.3 * fold_metrics["official_score"].std(ddof=0)
     )
-    return f"""이 run은 `gbdt_weighted_ensemble` 업그레이드 계획의 3단계 최소 atomic 후보입니다.
+    return f"""이 run은 `gbdt_weighted_ensemble` 업그레이드 계획의 v2 atomic 후보입니다.
 
 핵심 구조:
 - 모델 family: `{spec.family}`
 - objective/loss: `{spec.objective}`
+- feature family: `{spec.feature_family}`
+- clip policy: `{spec.clip_policy}`
 - feature 생성: `features_gbdt_v2.py`
 - target: 발전량 원값이 아니라 capacity factor
 - 학습 단위: `kpx_group_1`, `kpx_group_2`, `kpx_group_3`별 독립 모델
@@ -478,10 +716,10 @@ def model_description(spec: CandidateSpec, validation_metrics: pd.DataFrame, fol
 
 사용 feature:
 - 시간 feature: hour/month/dayofyear sin/cos, winter/daytime flag 등
-- GFS/LDAPS global weather 통계
+- GFS/LDAPS global weather 통계 및 선택된 feature family
 - 터빈 좌표 기반 group별 nearest grid 및 inverse-distance weighted spatial feature
-- cleaned high-wind/cutout-risk feature
-- LDAPS-GFS disagreement feature
+- highwind 후보는 cleaned high-wind/cutout-risk feature를 강조
+- disagreement 후보는 LDAPS-GFS disagreement feature를 강조
 
 로컬 OOF 요약:
 - 평균 official-style score: {mean_score:.6f}
@@ -494,21 +732,29 @@ def model_description(spec: CandidateSpec, validation_metrics: pd.DataFrame, fol
 """
 
 
-def create_candidates_summary(results: list[dict[str, Any]], report_dir: Path) -> None:
+def create_candidates_summary(
+    results: list[dict[str, Any]],
+    report_dir: Path,
+    run_id: str = "gbdt_candidates_v2_audit",
+    run_name: str = "GBDT Candidates V2 Audit",
+    description: str = "Phase 3 summary for minimum atomic GBDT v2 candidates.",
+) -> None:
     analysis_dir = report_dir / "analysis_runs"
     analysis_dir.mkdir(parents=True, exist_ok=True)
     rows = []
     fold_rows = []
     for result in results:
-        run_id = result["run"]["run_id"]
+        candidate_id = result["run"]["run_id"]
         validation_metrics = result["validation_metrics"].copy()
         fold_metrics = result["fold_metrics"].copy()
         robust = float(fold_metrics["official_score"].mean() - 0.3 * fold_metrics["official_score"].std(ddof=0))
         rows.append(
             {
-                "candidate": run_id,
-                "family": CANDIDATES[run_id].family,
-                "objective": CANDIDATES[run_id].objective,
+                "candidate": candidate_id,
+                "family": CANDIDATES[candidate_id].family,
+                "objective": CANDIDATES[candidate_id].objective,
+                "feature_family": CANDIDATES[candidate_id].feature_family,
+                "clip_policy": CANDIDATES[candidate_id].clip_policy,
                 "mean_score": float(validation_metrics["official_score"].mean()),
                 "mean_mae": float(validation_metrics["mae"].mean()),
                 "fold_score_mean": float(fold_metrics["official_score"].mean()),
@@ -522,19 +768,19 @@ def create_candidates_summary(results: list[dict[str, Any]], report_dir: Path) -
 
     summary = pd.DataFrame(rows).sort_values("fold_robust_score", ascending=False)
     all_folds = pd.concat(fold_rows, ignore_index=True)
-    summary_path = analysis_dir / "gbdt_candidates_v2_summary.csv"
-    fold_path = analysis_dir / "gbdt_candidates_v2_fold_metrics.csv"
+    summary_path = analysis_dir / f"{run_id}_summary.csv"
+    fold_path = analysis_dir / f"{run_id}_fold_metrics.csv"
     summary.to_csv(summary_path, index=False, encoding="utf-8-sig")
     all_folds.to_csv(fold_path, index=False, encoding="utf-8-sig")
 
     best = summary.iloc[0]
     run = {
-        "run_id": "gbdt_candidates_v2_audit",
-        "run_name": "GBDT Candidates V2 Audit",
+        "run_id": run_id,
+        "run_name": run_name,
         "run_type": "analysis",
         "analysis_type": "gbdt_candidates_v2_audit",
         "created_at_utc": utc_now_string(),
-        "description": "Phase 3 summary for minimum atomic GBDT v2 candidates.",
+        "description": description,
         "summary": {
             "candidate_count": int(len(summary)),
             "best_candidate": str(best["candidate"]),
@@ -557,13 +803,13 @@ def create_candidates_summary(results: list[dict[str, Any]], report_dir: Path) -
         },
     }
     report = render_candidates_report(run)
-    report_ko_path = report_dir / "gbdt_candidates_v2_audit_report_ko.md"
+    report_ko_path = report_dir / f"{run_id}_report_ko.md"
     report_ko_path.write_text(report, encoding="utf-8")
     run["report_path"] = str(report_ko_path)
     run["report_ko_path"] = str(report_ko_path)
     run["report_markdown"] = report
     run["report_markdown_ko"] = report
-    run_path = analysis_dir / "gbdt_candidates_v2_audit.json"
+    run_path = analysis_dir / f"{run_id}.json"
     run["run_json_path"] = str(run_path)
     run_path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
 
@@ -577,12 +823,12 @@ def render_candidates_report(run: dict[str, Any]) -> str:
         "- LightGBM, CatBoost, XGBoost를 각각 1개 이상 생성해 다음 ensemble 단계의 후보 기반을 만들었습니다.",
         "",
         "## 후보 요약",
-        "| candidate | family | objective | mean score | robust score | mean MAE |",
-        "|---|---|---|---:|---:|---:|",
+        "| candidate | family | feature family | objective | clip | mean score | robust score | mean MAE |",
+        "|---|---|---|---|---|---:|---:|---:|",
     ]
     for row in run["candidate_summary"]:
         lines.append(
-            "| {candidate} | {family} | {objective} | {mean_score:.6f} | {fold_robust_score:.6f} | {mean_mae:.2f} |".format(
+            "| {candidate} | {family} | {feature_family} | {objective} | {clip_policy} | {mean_score:.6f} | {fold_robust_score:.6f} | {mean_mae:.2f} |".format(
                 **row
             )
         )
@@ -601,6 +847,21 @@ def render_candidates_report(run: dict[str, Any]) -> str:
 def parse_candidates(value: str) -> list[str]:
     if value == "minimal":
         return ["lgb_spatial_l1_v2", "cat_spatial_mae_v2", "xgb_spatial_abs_v2"]
+    if value == "phase4":
+        return [
+            "lgb_spatial_l2_v2",
+            "lgb_spatial_huber_v2",
+            "lgb_highwind_l1_v2",
+            "lgb_disagreement_l1_v2",
+            "cat_spatial_rmse_v2",
+            "cat_highwind_mae_v2",
+            "cat_disagreement_mae_v2",
+            "xgb_spatial_pseudohuber_v2",
+            "xgb_highwind_abs_v2",
+            "xgb_disagreement_abs_v2",
+        ]
+    if value == "all":
+        return list(CANDIDATES.keys())
     selected = [item.strip() for item in value.split(",") if item.strip()]
     unknown = [item for item in selected if item not in CANDIDATES]
     if unknown:
@@ -610,9 +871,11 @@ def parse_candidates(value: str) -> list[str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train minimum atomic GBDT v2 candidates with rolling OOF folds.")
-    parser.add_argument("--candidates", default="minimal", help="'minimal' or comma-separated candidate ids.")
+    parser.add_argument("--candidates", default="minimal", help="'minimal', 'phase4', 'all', or comma-separated candidate ids.")
     parser.add_argument("--output-root", default=str(DATA_DIR), help="Output root for submit/model files.")
     parser.add_argument("--report-dir", default=str(REPORT_DIR), help="Dashboard report directory.")
+    parser.add_argument("--analysis-run-id", default="gbdt_candidates_v2_audit", help="Analysis run id for candidate summary.")
+    parser.add_argument("--analysis-run-name", default="GBDT Candidates V2 Audit", help="Analysis run name for candidate summary.")
     args = parser.parse_args()
 
     selected = parse_candidates(args.candidates)
@@ -634,7 +897,13 @@ def main() -> None:
         print(f"Training {candidate}...", flush=True)
         results.append(train_candidate(spec, bundle, output_root, report_dir))
 
-    create_candidates_summary(results, report_dir)
+    create_candidates_summary(
+        results,
+        report_dir,
+        run_id=args.analysis_run_id,
+        run_name=args.analysis_run_name,
+        description=f"GBDT v2 candidate summary for selection `{args.candidates}`.",
+    )
     build_dashboard()
     print(json.dumps({"trained_candidates": selected, "report_dir": str(report_dir)}, ensure_ascii=False))
 

@@ -1,0 +1,20 @@
+{
+  "run_id": "cat_highwind_mae_v2",
+  "family": "catboost",
+  "objective": "MAE",
+  "feature_family": "highwind",
+  "clip_policy": "capacity",
+  "max_estimators": 900,
+  "learning_rate": 0.04,
+  "final_n_estimators": {
+    "kpx_group_1": 433,
+    "kpx_group_2": 296,
+    "kpx_group_3": 246
+  },
+  "selected_feature_counts": {
+    "kpx_group_1": 923,
+    "kpx_group_2": 923,
+    "kpx_group_3": 923
+  },
+  "created_at_utc": "2026-07-10 13:19:27 UTC"
+}

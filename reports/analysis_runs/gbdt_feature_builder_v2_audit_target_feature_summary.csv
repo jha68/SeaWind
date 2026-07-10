@@ -1,4 +1,4 @@
-﻿target,train_rows,test_rows,feature_count,train_all_na_rows,test_all_na_rows,train_missing_cells,test_missing_cells,spatial_feature_count,global_feature_count
-kpx_group_1,26304,8760,1448,0,0,2122634,707341,467,981
-kpx_group_2,26304,8760,1448,0,0,2122634,707341,467,981
-kpx_group_3,26304,8760,1448,0,0,2122634,707341,467,981
+﻿target,train_rows,test_rows,feature_count,train_all_na_rows,test_all_na_rows,train_missing_cells,test_missing_cells,spatial_feature_count,global_feature_count,constant_feature_count,exact_duplicate_dropped_count
+kpx_group_1,26304,8760,1237,0,0,1123390,375450,355,882,2,126
+kpx_group_2,26304,8760,1237,0,0,1123390,375450,355,882,2,126
+kpx_group_3,26304,8760,1237,0,0,1123390,375453,355,882,2,126

@@ -4,3 +4,11 @@ latitude,0
 longitude,0
 grid_id,0
 data_available_kst_dtm,0
+direction_degrees,0
+speed_check,0
+forecast_horizon_h_mean,0
+forecast_horizon_h_std,0
+forecast_horizon_h_min,0
+forecast_horizon_h_max,0
+forecast_horizon_h_p10,0
+forecast_horizon_h_p90,0

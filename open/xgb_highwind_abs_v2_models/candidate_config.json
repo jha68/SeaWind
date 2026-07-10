@@ -1,0 +1,20 @@
+{
+  "run_id": "xgb_highwind_abs_v2",
+  "family": "xgboost",
+  "objective": "reg:absoluteerror",
+  "feature_family": "highwind",
+  "clip_policy": "capacity",
+  "max_estimators": 1000,
+  "learning_rate": 0.04,
+  "final_n_estimators": {
+    "kpx_group_1": 258,
+    "kpx_group_2": 234,
+    "kpx_group_3": 166
+  },
+  "selected_feature_counts": {
+    "kpx_group_1": 923,
+    "kpx_group_2": 923,
+    "kpx_group_3": 923
+  },
+  "created_at_utc": "2026-07-10 13:59:22 UTC"
+}

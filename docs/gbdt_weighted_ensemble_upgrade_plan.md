@@ -841,7 +841,52 @@ Phase 4 후보 확장 전에 아래 조건을 만족해야 한다.
 
 위 조건을 만족하지 못하면 새 후보 학습을 진행하지 않는다.
 
-## Phase 4. Clipping 정책 검증
+## Phase 4. Feature Family 후보 확장
+
+파일:
+
+- `train_gbdt_candidates_v2.py`
+
+목적:
+
+- Phase 3.5 hardening gate를 통과한 feature builder만 사용한다.
+- 기존 Phase 3 최소 후보는 baseline으로 보존하고, 새 후보만 추가 학습한다.
+- 최종 ensemble 전에 objective, model family, feature family 차이가 실제 rolling OOF에서 의미 있는지 확인한다.
+
+Phase 4 후보:
+
+| candidate | family | objective | feature family |
+|---|---|---|---|
+| `lgb_spatial_l2_v2` | LightGBM | L2 regression | spatial_full |
+| `lgb_spatial_huber_v2` | LightGBM | Huber | spatial_full |
+| `lgb_highwind_l1_v2` | LightGBM | L1 / MAE | highwind |
+| `lgb_disagreement_l1_v2` | LightGBM | L1 / MAE | disagreement |
+| `cat_spatial_rmse_v2` | CatBoost | RMSE | spatial_full |
+| `cat_highwind_mae_v2` | CatBoost | MAE | highwind |
+| `cat_disagreement_mae_v2` | CatBoost | MAE | disagreement |
+| `xgb_spatial_pseudohuber_v2` | XGBoost | pseudo-huber | spatial_full |
+| `xgb_highwind_abs_v2` | XGBoost | absolute error | highwind |
+| `xgb_disagreement_abs_v2` | XGBoost | absolute error | disagreement |
+
+산출물:
+
+- 각 후보별 제출 CSV
+- 각 후보별 OOF prediction CSV
+- 각 후보별 `prediction_raw` 포함 validation prediction
+- target별 feature schema
+  - `feature_schema_kpx_group_1.csv`
+  - `feature_schema_kpx_group_2.csv`
+  - `feature_schema_kpx_group_3.csv`
+- `gbdt_phase4_candidates_audit` 분석 run
+
+진입 조건:
+
+- Phase 3.5 hardening audit PASS
+- exact duplicate remaining count = 0
+- high-wind missing-to-zero count = 0
+- train/test schema mismatch = 0
+
+## Phase 4.5. Clipping 정책 검증
 
 현재:
 
@@ -864,6 +909,13 @@ v2에서 fold별로 비교:
 | `empirical_max` | train fold target max |
 
 우선 default는 `capacity`로 유지하되, `group 3`만 별도 ablation한다. validation에서 official score가 안정적으로 좋아질 때만 상한 완화 적용.
+
+실행 방식:
+
+- Phase 4 후보의 OOF `prediction_raw`를 재사용한다.
+- 모델을 다시 학습하지 않고 clipping upper bound만 바꿔 비교한다.
+- `empirical_max`는 validation actual이 아니라 각 rolling fold의 train 구간 target max만 사용한다.
+- 결과는 `gbdt_clipping_policy_v2_audit` 분석 run으로 저장한다.
 
 ## Phase 5. Ensemble weight 최적화 개선
 
