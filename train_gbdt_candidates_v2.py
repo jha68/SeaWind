@@ -440,9 +440,21 @@ def candidate_config_matches(path: Path, spec: CandidateSpec) -> bool:
         "objective": spec.objective,
         "feature_family": spec.feature_family,
         "clip_policy": spec.clip_policy,
-        "fold_schema_version": FOLD_SCHEMA_VERSION,
     }
-    return all(config.get(key) == value for key, value in expected.items())
+    if not all(config.get(key) == value for key, value in expected.items()):
+        return False
+
+    config_schema = config.get("fold_schema_version")
+    if config_schema == FOLD_SCHEMA_VERSION:
+        return True
+
+    # Early v2 artifacts were produced with the original 3-fold schema before
+    # this metadata field existed. Keep them reusable so Phase 5 does not
+    # retrain identical 3-fold candidates just to rewrite config metadata.
+    if config_schema is None and FOLD_SCHEMA_VERSION == "rolling_3fold_v1":
+        return True
+
+    return False
 
 
 def train_candidate(spec: CandidateSpec, bundle: Any, output_root: Path, report_dir: Path) -> dict[str, Any]:

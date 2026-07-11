@@ -185,7 +185,6 @@ def render_report_ko(run: dict[str, Any]) -> str:
         "## 목적",
         "- `gbdt_weighted_ensemble` 업그레이드 계획의 1단계로 rolling validation 체계를 정의했습니다.",
         "- 현재 저장된 16개 후보의 2024 validation prediction을 새 fold 관점에서 감사했습니다.",
-        "- 기본 fold schema는 학습 시간을 줄이기 위해 2-fold로 조정했습니다.",
         "- 아직 2023 fold의 진짜 OOF prediction은 없으므로, 이번 결과는 재학습 전 검증체계 감사입니다.",
         "",
         "## 핵심 결과",
@@ -217,7 +216,7 @@ def render_report_ko(run: dict[str, Any]) -> str:
             "## 해석",
             "- 2024 full score는 기존 validation score와 같은 성격입니다.",
             "- true holdout robust score는 현재 저장된 prediction으로 train/valid window가 맞는 planned fold만 사용했습니다.",
-            "- group 1/2의 2023 full-year fold와 group 3의 2023 H2 fold는 아직 prediction이 없으므로 다음 단계에서 base model을 fold별로 재학습해 OOF를 생성해야 합니다.",
+            "- group 1/2의 2023 H1/H2와 group 3의 2023 H2는 아직 prediction이 없으므로 다음 단계에서 base model을 fold별로 재학습해 OOF를 생성해야 합니다.",
             "- 이 단계의 결론은 최종 모델 선택이 아니라, 2024 단일 validation 의존도를 줄이기 위한 검증 체계가 준비됐다는 것입니다.",
         ]
     )

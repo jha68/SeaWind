@@ -1,6 +1,6 @@
 # GBDT Weighted Ensemble Upgrade Plan
 
-이 문서는 `gbdt_weighted_ensemble`의 예측 정확도와 일반화 성능을 높이기 위한 코드 수정 계획이다. 실제 코드 수정은 아직 하지 않는다.
+이 문서는 `gbdt_weighted_ensemble`의 예측 정확도와 일반화 성능을 높이기 위한 코드 수정 계획 및 실행 기록이다.
 
 목표는 현재 대시보드의 최종 후보인 `gbdt_weighted_ensemble`을 업그레이드하는 것이다. 따라서 이 ensemble에 들어가지 않는 데이터 분석 run이나 독립 분석 스크립트는 수정 범위에 넣지 않는다.
 
@@ -33,8 +33,20 @@
 - 1단계 완료: rolling fold 정의와 현재 `gbdt_weighted_ensemble` 후보 16개의 validation prediction 감사
 - 2단계 완료: `features_gbdt_v2.py` 공통 feature builder와 smoke test 작성
 - 3단계 완료: 최소 atomic 후보 `lgb_spatial_l1_v2`, `cat_spatial_mae_v2`, `xgb_spatial_abs_v2` 학습
-- 현재 한계: 2~3단계는 최소 동작 버전이다. interpolation, circular wind direction, exact duplicate, constant feature, strict audit gate 등은 아직 hardening되지 않았다.
-- 다음 단계 원칙: 이미 만든 최소 후보는 baseline으로 보존하고, 남은 후보 확장 전에 feature builder hardening gate를 추가한다.
+- 3.5단계 완료: feature builder hardening gate 통과
+- 4단계 완료: LightGBM/CatBoost/XGBoost high-wind, disagreement, objective 후보 확장
+- 4.5단계 완료: clipping 정책 감사 완료. 개선 폭이 미미해 기본 `capacity` clipping 유지
+- 5단계 완료: `gbdt_weighted_ensemble_v2` 생성 및 dashboard 등록
+
+최종 v2 산출물:
+
+- 제출 파일: `open/gbdt_weighted_ensemble_v2_submit.csv`
+- run id: `gbdt_weighted_ensemble_v2`
+- 평균 OOF robust score: `0.583482`
+- 평균 OOF official score: `0.591796`
+- 평균 OOF MAE: `2108.474` kWh
+- target별 max weight: group1 `0.502562`, group2 `0.587080`, group3 `0.640492`
+- target별 non-zero candidate 수: group1 `4`, group2 `5`, group3 `5`
 
 ## 추가 지적사항 반영 기준
 
@@ -173,22 +185,24 @@ group 1/2:
 
 | fold | train | valid |
 |---|---|---|
-| G12-F1 | 2022-01-01 ~ 2022-12-31 | 2023-01-01 ~ 2023-12-31 |
-| G12-F2 | 2022-01-01 ~ 2023-12-31 | 2024-01-01 ~ 2024-12-31 |
+| G12-F1 | 2022-01-01 ~ 2022-12-31 | 2023-01-01 ~ 2023-06-30 |
+| G12-F2 | 2022-01-01 ~ 2023-06-30 | 2023-07-01 ~ 2023-12-31 |
+| G12-F3 | 2022-01-01 ~ 2023-12-31 | 2024-01-01 ~ 2024-12-31 |
 
 group 3:
 
 | fold | train | valid |
 |---|---|---|
 | G3-F1 | 2023-01-01 ~ 2023-06-30 | 2023-07-01 ~ 2023-12-31 |
-| G3-F2 | 2023-01-01 ~ 2023-12-31 | 2024-01-01 ~ 2024-12-31 |
+| G3-F2 | 2023-01-01 ~ 2023-12-31 | 2024-01-01 ~ 2024-06-30 |
+| G3-F3 | 2023-01-01 ~ 2024-06-30 | 2024-07-01 ~ 2024-12-31 |
 
 주의:
 
 - 각 fold는 target별 label notna mask를 따로 적용한다.
 - group 3은 2022 label이 없으므로 fold를 group 1/2와 다르게 둔다.
-- 학습 시간이 과도하게 길어져 기본 schema는 3-fold에서 2-fold로 줄였다.
-- 현재 fold schema version은 `rolling_2fold_v1`이다. 기존 3-fold 산출물 재사용을 막기 위해 candidate config에 이 값을 저장한다.
+- Phase 4 후보들이 이미 이 schema로 학습되어 있으므로 Phase 5까지는 3-fold로 마무리한다.
+- 현재 fold schema version은 `rolling_3fold_v1`이다.
 
 ### 1.3 1단계 감사 산출물
 
@@ -207,7 +221,7 @@ group 3:
 현재 한계:
 
 - 기존 후보들은 2024 validation prediction만 저장되어 있다.
-- group 1/2의 2023 full-year fold와 group 3의 2023 H2 fold는 기존 2024 validation prediction만으로는 채울 수 없다.
+- group 1/2의 2023 H1/H2, group 3의 2023 H2는 기존 2024 validation prediction만으로는 채울 수 없다.
 - 따라서 이번 1단계 dashboard run은 최종 모델 선택이 아니라, 어떤 fold가 재학습을 통해 채워져야 하는지 보여주는 검증체계 감사다.
 
 ### 1.4 향후 OOF 저장 형식
@@ -1031,6 +1045,47 @@ family:
 
 - run id: `gbdt_weighted_ensemble_v2`
 - run name: `GBDT Weighted Ensemble V2`
+
+### 5.7 실행 결과
+
+완료 산출물:
+
+- `train_gbdt_weighted_ensemble_v2.py`
+- `open/gbdt_weighted_ensemble_v2_submit.csv`
+- `open/gbdt_weighted_ensemble_v2_models/weights.csv`
+- `open/gbdt_weighted_ensemble_v2_models/source_run_metrics.csv`
+- `open/gbdt_weighted_ensemble_v2_models/source_fold_metrics.csv`
+- `open/gbdt_weighted_ensemble_v2_models/candidate_filter_summary.csv`
+- `open/gbdt_weighted_ensemble_v2_models/fold_metrics.csv`
+- `open/gbdt_weighted_ensemble_v2_models/oof_predictions.csv`
+- `open/gbdt_weighted_ensemble_v2_models/validation_metrics.csv`
+- `open/gbdt_weighted_ensemble_v2_models/validation_predictions.csv`
+- `reports/gbdt_weighted_ensemble_v2_report_ko.md`
+
+검증 결과:
+
+| target | fold mean score | fold std | robust score | MAE kWh | official score |
+|---|---:|---:|---:|---:|---:|
+| `kpx_group_1` | 0.575954 | 0.020553 | 0.569788 | 2194.200 | 0.582099 |
+| `kpx_group_2` | 0.635136 | 0.010199 | 0.632076 | 2103.814 | 0.638175 |
+| `kpx_group_3` | 0.555383 | 0.022667 | 0.548582 | 2027.408 | 0.555115 |
+
+최종 weight:
+
+| target | non-zero candidates |
+|---|---|
+| `kpx_group_1` | `lgb_spatial_l1_v2` 0.502562, `cat_spatial_mae_v2` 0.060590, `cat_spatial_rmse_v2` 0.049794, `xgb_spatial_pseudohuber_v2` 0.387055 |
+| `kpx_group_2` | `lgb_spatial_l1_v2` 0.587080, `cat_spatial_mae_v2` 0.115902, `lgb_spatial_l2_v2` 0.091863, `cat_disagreement_mae_v2` 0.085940, `xgb_spatial_pseudohuber_v2` 0.119215 |
+| `kpx_group_3` | `lgb_spatial_l1_v2` 0.136627, `cat_spatial_mae_v2` 0.640492, `xgb_spatial_abs_v2` 0.101066, `lgb_disagreement_l1_v2` 0.010266, `cat_spatial_rmse_v2` 0.111550 |
+
+무결성 확인:
+
+- 제출 파일 shape: `(8760, 5)`
+- 제출 파일 NaN: `0`
+- target별 weight sum: `1.0`
+- max candidate weight: `0.65` 이하
+- target별 non-zero weight: `5` 이하
+- 영어 markdown report 생성 없음
 
 ## Phase 6. 실행 순서
 
