@@ -4,6 +4,7 @@
 ## 모델 결과 확인
 
 대시보드 실행, smoke test, 새 run 추가, SCADA 데이터 분석 재생성, Coolify 배포 절차는 [docs/dashboard_usage.md](docs/dashboard_usage.md)에 정리되어 있습니다.
+Colab CLI로 원격 CPU/GPU 런타임에서 학습을 실행하는 절차는 [docs/colab_cli_training.md](docs/colab_cli_training.md)에 정리되어 있습니다.
 
 현재 생성된 제출 파일은 아래와 같습니다.
 
@@ -45,6 +46,16 @@
 ```
 
 이 스크립트는 그룹별 LightGBM L1/L2, 그룹별 CatBoost MAE, shared LightGBM 모델을 학습하고 `open/gbdt_ensemble_submit.csv`와 대시보드용 보고서를 갱신합니다.
+
+Colab CLI가 설치된 환경에서 GPU 런타임으로 후보 학습을 보내려면 아래처럼 실행합니다.
+
+```bash
+cd /config/workspace/SeaWind
+python scripts/colab_train.py --gpu T4 --merge-results -- \
+  python train_gbdt_candidates_v2.py --candidates minimal
+```
+
+`--gpu`를 사용하면 XGBoost/CatBoost 계열에는 GPU 파라미터가 자동 적용되고, LightGBM 계열은 기존 CPU 병렬 설정을 유지합니다.
 
 DACON 제출 후 공식 점수를 받은 경우에는 아래 옵션으로 함께 기록할 수 있습니다.
 

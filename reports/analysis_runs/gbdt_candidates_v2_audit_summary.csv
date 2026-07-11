@@ -1,0 +1,4 @@
+﻿candidate,family,objective,feature_family,clip_policy,mean_score,mean_mae,fold_score_mean,fold_score_std,fold_robust_score,submit_path,oof_predictions_path
+cat_spatial_mae_v2,catboost,MAE,spatial_full,capacity,0.5877987246284783,2144.271128910019,0.5841120399080441,0.037943842912468155,0.5727288870343036,open/cat_spatial_mae_v2_submit.csv,open/cat_spatial_mae_v2_models/oof_predictions.csv
+lgb_spatial_l1_v2,lightgbm,regression_l1,spatial_full,capacity,0.5876281214738802,2131.0731323866526,0.5843319669709783,0.040286276934236157,0.5722460838907075,open/lgb_spatial_l1_v2_submit.csv,open/lgb_spatial_l1_v2_models/oof_predictions.csv
+xgb_spatial_abs_v2,xgboost,reg:absoluteerror,spatial_full,capacity,0.5874823792828435,2126.992568833726,0.5839573410016674,0.04059834550878156,0.571777837349033,open/xgb_spatial_abs_v2_submit.csv,open/xgb_spatial_abs_v2_models/oof_predictions.csv

@@ -14,6 +14,7 @@ import pandas as pd
 from catboost import CatBoostRegressor
 from xgboost import XGBRegressor
 
+from accelerator_config import catboost_accelerator_params, xgboost_accelerator_params
 from features_gbdt_v2 import CAPACITY_KWH, DATA_DIR, TARGET_COLS, build_feature_bundle, read_csv
 from report_results import build_dashboard, create_run_report
 from validation_gbdt_v2 import FOLD_SCHEMA_VERSION, official_group_metrics, rolling_fold_definitions
@@ -411,6 +412,7 @@ def make_model(spec: CandidateSpec, target: str, n_estimators: int, early_stoppi
             "verbose": False,
             "allow_writing_files": False,
             "thread_count": -1,
+            **catboost_accelerator_params(),
             **params,
         }
         if early_stopping:
@@ -429,6 +431,7 @@ def make_model(spec: CandidateSpec, target: str, n_estimators: int, early_stoppi
             tree_method="hist",
             early_stopping_rounds=80 if early_stopping else None,
             verbosity=0,
+            **xgboost_accelerator_params(),
             **params,
         )
     raise ValueError(f"Unknown family: {spec.family}")

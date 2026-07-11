@@ -10,6 +10,8 @@ import pandas as pd
 from catboost import CatBoostRegressor
 from sklearn.impute import SimpleImputer
 
+from accelerator_config import catboost_accelerator_params
+
 
 DATA_DIR = Path("open")
 TRAIN_DIR = DATA_DIR / "train"
@@ -373,6 +375,7 @@ def make_cat(iterations: int) -> CatBoostRegressor:
         verbose=False,
         allow_writing_files=False,
         thread_count=-1,
+        **catboost_accelerator_params(),
     )
 
 

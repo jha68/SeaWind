@@ -10,6 +10,7 @@ from catboost import CatBoostRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 
+from accelerator_config import catboost_accelerator_params
 from train_lightgbm_wind_features import (
     CAPACITY_KWH,
     RANDOM_STATE,
@@ -40,6 +41,7 @@ def make_model(iterations: int) -> CatBoostRegressor:
         allow_writing_files=False,
         thread_count=-1,
         verbose=False,
+        **catboost_accelerator_params(),
     )
 
 

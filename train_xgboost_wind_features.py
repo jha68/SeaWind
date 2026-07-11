@@ -10,6 +10,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 from xgboost import XGBRegressor
 
+from accelerator_config import xgboost_accelerator_params
 from train_lightgbm_wind_features import (
     CAPACITY_KWH,
     RANDOM_STATE,
@@ -45,6 +46,7 @@ def make_model(n_estimators: int) -> XGBRegressor:
         tree_method="hist",
         early_stopping_rounds=100,
         verbosity=0,
+        **xgboost_accelerator_params(),
     )
 
 

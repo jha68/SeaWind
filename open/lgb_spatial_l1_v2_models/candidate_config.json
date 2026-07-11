@@ -2,12 +2,20 @@
   "run_id": "lgb_spatial_l1_v2",
   "family": "lightgbm",
   "objective": "regression_l1",
+  "feature_family": "spatial_full",
+  "clip_policy": "capacity",
+  "fold_schema_version": "rolling_3fold_v1",
   "max_estimators": 1400,
   "learning_rate": 0.035,
   "final_n_estimators": {
-    "kpx_group_1": 309,
-    "kpx_group_2": 276,
-    "kpx_group_3": 175
+    "kpx_group_1": 334,
+    "kpx_group_2": 209,
+    "kpx_group_3": 162
   },
-  "created_at_utc": "2026-07-10 10:45:47 UTC"
+  "selected_feature_counts": {
+    "kpx_group_1": 1250,
+    "kpx_group_2": 1250,
+    "kpx_group_3": 1250
+  },
+  "created_at_utc": "2026-07-11 14:19:13 UTC"
 }
