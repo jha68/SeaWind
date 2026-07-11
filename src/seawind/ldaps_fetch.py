@@ -18,8 +18,10 @@ from typing import Callable, Mapping, Sequence
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ENDPOINT = "https://apihub.kma.go.kr/api/typ06/url/nwp_vars_down.php"
 DEFAULT_OUTPUT_DIR = ROOT / "data" / "raw" / "ldaps"
+DEFAULT_STATUS_FILENAME = "progress.md"
 DEFAULT_USER_AGENT = "SeaWind-ldaps-fetch/0.1"
 TEMPORARY_FAILURE_EXIT_CODE = 75
+KST = timezone(timedelta(hours=9))
 
 DEFAULT_PARAMS = {
     "nwp": "l015",
@@ -222,6 +224,7 @@ class LdapsFetchConfig:
     sleep_seconds: float
     overwrite: bool
     retry_seconds: float = 60.0
+    status_file: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -342,6 +345,15 @@ def validate_yyyymmdd(value: str, field_name: str = "date") -> None:
     if not re.fullmatch(r"\d{8}", value):
         raise ValueError(f"{field_name} must be YYYYMMDD, got {value!r}")
     datetime.strptime(value, "%Y%m%d")
+
+
+def validate_year(value: str) -> str:
+    if not re.fullmatch(r"\d{4}", value):
+        raise ValueError(f"year must be YYYY, got {value!r}")
+    year = int(value)
+    if not 1 <= year <= 9999:
+        raise ValueError(f"year must be between 0001 and 9999, got {value!r}")
+    return value
 
 
 def parse_date(value: str) -> date:
@@ -575,6 +587,8 @@ def request_fingerprint(config: LdapsFetchConfig) -> str:
     payload = {
         "endpoint": config.endpoint,
         "params": sorted(config.params.items()),
+        "start_date": config.start_date,
+        "end_date": config.end_date,
         "run_hours": list(config.run_hours),
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
@@ -627,6 +641,96 @@ def save_progress(
     tmp_path.replace(config.progress_file)
 
 
+def status_file_path(config: LdapsFetchConfig) -> Path:
+    return config.status_file or config.output_dir / DEFAULT_STATUS_FILENAME
+
+
+def collection_year_label(config: LdapsFetchConfig) -> str:
+    start_year = config.start_date[:4]
+    end_year = config.end_date[:4]
+    return start_year if start_year == end_year else f"{start_year}-{end_year}"
+
+
+def markdown_text(value: object) -> str:
+    return str(value).replace("\r", " ").replace("\n", " ").strip()
+
+
+def write_progress_markdown(
+    config: LdapsFetchConfig,
+    *,
+    status: str,
+    message: str,
+    days_completed: int = 0,
+    total_days: int | None = None,
+    current_day: str | None = None,
+    current_day_index: int | None = None,
+    current_request: LdapsRequest | None = None,
+    current_file_index: int | None = None,
+    current_day_files: int = 0,
+    total_day_files: int = 0,
+) -> Path:
+    if total_days is None:
+        total_days = len(iter_dates(config.start_date, config.end_date))
+    bounded_completed = min(max(days_completed, 0), total_days)
+    percentage = (bounded_completed / total_days * 100.0) if total_days else 100.0
+
+    try:
+        checkpoint = load_progress(config.progress_file)
+    except Exception as exc:
+        checkpoint = {}
+        message = f"{message}; checkpoint read error: {type(exc).__name__}: {exc}"
+    last_completed = checkpoint.get("last_completed_date", "none")
+
+    lines = [
+        "# LDAPS collection progress",
+        "",
+        f"- Status: `{markdown_text(status)}`",
+        f"- Collection year: `{collection_year_label(config)}`",
+        f"- Range: `{config.start_date}` - `{config.end_date}`",
+        f"- Completed days: `{bounded_completed} / {total_days}` ({percentage:.2f}%)",
+        f"- Last completed date: `{markdown_text(last_completed)}`",
+        f"- JSON checkpoint: `{markdown_text(relative_to_root(config.progress_file))}`",
+        f"- Retry interval: `{config.retry_seconds:g}` seconds",
+    ]
+    if current_day:
+        day_position = f"{current_day_index} / {total_days}" if current_day_index else "unknown"
+        lines.append(f"- Current day: `{current_day}` ({day_position})")
+    if total_day_files:
+        lines.append(
+            f"- Current-day files: `{current_day_files} / {total_day_files}`"
+        )
+    if current_request:
+        variable = current_request.params.get("vars", "unknown")
+        request_position = (
+            f"{current_file_index} / {total_day_files}"
+            if current_file_index and total_day_files
+            else "unknown"
+        )
+        lines.extend(
+            [
+                f"- Current request: `{current_request.tmfc}` / `{markdown_text(variable)}` "
+                f"({request_position})",
+                f"- Current output: `{markdown_text(relative_to_root(current_request.output_path))}`",
+            ]
+        )
+    lines.extend(
+        [
+            f"- Updated at (KST): `{datetime.now(KST).isoformat()}`",
+            f"- Message: {markdown_text(message)}",
+            "",
+            "This file is updated atomically by the LDAPS collector. The JSON checkpoint is the resume source of truth.",
+            "",
+        ]
+    )
+
+    path = status_file_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    tmp_path.write_text("\n".join(lines), encoding="utf-8")
+    tmp_path.replace(path)
+    return path
+
+
 def next_pending_date(config: LdapsFetchConfig, progress: Mapping[str, object]) -> str:
     fingerprint = str(progress.get("request_fingerprint", ""))
     if fingerprint and fingerprint != request_fingerprint(config):
@@ -666,38 +770,120 @@ def run_collection(
 
     progress = load_progress(config.progress_file)
     start = next_pending_date(config, progress)
+    all_days = iter_dates(config.start_date, config.end_date)
+    total_days = len(all_days)
     if parse_date(start) > parse_date(config.end_date):
+        write_progress_markdown(
+            config,
+            status="completed",
+            message="Collection was already complete.",
+            days_completed=total_days,
+            total_days=total_days,
+        )
         print(
             f"ldaps: already complete through {config.end_date} "
             f"({relative_to_root(config.progress_file)})"
         )
         return 0
 
+    start_day_index = all_days.index(start) + 1
+    write_progress_markdown(
+        config,
+        status="running",
+        message="Collection started or resumed.",
+        days_completed=start_day_index - 1,
+        total_days=total_days,
+        current_day=start,
+        current_day_index=start_day_index,
+    )
+
     collected = 0
     for day in iter_dates(start, config.end_date):
+        day_index = all_days.index(day) + 1
         requests = build_daily_requests(config, day)
         completed_tmfcs: list[str] = []
         completed_files: list[str] = []
         downloaded_for_day = False
 
-        for request in requests:
+        for request_index, request in enumerate(requests, start=1):
             if not config.overwrite and existing_file_is_complete(request.output_path):
                 completed_tmfcs.append(request.tmfc)
                 completed_files.append(relative_to_root(request.output_path))
+                write_progress_markdown(
+                    config,
+                    status="running",
+                    message="Skipped an existing valid file.",
+                    days_completed=day_index - 1,
+                    total_days=total_days,
+                    current_day=day,
+                    current_day_index=day_index,
+                    current_request=request,
+                    current_file_index=request_index,
+                    current_day_files=len(completed_files),
+                    total_day_files=len(requests),
+                )
                 continue
 
-            body = fetch_with_auth_keys(
-                request,
-                auth_keys,
-                fetcher,
-                config.timeout,
-                config.retry_seconds,
+            def update_retry_status(message: str) -> None:
+                write_progress_markdown(
+                    config,
+                    status="retrying",
+                    message=message,
+                    days_completed=day_index - 1,
+                    total_days=total_days,
+                    current_day=day,
+                    current_day_index=day_index,
+                    current_request=request,
+                    current_file_index=request_index,
+                    current_day_files=len(completed_files),
+                    total_day_files=len(requests),
+                )
+
+            write_progress_markdown(
+                config,
+                status="running",
+                message="Downloading the current request.",
+                days_completed=day_index - 1,
+                total_days=total_days,
+                current_day=day,
+                current_day_index=day_index,
+                current_request=request,
+                current_file_index=request_index,
+                current_day_files=len(completed_files),
+                total_day_files=len(requests),
             )
-            write_bytes_atomic(request.output_path, body)
+            try:
+                body = fetch_with_auth_keys(
+                    request,
+                    auth_keys,
+                    fetcher,
+                    config.timeout,
+                    config.retry_seconds,
+                    on_retry=update_retry_status,
+                )
+                write_bytes_atomic(request.output_path, body)
+            except Exception as exc:
+                update_retry_status(
+                    f"{type(exc).__name__}: {exc}; retrying from the saved checkpoint."
+                )
+                raise
             completed_tmfcs.append(request.tmfc)
             completed_files.append(relative_to_root(request.output_path))
             collected += 1
             downloaded_for_day = True
+            write_progress_markdown(
+                config,
+                status="running",
+                message="Saved the current request.",
+                days_completed=day_index - 1,
+                total_days=total_days,
+                current_day=day,
+                current_day_index=day_index,
+                current_request=request,
+                current_file_index=request_index,
+                current_day_files=len(completed_files),
+                total_day_files=len(requests),
+            )
 
             if config.sleep_seconds > 0:
                 time.sleep(config.sleep_seconds)
@@ -709,9 +895,53 @@ def run_collection(
             files=completed_files,
             note="downloaded" if downloaded_for_day else "skipped existing files",
         )
+        write_progress_markdown(
+            config,
+            status="running" if day_index < total_days else "completed",
+            message="Completed the day.",
+            days_completed=day_index,
+            total_days=total_days,
+        )
         print(f"ldaps: saved through {day} -> {relative_to_root(config.progress_file)}")
 
     return collected
+
+
+def run_collection_forever(
+    config: LdapsFetchConfig,
+    auth_keys: Sequence[str],
+    collector: Callable[[LdapsFetchConfig, Sequence[str]], int] = run_collection,
+    sleeper: Callable[[float], None] = time.sleep,
+) -> int:
+    """Run until collection completes, retrying every runtime error indefinitely."""
+    while True:
+        try:
+            return collector(config, auth_keys)
+        except Exception as exc:
+            try:
+                path = status_file_path(config)
+                existing_status = (
+                    path.read_text(encoding="utf-8") if path.exists() else ""
+                )
+                if "- Status: `retrying`" not in existing_status:
+                    write_progress_markdown(
+                        config,
+                        status="retrying",
+                        message=f"{type(exc).__name__}: {exc}; waiting before retry.",
+                    )
+            except Exception as status_exc:
+                print(
+                    f"ldaps: could not update progress.md: "
+                    f"{type(status_exc).__name__}: {status_exc}",
+                    flush=True,
+                )
+            print(
+                f"ldaps: collection failed with {type(exc).__name__}: {exc}; "
+                f"retrying from saved progress in {config.retry_seconds:g}s",
+                flush=True,
+            )
+            if config.retry_seconds > 0:
+                sleeper(config.retry_seconds)
 
 
 def fetch_with_auth_keys(
@@ -720,6 +950,7 @@ def fetch_with_auth_keys(
     fetcher: Callable[[str, int], bytes],
     timeout: int,
     retry_seconds: float,
+    on_retry: Callable[[str], None] | None = None,
 ) -> bytes:
     while True:
         retryable_reasons: list[str] = []
@@ -737,6 +968,12 @@ def fetch_with_auth_keys(
                 retryable_reasons.append(reason)
                 has_next_key = index < len(auth_keys) - 1
                 if has_next_key:
+                    retry_message = (
+                        f"APIHub key #{index + 1} hit {reason}; retrying with "
+                        f"key #{index + 2}."
+                    )
+                    if on_retry:
+                        on_retry(retry_message)
                     print(
                         f"ldaps: key #{index + 1} hit {reason}; "
                         f"retrying {request.tmfc} with key #{index + 2}"
@@ -744,6 +981,12 @@ def fetch_with_auth_keys(
                     continue
 
                 reason_summary = ", ".join(sorted(set(retryable_reasons)))
+                retry_message = (
+                    f"All {len(auth_keys)} APIHub keys failed with {reason_summary}; "
+                    f"retrying from key #1 in {retry_seconds:g}s."
+                )
+                if on_retry:
+                    on_retry(retry_message)
                 print(
                     f"ldaps: all {len(auth_keys)} APIHub keys failed with "
                     f"{reason_summary}; retrying {request.tmfc} from key #1 "
@@ -838,10 +1081,24 @@ def build_config_from_args(args: argparse.Namespace) -> tuple[LdapsFetchConfig, 
     params["dataType"] = "TEXT"
     validate_um_ldaps_params(params)
 
-    start_date = args.start_date or env_first("KMA_LDAPS_START_DATE") or "20230101"
-    end_date = args.end_date or env_first("KMA_LDAPS_END_DATE") or "20231231"
+    year = args.year or env_first("KMA_LDAPS_YEAR")
+    start_date = args.start_date or env_first("KMA_LDAPS_START_DATE")
+    end_date = args.end_date or env_first("KMA_LDAPS_END_DATE")
+    if year:
+        year = validate_year(year)
+        start_date = start_date or f"{year}0101"
+        end_date = end_date or f"{year}1231"
+    elif not start_date or not end_date:
+        raise ValueError(
+            "Missing collection period. Set --year/KMA_LDAPS_YEAR, or provide "
+            "both --start-date and --end-date."
+        )
     validate_yyyymmdd(start_date, "start_date")
     validate_yyyymmdd(end_date, "end_date")
+    if year and (start_date[:4] != year or end_date[:4] != year):
+        raise ValueError(
+            f"start_date and end_date must be inside collection year {year}."
+        )
 
     run_hours = normalize_run_hours(
         args.run_hours
@@ -851,8 +1108,14 @@ def build_config_from_args(args: argparse.Namespace) -> tuple[LdapsFetchConfig, 
     )
 
     output_dir = args.out_dir or Path(env_first("KMA_LDAPS_OUTPUT_DIR") or DEFAULT_OUTPUT_DIR)
+    range_label = year or f"{start_date}-{end_date}"
     progress_file = args.progress_file or Path(
-        env_first("KMA_LDAPS_PROGRESS_FILE") or output_dir / "_progress.json"
+        env_first("KMA_LDAPS_PROGRESS_FILE")
+        or output_dir / f"_progress_{range_label}.json"
+    )
+    status_file = args.status_file or Path(
+        env_first("KMA_LDAPS_STATUS_FILE")
+        or output_dir / DEFAULT_STATUS_FILENAME
     )
     retry_seconds = (
         args.retry_seconds
@@ -874,6 +1137,7 @@ def build_config_from_args(args: argparse.Namespace) -> tuple[LdapsFetchConfig, 
         sleep_seconds=args.sleep_seconds,
         overwrite=args.overwrite,
         retry_seconds=retry_seconds,
+        status_file=status_file,
     )
 
     auth_keys = parse_auth_keys(
@@ -896,8 +1160,18 @@ def build_parser() -> argparse.ArgumentParser:
             "with resumable progress."
         )
     )
-    parser.add_argument("--start-date", help="Start date in YYYYMMDD. Default: 20230101.")
-    parser.add_argument("--end-date", help="End date in YYYYMMDD. Default: 20231231.")
+    parser.add_argument(
+        "--year",
+        help="Collection year in YYYY. Defaults to KMA_LDAPS_YEAR.",
+    )
+    parser.add_argument(
+        "--start-date",
+        help="Optional range override in YYYYMMDD; must be inside --year when set.",
+    )
+    parser.add_argument(
+        "--end-date",
+        help="Optional range override in YYYYMMDD; must be inside --year when set.",
+    )
     parser.add_argument(
         "--run-hours",
         help="Comma-separated UTC run hours. Default: 12, or tmfc hour from template URL.",
@@ -931,7 +1205,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--progress-file",
         type=Path,
-        help="Progress JSON path. Default: <out-dir>/_progress.json.",
+        help="Progress JSON path. Default: <out-dir>/_progress_<year>.json.",
+    )
+    parser.add_argument(
+        "--status-file",
+        type=Path,
+        help="Human-readable status path. Default: <out-dir>/progress.md.",
     )
     parser.add_argument("--timeout", type=int, default=120, help="HTTP timeout in seconds.")
     parser.add_argument(
@@ -950,7 +1229,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help=(
-            "Seconds to wait after all APIHub keys fail for the same request. "
+            "Seconds to wait after any collection failure. "
             "Default: KMA_LDAPS_RETRY_SECONDS, LDAPS_RETRY_SECONDS, or 60."
         ),
     )
@@ -967,7 +1246,7 @@ def main(argv: list[str] | None = None) -> int:
             print_variable_catalog()
             return 0
         config, auth_keys = build_config_from_args(args)
-        run_collection(config, auth_keys)
+        run_collection_forever(config, auth_keys)
     except ApiHubResponseError as exc:
         if exc.is_rate_limited:
             parser.exit(

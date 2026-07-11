@@ -134,54 +134,129 @@ PYTHONPATH=src python3 scripts/fetch_weather_warning_20250701.py --stn-id 109
 - NOAA GEFS/GFS: `D-1 00UTC` run 중심. `D-1 06UTC`는 KST 15시라 원칙적으로 제외
 - DEM, 토지피복, Global Wind Atlas는 정적 feature로만 사용하고 출처, 라이선스, 다운로드 일자를 기록
 
-### 8. APIHub LDAPS 2023 CSV 수집
+### 8. APIHub LDAPS 연도별 CSV 수집
 
-APIHub `1.1.1 UM모델 다운로드` 항목으로 LDAPS 산출 데이터를 TEXT/CSV 형태로 저장한다. 실제 수집 전에 `.env`에 APIHub 키와 LDAPS 파라미터를 설정한다.
+APIHub `1.1.1 UM모델 다운로드` 항목에서 LDAPS 산출물을 TEXT/CSV로 내려받는다. 수집 스크립트 이름에는 특정 연도가 포함되지 않으며, 실행할 때 연도를 변수로 지정한다.
 
-```bash
-python scripts/fetch_ldaps_2023.py
+#### 8.1 환경 변수
+
+`.env`에 APIHub 키와 기본 수집 연도를 설정한다.
+
+```dotenv
+KMA_APIHUB_KEYS=key-1,key-2,key-3
+KMA_LDAPS_YEAR=2021
+KMA_LDAPS_RETRY_SECONDS=60
 ```
 
-받을 수 있는 UM LDAPS 변수 목록은 아래 명령으로 확인한다.
+- `KMA_APIHUB_KEYS`: 콤마 또는 공백으로 구분한 APIHub 키 목록
+- `KMA_LDAPS_YEAR`: 인자를 생략했을 때 사용할 연도
+- `KMA_LDAPS_RETRY_SECONDS`: 오류 발생 후 재시도 간격(초), 기본값 60
+- `KMA_LDAPS_START_DATE`, `KMA_LDAPS_END_DATE`: 연도 전체가 아닌 일부 기간만 받을 때 사용하는 선택값
+- `KMA_LDAPS_PROGRESS_FILE`: JSON 체크포인트 경로 선택값
+- `KMA_LDAPS_STATUS_FILE`: 사람이 읽는 Markdown 상태 파일 경로 선택값
+
+명령행의 `--year`가 `.env`의 `KMA_LDAPS_YEAR`보다 우선한다. `--year 2022`를 지정하면 별도의 날짜 하드코딩 없이 `20220101`부터 `20221231`까지 수집한다.
+
+#### 8.2 실행
+
+포그라운드에서 실행하려면 다음 명령을 사용한다.
 
 ```bash
-python scripts/fetch_ldaps_2023.py --list-variables
+# 2021년
+python scripts/fetch_ldaps.py --year 2021 --variable-set wind_surface
+
+# 2022년
+python scripts/fetch_ldaps.py --year 2022 --variable-set wind_surface
 ```
 
-풍력 예측용 단일면 변수만 받으려면 preset을 사용한다.
+터미널 종료 후에도 계속 수집하려면 통합 관리 스크립트를 사용한다. 이 파일이 백그라운드 실행, 진행상황 확인, 로그 확인, 중지를 모두 담당한다.
 
 ```bash
-python scripts/fetch_ldaps_2023.py --variable-set wind_surface
+scripts/ldaps_collection.sh start 2021
 ```
 
-Linux 서버에서 터미널 종료 후에도 계속 수집하려면 백그라운드 실행 스크립트를 사용한다. 로그는 기본적으로 `logs/ldaps/`에 저장되고, 실행 중인 PID는 `logs/ldaps/fetch_ldaps_2023.pid`에 기록된다.
+2021년 수집이 완료되면 연도만 바꿔 2022년을 실행한다.
 
 ```bash
-scripts/run_ldaps_2023_background.sh -- --variable-set wind_surface
-tail -f logs/ldaps/fetch_ldaps_2023_*.log
+scripts/ldaps_collection.sh start 2022
 ```
 
-실행 중인 수집을 중지하려면 PID 파일 기준으로 중지 스크립트를 실행한다. 기본 PID 파일은 시작 스크립트와 같은 `logs/ldaps/fetch_ldaps_2023.pid`이다.
+실제 실행 없이 명령과 경로를 확인하려면 `--dry-run`을 사용한다.
 
 ```bash
-scripts/stop_ldaps_2023_background.sh
+scripts/ldaps_collection.sh dry-run 2022
 ```
 
-APIHub 키 하나가 제한 또는 인증/승인 오류에 걸리면 다음 키로 같은 요청을 재시도한다. 모든 키가 같은 요청에서 실패해도 수집기는 종료하지 않고 기본 60초 뒤 첫 키부터 다시 순환한다. 사용자가 중지 스크립트나 프로세스 종료로 멈추기 전까지 이 동작을 반복하며, 성공한 날짜만 `data/raw/ldaps/_progress.json`에 완료 처리한다.
-
-실행 전에 실제로 시작될 명령만 확인하려면 `--dry-run`을 사용한다.
+백그라운드 수집을 중지하려면 다음 명령을 사용한다.
 
 ```bash
-scripts/run_ldaps_2023_background.sh --dry-run -- --variable-set wind_surface
+scripts/ldaps_collection.sh stop
 ```
 
-여러 변수를 직접 지정하면 변수별 CSV 파일로 나누어 저장한다.
+기본 PID 파일은 `logs/ldaps/fetch_ldaps.pid`, 로그 파일은 `logs/ldaps/fetch_ldaps_<timestamp>.log`이다.
 
 ```bash
-python scripts/fetch_ldaps_2023.py --sub pres --pres 850 --vars ugrd,vgrd,tmpr,rhwt,ghgt
+scripts/ldaps_collection.sh logs
 ```
 
-기본 범위는 `20230101`부터 `20231231`까지이며, 진행상태는 `data/raw/ldaps/_progress.json`에 저장된다. 키 제한 또는 인증 오류가 나면 다음 키로 같은 요청을 재시도하고, 모든 키가 실패하면 `KMA_LDAPS_RETRY_SECONDS` 또는 `LDAPS_RETRY_SECONDS` 간격으로 키 목록을 계속 순환한다. 변수 목록과 권장 세트는 `docs/daycon/ldaps_variables.md`에 정리되어 있다.
+기본 변수 preset은 `wind_surface`다. 관리 스크립트에서 다른 preset을 사용하려면 `LDAPS_VARIABLE_SET`을 지정한다.
+
+```bash
+LDAPS_VARIABLE_SET=wind_pressure_850 scripts/ldaps_collection.sh start 2021
+```
+
+#### 8.3 진행상황과 중단 후 재개
+
+수집 상태는 두 파일로 관리한다.
+
+| 파일 | 역할 |
+|---|---|
+| `data/raw/ldaps/_progress_<year>.json` | 재시작에 사용하는 연도별 체크포인트 |
+| `data/raw/ldaps/progress.md` | 사람이 확인하는 현재 상태와 진행률 |
+
+`progress.md`에는 수집 연도, 상태, 완료 일수와 진행률, 현재 날짜·변수·출력 파일, 마지막 완료일, 재시도 사유, KST 갱신 시각이 기록된다. 요청 시작, 파일 저장, 기존 파일 건너뜀, 키 전환, 재시도, 날짜 완료 시점마다 원자적으로 갱신된다.
+
+```bash
+scripts/ldaps_collection.sh status  # 한 번 출력
+scripts/ldaps_collection.sh watch   # 2초마다 갱신
+```
+
+재실행 시 동작은 다음과 같다.
+
+- 완료된 날짜는 JSON 체크포인트를 기준으로 건너뛴다.
+- 하루 중간에 끊겼다면 해당 날짜부터 다시 확인한다.
+- 이미 저장된 정상 CSV는 다시 요청하지 않고 첫 누락 파일부터 이어서 받는다.
+- 시작일, 종료일, 변수 등 요청 fingerprint가 다르면 이전 체크포인트를 재사용하지 않는다.
+- 연도별 체크포인트가 분리되므로 2021년과 2022년 진행상태가 섞이지 않는다.
+
+#### 8.4 키 순환과 무기한 재시도
+
+현재 키가 rate limit 또는 인증·승인 오류에 걸리면 같은 요청을 다음 키로 재시도한다. 모든 키가 실패하면 60초 후 첫 키부터 다시 순환한다. 네트워크, API 응답, 파일 처리 등 다른 실행 오류도 체크포인트를 유지한 채 60초 후 재시도한다.
+
+수집 루프는 다음 조건에서만 끝난다.
+
+- 지정한 기간을 정상적으로 모두 수집한 경우
+- 사용자가 `scripts/ldaps_collection.sh stop`, `Ctrl+C` 또는 프로세스 종료로 명시적으로 중지한 경우
+
+#### 8.5 변수 선택
+
+사용 가능한 UM LDAPS 변수와 preset을 확인한다.
+
+```bash
+python scripts/fetch_ldaps.py --list-variables
+```
+
+풍력 예측용 단일면 변수 preset은 `wind_surface`, 850 hPa 변수 preset은 `wind_pressure_850`이다. 여러 변수를 직접 지정하면 변수별 CSV로 나누어 저장한다.
+
+```bash
+python scripts/fetch_ldaps.py \
+  --year 2021 \
+  --sub pres \
+  --pres 850 \
+  --vars ugrd,vgrd,tmpr,rhwt,ghgt
+```
+
+변수 상세 목록은 `docs/daycon/ldaps_variables.md`를 참고한다. 수집된 파일을 모델 입력으로 사용할 때는 수집 성공 여부와 별개로 `D-1 14:00 KST` 운영 cutoff를 만족하는지 검증해야 한다.
 
 ### 9. 설정 파일
 

@@ -38,9 +38,9 @@ ugrd,vgrd,tmpr,rhwt,ghgt
 ## 사용 예
 
 ```bash
-python scripts/fetch_ldaps_2023.py --variable-set wind_surface
-python scripts/fetch_ldaps_2023.py --sub pres --pres 850 --vars ugrd,vgrd,tmpr,rhwt,ghgt
-python scripts/fetch_ldaps_2023.py --list-variables
+python scripts/fetch_ldaps.py --year 2021 --variable-set wind_surface
+python scripts/fetch_ldaps.py --year 2021 --sub pres --pres 850 --vars ugrd,vgrd,tmpr,rhwt,ghgt
+python scripts/fetch_ldaps.py --list-variables
 ```
 
 `.env`에서는 다음처럼 지정할 수 있다.

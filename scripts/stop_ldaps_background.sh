@@ -4,17 +4,17 @@ set -euo pipefail
 usage() {
   cat <<'USAGE'
 Usage:
-  scripts/stop_ldaps_2023_background.sh [options]
+  scripts/stop_ldaps_background.sh [options]
 
 Options:
   --log-dir DIR          Log directory. Default: logs/ldaps or LDAPS_LOG_DIR.
-  --pid-file FILE        PID file. Default: <log-dir>/fetch_ldaps_2023.pid or LDAPS_PID_FILE.
+  --pid-file FILE        PID file. Default: <log-dir>/fetch_ldaps.pid or LDAPS_PID_FILE.
   --timeout-seconds N    Seconds to wait before SIGKILL. Default: 10 or LDAPS_STOP_TIMEOUT_SECONDS.
   -h, --help             Show this help.
 
 Examples:
-  scripts/stop_ldaps_2023_background.sh
-  scripts/stop_ldaps_2023_background.sh --pid-file logs/ldaps/fetch_ldaps_2023.pid
+  scripts/stop_ldaps_background.sh
+  scripts/stop_ldaps_background.sh --pid-file logs/ldaps/fetch_ldaps.pid
 USAGE
 }
 
@@ -39,7 +39,7 @@ is_expected_collector() {
   local command
 
   command="$(ps -p "$pid" -o command= 2>/dev/null || true)"
-  [[ "$command" == *"fetch_ldaps_2023.py"* ]]
+  [[ "$command" == *"fetch_ldaps.py"* || "$command" == *"fetch_ldaps_2023.py"* ]]
 }
 
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -86,7 +86,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$pid_file" ]]; then
-  pid_file="$log_dir/fetch_ldaps_2023.pid"
+  pid_file="$log_dir/fetch_ldaps.pid"
+  legacy_pid_file="$log_dir/fetch_ldaps_2023.pid"
+  if [[ ! -f "$pid_file" && -f "$legacy_pid_file" ]]; then
+    pid_file="$legacy_pid_file"
+  fi
 fi
 
 if ! [[ "$timeout_seconds" =~ ^[0-9]+$ ]] || [[ "$timeout_seconds" -lt 1 ]]; then
