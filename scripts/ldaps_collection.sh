@@ -12,16 +12,16 @@ Usage:
   scripts/ldaps_collection.sh stop
 
 Commands:
-  start YEAR    Start annual LDAPS collection in the background.
-  dry-run YEAR  Print the background command without starting it.
+  start YEAR    Start a KST operational-year LDAPS collection in the background.
+  dry-run YEAR  Print the cutoff-safe command without starting it.
   status        Print the current progress.md once.
   watch         Refresh progress.md every two seconds.
   logs          Follow the newest LDAPS log file.
   stop          Stop the background collection.
 
 Environment:
-  LDAPS_VARIABLE_SET  Variable preset used by start/dry-run. Default: wind_surface.
-  LDAPS_STATUS_FILE   progress.md path. Default: data/raw/ldaps/progress.md.
+  LDAPS_VARIABLE_SET  wind_all (default), wind_core, wind_surface, or wind_pressure_profile.
+  LDAPS_STATUS_FILE   progress.md path. Default: data/processed/ldaps_janghang/progress.md.
 USAGE
 }
 
@@ -36,8 +36,8 @@ validate_year() {
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 runner="$root_dir/scripts/run_ldaps_background.sh"
 stopper="$root_dir/scripts/stop_ldaps_background.sh"
-variable_set="${LDAPS_VARIABLE_SET:-wind_surface}"
-status_file="${LDAPS_STATUS_FILE:-$root_dir/data/raw/ldaps/progress.md}"
+variable_set="${LDAPS_VARIABLE_SET:-wind_all}"
+status_file="${LDAPS_STATUS_FILE:-$root_dir/data/processed/ldaps_janghang/progress.md}"
 log_dir="${LDAPS_LOG_DIR:-$root_dir/logs/ldaps}"
 command="${1:-}"
 
@@ -54,6 +54,11 @@ case "$command" in
     runner_args=()
     if [[ "$command" == "dry-run" ]]; then
       runner_args+=(--dry-run)
+      PYTHONPATH="$root_dir/src${PYTHONPATH:+:$PYTHONPATH}" \
+        "${PYTHON_BIN:-python3}" "$root_dir/scripts/fetch_ldaps.py" \
+        --year "$year" \
+        --variable-set "$variable_set" \
+        --describe
     fi
     "$runner" "${runner_args[@]}" -- \
       --year "$year" \

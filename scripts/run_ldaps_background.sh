@@ -16,7 +16,7 @@ Options:
 
 Examples:
   scripts/run_ldaps_background.sh -- --year 2021 --variable-set wind_surface
-  scripts/run_ldaps_background.sh --dry-run -- --year 2022 --sub pres --pres 850 --vars ugrd,vgrd
+  scripts/run_ldaps_background.sh --dry-run -- --year 2022 --variables u_pressure,v_pressure --pressure-levels 925,850
 USAGE
 }
 
@@ -171,7 +171,12 @@ fi
         exit 0
       fi
 
-      echo "Collector failed. Retrying in ${retry_seconds}s."
+      if [[ "$status" -ne 75 ]]; then
+        echo "Collector stopped with non-retryable status $status."
+        exit "$status"
+      fi
+
+      echo "Collector reported a temporary failure. Retrying in ${retry_seconds}s."
       sleep "$retry_seconds"
     done
   ' -- "$retry_seconds" "${command[@]}" >> "$log_file" 2>&1 &

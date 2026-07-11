@@ -31,7 +31,7 @@ class LdapsBackgroundScriptTests(unittest.TestCase):
 
         self.assertIn("scripts/fetch_ldaps.py", result.stdout)
         self.assertIn("--year 2021", result.stdout)
-        self.assertIn("--variable-set wind_surface", result.stdout)
+        self.assertIn("--variable-set wind_all", result.stdout)
 
     def test_manager_status_prints_configured_progress_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

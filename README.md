@@ -136,7 +136,7 @@ PYTHONPATH=src python3 scripts/fetch_weather_warning_20250701.py --stn-id 109
 
 ### 8. APIHub LDAPS 연도별 CSV 수집
 
-APIHub `1.1.1 UM모델 다운로드` 항목에서 LDAPS 산출물을 TEXT/CSV로 내려받는다. 수집 스크립트 이름에는 특정 연도가 포함되지 않으며, 실행할 때 연도를 변수로 지정한다.
+APIHub `10.1.2 일부 격자영역만`에서 경주풍력발전(문무대왕면 장항리) 최근접 3×3 UM LDAPS 격자를 CSV로 저장한다. 각 변수·고도별 첫 응답은 `10.3.3 임의 위경도` API와 중앙값을 교차검증한다. `--year`는 KST 운영일 연도다.
 
 #### 8.1 환경 변수
 
@@ -145,28 +145,38 @@ APIHub `1.1.1 UM모델 다운로드` 항목에서 LDAPS 산출물을 TEXT/CSV로
 ```dotenv
 KMA_APIHUB_KEYS=key-1,key-2,key-3
 KMA_LDAPS_YEAR=2021
+KMA_LDAPS_GROUP=UMKR
+KMA_LDAPS_NWP=N512
+KMA_LDAPS_RUN_HOURS=00
+KMA_LDAPS_LEAD_HOURS=16-39
 KMA_LDAPS_RETRY_SECONDS=60
 ```
 
 - `KMA_APIHUB_KEYS`: 콤마 또는 공백으로 구분한 APIHub 키 목록
 - `KMA_LDAPS_YEAR`: 인자를 생략했을 때 사용할 연도
+- `KMA_LDAPS_RUN_HOURS`: cutoff-safe 기본값 `00` UTC
+- `KMA_LDAPS_LEAD_HOURS`: 운영일 24시간을 구성하는 기본값 `16-39`
+- `KMA_LDAPS_VARIABLES`: preset을 쓰지 않을 때 사용할 GRIB alias 목록
+- `KMA_LDAPS_PRESSURE_LEVELS`: 등압면 alias에 적용할 고도, 기본값 `925,900,875,850`
+- `KMA_LDAPS_TARGET_LAT/LON`: 기본값 `35.7497343, 129.3648925`
+- `KMA_LDAPS_GRID_RADIUS`: 기본값 `1`(최근접 셀 주변 3×3)
 - `KMA_LDAPS_RETRY_SECONDS`: 오류 발생 후 재시도 간격(초), 기본값 60
 - `KMA_LDAPS_START_DATE`, `KMA_LDAPS_END_DATE`: 연도 전체가 아닌 일부 기간만 받을 때 사용하는 선택값
 - `KMA_LDAPS_PROGRESS_FILE`: JSON 체크포인트 경로 선택값
 - `KMA_LDAPS_STATUS_FILE`: 사람이 읽는 Markdown 상태 파일 경로 선택값
 
-명령행의 `--year`가 `.env`의 `KMA_LDAPS_YEAR`보다 우선한다. `--year 2022`를 지정하면 별도의 날짜 하드코딩 없이 `20220101`부터 `20221231`까지 수집한다.
+명령행의 `--year`가 `.env`의 `KMA_LDAPS_YEAR`보다 우선한다. `--year 2022`는 2022년 각 운영일에 대해 전날 00 UTC issue와 +16~+39h lead를 수집한다. 이는 운영일 01:00부터 다음날 00:00 KST에 정확히 대응한다.
 
 #### 8.2 실행
 
 포그라운드에서 실행하려면 다음 명령을 사용한다.
 
 ```bash
-# 2021년
-python scripts/fetch_ldaps.py --year 2021 --variable-set wind_surface
+# 2021년 surface + pressure profile 전체
+python scripts/fetch_ldaps.py --year 2021 --variable-set wind_all
 
 # 2022년
-python scripts/fetch_ldaps.py --year 2022 --variable-set wind_surface
+python scripts/fetch_ldaps.py --year 2022 --variable-set wind_all
 ```
 
 터미널 종료 후에도 계속 수집하려면 통합 관리 스크립트를 사용한다. 이 파일이 백그라운드 실행, 진행상황 확인, 로그 확인, 중지를 모두 담당한다.
@@ -187,6 +197,8 @@ scripts/ldaps_collection.sh start 2022
 scripts/ldaps_collection.sh dry-run 2022
 ```
 
+dry-run은 장항리 최근접 격자, 3×3 범위, API 요청 수와 부분 격자 예상 전송량을 출력한다.
+
 백그라운드 수집을 중지하려면 다음 명령을 사용한다.
 
 ```bash
@@ -199,10 +211,10 @@ scripts/ldaps_collection.sh stop
 scripts/ldaps_collection.sh logs
 ```
 
-기본 변수 preset은 `wind_surface`다. 관리 스크립트에서 다른 preset을 사용하려면 `LDAPS_VARIABLE_SET`을 지정한다.
+기본 변수 preset은 surface와 등압면을 합친 `wind_all`이다. 일부만 수집하려면 `LDAPS_VARIABLE_SET`을 지정한다.
 
 ```bash
-LDAPS_VARIABLE_SET=wind_pressure_850 scripts/ldaps_collection.sh start 2021
+LDAPS_VARIABLE_SET=wind_pressure_profile scripts/ldaps_collection.sh start 2021
 ```
 
 #### 8.3 진행상황과 중단 후 재개
@@ -211,8 +223,8 @@ LDAPS_VARIABLE_SET=wind_pressure_850 scripts/ldaps_collection.sh start 2021
 
 | 파일 | 역할 |
 |---|---|
-| `data/raw/ldaps/_progress_<year>.json` | 재시작에 사용하는 연도별 체크포인트 |
-| `data/raw/ldaps/progress.md` | 사람이 확인하는 현재 상태와 진행률 |
+| `data/processed/ldaps_janghang/_progress_<year>_<profile>.json` | 재시작에 사용하는 연도·변수세트별 체크포인트 |
+| `data/processed/ldaps_janghang/progress.md` | 사람이 확인하는 현재 상태와 진행률 |
 
 `progress.md`에는 수집 연도, 상태, 완료 일수와 진행률, 현재 날짜·변수·출력 파일, 마지막 완료일, 재시도 사유, KST 갱신 시각이 기록된다. 요청 시작, 파일 저장, 기존 파일 건너뜀, 키 전환, 재시도, 날짜 완료 시점마다 원자적으로 갱신된다.
 
@@ -231,7 +243,7 @@ scripts/ldaps_collection.sh watch   # 2초마다 갱신
 
 #### 8.4 키 순환과 무기한 재시도
 
-현재 키가 rate limit 또는 인증·승인 오류에 걸리면 같은 요청을 다음 키로 재시도한다. 모든 키가 실패하면 60초 후 첫 키부터 다시 순환한다. 네트워크, API 응답, 파일 처리 등 다른 실행 오류도 체크포인트를 유지한 채 60초 후 재시도한다.
+현재 키가 rate limit 또는 인증·승인 오류에 걸리면 같은 요청을 다음 키로 재시도한다. 모든 키가 실패하면 60초 후 첫 키부터 다시 순환한다. 네트워크·파일 오류는 체크포인트를 유지한 채 재시도하지만, 잘못된 변수나 파라미터 응답은 키를 바꾸거나 무한 재시도하지 않고 즉시 종료한다.
 
 수집 루프는 다음 조건에서만 끝난다.
 
@@ -246,17 +258,16 @@ scripts/ldaps_collection.sh watch   # 2초마다 갱신
 python scripts/fetch_ldaps.py --list-variables
 ```
 
-풍력 예측용 단일면 변수 preset은 `wind_surface`, 850 hPa 변수 preset은 `wind_pressure_850`이다. 여러 변수를 직접 지정하면 변수별 CSV로 나누어 저장한다.
+풍력 예측용 기본 preset은 `wind_all`이며, 최소 핵심 세트 `wind_core`, 단일면 `wind_surface`, 925/900/875/850 hPa `wind_pressure_profile`을 선택적으로 사용할 수 있다. 부분 격자 응답은 요청 범위와 X/Y 차원, 숫자 9개를 검증한 뒤 저장한다.
 
 ```bash
 python scripts/fetch_ldaps.py \
   --year 2021 \
-  --sub pres \
-  --pres 850 \
-  --vars ugrd,vgrd,tmpr,rhwt,ghgt
+  --variables u_pressure,v_pressure,t_pressure,rh_pressure,geopotential_height \
+  --pressure-levels 925,900,875,850
 ```
 
-변수 상세 목록은 `docs/daycon/ldaps_variables.md`를 참고한다. 수집된 파일을 모델 입력으로 사용할 때는 수집 성공 여부와 별개로 `D-1 14:00 KST` 운영 cutoff를 만족하는지 검증해야 한다.
+변수 상세 목록은 `docs/daycon/ldaps_variables.md`를 참고한다. 출력에는 issue/valid/cutoff와 요청 좌표·최근접 격자가 기록된다. APIHub 과거 자료의 실제 게시 시각은 별도로 감사되지 않았으므로 출력의 `availability_status`를 확인해야 한다.
 
 ### 9. 설정 파일
 

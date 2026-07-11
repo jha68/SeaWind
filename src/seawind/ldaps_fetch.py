@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
+import io
 import json
+import math
 import os
 import re
+import socket
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -16,20 +21,58 @@ from typing import Callable, Mapping, Sequence
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ENDPOINT = "https://apihub.kma.go.kr/api/typ06/url/nwp_vars_down.php"
-DEFAULT_OUTPUT_DIR = ROOT / "data" / "raw" / "ldaps"
+DEFAULT_ENDPOINT = (
+    "https://apihub.kma.go.kr/api/typ06/cgi-bin/url/nph-um_grib_xy_txt1"
+)
+DEFAULT_POINT_ENDPOINT = (
+    "https://apihub.kma.go.kr/api/typ06/cgi-bin/url/nph-um_grib_pt_txt1"
+)
+DEFAULT_OUTPUT_DIR = ROOT / "data" / "processed" / "ldaps_janghang"
 DEFAULT_STATUS_FILENAME = "progress.md"
 DEFAULT_USER_AGENT = "SeaWind-ldaps-fetch/0.1"
 TEMPORARY_FAILURE_EXIT_CODE = 75
 KST = timezone(timedelta(hours=9))
 
+# The official Gyeongju tourism page identifies the wind farm at
+# 1056-185 Bulguk-ro, Munmudaewang-myeon (Janghang-ri).  The coordinate is
+# the road-address point, not a surveyed turbine centroid, so every output
+# preserves both the requested coordinate and the nearest LDAPS grid point.
+DEFAULT_TARGET_NAME = "gyeongju_wind_farm_janghang_ri"
+DEFAULT_TARGET_ADDRESS = (
+    "1056-185 Bulguk-ro, Munmudaewang-myeon, Gyeongju-si, Gyeongsangbuk-do"
+)
+DEFAULT_TARGET_LAT = 35.7497343
+DEFAULT_TARGET_LON = 129.3648925
+
+# UM LDAPS 1.5 km Lambert-conformal grid.  The lower-left grid centre and
+# dimensions are from KMA's nwp_grib_guidance.pdf.  KMA uses the standard
+# Korean LCC parameters (30/60 standard parallels, 38N/126E origin).
+LDAPS_GRID_NX = 602
+LDAPS_GRID_NY = 781
+LDAPS_GRID_METRES = 1500.0
+LDAPS_GRID_ORIGIN_LAT = 32.256875
+LDAPS_GRID_ORIGIN_LON = 121.834429
+LDAPS_LCC_STANDARD_PARALLEL_1 = 30.0
+LDAPS_LCC_STANDARD_PARALLEL_2 = 60.0
+LDAPS_LCC_LATITUDE_OF_ORIGIN = 38.0
+LDAPS_LCC_CENTRAL_MERIDIAN = 126.0
+EARTH_RADIUS_METRES = 6_371_008.77
+
+DEFAULT_LEAD_HOURS = tuple(range(16, 40))
+OBSERVED_PARTIAL_GRID_TEXT_BYTES = 235
+
 DEFAULT_PARAMS = {
-    "nwp": "l015",
-    "sub": "pres",
-    "vars": "tmpr",
-    "pres": "850",
-    "ef": "24",
-    "dataType": "TEXT",
+    "group": "UMKR",
+    "nwp": "N512",
+    "map": "S",
+    "sm": "0",
+    "disp": "A",
+    "help": "1",
+    "variables": (
+        "u10,v10,surface_temperature,relative_humidity,surface_pressure,mslp,"
+        "wind_gust,u_pressure,v_pressure,t_pressure,rh_pressure,geopotential_height"
+    ),
+    "pressure_levels": "925,900,875,850",
 }
 
 # Extracted from docs/daycon/nwp_grib_guidance.pdf, pages 25-29.
@@ -60,132 +103,86 @@ UM_LDAPS_PRESSURE_LEVELS = (
     "50",
 )
 
-UM_LDAPS_PRES_VARIABLES = {
-    "dzdt": "Vertical Velocity (Pressure Level)",
-    "ugrd": "U-component of wind",
-    "vgrd": "V-component of wind",
-    "ghgt": "Geopotential Height (Pressure Level)",
-    "tmpr": "Temperature (Pressure Level)",
-    "rhic": "RH wrt. Ice ON PLEV",
-    "rhwt": "Relative Humidity",
-}
+@dataclass(frozen=True)
+class UmVariable:
+    name: str
+    data: str
+    varn: int
+    description: str
+    unit: str
+    levels: tuple[str, ...] = ("0",)
+    code_status: str = "official_kma_um_variable_table"
 
-UM_LDAPS_UNIS_VARIABLES = {
-    "ndns": "Net Down Surface SW Flux",
-    "swdr": "Direct SW Flux (ON RHO LEVELS)",
-    "swdf": "Diffuse SW RAD Flux (ON RHO LEVELS)",
-    "tdsw": "Total Downward Sfc. SW Flux",
-    "ndnl": "Net Downward Sfc. LW Flux",
-    "oulw": "Outgoing LW Flux (TOA)",
-    "dlws": "Downward LW RAD Flux (Surface)",
-    "ncpc": "Large-scale Precipitation",
-    "snol": "Large-scale Snow",
-    "lspr": "Large-scale Precipitation Rate",
-    "lssr": "Large-scale Snowfall Rate",
-    "hpba": "Boundary Layer Depth after B. LAYER",
-    "hfso": "Heat Flux from Sfc. to Deep Soil 1",
-    "llri": "Lowest Layer Bulk Richardson No.",
-    "ugrd": "U-Component of wind",
-    "vgrd": "V-Component of wind",
-    "hfsf": "Sfc. Heat Flux",
-    "xblw": "X-comp. Sfc. & BL Wind Stress",
-    "yblw": "Y-comp. Sfc. & BL Wind Stress",
-    "lhtf": "Latent Heat NET Flux",
-    "tmpr": "Temperature",
-    "tmin": "minimum Temperature",
-    "tmax": "Maximum Temperature",
-    "spfh": "Specific Humidity",
-    "tomf": "Total Surf Moisture Flux per time step",
-    "rhwt": "Relative Humidity",
-    "visi": "Visibility",
-    "fogf": "Fog Fraction",
-    "dptp": "Dewpoint Temperature",
-    "pvis": "Prob. of Visibility less than 5km",
-    "15tl": "TL of 1.5m",
-    "15qt": "QT of 1.5m",
-    "visp": "visibility at 1.5m (incl precip)",
-    "htbm": "Turbulent mixing height after B. Layer",
-    "scst": "Stratocum. over Stable BL Indicator",
-    "dscn": "Decoupled SC. not over CU. Indicator",
-    "dsco": "Decoupled SC. over CU. Indicator",
-    "hdlb": "Height of Decoupled Layer Base",
-    "maxg": "Maximum Wind Speed",
-    "cblt": "Combined Boundary Layer Type",
-    "snom": "Land Snow Melt Amount",
-    "rofr": "Surface Runoff rate",
-    "srof": "Sub-Surface Runoff Rate",
-    "vlcd": "Very Low Cloud Cover",
-    "lcdc": "Low Cloud Cover",
-    "mcdc": "Medium Cloud Cover",
-    "hcdc": "High Cloud Cover",
-    "cb25": "Cloud Base for >2.5 Octa",
-    "cb45": "Cloud Base for >4.5 Octa",
-    "tcar": "Total Cloud Amount - Random Overlap",
-    "tcam": "Total Cloud Amount - Max/Rdm Overlp",
-    "cfb1": "Cloud Fraction below 1000FT ASL",
-    "lcbs": "Low Cloud base (FT ASL)",
-    "wbfl": "Wet Bulb Freezing Level Height",
-    "tcth": "Total Cloud Top Height",
-    "50un": "50m-Wind U-component minimum",
-    "50vn": "50m-Wind V-component minimum",
-    "50ux": "50m-Wind U-component maximum",
-    "50vx": "50m-Wind V-component maximum",
-    "prms": "Pressure Reduced to MSL",
-    "snoa": "Snow Amount over Land AFT TSTP",
-    "tmps": "Surface Temperature",
-    "hpbl": "Planetary Boundary Layer Height",
-    "sfcr": "Surface Roughness",
-    "land": "Land COVER",
-    "fice": "Fraction of Sea Ice",
-    "dist": "Orography",
-    "pres": "Surface Pressure",
-}
 
-UM_LDAPS_UNIS_VARIABLES.update(
-    {f"shf{i}": "Surface Sensible Heat Flux on Tiles" for i in range(1, 10)}
-)
-UM_LDAPS_UNIS_VARIABLES.update(
-    {f"net{i}": "Surface Net Radiation on Tiles" for i in range(1, 10)}
-)
-UM_LDAPS_UNIS_VARIABLES.update(
-    {f"sto{i}": "Surface Temp. on Tiles" for i in range(1, 10)}
-)
-UM_LDAPS_UNIS_VARIABLES.update(
-    {f"hcn{i}": "Canopy Height on PFTS" for i in range(1, 6)}
-)
-UM_LDAPS_UNIS_VARIABLES.update(
-    {f"wcn{i}": "Canopy Water ON Tiles" for i in range(1, 6)}
-)
-UM_LDAPS_UNIS_VARIABLES.update(
-    {f"15t{i}": "1.5m Temperature over Tiles" for i in range(1, 10)}
-)
-UM_LDAPS_UNIS_VARIABLES.update(
-    {f"15h{i}": "1.5m Specific Humidity over Tiles" for i in range(1, 10)}
-)
-UM_LDAPS_UNIS_VARIABLES.update(
-    {f"stc{i}": "Stomatal Conductance on PFTS" for i in range(1, 6)}
-)
-UM_LDAPS_UNIS_VARIABLES.update(
-    {f"smc{i}": "Soil Moisture Content in a Layer" for i in range(1, 5)}
-)
-UM_LDAPS_UNIS_VARIABLES.update(
-    {f"tso{i}": "Soil Temperature" for i in range(1, 5)}
-)
+# VARN = discipline * 100000 + category * 1000 + parameter.  U wind (2002)
+# was also checked against APIHub 10.1.2 and 10.3.3 at the Janghang-ri point.
+UM_VARIABLES: dict[str, UmVariable] = {
+    "u10": UmVariable(
+        "u10", "U", 2002, "U-component of wind at the model single level", "m s-1",
+        code_status="live_api_center_value_audited",
+    ),
+    "v10": UmVariable(
+        "v10", "U", 2003, "V-component of wind at the model single level", "m s-1"
+    ),
+    "surface_temperature": UmVariable(
+        "surface_temperature", "U", 0, "Surface temperature", "K",
+        code_status="official_kma_um_variable_table",
+    ),
+    "relative_humidity": UmVariable(
+        "relative_humidity", "U", 1001, "Relative humidity", "%",
+        code_status="official_kma_um_variable_table",
+    ),
+    "surface_pressure": UmVariable(
+        "surface_pressure", "U", 3000, "Surface pressure", "Pa"
+    ),
+    "mslp": UmVariable("mslp", "U", 3001, "Pressure reduced to mean sea level", "Pa"),
+    "wind_gust": UmVariable(
+        "wind_gust", "U", 2021, "Maximum wind speed", "m s-1",
+        code_status="official_kma_um_variable_table",
+    ),
+    "u_pressure": UmVariable(
+        "u_pressure", "P", 2002, "U-component of wind on pressure levels", "m s-1",
+        levels=(),
+    ),
+    "v_pressure": UmVariable(
+        "v_pressure", "P", 2003, "V-component of wind on pressure levels", "m s-1",
+        levels=(),
+    ),
+    "t_pressure": UmVariable(
+        "t_pressure", "P", 0, "Temperature on pressure levels", "K", levels=()
+    ),
+    "rh_pressure": UmVariable(
+        "rh_pressure", "P", 1001, "Relative humidity on pressure levels", "%",
+        levels=(),
+    ),
+    "geopotential_height": UmVariable(
+        "geopotential_height", "P", 3005, "Geopotential height", "gpm", levels=()
+    ),
+}
 
 UM_LDAPS_VARIABLE_SETS = {
-    "wind_surface": {
-        "sub": "unis",
-        "vars": (
-            "ugrd,vgrd,50un,50vn,50ux,50vx,maxg,tmpr,rhwt,spfh,"
-            "prms,pres,hpbl,ncpc,lspr,lcdc,mcdc,hcdc,tcar,tcam"
-        ),
-    },
-    "wind_pressure_850": {
-        "sub": "pres",
-        "pres": "850",
-        "vars": "ugrd,vgrd,tmpr,rhwt,ghgt",
-    },
+    "wind_surface": (
+        "u10",
+        "v10",
+        "surface_temperature",
+        "relative_humidity",
+        "surface_pressure",
+        "mslp",
+        "wind_gust",
+    ),
+    "wind_pressure_profile": (
+        "u_pressure",
+        "v_pressure",
+        "t_pressure",
+        "rh_pressure",
+        "geopotential_height",
+    ),
+    "wind_core": ("u10", "v10", "surface_pressure"),
 }
+UM_LDAPS_VARIABLE_SETS["wind_all"] = (
+    UM_LDAPS_VARIABLE_SETS["wind_surface"]
+    + UM_LDAPS_VARIABLE_SETS["wind_pressure_profile"]
+)
 
 
 class ApiHubResponseError(RuntimeError):
@@ -218,6 +215,7 @@ class LdapsFetchConfig:
     start_date: str
     end_date: str
     run_hours: tuple[str, ...]
+    lead_hours: tuple[int, ...]
     output_dir: Path
     progress_file: Path
     timeout: int
@@ -225,15 +223,29 @@ class LdapsFetchConfig:
     overwrite: bool
     retry_seconds: float = 60.0
     status_file: Path | None = None
+    target_name: str = DEFAULT_TARGET_NAME
+    target_address: str = DEFAULT_TARGET_ADDRESS
+    target_lat: float = DEFAULT_TARGET_LAT
+    target_lon: float = DEFAULT_TARGET_LON
+    grid_radius: int = 1
+    extract_region: bool = True
+    point_endpoint: str = DEFAULT_POINT_ENDPOINT
+    verify_point: bool = False
 
 
 @dataclass(frozen=True)
 class LdapsRequest:
     date: str
     tmfc: str
+    lead_hour: int
+    valid_time_utc: datetime
     endpoint: str
     params: dict[str, str]
     output_path: Path
+    variable_name: str = ""
+    variable_description: str = ""
+    variable_unit: str = ""
+    variable_code_status: str = ""
 
 
 def load_dotenv(path: Path) -> None:
@@ -245,33 +257,6 @@ def load_dotenv(path: Path) -> None:
             continue
         key, value = line.split("=", 1)
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
-
-
-def parse_nwp_vars_template_url(
-    url: str,
-) -> tuple[str, dict[str, str], str | None, str | None]:
-    parsed = urllib.parse.urlparse(url)
-    endpoint = urllib.parse.urlunparse(
-        (parsed.scheme, parsed.netloc, parsed.path, "", "", "")
-    )
-    params: dict[str, str] = {}
-    auth_key: str | None = None
-    run_hour: str | None = None
-
-    for key, value in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True):
-        if key == "authKey":
-            auth_key = value or None
-            continue
-        if key == "tmfc":
-            if re.fullmatch(r"\d{10}", value):
-                run_hour = value[-2:]
-            elif re.fullmatch(r"\d{12}", value):
-                run_hour = value[-4:-2]
-            continue
-        if value != "":
-            params[key] = value
-
-    return endpoint, params, auth_key, run_hour
 
 
 def build_apihub_url(endpoint: str, params: Mapping[str, str], auth_key: str) -> str:
@@ -306,39 +291,39 @@ def apply_variable_set(params: Mapping[str, str], set_name: str) -> dict[str, st
         raise ValueError(f"Unknown LDAPS variable set {set_name!r}. Available: {available}")
 
     updated = dict(params)
-    updated.update(UM_LDAPS_VARIABLE_SETS[set_name])
-    if updated.get("sub") != "pres":
-        updated.pop("pres", None)
+    updated["variables"] = ",".join(UM_LDAPS_VARIABLE_SETS[set_name])
     return updated
 
 
 def validate_um_ldaps_params(params: Mapping[str, str]) -> None:
-    if params.get("nwp") != "l015":
-        return
+    if params.get("group") != "UMKR":
+        raise ValueError("UM LDAPS partial-grid collection requires group=UMKR.")
+    if params.get("nwp") != "N512":
+        raise ValueError("UM LDAPS partial-grid collection requires nwp=N512.")
+    if params.get("map") != "S":
+        raise ValueError("UM LDAPS partial-grid collection requires map=S.")
+    if params.get("disp") != "A":
+        raise ValueError("The partial-grid parser requires disp=A.")
 
-    sub = params.get("sub", "")
-    variables = parse_csv_values(params.get("vars"))
+    variables = parse_csv_values(params.get("variables"))
     if not variables:
-        raise ValueError("KMA_LDAPS_VARS must include at least one variable.")
-
-    if sub == "pres":
-        pres = str(params.get("pres", ""))
-        if pres not in UM_LDAPS_PRESSURE_LEVELS:
-            levels = ", ".join(UM_LDAPS_PRESSURE_LEVELS)
-            raise ValueError(f"Unsupported LDAPS pressure level {pres!r}. Available: {levels}")
-        allowed = UM_LDAPS_PRES_VARIABLES
-    elif sub == "unis":
-        allowed = UM_LDAPS_UNIS_VARIABLES
-    else:
-        raise ValueError("KMA_LDAPS_SUB must be 'pres' or 'unis' for nwp=l015.")
-
-    unknown = [variable for variable in variables if variable not in allowed]
+        raise ValueError("KMA_LDAPS_VARIABLES must include at least one variable alias.")
+    unknown = [variable for variable in variables if variable not in UM_VARIABLES]
     if unknown:
-        allowed_names = ", ".join(sorted(allowed))
+        allowed_names = ", ".join(sorted(UM_VARIABLES))
         raise ValueError(
-            f"Unsupported LDAPS {sub} variable(s): {', '.join(unknown)}. "
+            f"Unsupported UM variable alias(es): {', '.join(unknown)}. "
             f"Available: {allowed_names}"
         )
+
+    pressure_levels = parse_csv_values(params.get("pressure_levels"))
+    if any(UM_VARIABLES[name].data == "P" for name in variables):
+        invalid_levels = [
+            level for level in pressure_levels if level not in UM_LDAPS_PRESSURE_LEVELS
+        ]
+        if not pressure_levels or invalid_levels:
+            invalid = ", ".join(invalid_levels) or "none supplied"
+            raise ValueError(f"Unsupported pressure level(s): {invalid}.")
 
 
 def validate_yyyymmdd(value: str, field_name: str = "date") -> None:
@@ -380,7 +365,7 @@ def iter_dates(start: str, end: str) -> list[str]:
 
 def normalize_run_hours(value: str | Sequence[str] | None) -> tuple[str, ...]:
     if value is None:
-        return ("12",)
+        return ("00",)
     if isinstance(value, str):
         pieces = re.split(r"[, ]+", value.strip())
     else:
@@ -400,37 +385,238 @@ def normalize_run_hours(value: str | Sequence[str] | None) -> tuple[str, ...]:
     return tuple(hours)
 
 
+def normalize_lead_hours(
+    value: str | Sequence[int | str] | None,
+) -> tuple[int, ...]:
+    if value is None:
+        return DEFAULT_LEAD_HOURS
+    pieces: list[str] = []
+    if isinstance(value, str):
+        for item in re.split(r"[, ]+", value.strip()):
+            if not item:
+                continue
+            if re.fullmatch(r"\d+-\d+", item):
+                start_text, end_text = item.split("-", 1)
+                start, end = int(start_text), int(end_text)
+                if start > end:
+                    raise ValueError(f"lead-hour range must ascend, got {item!r}")
+                pieces.extend(str(hour) for hour in range(start, end + 1))
+            else:
+                pieces.append(item)
+    else:
+        pieces = [str(item) for item in value]
+
+    hours: list[int] = []
+    for piece in pieces:
+        if not re.fullmatch(r"\d+", piece):
+            raise ValueError(f"lead hour must be an integer, got {piece!r}")
+        hour = int(piece)
+        if not 0 <= hour <= 48:
+            raise ValueError(f"LDAPS lead hour must be 0-48, got {hour}")
+        if hour not in hours:
+            hours.append(hour)
+    if not hours:
+        raise ValueError("at least one lead hour is required")
+    return tuple(hours)
+
+
+def _lcc_constants() -> tuple[float, float, float, float]:
+    lat1 = math.radians(LDAPS_LCC_STANDARD_PARALLEL_1)
+    lat2 = math.radians(LDAPS_LCC_STANDARD_PARALLEL_2)
+    lat0 = math.radians(LDAPS_LCC_LATITUDE_OF_ORIGIN)
+    lon0 = math.radians(LDAPS_LCC_CENTRAL_MERIDIAN)
+    cone = math.log(math.cos(lat1) / math.cos(lat2)) / math.log(
+        math.tan(math.pi / 4 + lat2 / 2) / math.tan(math.pi / 4 + lat1 / 2)
+    )
+    factor = (
+        math.cos(lat1) * math.tan(math.pi / 4 + lat1 / 2) ** cone / cone
+    )
+    rho0 = (
+        EARTH_RADIUS_METRES
+        * factor
+        / math.tan(math.pi / 4 + lat0 / 2) ** cone
+    )
+    return cone, factor, rho0, lon0
+
+
+def ldaps_lcc_forward(latitude: float, longitude: float) -> tuple[float, float]:
+    cone, factor, rho0, lon0 = _lcc_constants()
+    lat = math.radians(latitude)
+    lon = math.radians(longitude)
+    rho = (
+        EARTH_RADIUS_METRES
+        * factor
+        / math.tan(math.pi / 4 + lat / 2) ** cone
+    )
+    theta = cone * (lon - lon0)
+    return rho * math.sin(theta), rho0 - rho * math.cos(theta)
+
+
+def ldaps_lcc_inverse(x: float, y: float) -> tuple[float, float]:
+    cone, factor, rho0, lon0 = _lcc_constants()
+    rho = math.copysign(math.hypot(x, rho0 - y), cone)
+    theta = math.atan2(x, rho0 - y)
+    latitude = 2 * math.atan((EARTH_RADIUS_METRES * factor / rho) ** (1 / cone))
+    latitude -= math.pi / 2
+    longitude = lon0 + theta / cone
+    return math.degrees(latitude), math.degrees(longitude)
+
+
+def haversine_km(
+    latitude_a: float,
+    longitude_a: float,
+    latitude_b: float,
+    longitude_b: float,
+) -> float:
+    lat_a, lat_b = math.radians(latitude_a), math.radians(latitude_b)
+    delta_lat = lat_b - lat_a
+    delta_lon = math.radians(longitude_b - longitude_a)
+    value = (
+        math.sin(delta_lat / 2) ** 2
+        + math.cos(lat_a) * math.cos(lat_b) * math.sin(delta_lon / 2) ** 2
+    )
+    return 2 * EARTH_RADIUS_METRES / 1000 * math.asin(math.sqrt(value))
+
+
+def nearest_ldaps_grid(latitude: float, longitude: float) -> tuple[int, int, float, float, float]:
+    origin_x, origin_y = ldaps_lcc_forward(
+        LDAPS_GRID_ORIGIN_LAT, LDAPS_GRID_ORIGIN_LON
+    )
+    target_x, target_y = ldaps_lcc_forward(latitude, longitude)
+    grid_x = round((target_x - origin_x) / LDAPS_GRID_METRES) + 1
+    grid_y = round((target_y - origin_y) / LDAPS_GRID_METRES) + 1
+    if not 1 <= grid_x <= LDAPS_GRID_NX or not 1 <= grid_y <= LDAPS_GRID_NY:
+        raise ValueError(
+            f"target coordinate ({latitude}, {longitude}) lies outside the "
+            f"{LDAPS_GRID_NX}x{LDAPS_GRID_NY} grid"
+        )
+    grid_lat, grid_lon = ldaps_lcc_inverse(
+        origin_x + (grid_x - 1) * LDAPS_GRID_METRES,
+        origin_y + (grid_y - 1) * LDAPS_GRID_METRES,
+    )
+    distance = haversine_km(latitude, longitude, grid_lat, grid_lon)
+    return grid_x, grid_y, grid_lat, grid_lon, distance
+
+
+def ldaps_grid_coordinate(grid_x: int, grid_y: int) -> tuple[float, float]:
+    if not 1 <= grid_x <= LDAPS_GRID_NX or not 1 <= grid_y <= LDAPS_GRID_NY:
+        raise ValueError(f"LDAPS grid coordinate out of bounds: ({grid_x}, {grid_y})")
+    origin_x, origin_y = ldaps_lcc_forward(
+        LDAPS_GRID_ORIGIN_LAT, LDAPS_GRID_ORIGIN_LON
+    )
+    return ldaps_lcc_inverse(
+        origin_x + (grid_x - 1) * LDAPS_GRID_METRES,
+        origin_y + (grid_y - 1) * LDAPS_GRID_METRES,
+    )
+
+
 def build_daily_requests(config: LdapsFetchConfig, day: str) -> list[LdapsRequest]:
+    """Build cutoff-safe requests for one KST operational day.
+
+    The operational day runs from ``day 01:00`` through the following 00:00
+    KST.  The previous-day 00 UTC issue is 09:00 KST, five hours before the
+    14:00 KST cutoff.  Leads 16-39 map exactly to those 24 target hours.
+    """
     validate_yyyymmdd(day)
     validate_um_ldaps_params(config.params)
-    variables = parse_csv_values(config.params.get("vars"))
+    if config.run_hours != ("00",):
+        raise ValueError(
+            "cutoff-safe operational-day collection requires run_hours=('00',)"
+        )
+    variables = parse_csv_values(config.params.get("variables"))
+    pressure_levels = parse_csv_values(config.params.get("pressure_levels"))
+    center_x, center_y, _, _, _ = nearest_ldaps_grid(
+        config.target_lat, config.target_lon
+    )
+    x_min = max(1, center_x - config.grid_radius)
+    y_min = max(1, center_y - config.grid_radius)
+    x_max = min(LDAPS_GRID_NX, center_x + config.grid_radius)
+    y_max = min(LDAPS_GRID_NY, center_y + config.grid_radius)
+    grid_bounds = f"{x_min},{y_min},{x_max},{y_max}"
+    operational_day = parse_date(day)
+    issue_day = operational_day - timedelta(days=1)
     requests: list[LdapsRequest] = []
     for run_hour in config.run_hours:
-        for variable in variables:
-            tmfc = f"{day}{run_hour}"
-            params = {**config.params, "vars": variable, "tmfc": tmfc}
-            output_path = build_output_path(config.output_dir, params, day, tmfc)
-            requests.append(
-                LdapsRequest(
-                    date=day,
-                    tmfc=tmfc,
-                    endpoint=config.endpoint,
-                    params=params,
-                    output_path=output_path,
-                )
+        tmfc = f"{format_date(issue_day)}{run_hour}"
+        issue_utc = datetime.strptime(tmfc, "%Y%m%d%H").replace(tzinfo=timezone.utc)
+        for lead_hour in config.lead_hours:
+            valid_time_utc = issue_utc + timedelta(hours=lead_hour)
+            valid_time_kst = valid_time_utc.astimezone(KST)
+            valid_operational_day = (
+                valid_time_kst.date()
+                if valid_time_kst.hour != 0
+                else valid_time_kst.date() - timedelta(days=1)
             )
+            if valid_operational_day != operational_day:
+                raise ValueError(
+                    f"lead {lead_hour} from {tmfc} maps to {valid_time_kst.isoformat()}, "
+                    f"outside operational day {day}"
+                )
+            for variable_name in variables:
+                variable = UM_VARIABLES[variable_name]
+                levels = pressure_levels if variable.data == "P" else variable.levels
+                for level in levels:
+                    params = {
+                        "group": config.params["group"],
+                        "nwp": config.params["nwp"],
+                        "data": variable.data,
+                        "varn": str(variable.varn),
+                        "level": level,
+                        "map": "S",
+                        "sub": grid_bounds,
+                        "sm": config.params.get("sm", "0"),
+                        "tmfc": tmfc,
+                        "hf": str(lead_hour),
+                        "disp": "A",
+                        "help": config.params.get("help", "0"),
+                    }
+                    output_path = build_output_path(
+                        config.output_dir,
+                        params,
+                        day,
+                        tmfc,
+                        valid_time_kst,
+                        variable_name=variable.name,
+                    )
+                    requests.append(
+                        LdapsRequest(
+                            date=day,
+                            tmfc=tmfc,
+                            lead_hour=lead_hour,
+                            valid_time_utc=valid_time_utc,
+                            endpoint=config.endpoint,
+                            params=params,
+                            output_path=output_path,
+                            variable_name=variable.name,
+                            variable_description=variable.description,
+                            variable_unit=variable.unit,
+                            variable_code_status=variable.code_status,
+                        )
+                    )
     return requests
 
 
-def build_output_path(output_dir: Path, params: Mapping[str, str], day: str, tmfc: str) -> Path:
+def build_output_path(
+    output_dir: Path,
+    params: Mapping[str, str],
+    day: str,
+    tmfc: str,
+    valid_time_kst: datetime | None = None,
+    variable_name: str = "",
+) -> Path:
+    group = sanitize_filename_part(params.get("group", "group")).lower()
     nwp = sanitize_filename_part(params.get("nwp", "nwp"))
-    sub = sanitize_filename_part(params.get("sub", "data"))
-    vars_part = sanitize_filename_part(params.get("vars", "vars"))
-    level_part = ""
-    if params.get("sub") == "pres" and params.get("pres"):
-        level_part = f"_p{sanitize_filename_part(params['pres'])}"
-    ef = int(params.get("ef", "0"))
-    filename = f"ldaps_{nwp}_{sub}_{vars_part}{level_part}_{tmfc}_f{ef:03d}.csv"
+    data = sanitize_filename_part(params.get("data", "data")).lower()
+    variable_part = sanitize_filename_part(variable_name or params.get("varn", "varn"))
+    level = sanitize_filename_part(params.get("level", "0"))
+    hf = int(params.get("hf", "0"))
+    valid_part = (
+        f"_v{valid_time_kst.strftime('%Y%m%d%H')}kst" if valid_time_kst else ""
+    )
+    filename = (
+        f"ldaps_{group}_{nwp}_{data}_{variable_part}_l{level}_i{tmfc}_f{hf:03d}"
+        f"{valid_part}.csv"
+    )
     return output_dir / day[:4] / day[4:6] / filename
 
 
@@ -482,6 +668,280 @@ def validate_response_body(body: bytes, status: int = 200) -> None:
             is_rate_limited=is_rate_limit_message(preview),
             is_auth_error=is_auth_error_message(preview),
         )
+
+    if "해당 변수 설정값이 없음" in stripped:
+        raise ApiHubResponseError(preview)
+
+
+def parse_ldaps_text_grid(body: bytes) -> tuple[int, int, list[float]]:
+    """Parse APIHub 10.1.2 ASCII output for one partial grid.
+
+    The first non-comment dimension line contains ``nx ny``.  Each following
+    ``#j =`` marker is followed by one row of X-ordered values.
+    """
+    validate_response_body(body)
+    text = decode_body(body)
+    lines = text.splitlines()
+    dimensions: tuple[int, int] | None = None
+    numeric_lines: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if dimensions is None:
+            match = re.fullmatch(r"(\d+)\s+(\d+)", stripped)
+            if match:
+                dimensions = (int(match.group(1)), int(match.group(2)))
+            continue
+        numeric_lines.append(stripped)
+    if dimensions is None:
+        raise ApiHubResponseError("UM partial-grid response is missing the nx/ny line")
+    nx, ny = dimensions
+    tokens = " ".join(numeric_lines).split()
+    expected = nx * ny
+    if len(tokens) != expected:
+        raise ApiHubResponseError(
+            f"UM partial-grid response contains {len(tokens)} values; expected {expected}"
+        )
+    try:
+        values = [float(token) for token in tokens]
+    except ValueError as exc:
+        raise ApiHubResponseError(f"UM partial grid contains a non-numeric value: {exc}")
+    if any(not math.isfinite(value) for value in values):
+        raise ApiHubResponseError("UM partial grid contains a non-finite value")
+    return nx, ny, values
+
+
+def parse_um_point_response(body: bytes) -> list[dict[str, str | float]]:
+    validate_response_body(body)
+    rows: list[dict[str, str | float]] = []
+    pattern = re.compile(
+        r"^(\d{10})\s+(\d{10})\s+(\d+)\s+(-?\d+(?:\.\d+)?)\s+"
+        r"([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*$"
+    )
+    for line in decode_body(body).splitlines():
+        match = pattern.match(line.strip())
+        if not match:
+            continue
+        value = float(match.group(5))
+        if not math.isfinite(value):
+            raise ApiHubResponseError("UM point response contains a non-finite value")
+        rows.append(
+            {
+                "tmfc": match.group(1),
+                "tmef": match.group(2),
+                "varn": match.group(3),
+                "level": match.group(4),
+                "value": value,
+            }
+        )
+    if not rows:
+        raise ApiHubResponseError("UM point response contains no data rows")
+    return rows
+
+
+def partial_grid_bounds(request: LdapsRequest) -> tuple[int, int, int, int]:
+    try:
+        x_min, y_min, x_max, y_max = (
+            int(value) for value in request.params["sub"].split(",")
+        )
+    except (KeyError, ValueError) as exc:
+        raise ValueError(f"invalid partial-grid sub parameter: {request.params.get('sub')}") from exc
+    if not (1 <= x_min <= x_max <= LDAPS_GRID_NX):
+        raise ValueError(f"invalid X grid bounds: {x_min},{x_max}")
+    if not (1 <= y_min <= y_max <= LDAPS_GRID_NY):
+        raise ValueError(f"invalid Y grid bounds: {y_min},{y_max}")
+    return x_min, y_min, x_max, y_max
+
+
+def build_point_request(config: LdapsFetchConfig, request: LdapsRequest) -> LdapsRequest:
+    excluded = {"map", "sub", "sm"}
+    if request.params.get("data") == "U":
+        excluded.add("level")
+    params = {
+        key: value
+        for key, value in request.params.items()
+        if key not in excluded
+    }
+    params.update(
+        {
+            "lon": f"{config.target_lon:.7f}",
+            "lat": f"{config.target_lat:.7f}",
+            "help": "1",
+        }
+    )
+    return LdapsRequest(
+        date=request.date,
+        tmfc=request.tmfc,
+        lead_hour=request.lead_hour,
+        valid_time_utc=request.valid_time_utc,
+        endpoint=config.point_endpoint,
+        params=params,
+        output_path=request.output_path,
+        variable_name=request.variable_name,
+        variable_description=request.variable_description,
+        variable_unit=request.variable_unit,
+        variable_code_status=request.variable_code_status,
+    )
+
+
+def verify_partial_grid_center(
+    config: LdapsFetchConfig,
+    request: LdapsRequest,
+    partial_body: bytes,
+    point_body: bytes,
+    *,
+    absolute_tolerance: float = 1e-5,
+) -> None:
+    x_min, y_min, x_max, y_max = partial_grid_bounds(request)
+    nx, ny, values = parse_ldaps_text_grid(partial_body)
+    if (nx, ny) != (x_max - x_min + 1, y_max - y_min + 1):
+        raise ApiHubResponseError("partial-grid dimensions do not match requested sub bounds")
+    center_x, center_y, _, _, _ = nearest_ldaps_grid(config.target_lat, config.target_lon)
+    center_value = values[(center_y - y_min) * nx + (center_x - x_min)]
+    matches = [
+        row
+        for row in parse_um_point_response(point_body)
+        if row["tmfc"] == request.tmfc
+        and row["tmef"] == request.valid_time_utc.strftime("%Y%m%d%H")
+        and row["varn"] == request.params["varn"]
+    ]
+    if len(matches) != 1:
+        raise ApiHubResponseError(
+            f"point verification expected one matching row, found {len(matches)}"
+        )
+    point_value = float(matches[0]["value"])
+    if not math.isclose(center_value, point_value, rel_tol=1e-7, abs_tol=absolute_tolerance):
+        raise ApiHubResponseError(
+            f"partial-grid center {center_value} != point API value {point_value}"
+        )
+
+
+def build_region_csv(config: LdapsFetchConfig, request: LdapsRequest, body: bytes) -> bytes:
+    x_min, y_min, x_max, y_max = partial_grid_bounds(request)
+    nx, ny, values = parse_ldaps_text_grid(body)
+    expected_dimensions = (x_max - x_min + 1, y_max - y_min + 1)
+    if (nx, ny) != expected_dimensions:
+        raise ApiHubResponseError(
+            f"partial-grid dimensions {nx}x{ny} do not match requested "
+            f"{expected_dimensions[0]}x{expected_dimensions[1]}"
+        )
+    center_x, center_y, center_lat, center_lon, center_distance = nearest_ldaps_grid(
+        config.target_lat, config.target_lon
+    )
+    issue_utc = datetime.strptime(request.tmfc, "%Y%m%d%H").replace(
+        tzinfo=timezone.utc
+    )
+    issue_kst = issue_utc.astimezone(KST)
+    valid_kst = request.valid_time_utc.astimezone(KST)
+    retrieved_at_utc = datetime.now(timezone.utc)
+    raw_response_sha256 = hashlib.sha256(body).hexdigest()
+    operational_day = parse_date(request.date)
+    cutoff_kst = datetime.combine(
+        operational_day - timedelta(days=1),
+        datetime.min.time(),
+        tzinfo=KST,
+    ).replace(hour=14)
+    requested_level = request.params.get("level", "")
+    output = io.StringIO(newline="")
+    fieldnames = [
+        "source",
+        "source_endpoint",
+        "retrieved_at_utc",
+        "raw_response_sha256",
+        "model_group",
+        "model",
+        "data_type",
+        "varn",
+        "variable",
+        "variable_description",
+        "variable_unit",
+        "variable_code_status",
+        "requested_level",
+        "pressure_hpa",
+        "operational_date",
+        "issue_utc",
+        "issue_kst",
+        "valid_utc",
+        "forecast_kst_dtm",
+        "cutoff_kst",
+        "issue_before_cutoff",
+        "availability_status",
+        "target_name",
+        "target_address",
+        "target_latitude",
+        "target_longitude",
+        "target_coordinate_status",
+        "spatial_mapping_status",
+        "nearest_grid_x",
+        "nearest_grid_y",
+        "nearest_grid_latitude",
+        "nearest_grid_longitude",
+        "nearest_grid_distance_km",
+        "grid_x",
+        "grid_y",
+        "grid_latitude",
+        "grid_longitude",
+        "distance_from_target_km",
+        "value",
+        "is_missing_sentinel",
+    ]
+    writer = csv.DictWriter(output, fieldnames=fieldnames, lineterminator="\n")
+    writer.writeheader()
+    for grid_y in range(y_min, y_max + 1):
+        for grid_x in range(x_min, x_max + 1):
+            grid_lat, grid_lon = ldaps_grid_coordinate(grid_x, grid_y)
+            value = values[(grid_y - y_min) * nx + (grid_x - x_min)]
+            writer.writerow(
+                {
+                    "source": "KMA_APIHub_UM_LDAPS",
+                    "source_endpoint": request.endpoint,
+                    "retrieved_at_utc": retrieved_at_utc.isoformat(),
+                    "raw_response_sha256": raw_response_sha256,
+                    "model_group": request.params.get("group", ""),
+                    "model": request.params.get("nwp", ""),
+                    "data_type": request.params.get("data", ""),
+                    "varn": request.params.get("varn", ""),
+                    "variable": request.variable_name,
+                    "variable_description": request.variable_description,
+                    "variable_unit": request.variable_unit,
+                    "variable_code_status": request.variable_code_status,
+                    "requested_level": requested_level,
+                    "pressure_hpa": requested_level if request.params.get("data") == "P" else "",
+                    "operational_date": request.date,
+                    "issue_utc": issue_utc.isoformat(),
+                    "issue_kst": issue_kst.isoformat(),
+                    "valid_utc": request.valid_time_utc.isoformat(),
+                    "forecast_kst_dtm": valid_kst.isoformat(),
+                    "cutoff_kst": cutoff_kst.isoformat(),
+                    "issue_before_cutoff": str(issue_kst < cutoff_kst).lower(),
+                    # APIHub does not expose immutable historical publication time.
+                    "availability_status": "issue_safe_publication_not_audited",
+                    "target_name": config.target_name,
+                    "target_address": config.target_address,
+                    "target_latitude": f"{config.target_lat:.7f}",
+                    "target_longitude": f"{config.target_lon:.7f}",
+                    "target_coordinate_status": "official_address_geocode_not_turbine_survey",
+                    "spatial_mapping_status": (
+                        "point_api_center_value_audited"
+                        if config.verify_point
+                        else "inferred_kma_lcc_not_point_api_audited"
+                    ),
+                    "nearest_grid_x": center_x,
+                    "nearest_grid_y": center_y,
+                    "nearest_grid_latitude": f"{center_lat:.7f}",
+                    "nearest_grid_longitude": f"{center_lon:.7f}",
+                    "nearest_grid_distance_km": f"{center_distance:.3f}",
+                    "grid_x": grid_x,
+                    "grid_y": grid_y,
+                    "grid_latitude": f"{grid_lat:.7f}",
+                    "grid_longitude": f"{grid_lon:.7f}",
+                    "distance_from_target_km": f"{haversine_km(config.target_lat, config.target_lon, grid_lat, grid_lon):.3f}",
+                    "value": f"{value:.10g}",
+                    "is_missing_sentinel": str(value <= -9990).lower(),
+                }
+            )
+    return output.getvalue().encode("utf-8")
 
 
 def extract_error_message(payload: Mapping[str, object]) -> str | None:
@@ -537,7 +997,6 @@ def is_auth_error_message(message: str) -> bool:
             "SERVICE KEY",
             "UNAUTHORIZED",
             "FORBIDDEN",
-            "INVALID",
             "EXPIRED",
             "SUSPEND",
             "STOP",
@@ -551,12 +1010,37 @@ def is_auth_error_message(message: str) -> bool:
     )
 
 
+@contextmanager
+def ipv4_only_resolution():
+    """Prefer IPv4 for APIHub, whose IPv6 path is intermittently unreachable."""
+    original_getaddrinfo = socket.getaddrinfo
+
+    def getaddrinfo_ipv4(
+        host: str,
+        port: int | str | None,
+        family: int = 0,
+        type: int = 0,
+        proto: int = 0,
+        flags: int = 0,
+    ):
+        return original_getaddrinfo(
+            host, port, socket.AF_INET, type, proto, flags
+        )
+
+    socket.getaddrinfo = getaddrinfo_ipv4
+    try:
+        yield
+    finally:
+        socket.getaddrinfo = original_getaddrinfo
+
+
 def fetch_url_bytes(url: str, timeout: int) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": DEFAULT_USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            status = response.status
-            body = response.read()
+        with ipv4_only_resolution():
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                status = response.status
+                body = response.read()
     except urllib.error.HTTPError as exc:
         status = exc.code
         body = exc.read()
@@ -576,8 +1060,20 @@ def write_bytes_atomic(path: Path, body: bytes) -> Path:
 def existing_file_is_complete(path: Path) -> bool:
     if not path.exists() or path.stat().st_size == 0:
         return False
+    body = path.read_bytes()
+    if body.startswith(b"source,source_endpoint,retrieved_at_utc,raw_response_sha256,"):
+        try:
+            text = body.decode("utf-8")
+            rows = list(csv.DictReader(io.StringIO(text)))
+        except (UnicodeDecodeError, csv.Error):
+            return False
+        return bool(rows) and all(row.get("forecast_kst_dtm") for row in rows)
     try:
-        validate_response_body(path.read_bytes())
+        first_line = body.splitlines()[0] if body.splitlines() else b""
+        if first_line.endswith(b".gb2"):
+            parse_ldaps_text_grid(body)
+        else:
+            validate_response_body(body)
     except ApiHubResponseError:
         return False
     return True
@@ -586,13 +1082,58 @@ def existing_file_is_complete(path: Path) -> bool:
 def request_fingerprint(config: LdapsFetchConfig) -> str:
     payload = {
         "endpoint": config.endpoint,
+        "point_endpoint": config.point_endpoint,
+        "verify_point": config.verify_point,
         "params": sorted(config.params.items()),
         "start_date": config.start_date,
         "end_date": config.end_date,
         "run_hours": list(config.run_hours),
+        "lead_hours": list(config.lead_hours),
+        "target": {
+            "name": config.target_name,
+            "latitude": config.target_lat,
+            "longitude": config.target_lon,
+            "grid_radius": config.grid_radius,
+        },
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def collection_request_count(config: LdapsFetchConfig) -> int:
+    days = len(iter_dates(config.start_date, config.end_date))
+    pressure_levels = len(parse_csv_values(config.params.get("pressure_levels")))
+    requests_per_lead = sum(
+        pressure_levels if UM_VARIABLES[name].data == "P" else len(UM_VARIABLES[name].levels)
+        for name in parse_csv_values(config.params.get("variables"))
+    )
+    return days * len(config.run_hours) * len(config.lead_hours) * requests_per_lead
+
+
+def print_collection_summary(config: LdapsFetchConfig) -> None:
+    grid_x, grid_y, grid_lat, grid_lon, distance = nearest_ldaps_grid(
+        config.target_lat, config.target_lon
+    )
+    requests = collection_request_count(config)
+    response_mb = requests * OBSERVED_PARTIAL_GRID_TEXT_BYTES / 1_000_000
+    print("LDAPS collection plan:")
+    print(f"  Operational days: {config.start_date} through {config.end_date}")
+    print(f"  Issue/leads: D-1 00 UTC / {config.lead_hours[0]}-{config.lead_hours[-1]}h")
+    print(
+        f"  Target: {config.target_name} ({config.target_lat:.7f}, "
+        f"{config.target_lon:.7f})"
+    )
+    print(
+        f"  Nearest grid: X={grid_x}, Y={grid_y} "
+        f"({grid_lat:.7f}, {grid_lon:.7f}), {distance:.3f} km"
+    )
+    print(f"  Stored window: {config.grid_radius * 2 + 1}x{config.grid_radius * 2 + 1}")
+    print(f"  API requests: {requests:,}")
+    print(f"  Estimated partial-grid payload: {response_mb:,.1f} MB")
+    print(
+        "  Point API variable/level checks: "
+        f"{'enabled' if config.verify_point else 'disabled'}"
+    )
 
 
 def load_progress(path: Path) -> dict[str, object]:
@@ -615,7 +1156,7 @@ def save_progress(
 ) -> None:
     validate_yyyymmdd(completed_date, "completed_date")
     payload = {
-        "dataset": "kma_apihub_nwp_vars_down",
+        "dataset": "kma_apihub_um_partial_grid_10_1_2",
         "request_fingerprint": request_fingerprint(config),
         "range": {
             "start_date": config.start_date,
@@ -625,6 +1166,12 @@ def save_progress(
             "endpoint": config.endpoint,
             "params": dict(sorted(config.params.items())),
             "run_hours": list(config.run_hours),
+            "lead_hours": list(config.lead_hours),
+            "target_name": config.target_name,
+            "target_address": config.target_address,
+            "target_latitude": config.target_lat,
+            "target_longitude": config.target_lon,
+            "grid_radius": config.grid_radius,
         },
         "last_completed_date": completed_date,
         "last_completed_tmfcs": list(completed_tmfcs),
@@ -680,6 +1227,9 @@ def write_progress_markdown(
         checkpoint = {}
         message = f"{message}; checkpoint read error: {type(exc).__name__}: {exc}"
     last_completed = checkpoint.get("last_completed_date", "none")
+    grid_x, grid_y, grid_lat, grid_lon, grid_distance = nearest_ldaps_grid(
+        config.target_lat, config.target_lon
+    )
 
     lines = [
         "# LDAPS collection progress",
@@ -687,6 +1237,11 @@ def write_progress_markdown(
         f"- Status: `{markdown_text(status)}`",
         f"- Collection year: `{collection_year_label(config)}`",
         f"- Range: `{config.start_date}` - `{config.end_date}`",
+        f"- Operational run: `D-1 00 UTC`, leads: `{config.lead_hours[0]}-{config.lead_hours[-1]}`",
+        f"- Target: `{config.target_name}` / `{config.target_lat:.7f}, {config.target_lon:.7f}`",
+        f"- Nearest LDAPS grid: `X={grid_x}, Y={grid_y}` / "
+        f"`{grid_lat:.7f}, {grid_lon:.7f}` ({grid_distance:.3f} km)",
+        f"- Stored grid window: `{config.grid_radius * 2 + 1} x {config.grid_radius * 2 + 1}`",
         f"- Completed days: `{bounded_completed} / {total_days}` ({percentage:.2f}%)",
         f"- Last completed date: `{markdown_text(last_completed)}`",
         f"- JSON checkpoint: `{markdown_text(relative_to_root(config.progress_file))}`",
@@ -700,7 +1255,7 @@ def write_progress_markdown(
             f"- Current-day files: `{current_day_files} / {total_day_files}`"
         )
     if current_request:
-        variable = current_request.params.get("vars", "unknown")
+        variable = current_request.variable_name or current_request.params.get("varn", "unknown")
         request_position = (
             f"{current_file_index} / {total_day_files}"
             if current_file_index and total_day_files
@@ -710,6 +1265,8 @@ def write_progress_markdown(
             [
                 f"- Current request: `{current_request.tmfc}` / `{markdown_text(variable)}` "
                 f"({request_position})",
+                f"- Current lead/valid time: `+{current_request.lead_hour:02d}h` / "
+                f"`{current_request.valid_time_utc.astimezone(KST).isoformat()}`",
                 f"- Current output: `{markdown_text(relative_to_root(current_request.output_path))}`",
             ]
         )
@@ -798,6 +1355,7 @@ def run_collection(
     )
 
     collected = 0
+    verified_point_signatures: set[tuple[str, str, str]] = set()
     for day in iter_dates(start, config.end_date):
         day_index = all_days.index(day) + 1
         requests = build_daily_requests(config, day)
@@ -861,7 +1419,32 @@ def run_collection(
                     config.retry_seconds,
                     on_retry=update_retry_status,
                 )
-                write_bytes_atomic(request.output_path, body)
+                point_signature = (
+                    request.params.get("data", ""),
+                    request.params.get("varn", ""),
+                    request.params.get("level", ""),
+                )
+                if config.verify_point and point_signature not in verified_point_signatures:
+                    point_request = build_point_request(config, request)
+                    update_retry_status(
+                        "Verifying this variable/level center with APIHub 10.3.3."
+                    )
+                    point_body = fetch_with_auth_keys(
+                        point_request,
+                        auth_keys,
+                        fetcher,
+                        config.timeout,
+                        config.retry_seconds,
+                        on_retry=update_retry_status,
+                    )
+                    verify_partial_grid_center(config, request, body, point_body)
+                    verified_point_signatures.add(point_signature)
+                stored_body = (
+                    build_region_csv(config, request, body)
+                    if config.extract_region
+                    else body
+                )
+                write_bytes_atomic(request.output_path, stored_body)
             except Exception as exc:
                 update_retry_status(
                     f"{type(exc).__name__}: {exc}; retrying from the saved checkpoint."
@@ -917,6 +1500,13 @@ def run_collection_forever(
     while True:
         try:
             return collector(config, auth_keys)
+        except ApiHubResponseError as exc:
+            if not exc.should_try_next_key:
+                raise
+            raise RuntimeError(
+                "authentication/rate-limit key rotation unexpectedly escaped "
+                "fetch_with_auth_keys"
+            ) from exc
         except Exception as exc:
             try:
                 path = status_file_path(config)
@@ -1008,54 +1598,39 @@ def env_first(*names: str) -> str:
 
 
 def print_variable_catalog() -> None:
-    print("UM LDAPS pressure variables (sub=pres):")
-    for code in sorted(UM_LDAPS_PRES_VARIABLES):
-        print(f"  {code}: {UM_LDAPS_PRES_VARIABLES[code]}")
-    print("\nUM LDAPS pressure levels:")
+    print("UM LDAPS APIHub 10.x variable aliases:")
+    for name, variable in sorted(UM_VARIABLES.items()):
+        levels = "configured pressure levels" if variable.data == "P" else ",".join(variable.levels)
+        print(
+            f"  {name}: data={variable.data}, varn={variable.varn}, "
+            f"level={levels}, unit={variable.unit}, status={variable.code_status}"
+        )
+    print("\nSupported pressure levels:")
     print("  " + ", ".join(UM_LDAPS_PRESSURE_LEVELS))
-    print("\nUM LDAPS single/surface variables (sub=unis):")
-    for code in sorted(UM_LDAPS_UNIS_VARIABLES):
-        print(f"  {code}: {UM_LDAPS_UNIS_VARIABLES[code]}")
     print("\nVariable sets:")
     for name in sorted(UM_LDAPS_VARIABLE_SETS):
-        params = UM_LDAPS_VARIABLE_SETS[name]
-        detail = ", ".join(f"{key}={value}" for key, value in params.items())
-        print(f"  {name}: {detail}")
+        print(f"  {name}: {','.join(UM_LDAPS_VARIABLE_SETS[name])}")
 
 
 def build_config_from_args(args: argparse.Namespace) -> tuple[LdapsFetchConfig, tuple[str, ...]]:
-    template_url = args.template_url or env_first(
-        "KMA_APIHUB_NWP_VARS_TEMPLATE_URL",
-        "KMA_LDAPS_NWP_VARS_TEMPLATE_URL",
-        "KMA_LDAPS_URL",
-    )
-    template_endpoint = ""
-    template_params: dict[str, str] = {}
-    template_auth_key: str | None = None
-    template_run_hour: str | None = None
-    if template_url:
-        (
-            template_endpoint,
-            template_params,
-            template_auth_key,
-            template_run_hour,
-        ) = parse_nwp_vars_template_url(template_url)
-
     endpoint = (
         args.endpoint
-        or env_first("KMA_APIHUB_NWP_VARS_URL", "KMA_LDAPS_NWP_VARS_URL")
-        or template_endpoint
+        or env_first("KMA_APIHUB_UM_PARTIAL_GRID_URL", "KMA_LDAPS_PARTIAL_GRID_URL")
         or DEFAULT_ENDPOINT
     )
+    point_endpoint = (
+        args.point_endpoint
+        or env_first("KMA_APIHUB_UM_POINT_URL", "KMA_LDAPS_POINT_URL")
+        or DEFAULT_POINT_ENDPOINT
+    )
 
-    params = {**DEFAULT_PARAMS, **template_params}
+    params = dict(DEFAULT_PARAMS)
     env_overrides = {
+        "group": env_first("KMA_LDAPS_GROUP"),
         "nwp": env_first("KMA_LDAPS_NWP"),
-        "sub": env_first("KMA_LDAPS_SUB"),
-        "vars": env_first("KMA_LDAPS_VARS"),
-        "pres": env_first("KMA_LDAPS_PRES"),
-        "ef": env_first("KMA_LDAPS_EF"),
-        "dataType": env_first("KMA_LDAPS_DATA_TYPE"),
+        "variables": env_first("KMA_LDAPS_VARIABLES"),
+        "pressure_levels": env_first("KMA_LDAPS_PRESSURE_LEVELS", "KMA_LDAPS_PRES"),
+        "sm": env_first("KMA_LDAPS_SMOOTHING"),
     }
     params.update({key: value for key, value in env_overrides.items() if value})
 
@@ -1064,21 +1639,12 @@ def build_config_from_args(args: argparse.Namespace) -> tuple[LdapsFetchConfig, 
         params = apply_variable_set(params, variable_set)
 
     cli_overrides = {
+        "group": args.group,
         "nwp": args.nwp,
-        "sub": args.sub,
-        "vars": args.vars,
-        "pres": args.pres,
-        "ef": args.ef,
-        "dataType": args.data_type,
+        "variables": args.variables,
+        "pressure_levels": args.pressure_levels,
     }
     params.update({key: value for key, value in cli_overrides.items() if value})
-
-    if params.get("sub") != "pres":
-        params.pop("pres", None)
-
-    if params.get("dataType", "").upper() != "TEXT":
-        raise ValueError("This collector writes CSV files, so dataType must be TEXT.")
-    params["dataType"] = "TEXT"
     validate_um_ldaps_params(params)
 
     year = args.year or env_first("KMA_LDAPS_YEAR")
@@ -1099,19 +1665,59 @@ def build_config_from_args(args: argparse.Namespace) -> tuple[LdapsFetchConfig, 
         raise ValueError(
             f"start_date and end_date must be inside collection year {year}."
         )
-
     run_hours = normalize_run_hours(
         args.run_hours
         or env_first("KMA_LDAPS_RUN_HOURS")
-        or template_run_hour
-        or "12"
+        or "00"
     )
+    lead_hours_value = (
+        args.lead_hours
+        or env_first("KMA_LDAPS_LEAD_HOURS")
+    )
+    lead_hours = normalize_lead_hours(lead_hours_value or None)
+
+    target_name = args.target_name or env_first("KMA_LDAPS_TARGET_NAME") or DEFAULT_TARGET_NAME
+    target_address = (
+        args.target_address
+        or env_first("KMA_LDAPS_TARGET_ADDRESS")
+        or DEFAULT_TARGET_ADDRESS
+    )
+    target_lat = (
+        args.target_lat
+        if args.target_lat is not None
+        else float(env_first("KMA_LDAPS_TARGET_LAT") or DEFAULT_TARGET_LAT)
+    )
+    target_lon = (
+        args.target_lon
+        if args.target_lon is not None
+        else float(env_first("KMA_LDAPS_TARGET_LON") or DEFAULT_TARGET_LON)
+    )
+    grid_radius = (
+        args.grid_radius
+        if args.grid_radius is not None
+        else int(env_first("KMA_LDAPS_GRID_RADIUS") or "1")
+    )
+    if not 0 <= grid_radius <= 10:
+        raise ValueError("grid_radius must be between 0 and 10")
+    nearest_ldaps_grid(target_lat, target_lon)
 
     output_dir = args.out_dir or Path(env_first("KMA_LDAPS_OUTPUT_DIR") or DEFAULT_OUTPUT_DIR)
     range_label = year or f"{start_date}-{end_date}"
+    selected_variables = parse_csv_values(params.get("variables"))
+    inferred_set = next(
+        (
+            name
+            for name, aliases in UM_LDAPS_VARIABLE_SETS.items()
+            if tuple(selected_variables) == tuple(aliases)
+        ),
+        "",
+    )
+    profile_label = sanitize_filename_part(
+        variable_set or inferred_set or params.get("variables", "variables")
+    )
     progress_file = args.progress_file or Path(
         env_first("KMA_LDAPS_PROGRESS_FILE")
-        or output_dir / f"_progress_{range_label}.json"
+        or output_dir / f"_progress_{range_label}_{profile_label}.json"
     )
     status_file = args.status_file or Path(
         env_first("KMA_LDAPS_STATUS_FILE")
@@ -1131,6 +1737,7 @@ def build_config_from_args(args: argparse.Namespace) -> tuple[LdapsFetchConfig, 
         start_date=start_date,
         end_date=end_date,
         run_hours=run_hours,
+        lead_hours=lead_hours,
         output_dir=output_dir,
         progress_file=progress_file,
         timeout=args.timeout,
@@ -1138,15 +1745,22 @@ def build_config_from_args(args: argparse.Namespace) -> tuple[LdapsFetchConfig, 
         overwrite=args.overwrite,
         retry_seconds=retry_seconds,
         status_file=status_file,
+        target_name=target_name,
+        target_address=target_address,
+        target_lat=target_lat,
+        target_lon=target_lon,
+        grid_radius=grid_radius,
+        extract_region=True,
+        point_endpoint=point_endpoint,
+        verify_point=not args.skip_point_verification,
     )
 
     auth_keys = parse_auth_keys(
         env_first("KMA_APIHUB_KEYS"),
         env_first("KMA_APIHUB_KEY"),
         env_first("KMA_APIHUB_FALLBACK_KEYS"),
-        template_auth_key,
     )
-    if not auth_keys:
+    if not auth_keys and not args.describe:
         raise ValueError(
             "Missing KMA_APIHUB_KEYS or KMA_APIHUB_KEY in .env or environment."
         )
@@ -1156,8 +1770,8 @@ def build_config_from_args(args: argparse.Namespace) -> tuple[LdapsFetchConfig, 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Fetch KMA APIHub 1.1.1 NWP output data as daily TEXT/CSV files "
-            "with resumable progress."
+            "Fetch KMA APIHub UM 10.1.2 partial-grid data around Janghang-ri "
+            "with resumable, cutoff-safe progress."
         )
     )
     parser.add_argument(
@@ -1174,19 +1788,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--run-hours",
-        help="Comma-separated UTC run hours. Default: 12, or tmfc hour from template URL.",
+        help="UTC issue hour. Cutoff-safe operational collection requires 00 (default).",
     )
-    parser.add_argument("--endpoint", help="Override nwp_vars_down.php endpoint URL.")
     parser.add_argument(
-        "--template-url",
-        help="Full APIHub sample URL. authKey is read but never written to progress.",
+        "--lead-hours",
+        help="Forecast leads, e.g. 16-39 or 16,17,18. Default: 16-39.",
     )
-    parser.add_argument("--nwp", help="NWP id. LDAPS UM is l015. Sample URL may use g128.")
-    parser.add_argument("--sub", help="Layer type, e.g. pres or unis.")
-    parser.add_argument("--vars", help="Variable name, e.g. tmpr.")
-    parser.add_argument("--pres", help="Pressure level for sub=pres, e.g. 850.")
-    parser.add_argument("--ef", help="Forecast lead hour, e.g. 24.")
-    parser.add_argument("--data-type", help="Must be TEXT for CSV output.")
+    parser.add_argument("--endpoint", help="Override APIHub 10.1.2 partial-grid URL.")
+    parser.add_argument("--point-endpoint", help="Override APIHub 10.3.3 point URL.")
+    parser.add_argument("--group", help="UM model group; must be UMKR.")
+    parser.add_argument("--nwp", help="UM model base; must be N512.")
+    parser.add_argument(
+        "--variables",
+        help="Comma-separated aliases from --list-variables, e.g. u10,v10.",
+    )
+    parser.add_argument(
+        "--pressure-levels",
+        help="Comma-separated hPa levels used by pressure-variable aliases.",
+    )
     parser.add_argument(
         "--variable-set",
         choices=sorted(UM_LDAPS_VARIABLE_SETS),
@@ -1198,14 +1817,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print available UM LDAPS variables and exit without collecting data.",
     )
     parser.add_argument(
+        "--describe",
+        action="store_true",
+        help="Print target grid, request count, and transfer estimate without downloading.",
+    )
+    parser.add_argument(
         "--out-dir",
         type=Path,
-        help="Output directory. Default: data/raw/ldaps.",
+        help="Output directory. Default: data/processed/ldaps_janghang.",
+    )
+    parser.add_argument("--target-name", help="Stable location identifier stored in outputs.")
+    parser.add_argument("--target-address", help="Human-readable target address.")
+    parser.add_argument("--target-lat", type=float, help="Target latitude (WGS84).")
+    parser.add_argument("--target-lon", type=float, help="Target longitude (WGS84).")
+    parser.add_argument(
+        "--grid-radius",
+        type=int,
+        help="LDAPS cells around the nearest cell. Default 1 stores a 3x3 window.",
+    )
+    parser.add_argument(
+        "--skip-point-verification",
+        action="store_true",
+        help="Skip the initial APIHub 10.3.3 center-value cross-check.",
     )
     parser.add_argument(
         "--progress-file",
         type=Path,
-        help="Progress JSON path. Default: <out-dir>/_progress_<year>.json.",
+        help="Progress JSON path. Default: <out-dir>/_progress_<year>_<profile>.json.",
     )
     parser.add_argument(
         "--status-file",
@@ -1246,6 +1884,9 @@ def main(argv: list[str] | None = None) -> int:
             print_variable_catalog()
             return 0
         config, auth_keys = build_config_from_args(args)
+        print_collection_summary(config)
+        if args.describe:
+            return 0
         run_collection_forever(config, auth_keys)
     except ApiHubResponseError as exc:
         if exc.is_rate_limited:
