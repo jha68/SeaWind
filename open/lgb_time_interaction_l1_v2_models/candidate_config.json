@@ -1,0 +1,21 @@
+{
+  "run_id": "lgb_time_interaction_l1_v2",
+  "family": "lightgbm",
+  "objective": "regression_l1",
+  "feature_family": "time_interaction",
+  "clip_policy": "capacity",
+  "fold_schema_version": "rolling_3fold_v1",
+  "max_estimators": 1400,
+  "learning_rate": 0.035,
+  "final_n_estimators": {
+    "kpx_group_1": 346,
+    "kpx_group_2": 232,
+    "kpx_group_3": 168
+  },
+  "selected_feature_counts": {
+    "kpx_group_1": 882,
+    "kpx_group_2": 882,
+    "kpx_group_3": 882
+  },
+  "created_at_utc": "2026-07-11 09:06:39 UTC"
+}

@@ -560,6 +560,7 @@ def calendar_features(dt_series: pd.Series) -> pd.DataFrame:
     out["season"] = ((out["month"] % 12) // 3 + 1).astype(int)
     out["is_weekend"] = dt.dt.dayofweek.isin([5, 6]).astype(int)
     out["is_winter"] = dt.dt.month.isin([12, 1, 2]).astype(int)
+    out["is_jan_or_dec"] = dt.dt.month.isin([1, 12]).astype(int)
     out["is_daytime_10_19"] = dt.dt.hour.between(10, 19, inclusive="both").astype(int)
     out["hour_sin"] = np.sin(2 * np.pi * out["hour"] / 24)
     out["hour_cos"] = np.cos(2 * np.pi * out["hour"] / 24)
@@ -630,6 +631,32 @@ def add_disagreement_features(weather: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def add_low_cost_interaction_features(weather: pd.DataFrame) -> pd.DataFrame:
+    out = weather.copy()
+    dt = pd.to_datetime(out["forecast_kst_dtm"])
+    daytime = dt.dt.hour.between(10, 19, inclusive="both").astype(float)
+
+    for col in ["gfs_ws100_mean", "gfs_ws80_mean", "ldaps_ws50_mean", "forecast_disagreement_index"]:
+        if col in out.columns:
+            out[f"{col}_x_daytime_10_19"] = out[col].astype(float) * daytime
+
+    interaction_pairs = [
+        ("gfs_ws100_mean", "gfs_wd100_sector_W_mean", "gfs_ws100_mean_x_sector_W"),
+        ("gfs_ws100_mean", "gfs_wd100_sector_SW_mean", "gfs_ws100_mean_x_sector_SW"),
+        ("gfs_ws100_mean", "gfs_wd100_sin_mean", "gfs_ws100_mean_x_wd_sin"),
+        ("gfs_ws100_mean", "gfs_wd100_cos_mean", "gfs_ws100_mean_x_wd_cos"),
+        ("ldaps_ws50_mean", "ldaps_wd50_sector_W_mean", "ldaps_ws50_mean_x_sector_W"),
+        ("ldaps_ws50_mean", "ldaps_wd50_sector_SW_mean", "ldaps_ws50_mean_x_sector_SW"),
+        ("ldaps_ws50_mean", "ldaps_wd50_sin_mean", "ldaps_ws50_mean_x_wd_sin"),
+        ("ldaps_ws50_mean", "ldaps_wd50_cos_mean", "ldaps_ws50_mean_x_wd_cos"),
+    ]
+    for left, right, name in interaction_pairs:
+        if left in out.columns and right in out.columns:
+            out[name] = out[left].astype(float) * out[right].astype(float)
+
+    return out
+
+
 def add_generic_aliases(weather: pd.DataFrame) -> pd.DataFrame:
     out = weather.copy()
     aliases = {
@@ -671,6 +698,8 @@ def build_weather_frames(raw: RawData, interpolate: bool = False) -> tuple[pd.Da
     )
     train_weather = add_disagreement_features(train_weather)
     test_weather = add_disagreement_features(test_weather)
+    train_weather = add_low_cost_interaction_features(train_weather)
+    test_weather = add_low_cost_interaction_features(test_weather)
     return train_weather, test_weather
 
 
@@ -689,6 +718,8 @@ def build_base_frames(data_dir: Path = DATA_DIR, interpolate: bool = False) -> B
     )
     train_weather = add_disagreement_features(train_weather)
     test_weather = add_disagreement_features(test_weather)
+    train_weather = add_low_cost_interaction_features(train_weather)
+    test_weather = add_low_cost_interaction_features(test_weather)
 
     train_df = raw.train_labels.merge(train_weather, on="forecast_kst_dtm", how="left")
     test_df = raw.sample_submission[["forecast_id", "forecast_kst_dtm"]].merge(

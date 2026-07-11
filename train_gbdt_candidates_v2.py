@@ -38,6 +38,56 @@ class CandidateSpec:
 
 
 CANDIDATES: dict[str, CandidateSpec] = {
+    "lgb_spatial_l1_v2_hardened": CandidateSpec(
+        run_id="lgb_spatial_l1_v2_hardened",
+        run_name="LightGBM Spatial L1 V2 Hardened",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="lgb_spatial_l1_v2_hardened",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="spatial_full_hardened",
+    ),
+    "cat_spatial_mae_v2_hardened": CandidateSpec(
+        run_id="cat_spatial_mae_v2_hardened",
+        run_name="CatBoost Spatial MAE V2 Hardened",
+        family="catboost",
+        objective="MAE",
+        model_version="cat_spatial_mae_v2_hardened",
+        max_estimators=900,
+        learning_rate=0.04,
+        feature_family="spatial_full_hardened",
+    ),
+    "xgb_spatial_abs_v2_hardened": CandidateSpec(
+        run_id="xgb_spatial_abs_v2_hardened",
+        run_name="XGBoost Spatial Absolute Error V2 Hardened",
+        family="xgboost",
+        objective="reg:absoluteerror",
+        model_version="xgb_spatial_abs_v2_hardened",
+        max_estimators=1000,
+        learning_rate=0.04,
+        feature_family="spatial_full_hardened",
+    ),
+    "lgb_time_interaction_l1_v2": CandidateSpec(
+        run_id="lgb_time_interaction_l1_v2",
+        run_name="LightGBM Time Interaction L1 V2",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="lgb_time_interaction_l1_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="time_interaction",
+    ),
+    "lgb_direction_interaction_l1_v2": CandidateSpec(
+        run_id="lgb_direction_interaction_l1_v2",
+        run_name="LightGBM Direction Interaction L1 V2",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="lgb_direction_interaction_l1_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="direction_interaction",
+    ),
     "lgb_spatial_l1_v2": CandidateSpec(
         run_id="lgb_spatial_l1_v2",
         run_name="LightGBM Spatial L1 V2",
@@ -191,6 +241,30 @@ def feature_family_columns(columns: list[str], family: str) -> list[str]:
     if family == "spatial_full":
         return columns
 
+    stage1_tokens = (
+        "_x_daytime_10_19",
+        "_x_sector_W",
+        "_x_sector_SW",
+        "_x_wd_sin",
+        "_x_wd_cos",
+    )
+    hard_weight_tokens = (
+        "forecast_disagreement_index_weighted",
+        "is_high_disagreement_month",
+        "is_extreme_disagreement_month",
+        "is_any_disagreement_month",
+        "high_month_x_disagreement",
+        "extreme_month_x_disagreement",
+    )
+    weak_direction_tokens = ("sector_NW", "is_favorable_wind_dir")
+    if family == "spatial_full_hardened":
+        return [
+            col
+            for col in columns
+            if not any(token in col for token in stage1_tokens)
+            and not col == "is_jan_or_dec"
+        ]
+
     calendar_prefixes = (
         "month",
         "day",
@@ -200,6 +274,7 @@ def feature_family_columns(columns: list[str], family: str) -> list[str]:
         "season",
         "is_weekend",
         "is_winter",
+        "is_jan_or_dec",
         "is_daytime_10_19",
         "doy_",
     )
@@ -235,18 +310,38 @@ def feature_family_columns(columns: list[str], family: str) -> list[str]:
     )
     highwind_tokens = ("high_wind", "cutout_risk", "gust_high")
     disagreement_tokens = ("disagreement", "gfs_ldaps", "is_high_disagreement", "is_extreme_disagreement")
+    time_interaction_tokens = ("is_jan_or_dec", "_x_daytime_10_19")
+    direction_interaction_tokens = ("_x_sector_W", "_x_sector_SW", "_x_wd_sin", "_x_wd_cos")
 
     selected = []
     for col in columns:
+        is_stage1_interaction = any(token in col for token in stage1_tokens)
         is_calendar = col.startswith(calendar_prefixes)
-        is_core = is_calendar or any(token in col for token in core_tokens)
+        is_core = (is_calendar or any(token in col for token in core_tokens)) and not is_stage1_interaction
         is_highwind = any(token in col for token in highwind_tokens)
         is_disagreement = any(token in col for token in disagreement_tokens)
+        is_hard_weighted_disagreement = any(token in col for token in hard_weight_tokens)
+        is_clean_base_disagreement = is_disagreement and not is_hard_weighted_disagreement and not is_stage1_interaction
+        is_weak_direction = any(token in col for token in weak_direction_tokens)
+        is_time_interaction = any(token in col for token in time_interaction_tokens)
+        is_direction_interaction = any(token in col for token in direction_interaction_tokens)
         if family == "spatial_core" and is_core:
             selected.append(col)
         elif family == "highwind" and (is_core or is_highwind):
             selected.append(col)
         elif family == "disagreement" and (is_core or is_disagreement):
+            selected.append(col)
+        elif family == "time_interaction" and (
+            (is_core and not is_weak_direction)
+            or is_clean_base_disagreement
+            or is_time_interaction
+        ):
+            selected.append(col)
+        elif family == "direction_interaction" and (
+            (is_core and not is_weak_direction)
+            or is_clean_base_disagreement
+            or is_direction_interaction
+        ):
             selected.append(col)
     if not selected:
         raise ValueError(f"Feature family {family} selected no columns")
@@ -829,12 +924,15 @@ def create_candidates_summary(
 
 
 def render_candidates_report(run: dict[str, Any]) -> str:
+    title = run.get("run_name", "GBDT v2 후보 비교 결과")
+    description = run.get("description", "지정된 GBDT v2 후보를 rolling fold 기준으로 비교했습니다.")
     lines = [
-        "# GBDT v2 최소 Atomic 후보 재학습 결과",
+        f"# {title}",
         "",
         "## 목적",
-        "- `gbdt_weighted_ensemble` 업그레이드 계획의 3단계로 최소 atomic 후보를 rolling fold 기준으로 재학습했습니다.",
-        "- LightGBM, CatBoost, XGBoost를 각각 1개 이상 생성해 다음 ensemble 단계의 후보 기반을 만들었습니다.",
+        f"- {description}",
+        "- 각 후보의 rolling OOF prediction, validation metric, submit 파일을 생성하거나 기존 산출물을 재사용했습니다.",
+        "- 이 결과는 최종 weighted ensemble이 아니라 후보 비교용 분석 run입니다.",
         "",
         "## 후보 요약",
         "| candidate | family | feature family | objective | clip | mean score | robust score | mean MAE |",
@@ -851,14 +949,22 @@ def render_candidates_report(run: dict[str, Any]) -> str:
             "",
             "## 해석",
             "- 이번 결과는 hidden test 점수가 아니라 rolling OOF local validation입니다.",
-            "- 1단계에서 비어 있던 2023 fold를 새 후보들의 OOF prediction으로 채웠습니다.",
-            "- 다음 단계에서는 high-wind/disagreement/objective 후보를 확장하고, 성능과 fold 안정성을 함께 비교합니다.",
+            "- robust score는 `mean(fold_score) - 0.3 * std(fold_score)`입니다.",
+            "- 최종 ensemble 후보 포함 여부는 robust score, fold 안정성, residual diversity를 함께 보고 결정합니다.",
         ]
     )
     return "\n".join(lines) + "\n"
 
 
 def parse_candidates(value: str) -> list[str]:
+    if value == "stage1":
+        return [
+            "lgb_spatial_l1_v2_hardened",
+            "cat_spatial_mae_v2_hardened",
+            "xgb_spatial_abs_v2_hardened",
+            "lgb_time_interaction_l1_v2",
+            "lgb_direction_interaction_l1_v2",
+        ]
     if value == "minimal":
         return ["lgb_spatial_l1_v2", "cat_spatial_mae_v2", "xgb_spatial_abs_v2"]
     if value == "phase4":
@@ -916,7 +1022,7 @@ def main() -> None:
         report_dir,
         run_id=args.analysis_run_id,
         run_name=args.analysis_run_name,
-        description=f"GBDT v2 candidate summary for selection `{args.candidates}`.",
+        description=f"`{args.candidates}` 선택 후보를 rolling OOF 기준으로 비교했습니다.",
     )
     build_dashboard()
     print(json.dumps({"trained_candidates": selected, "report_dir": str(report_dir)}, ensure_ascii=False))

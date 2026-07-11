@@ -1,0 +1,21 @@
+{
+  "run_id": "xgb_spatial_abs_v2_hardened",
+  "family": "xgboost",
+  "objective": "reg:absoluteerror",
+  "feature_family": "spatial_full_hardened",
+  "clip_policy": "capacity",
+  "fold_schema_version": "rolling_3fold_v1",
+  "max_estimators": 1000,
+  "learning_rate": 0.04,
+  "final_n_estimators": {
+    "kpx_group_1": 366,
+    "kpx_group_2": 307,
+    "kpx_group_3": 151
+  },
+  "selected_feature_counts": {
+    "kpx_group_1": 1237,
+    "kpx_group_2": 1237,
+    "kpx_group_3": 1237
+  },
+  "created_at_utc": "2026-07-11 08:37:21 UTC"
+}
