@@ -16,7 +16,7 @@ from xgboost import XGBRegressor
 
 from features_gbdt_v2 import CAPACITY_KWH, DATA_DIR, TARGET_COLS, build_feature_bundle, read_csv
 from report_results import build_dashboard, create_run_report
-from validation_gbdt_v2 import official_group_metrics, rolling_fold_definitions
+from validation_gbdt_v2 import FOLD_SCHEMA_VERSION, official_group_metrics, rolling_fold_definitions
 
 
 RANDOM_STATE = 42
@@ -440,6 +440,7 @@ def candidate_config_matches(path: Path, spec: CandidateSpec) -> bool:
         "objective": spec.objective,
         "feature_family": spec.feature_family,
         "clip_policy": spec.clip_policy,
+        "fold_schema_version": FOLD_SCHEMA_VERSION,
     }
     return all(config.get(key) == value for key, value in expected.items())
 
@@ -607,6 +608,7 @@ def train_candidate(spec: CandidateSpec, bundle: Any, output_root: Path, report_
                 "objective": spec.objective,
                 "feature_family": spec.feature_family,
                 "clip_policy": spec.clip_policy,
+                "fold_schema_version": FOLD_SCHEMA_VERSION,
                 "max_estimators": spec.max_estimators,
                 "learning_rate": spec.learning_rate,
                 "final_n_estimators": final_n_estimators,

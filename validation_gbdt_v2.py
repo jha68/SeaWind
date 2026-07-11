@@ -13,6 +13,7 @@ CAPACITY_KWH = {
     "kpx_group_2": 21600,
     "kpx_group_3": 21000,
 }
+FOLD_SCHEMA_VERSION = "rolling_2fold_v1"
 
 
 @dataclass(frozen=True)
@@ -42,29 +43,19 @@ def rolling_fold_definitions() -> list[FoldDefinition]:
                     train_start=ts("2022-01-01 00:00:00"),
                     train_end=ts("2023-01-01 00:00:00"),
                     valid_start=ts("2023-01-01 00:00:00"),
-                    valid_end=ts("2023-07-01 00:00:00"),
+                    valid_end=ts("2024-01-01 00:00:00"),
                     current_prediction_status="missing",
-                    note="현재 저장된 후보 prediction에는 2023 H1 OOF가 없으므로 재학습 필요",
+                    note="2-fold schema: 2022로 학습해 2023 전체를 검증",
                 ),
                 FoldDefinition(
                     fold_id="G12-F2",
-                    target=target,
-                    train_start=ts("2022-01-01 00:00:00"),
-                    train_end=ts("2023-07-01 00:00:00"),
-                    valid_start=ts("2023-07-01 00:00:00"),
-                    valid_end=ts("2024-01-01 00:00:00"),
-                    current_prediction_status="missing",
-                    note="현재 저장된 후보 prediction에는 2023 H2 OOF가 없으므로 재학습 필요",
-                ),
-                FoldDefinition(
-                    fold_id="G12-F3",
                     target=target,
                     train_start=ts("2022-01-01 00:00:00"),
                     train_end=ts("2024-01-01 00:00:00"),
                     valid_start=ts("2024-01-01 00:00:00"),
                     valid_end=ts("2025-01-01 00:00:00"),
                     current_prediction_status="available_true_holdout",
-                    note="현재 2024 validation prediction과 train/valid window가 일치",
+                    note="2-fold schema: 2022~2023으로 학습해 2024 전체를 검증",
                 ),
             ]
         )
@@ -80,7 +71,7 @@ def rolling_fold_definitions() -> list[FoldDefinition]:
                 valid_start=ts("2023-07-01 00:00:00"),
                 valid_end=ts("2024-01-01 00:00:00"),
                 current_prediction_status="missing",
-                note="현재 저장된 후보 prediction에는 2023 H2 OOF가 없으므로 재학습 필요",
+                note="2-fold schema: group 3은 2022 label이 없어 2023 H1로 학습해 2023 H2를 검증",
             ),
             FoldDefinition(
                 fold_id="G3-F2",
@@ -88,19 +79,9 @@ def rolling_fold_definitions() -> list[FoldDefinition]:
                 train_start=ts("2023-01-01 00:00:00"),
                 train_end=ts("2024-01-01 00:00:00"),
                 valid_start=ts("2024-01-01 00:00:00"),
-                valid_end=ts("2024-07-01 00:00:00"),
-                current_prediction_status="available_true_holdout",
-                note="현재 group 3 validation model은 2023 label로 학습해 2024를 예측하므로 2024 H1 감사에 사용 가능",
-            ),
-            FoldDefinition(
-                fold_id="G3-F3",
-                target=target,
-                train_start=ts("2023-01-01 00:00:00"),
-                train_end=ts("2024-07-01 00:00:00"),
-                valid_start=ts("2024-07-01 00:00:00"),
                 valid_end=ts("2025-01-01 00:00:00"),
-                current_prediction_status="available_audit_only",
-                note="현재 2024 H2 prediction은 존재하지만 fold 정의상 2024 H1까지 학습한 모델이 아니므로 true OOF는 아님",
+                current_prediction_status="available_true_holdout",
+                note="2-fold schema: 2023으로 학습해 2024 전체를 검증",
             ),
         ]
     )
