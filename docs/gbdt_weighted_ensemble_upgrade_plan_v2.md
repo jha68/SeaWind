@@ -67,6 +67,33 @@
 - `open/lgb_time_interaction_l1_v2_submit.csv`
 - `open/lgb_direction_interaction_l1_v2_submit.csv`
 
+2차 실행 결과:
+
+| candidate | feature family | mean score | robust score | mean MAE |
+|---|---|---:|---:|---:|
+| `lgb_gfs_plus_disagreement_l1_v2` | `gfs_plus_disagreement` | 0.585419 | 0.570374 | 2147.02 |
+| `lgb_group_highwind_l1_v2` | `group_highwind` | 0.582152 | 0.568568 | 2170.35 |
+| `lgb_lowwind_l1_v2` | `lowwind` | 0.581692 | 0.568424 | 2176.05 |
+| `lgb_gfs_only_l1_v2` | `gfs_only` | 0.578783 | 0.563495 | 2223.07 |
+| `lgb_ldaps_only_l1_v2` | `ldaps_only` | 0.563533 | 0.550912 | 2360.70 |
+
+해석:
+
+- GFS-only가 LDAPS-only보다 명확히 높아, 현재 v2 구조에서도 GFS 80m/100m 계열이 더 강한 주력 신호임을 확인했다.
+- 단독 GFS-only보다 GFS+disagreement가 높아, LDAPS는 단독 주력보다 GFS 보조/불확실성 신호로 쓰는 편이 낫다.
+- low-wind와 group-highwind 후보는 GFS+disagreement보다는 낮지만 GFS-only보다 높아, 최종 ensemble 후보로 유지할 가치가 있다.
+- 최종 `gbdt_weighted_ensemble_v2_insight`는 아직 만들지 않았다. 3차 SCADA gate와 최종 ensemble 단계에서 함께 평가한다.
+
+생성 산출물:
+
+- `reports/analysis_runs/gbdt_v2_stage2_candidates_audit_summary.csv`
+- `reports/gbdt_v2_stage2_candidates_audit_report_ko.md`
+- `open/lgb_gfs_only_l1_v2_submit.csv`
+- `open/lgb_ldaps_only_l1_v2_submit.csv`
+- `open/lgb_gfs_plus_disagreement_l1_v2_submit.csv`
+- `open/lgb_lowwind_l1_v2_submit.csv`
+- `open/lgb_group_highwind_l1_v2_submit.csv`
+
 ## 남은 작업에 포함할 항목
 
 아래 항목은 현재 모델에 부분 반영되었거나, 아직 미반영이지만 적용 가치가 충분한 항목이다.

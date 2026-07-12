@@ -89,6 +89,56 @@ CANDIDATES: dict[str, CandidateSpec] = {
         learning_rate=0.035,
         feature_family="direction_interaction",
     ),
+    "lgb_gfs_only_l1_v2": CandidateSpec(
+        run_id="lgb_gfs_only_l1_v2",
+        run_name="LightGBM GFS Only L1 V2",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="lgb_gfs_only_l1_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="gfs_only",
+    ),
+    "lgb_ldaps_only_l1_v2": CandidateSpec(
+        run_id="lgb_ldaps_only_l1_v2",
+        run_name="LightGBM LDAPS Only L1 V2",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="lgb_ldaps_only_l1_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="ldaps_only",
+    ),
+    "lgb_gfs_plus_disagreement_l1_v2": CandidateSpec(
+        run_id="lgb_gfs_plus_disagreement_l1_v2",
+        run_name="LightGBM GFS Plus Disagreement L1 V2",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="lgb_gfs_plus_disagreement_l1_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="gfs_plus_disagreement",
+    ),
+    "lgb_lowwind_l1_v2": CandidateSpec(
+        run_id="lgb_lowwind_l1_v2",
+        run_name="LightGBM Low-Wind L1 V2",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="lgb_lowwind_l1_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="lowwind",
+    ),
+    "lgb_group_highwind_l1_v2": CandidateSpec(
+        run_id="lgb_group_highwind_l1_v2",
+        run_name="LightGBM Group High-Wind L1 V2",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="lgb_group_highwind_l1_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="group_highwind",
+    ),
     "lgb_spatial_l1_v2": CandidateSpec(
         run_id="lgb_spatial_l1_v2",
         run_name="LightGBM Spatial L1 V2",
@@ -310,6 +360,8 @@ def feature_family_columns(columns: list[str], family: str) -> list[str]:
         "local_",
     )
     highwind_tokens = ("high_wind", "cutout_risk", "gust_high")
+    group_lowwind_tokens = ("low_wind",)
+    group_highwind_tokens = ("_highwind_", "_cutout_risk_", "preferred_highwind_risk")
     disagreement_tokens = ("disagreement", "gfs_ldaps", "is_high_disagreement", "is_extreme_disagreement")
     time_interaction_tokens = ("is_jan_or_dec", "_x_daytime_10_19")
     direction_interaction_tokens = ("_x_sector_W", "_x_sector_SW", "_x_wd_sin", "_x_wd_cos")
@@ -318,19 +370,43 @@ def feature_family_columns(columns: list[str], family: str) -> list[str]:
     for col in columns:
         is_stage1_interaction = any(token in col for token in stage1_tokens)
         is_calendar = col.startswith(calendar_prefixes)
-        is_core = (is_calendar or any(token in col for token in core_tokens)) and not is_stage1_interaction
-        is_highwind = any(token in col for token in highwind_tokens)
+        is_group_lowwind = any(token in col for token in group_lowwind_tokens)
+        is_group_highwind = any(token in col for token in group_highwind_tokens) and col.startswith(("g1_", "g2_", "g3_"))
+        is_stage2_group_wind = is_group_lowwind or is_group_highwind
         is_disagreement = any(token in col for token in disagreement_tokens)
+        is_core = (
+            (is_calendar and not is_disagreement)
+            or any(token in col for token in core_tokens)
+        ) and not is_stage1_interaction and not is_stage2_group_wind
+        is_highwind = any(token in col for token in highwind_tokens)
         is_hard_weighted_disagreement = any(token in col for token in hard_weight_tokens)
         is_clean_base_disagreement = is_disagreement and not is_hard_weighted_disagreement and not is_stage1_interaction
         is_weak_direction = any(token in col for token in weak_direction_tokens)
         is_time_interaction = any(token in col for token in time_interaction_tokens)
         is_direction_interaction = any(token in col for token in direction_interaction_tokens)
+        is_gfs = col.startswith(("gfs_", "g1_gfs_", "g2_gfs_", "g3_gfs_")) or "_gfs_" in col
+        is_ldaps = col.startswith(("ldaps_", "g1_ldaps_", "g2_ldaps_", "g3_ldaps_")) or "_ldaps_" in col
+        is_gfs_signal = is_gfs and not is_disagreement and not is_stage2_group_wind
+        is_ldaps_signal = is_ldaps and not is_disagreement and not is_stage2_group_wind
         if family == "spatial_core" and is_core:
             selected.append(col)
         elif family == "highwind" and (is_core or is_highwind):
             selected.append(col)
         elif family == "disagreement" and (is_core or is_disagreement):
+            selected.append(col)
+        elif family == "gfs_only" and ((is_calendar and not is_disagreement) or is_gfs_signal):
+            selected.append(col)
+        elif family == "ldaps_only" and ((is_calendar and not is_disagreement) or is_ldaps_signal):
+            selected.append(col)
+        elif family == "gfs_plus_disagreement" and (
+            is_calendar
+            or is_gfs_signal
+            or is_clean_base_disagreement
+        ):
+            selected.append(col)
+        elif family == "lowwind" and (is_core or is_group_lowwind):
+            selected.append(col)
+        elif family == "group_highwind" and (is_core or is_group_highwind):
             selected.append(col)
         elif family == "time_interaction" and (
             (is_core and not is_weak_direction)
@@ -967,6 +1043,14 @@ def parse_candidates(value: str) -> list[str]:
             "xgb_spatial_abs_v2_hardened",
             "lgb_time_interaction_l1_v2",
             "lgb_direction_interaction_l1_v2",
+        ]
+    if value == "stage2":
+        return [
+            "lgb_gfs_only_l1_v2",
+            "lgb_ldaps_only_l1_v2",
+            "lgb_gfs_plus_disagreement_l1_v2",
+            "lgb_lowwind_l1_v2",
+            "lgb_group_highwind_l1_v2",
         ]
     if value == "minimal":
         return ["lgb_spatial_l1_v2", "cat_spatial_mae_v2", "xgb_spatial_abs_v2"]

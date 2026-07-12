@@ -1,0 +1,21 @@
+{
+  "run_id": "lgb_gfs_only_l1_v2",
+  "family": "lightgbm",
+  "objective": "regression_l1",
+  "feature_family": "gfs_only",
+  "clip_policy": "capacity",
+  "fold_schema_version": "rolling_3fold_v1",
+  "max_estimators": 1400,
+  "learning_rate": 0.035,
+  "final_n_estimators": {
+    "kpx_group_1": 387,
+    "kpx_group_2": 361,
+    "kpx_group_3": 214
+  },
+  "selected_feature_counts": {
+    "kpx_group_1": 740,
+    "kpx_group_2": 740,
+    "kpx_group_3": 739
+  },
+  "created_at_utc": "2026-07-12 03:02:40 UTC"
+}

@@ -777,7 +777,105 @@ def target_features(base: BaseFeatureFrames, target: str, is_test: bool) -> pd.D
         ],
         axis=1,
     )
+    features = add_group_local_wind_features(features, target)
     return features.copy()
+
+
+def wind_columns_for_prefix(frame: pd.DataFrame, prefix: str, wind_name: str) -> list[str]:
+    tokens = (
+        f"{prefix}_local_{wind_name}_dw",
+        f"{prefix}_local_nearest1_{wind_name}_mean",
+        f"{prefix}_local_nearest3_{wind_name}_mean",
+        f"{prefix}_local_nearest4_{wind_name}_mean",
+        f"{prefix}_local_grid",
+    )
+    return [
+        col
+        for col in frame.columns
+        if any(col.startswith(token) for token in tokens)
+        and col.endswith(wind_name)
+        or col in {
+            f"{prefix}_local_{wind_name}_dw",
+            f"{prefix}_local_nearest1_{wind_name}_mean",
+            f"{prefix}_local_nearest3_{wind_name}_mean",
+            f"{prefix}_local_nearest4_{wind_name}_mean",
+        }
+    ]
+
+
+def add_group_local_wind_features(frame: pd.DataFrame, target: str) -> pd.DataFrame:
+    out = frame.copy()
+    group_id = TARGET_COLS.index(target) + 1
+    group_prefix = f"g{group_id}"
+    sources = {
+        "gfs_ws100": wind_columns_for_prefix(out, "gfs", "ws100"),
+        "gfs_ws80": wind_columns_for_prefix(out, "gfs", "ws80"),
+        "ldaps_ws50": wind_columns_for_prefix(out, "ldaps", "ws50"),
+    }
+
+    low_thresholds = [3.0, 4.0, 5.0]
+    high_thresholds = [18.0, 20.0, 21.0, 22.0]
+    source_low_ratios: dict[float, list[pd.Series]] = {threshold: [] for threshold in low_thresholds}
+    source_low_deficits: dict[float, list[pd.Series]] = {threshold: [] for threshold in low_thresholds}
+    source_high_ratios: dict[float, list[pd.Series]] = {threshold: [] for threshold in high_thresholds}
+    source_high_excess: dict[float, list[pd.Series]] = {threshold: [] for threshold in high_thresholds}
+
+    for source_name, cols in sources.items():
+        if not cols:
+            continue
+        values = out[cols].astype(float)
+        valid_count = values.notna().sum(axis=1).replace(0, np.nan)
+        for threshold in low_thresholds:
+            below = values.lt(threshold).where(values.notna())
+            ratio = below.sum(axis=1, min_count=1) / valid_count
+            deficit = (threshold - values).clip(lower=0).sum(axis=1, min_count=1) / valid_count
+            out[f"{group_prefix}_{source_name}_low_wind_grid_ratio_{int(threshold)}"] = ratio
+            out[f"{group_prefix}_{source_name}_low_wind_deficit_{int(threshold)}"] = deficit
+            source_low_ratios[threshold].append(ratio)
+            source_low_deficits[threshold].append(deficit)
+
+        for threshold in high_thresholds:
+            above = values.ge(threshold).where(values.notna())
+            ratio = above.sum(axis=1, min_count=1) / valid_count
+            excess = (values - threshold).clip(lower=0).sum(axis=1, min_count=1) / valid_count
+            out[f"{group_prefix}_{source_name}_highwind_grid_ratio_{int(threshold)}"] = ratio
+            out[f"{group_prefix}_{source_name}_highwind_excess_{int(threshold)}"] = excess
+            out[f"{group_prefix}_{source_name}_cutout_risk_{int(threshold)}"] = ratio * excess
+            source_high_ratios[threshold].append(ratio)
+            source_high_excess[threshold].append(excess)
+
+    for threshold in low_thresholds:
+        if source_low_ratios[threshold]:
+            ratio_frame = pd.concat(source_low_ratios[threshold], axis=1)
+            deficit_frame = pd.concat(source_low_deficits[threshold], axis=1)
+            out[f"{group_prefix}_low_wind_grid_ratio_{int(threshold)}"] = ratio_frame.max(axis=1, skipna=True)
+            out[f"{group_prefix}_low_wind_flag_{int(threshold)}"] = (
+                out[f"{group_prefix}_low_wind_grid_ratio_{int(threshold)}"] > 0
+            ).astype(float)
+            out[f"{group_prefix}_low_wind_deficit_{int(threshold)}"] = deficit_frame.max(axis=1, skipna=True)
+
+    for threshold in high_thresholds:
+        if source_high_ratios[threshold]:
+            ratio_frame = pd.concat(source_high_ratios[threshold], axis=1)
+            excess_frame = pd.concat(source_high_excess[threshold], axis=1)
+            out[f"{group_prefix}_highwind_grid_ratio_{int(threshold)}"] = ratio_frame.max(axis=1, skipna=True)
+            out[f"{group_prefix}_highwind_excess_{int(threshold)}"] = excess_frame.max(axis=1, skipna=True)
+            out[f"{group_prefix}_cutout_risk_{int(threshold)}"] = (
+                out[f"{group_prefix}_highwind_grid_ratio_{int(threshold)}"]
+                * out[f"{group_prefix}_highwind_excess_{int(threshold)}"]
+            )
+
+    if group_id == 1:
+        out[f"{group_prefix}_preferred_highwind_risk"] = out.get(f"{group_prefix}_cutout_risk_18", np.nan)
+    elif group_id == 2:
+        out[f"{group_prefix}_preferred_highwind_risk"] = out.get(f"{group_prefix}_cutout_risk_20", np.nan)
+    else:
+        out[f"{group_prefix}_preferred_highwind_risk"] = out.get(f"{group_prefix}_cutout_risk_21", np.nan)
+        if f"{group_prefix}_cutout_risk_21" in out.columns and f"{group_prefix}_cutout_risk_18" in out.columns:
+            out[f"{group_prefix}_cutout_risk_21_minus_18"] = (
+                out[f"{group_prefix}_cutout_risk_21"] - out[f"{group_prefix}_cutout_risk_18"]
+            )
+    return out
 
 
 def feature_digest(series: pd.Series) -> str:

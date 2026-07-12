@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shlex
 import shutil
@@ -18,6 +19,9 @@ COLAB_DIR = ROOT / ".colab"
 REMOTE_ROOT = "/content"
 REMOTE_ARCHIVE = f"{REMOTE_ROOT}/seawind_payload.tar.gz"
 REMOTE_RESULT_ARCHIVE = f"{REMOTE_ROOT}/seawind_results.tar.gz"
+REMOTE_RESULT_CHUNK_DIR = f"{REMOTE_ROOT}/seawind_result_chunks"
+REMOTE_RESULT_MANIFEST = f"{REMOTE_ROOT}/seawind_result_chunks_manifest.json"
+RESULT_CHUNK_MB = 20
 DEFAULT_COMMAND = ["python", "train_gbdt_candidates_v2.py", "--candidates", "minimal"]
 TRAINING_PACKAGES = [
     "lightgbm",
@@ -191,6 +195,7 @@ def remote_runner_code(config: dict[str, object]) -> str:
         f"""
         from __future__ import annotations
 
+        import hashlib
         import json
         import os
         import shlex
@@ -233,6 +238,55 @@ def remote_runner_code(config: dict[str, object]) -> str:
             print(f"Created result archive: {{archive_path}}", flush=True)
 
 
+        def file_sha256(path):
+            digest = hashlib.sha256()
+            with path.open("rb") as source:
+                while True:
+                    chunk = source.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+            return digest.hexdigest()
+
+
+        def split_result_archive(archive_path):
+            chunk_dir = Path(CONFIG["remote_result_chunk_dir"])
+            if chunk_dir.exists():
+                shutil.rmtree(chunk_dir)
+            chunk_dir.mkdir(parents=True, exist_ok=True)
+            chunk_size = int(CONFIG["result_chunk_mb"]) * 1024 * 1024
+            parts = []
+            with archive_path.open("rb") as source:
+                index = 0
+                while True:
+                    chunk = source.read(chunk_size)
+                    if not chunk:
+                        break
+                    part = chunk_dir / f"{{archive_path.name}}.part{{index:03d}}"
+                    part.write_bytes(chunk)
+                    parts.append({{
+                        "name": part.name,
+                        "path": str(part),
+                        "size": part.stat().st_size,
+                        "sha256": file_sha256(part),
+                    }})
+                    index += 1
+            manifest = {{
+                "archive_name": archive_path.name,
+                "archive_size": archive_path.stat().st_size,
+                "archive_sha256": file_sha256(archive_path),
+                "chunk_dir": str(chunk_dir),
+                "parts": parts,
+            }}
+            manifest_path = Path(CONFIG["remote_result_manifest"])
+            manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            print(
+                f"Created result chunks: {{len(parts)}} files under {{chunk_dir}}; "
+                f"manifest={{manifest_path}}",
+                flush=True,
+            )
+
+
         def main():
             remote_root = Path(CONFIG["remote_root"])
             archive_path = Path(CONFIG["remote_archive"])
@@ -262,7 +316,9 @@ def remote_runner_code(config: dict[str, object]) -> str:
             if CONFIG["use_gpu"]:
                 env["SEAWIND_USE_GPU"] = "1"
             run(CONFIG["command"], cwd=workdir, env=env)
-            build_result_archive(workdir, Path(CONFIG["remote_result_archive"]))
+            result_archive = Path(CONFIG["remote_result_archive"])
+            build_result_archive(workdir, result_archive)
+            split_result_archive(result_archive)
 
 
         main()
@@ -307,6 +363,9 @@ def write_remote_runner(args: argparse.Namespace, remote_payload_parts: list[str
         "remote_archive": REMOTE_ARCHIVE,
         "payload_parts": remote_payload_parts,
         "remote_result_archive": REMOTE_RESULT_ARCHIVE,
+        "remote_result_chunk_dir": REMOTE_RESULT_CHUNK_DIR,
+        "remote_result_manifest": REMOTE_RESULT_MANIFEST,
+        "result_chunk_mb": RESULT_CHUNK_MB,
         "packages": TRAINING_PACKAGES,
         "command": args.command,
         "use_gpu": bool(args.gpu),
@@ -330,7 +389,11 @@ def session_active(session: str) -> bool:
     if result.stderr:
         print(result.stderr, end="", flush=True)
     output = f"{result.stdout}\n{result.stderr}".lower()
-    return result.returncode == 0 and "session" in output and "not found" not in output
+    return (
+        result.returncode == 0
+        and "not found" not in output
+        and "appears to be lost" not in output
+    )
 
 
 def start_session(args: argparse.Namespace) -> bool:
@@ -360,11 +423,109 @@ def safe_extract(archive_path: Path, dest: Path) -> None:
         tar.extractall(dest)
 
 
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while True:
+            chunk = source.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def download_with_candidates(
+    session: str,
+    remote_candidates: list[str],
+    local_path: Path,
+    *,
+    attempts: int = 3,
+) -> None:
+    last_error: subprocess.CalledProcessError | None = None
+    for attempt in range(1, attempts + 1):
+        for remote_path in remote_candidates:
+            try:
+                run(["colab", "download", "-s", session, remote_path, str(local_path)])
+                return
+            except subprocess.CalledProcessError as exc:
+                last_error = exc
+        if attempt < attempts:
+            print(f"Download attempt {attempt} failed; retrying shortly.", flush=True)
+            time.sleep(5)
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("No remote download candidates were provided.")
+
+
+def download_chunked_results(args: argparse.Namespace, archive_path: Path) -> None:
+    manifest_path = archive_path.with_suffix(archive_path.suffix + ".manifest.json")
+    manifest_candidates = [
+        REMOTE_RESULT_MANIFEST,
+        Path(REMOTE_RESULT_MANIFEST).name,
+        str(Path(REMOTE_RESULT_MANIFEST).relative_to(REMOTE_ROOT)),
+    ]
+    download_with_candidates(args.session, manifest_candidates, manifest_path, attempts=5)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    parts = manifest.get("parts", [])
+    if not parts:
+        raise RuntimeError("Remote result chunk manifest has no parts.")
+
+    chunk_dir = archive_path.parent / f"{archive_path.stem}_chunks"
+    if chunk_dir.exists():
+        shutil.rmtree(chunk_dir)
+    chunk_dir.mkdir(parents=True, exist_ok=True)
+
+    local_parts: list[Path] = []
+    for part in parts:
+        name = str(part["name"])
+        remote_path = str(part["path"])
+        local_part = chunk_dir / name
+        remote_candidates = [
+            remote_path,
+            name,
+            str(Path(remote_path).relative_to(REMOTE_ROOT)),
+        ]
+        download_with_candidates(args.session, remote_candidates, local_part, attempts=5)
+        expected_size = int(part["size"])
+        if local_part.stat().st_size != expected_size:
+            raise RuntimeError(
+                f"Downloaded chunk size mismatch for {name}: "
+                f"{local_part.stat().st_size} != {expected_size}"
+            )
+        expected_sha = str(part.get("sha256", ""))
+        if expected_sha and sha256_file(local_part) != expected_sha:
+            raise RuntimeError(f"Downloaded chunk checksum mismatch for {name}")
+        local_parts.append(local_part)
+
+    with archive_path.open("wb") as output:
+        for part in local_parts:
+            with part.open("rb") as source:
+                shutil.copyfileobj(source, output)
+
+    if archive_path.stat().st_size != int(manifest["archive_size"]):
+        raise RuntimeError(
+            f"Reassembled archive size mismatch: "
+            f"{archive_path.stat().st_size} != {manifest['archive_size']}"
+        )
+    expected_archive_sha = str(manifest.get("archive_sha256", ""))
+    if expected_archive_sha and sha256_file(archive_path) != expected_archive_sha:
+        raise RuntimeError("Reassembled archive checksum mismatch.")
+
+
 def download_results(args: argparse.Namespace) -> None:
     args.result_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     archive_path = args.result_dir / f"{args.session}_{stamp}_results.tar.gz"
-    run(["colab", "download", "-s", args.session, REMOTE_RESULT_ARCHIVE, str(archive_path)])
+    remote_candidates = [
+        REMOTE_RESULT_ARCHIVE,
+        Path(REMOTE_RESULT_ARCHIVE).name,
+        str(Path(REMOTE_RESULT_ARCHIVE).relative_to(REMOTE_ROOT)),
+    ]
+    try:
+        download_with_candidates(args.session, remote_candidates, archive_path, attempts=5)
+    except subprocess.CalledProcessError:
+        print("Whole result archive download failed; trying chunked download.", flush=True)
+        download_chunked_results(args, archive_path)
     if args.merge_results:
         safe_extract(archive_path, ROOT)
         from report_results import build_dashboard
@@ -393,6 +554,7 @@ def main() -> None:
     created_session = False
     exec_failed = False
     downloaded = False
+    download_failed = False
     try:
         created_session = start_session(args)
         if remote_payload_parts:
@@ -420,10 +582,18 @@ def main() -> None:
             downloaded = True
             raise
         if not args.skip_download:
-            download_results(args)
-            downloaded = True
+            try:
+                download_results(args)
+                downloaded = True
+            except subprocess.CalledProcessError:
+                download_failed = True
+                print(
+                    "Result download failed. Keeping the Colab session alive for manual recovery.",
+                    flush=True,
+                )
+                raise
     finally:
-        if created_session and not args.keep and (not exec_failed or downloaded):
+        if created_session and not args.keep and not download_failed and (downloaded or args.skip_download):
             run(["colab", "stop", "-s", args.session], check=False)
 
 
