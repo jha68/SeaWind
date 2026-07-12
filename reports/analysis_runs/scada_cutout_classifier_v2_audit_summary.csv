@@ -1,0 +1,2 @@
+﻿candidate,family,objective,feature_family,clip_policy,mean_score,mean_mae,fold_score_mean,fold_score_std,fold_robust_score,mean_ap_lift,valid_fold_count,gate_pass,submit_path,oof_predictions_path
+cutout_label_kpx_group_3,lightgbm_classifier,binary,group_highwind,n/a,,,,,,,0,False,,reports/analysis_runs/scada_cutout_classifier_v2_audit_predictions.csv

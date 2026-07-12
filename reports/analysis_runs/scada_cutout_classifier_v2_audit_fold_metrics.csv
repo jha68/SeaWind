@@ -1,0 +1,4 @@
+﻿candidate,target,fold_id,train_rows,valid_rows,positive_rate,official_score,mae,roc_auc,average_precision,ap_lift,brier,best_iteration,note
+cutout_label_kpx_group_3,kpx_group_3,G3-F1,4343,4416,0.0022644927536231885,,,,,,,,single-class train or validation fold
+cutout_label_kpx_group_3,kpx_group_3,G3-F2,8759,4368,0.0,,,,,,,,single-class train or validation fold
+cutout_label_kpx_group_3,kpx_group_3,G3-F3,13127,4416,0.0,,,,,,,,single-class train or validation fold

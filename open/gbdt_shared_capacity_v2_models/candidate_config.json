@@ -1,0 +1,19 @@
+{
+  "run_id": "gbdt_shared_capacity_v2",
+  "family": "lightgbm",
+  "objective": "regression_l1",
+  "feature_family": "shared_capacity",
+  "clip_policy": "capacity",
+  "sample_weight_policy": "uniform",
+  "interpolate": false,
+  "regularization_profile": "default",
+  "fold_schema_version": "rolling_3fold_v1",
+  "max_estimators": 1400,
+  "learning_rate": 0.035,
+  "final_n_estimators": {
+    "kpx_group_1": 224,
+    "kpx_group_2": 223,
+    "kpx_group_3": 193
+  },
+  "created_at_utc": "2026-07-12 05:44:20 UTC"
+}

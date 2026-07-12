@@ -36,6 +36,9 @@ class CandidateSpec:
     learning_rate: float
     feature_family: str = "spatial_full"
     clip_policy: str = "capacity"
+    sample_weight_policy: str = "uniform"
+    interpolate: bool = False
+    regularization_profile: str = "default"
 
 
 CANDIDATES: dict[str, CandidateSpec] = {
@@ -138,6 +141,70 @@ CANDIDATES: dict[str, CandidateSpec] = {
         max_estimators=1400,
         learning_rate=0.035,
         feature_family="group_highwind",
+    ),
+    "lgb_spatial_l1_official_focus_v2": CandidateSpec(
+        run_id="lgb_spatial_l1_official_focus_v2",
+        run_name="LightGBM Spatial L1 Official-Focus V2",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="lgb_spatial_l1_official_focus_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="spatial_full_hardened",
+        sample_weight_policy="official_focus",
+    ),
+    "lgb_spatial_l1_generation_weighted_v2": CandidateSpec(
+        run_id="lgb_spatial_l1_generation_weighted_v2",
+        run_name="LightGBM Spatial L1 Generation-Weighted V2",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="lgb_spatial_l1_generation_weighted_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="spatial_full_hardened",
+        sample_weight_policy="generation_weighted",
+    ),
+    "lgb_spatial_core_l1_v2": CandidateSpec(
+        run_id="lgb_spatial_core_l1_v2",
+        run_name="LightGBM Spatial Core L1 V2",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="lgb_spatial_core_l1_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="spatial_core",
+    ),
+    "lgb_spatial_l1_forward_interp_v2": CandidateSpec(
+        run_id="lgb_spatial_l1_forward_interp_v2",
+        run_name="LightGBM Spatial L1 Forward Interpolation V2",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="lgb_spatial_l1_forward_interp_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="spatial_full_hardened",
+        interpolate=True,
+    ),
+    "lgb_spatial_l1_g3_regularized_v2": CandidateSpec(
+        run_id="lgb_spatial_l1_g3_regularized_v2",
+        run_name="LightGBM Spatial L1 Group3-Regularized V2",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="lgb_spatial_l1_g3_regularized_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="spatial_full_hardened",
+        regularization_profile="g3_stronger",
+    ),
+    "gbdt_shared_capacity_v2": CandidateSpec(
+        run_id="gbdt_shared_capacity_v2",
+        run_name="GBDT Shared Capacity-Factor V2",
+        family="lightgbm",
+        objective="regression_l1",
+        model_version="gbdt_shared_capacity_v2",
+        max_estimators=1400,
+        learning_rate=0.035,
+        feature_family="shared_capacity",
     ),
     "lgb_spatial_l1_v2": CandidateSpec(
         run_id="lgb_spatial_l1_v2",
@@ -388,7 +455,7 @@ def feature_family_columns(columns: list[str], family: str) -> list[str]:
         is_ldaps = col.startswith(("ldaps_", "g1_ldaps_", "g2_ldaps_", "g3_ldaps_")) or "_ldaps_" in col
         is_gfs_signal = is_gfs and not is_disagreement and not is_stage2_group_wind
         is_ldaps_signal = is_ldaps and not is_disagreement and not is_stage2_group_wind
-        if family == "spatial_core" and is_core:
+        if family in {"spatial_core", "shared_capacity"} and is_core:
             selected.append(col)
         elif family == "highwind" and (is_core or is_highwind):
             selected.append(col)
@@ -426,7 +493,16 @@ def feature_family_columns(columns: list[str], family: str) -> list[str]:
 
 
 def select_feature_frame(frame: pd.DataFrame, family: str) -> pd.DataFrame:
-    return frame.loc[:, feature_family_columns(list(frame.columns), family)].copy()
+    selected = frame.loc[:, feature_family_columns(list(frame.columns), family)].copy()
+    return coerce_numeric_frame(selected)
+
+
+def coerce_numeric_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    selected = frame.copy()
+    for col in selected.columns:
+        if not pd.api.types.is_numeric_dtype(selected[col]):
+            selected[col] = pd.to_numeric(selected[col], errors="coerce")
+    return selected
 
 
 def fold_masks(labels: pd.DataFrame, target: str, fold: Any) -> tuple[pd.Series, pd.Series]:
@@ -443,8 +519,10 @@ def fold_masks(labels: pd.DataFrame, target: str, fold: Any) -> tuple[pd.Series,
     return train_mask, valid_mask
 
 
-def target_hyperparams(target: str, family: str) -> dict[str, Any]:
+def target_hyperparams(target: str, family: str, profile: str = "default") -> dict[str, Any]:
     if family == "lightgbm":
+        if profile == "g3_stronger" and target == "kpx_group_3":
+            return {"num_leaves": 31, "min_child_samples": 120, "reg_lambda": 4.0, "colsample_bytree": 0.70}
         if target == "kpx_group_3":
             return {"num_leaves": 47, "min_child_samples": 80, "reg_lambda": 2.0, "colsample_bytree": 0.78}
         return {"num_leaves": 79, "min_child_samples": 45, "reg_lambda": 1.0, "colsample_bytree": 0.85}
@@ -460,7 +538,7 @@ def target_hyperparams(target: str, family: str) -> dict[str, Any]:
 
 
 def make_model(spec: CandidateSpec, target: str, n_estimators: int, early_stopping: bool) -> Any:
-    params = target_hyperparams(target, spec.family)
+    params = target_hyperparams(target, spec.family, spec.regularization_profile)
     if spec.family == "lightgbm":
         return lgb.LGBMRegressor(
             objective=spec.objective,
@@ -522,6 +600,8 @@ def fit_model(
     y_valid: pd.Series | None,
     n_estimators: int,
     early_stopping: bool,
+    sample_weight_fit: np.ndarray | None = None,
+    sample_weight_valid: np.ndarray | None = None,
 ) -> Any:
     model = make_model(spec, target, n_estimators=n_estimators, early_stopping=early_stopping)
     if spec.family == "lightgbm":
@@ -530,15 +610,39 @@ def fit_model(
         if early_stopping and x_valid is not None and y_valid is not None:
             callbacks = [lgb.early_stopping(80, verbose=False)]
             eval_set = [(x_valid, y_valid)]
-        model.fit(x_fit, y_fit, eval_set=eval_set, eval_metric="mae", callbacks=callbacks)
+        eval_sample_weight = [sample_weight_valid] if eval_set is not None and sample_weight_valid is not None else None
+        model.fit(
+            x_fit,
+            y_fit,
+            sample_weight=sample_weight_fit,
+            eval_set=eval_set,
+            eval_sample_weight=eval_sample_weight,
+            eval_metric="mae",
+            callbacks=callbacks,
+        )
         return model
     if spec.family == "catboost":
         eval_set = (x_valid, y_valid) if early_stopping and x_valid is not None and y_valid is not None else None
-        model.fit(x_fit, y_fit, eval_set=eval_set, use_best_model=eval_set is not None, verbose=False)
+        model.fit(
+            x_fit,
+            y_fit,
+            sample_weight=sample_weight_fit,
+            eval_set=eval_set,
+            use_best_model=eval_set is not None,
+            verbose=False,
+        )
         return model
     if spec.family == "xgboost":
         eval_set = [(x_valid, y_valid)] if early_stopping and x_valid is not None and y_valid is not None else None
-        model.fit(x_fit, y_fit, eval_set=eval_set, verbose=False)
+        eval_sample_weight = [sample_weight_valid] if eval_set is not None and sample_weight_valid is not None else None
+        model.fit(
+            x_fit,
+            y_fit,
+            sample_weight=sample_weight_fit,
+            eval_set=eval_set,
+            sample_weight_eval_set=eval_sample_weight,
+            verbose=False,
+        )
         return model
     raise ValueError(f"Unknown family: {spec.family}")
 
@@ -601,6 +705,19 @@ def metrics_from_predictions(target: str, pred: pd.DataFrame) -> dict[str, Any]:
     return metrics
 
 
+def sample_weights(labels: pd.DataFrame, target: str, mask: pd.Series, policy: str) -> np.ndarray | None:
+    if policy == "uniform":
+        return None
+
+    cf = (labels.loc[mask, target].to_numpy(dtype=float) / CAPACITY_KWH[target]).clip(0.0, 1.2)
+    if policy == "official_focus":
+        return np.where(cf < 0.10, 0.25, 1.0).astype(float)
+    if policy == "generation_weighted":
+        return (0.35 + 0.65 * np.clip(cf, 0.0, 1.0)).astype(float)
+
+    raise ValueError(f"Unknown sample weight policy: {policy}")
+
+
 def candidate_config_matches(path: Path, spec: CandidateSpec) -> bool:
     if not path.exists():
         return False
@@ -614,8 +731,16 @@ def candidate_config_matches(path: Path, spec: CandidateSpec) -> bool:
         "objective": spec.objective,
         "feature_family": spec.feature_family,
         "clip_policy": spec.clip_policy,
+        "sample_weight_policy": spec.sample_weight_policy,
+        "interpolate": spec.interpolate,
+        "regularization_profile": spec.regularization_profile,
     }
-    if not all(config.get(key) == value for key, value in expected.items()):
+    defaults = {
+        "sample_weight_policy": "uniform",
+        "interpolate": False,
+        "regularization_profile": "default",
+    }
+    if not all(config.get(key, defaults.get(key)) == value for key, value in expected.items()):
         return False
 
     config_schema = config.get("fold_schema_version")
@@ -691,7 +816,7 @@ def train_candidate(spec: CandidateSpec, bundle: Any, output_root: Path, report_
 
     for target in TARGET_COLS:
         x_train = select_feature_frame(bundle.x_train[target], spec.feature_family)
-        x_test = bundle.x_test[target].loc[:, x_train.columns].copy()
+        x_test = coerce_numeric_frame(bundle.x_test[target].loc[:, x_train.columns])
         selected_feature_columns[target] = list(x_train.columns)
         target_best_iterations = []
         target_folds = [fold for fold in rolling_fold_definitions() if fold.target == target]
@@ -703,6 +828,8 @@ def train_candidate(spec: CandidateSpec, bundle: Any, output_root: Path, report_
 
             y_fit = labels.loc[train_mask, target] / CAPACITY_KWH[target]
             y_valid = labels.loc[valid_mask, target] / CAPACITY_KWH[target]
+            fit_weight = sample_weights(labels, target, train_mask, spec.sample_weight_policy)
+            valid_weight = sample_weights(labels, target, valid_mask, spec.sample_weight_policy)
             model = fit_model(
                 spec,
                 target,
@@ -712,6 +839,8 @@ def train_candidate(spec: CandidateSpec, bundle: Any, output_root: Path, report_
                 y_valid,
                 n_estimators=spec.max_estimators,
                 early_stopping=True,
+                sample_weight_fit=fit_weight,
+                sample_weight_valid=valid_weight,
             )
             best_iter = best_iteration(model, spec.max_estimators)
             target_best_iterations.append(best_iter)
@@ -752,6 +881,7 @@ def train_candidate(spec: CandidateSpec, bundle: Any, output_root: Path, report_
         final_n_estimators[target] = final_iter
         full_mask = labels[target].notna()
         final_y = labels.loc[full_mask, target] / CAPACITY_KWH[target]
+        final_weight = sample_weights(labels, target, full_mask, spec.sample_weight_policy)
         final_model = fit_model(
             spec,
             target,
@@ -761,6 +891,7 @@ def train_candidate(spec: CandidateSpec, bundle: Any, output_root: Path, report_
             None,
             n_estimators=final_iter,
             early_stopping=False,
+            sample_weight_fit=final_weight,
         )
         pred_test_cf_raw = np.asarray(final_model.predict(x_test), dtype=float)
         pred_test_raw = pred_test_cf_raw * CAPACITY_KWH[target]
@@ -794,6 +925,9 @@ def train_candidate(spec: CandidateSpec, bundle: Any, output_root: Path, report_
                 "objective": spec.objective,
                 "feature_family": spec.feature_family,
                 "clip_policy": spec.clip_policy,
+                "sample_weight_policy": spec.sample_weight_policy,
+                "interpolate": spec.interpolate,
+                "regularization_profile": spec.regularization_profile,
                 "fold_schema_version": FOLD_SCHEMA_VERSION,
                 "max_estimators": spec.max_estimators,
                 "learning_rate": spec.learning_rate,
@@ -896,6 +1030,9 @@ def model_description(spec: CandidateSpec, validation_metrics: pd.DataFrame, fol
 - objective/loss: `{spec.objective}`
 - feature family: `{spec.feature_family}`
 - clip policy: `{spec.clip_policy}`
+- sample weight policy: `{spec.sample_weight_policy}`
+- weather interpolation: `{spec.interpolate}`
+- regularization profile: `{spec.regularization_profile}`
 - feature 생성: `features_gbdt_v2.py`
 - target: 발전량 원값이 아니라 capacity factor
 - 학습 단위: `kpx_group_1`, `kpx_group_2`, `kpx_group_3`별 독립 모델
@@ -943,6 +1080,9 @@ def create_candidates_summary(
                 "objective": CANDIDATES[candidate_id].objective,
                 "feature_family": CANDIDATES[candidate_id].feature_family,
                 "clip_policy": CANDIDATES[candidate_id].clip_policy,
+                "sample_weight_policy": CANDIDATES[candidate_id].sample_weight_policy,
+                "interpolate": CANDIDATES[candidate_id].interpolate,
+                "regularization_profile": CANDIDATES[candidate_id].regularization_profile,
                 "mean_score": float(validation_metrics["official_score"].mean()),
                 "mean_mae": float(validation_metrics["mae"].mean()),
                 "fold_score_mean": float(fold_metrics["official_score"].mean()),
@@ -1052,6 +1192,14 @@ def parse_candidates(value: str) -> list[str]:
             "lgb_lowwind_l1_v2",
             "lgb_group_highwind_l1_v2",
         ]
+    if value == "stage3":
+        return [
+            "lgb_spatial_l1_official_focus_v2",
+            "lgb_spatial_l1_generation_weighted_v2",
+            "lgb_spatial_core_l1_v2",
+            "lgb_spatial_l1_forward_interp_v2",
+            "lgb_spatial_l1_g3_regularized_v2",
+        ]
     if value == "minimal":
         return ["lgb_spatial_l1_v2", "cat_spatial_mae_v2", "xgb_spatial_abs_v2"]
     if value == "phase4":
@@ -1078,7 +1226,7 @@ def parse_candidates(value: str) -> list[str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train minimum atomic GBDT v2 candidates with rolling OOF folds.")
-    parser.add_argument("--candidates", default="minimal", help="'minimal', 'phase4', 'all', or comma-separated candidate ids.")
+    parser.add_argument("--candidates", default="minimal", help="'minimal', 'stage1', 'stage2', 'stage3', 'phase4', 'all', or comma-separated candidate ids.")
     parser.add_argument("--output-root", default=str(DATA_DIR), help="Output root for submit/model files.")
     parser.add_argument("--report-dir", default=str(REPORT_DIR), help="Dashboard report directory.")
     parser.add_argument("--analysis-run-id", default="gbdt_candidates_v2_audit", help="Analysis run id for candidate summary.")
@@ -1089,20 +1237,22 @@ def main() -> None:
     output_root = Path(args.output_root)
     report_dir = Path(args.report_dir)
 
-    print("Building v2 feature bundle...", flush=True)
-    bundle = build_feature_bundle(DATA_DIR)
-    print(
-        f"Feature bundle ready: {bundle.x_train[TARGET_COLS[0]].shape[0]} train rows, "
-        f"{bundle.x_test[TARGET_COLS[0]].shape[0]} test rows, "
-        f"{len(bundle.feature_columns[TARGET_COLS[0]])} features",
-        flush=True,
-    )
-
     results = []
+    bundles: dict[bool, Any] = {}
     for candidate in selected:
         spec = CANDIDATES[candidate]
+        if spec.interpolate not in bundles:
+            print(f"Building v2 feature bundle (interpolate={spec.interpolate})...", flush=True)
+            bundles[spec.interpolate] = build_feature_bundle(DATA_DIR, interpolate=spec.interpolate)
+            bundle = bundles[spec.interpolate]
+            print(
+                f"Feature bundle ready: {bundle.x_train[TARGET_COLS[0]].shape[0]} train rows, "
+                f"{bundle.x_test[TARGET_COLS[0]].shape[0]} test rows, "
+                f"{len(bundle.feature_columns[TARGET_COLS[0]])} features",
+                flush=True,
+            )
         print(f"Training {candidate}...", flush=True)
-        results.append(train_candidate(spec, bundle, output_root, report_dir))
+        results.append(train_candidate(spec, bundles[spec.interpolate], output_root, report_dir))
 
     create_candidates_summary(
         results,
