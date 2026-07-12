@@ -1,0 +1,1148 @@
+{
+  "run_id": "gbdt_weighted_ensemble_v2_insight",
+  "run_name": "GBDT Weighted Ensemble V2 Insight",
+  "run_type": "prediction",
+  "model_name": "GBDT Weighted Ensemble",
+  "model_info": {
+    "model_name": "GBDT Weighted Ensemble",
+    "model_version": "gbdt_weighted_ensemble_v2_insight",
+    "description": "`gbdt_weighted_ensemble_v2`는 업그레이드 계획의 Phase 5 결과입니다.\n\n구조:\n- 기존 weighted ensemble run은 후보에서 제외하고, v2 atomic GBDT 후보만 사용했습니다.\n- 후보 모델을 다시 학습하지 않고 각 후보의 3-fold OOF prediction과 2025 test prediction을 조합했습니다.\n- target별로 독립적인 non-negative weight를 찾았습니다.\n- 최적화 목표는 `mean(fold_score) - 0.3 * std(fold_score)`입니다.\n- 제약은 candidate 최대 `0.65`, family 최대 `0.85`, non-zero weight 최대 `5`입니다.\n- clipping은 Phase 4.5 결과를 반영해 기본 `capacity` 상한을 유지했습니다.\n\n최종 OOF 요약:\n- 평균 robust score: `0.589826`\n- 평균 official score: `0.599230`\n- 평균 MAE: `2139.56` kWh\n\n그룹별 최종 weight:\n\n| target | cat_disagreement_mae_v2 | cat_highwind_mae_v2 | cat_spatial_mae_v2 | cat_spatial_mae_v2_hardened | cat_spatial_rmse_v2 | gbdt_shared_capacity_v2 | lgb_direction_interaction_l1_v2 | lgb_disagreement_l1_v2 | lgb_gfs_only_l1_v2 | lgb_gfs_plus_disagreement_l1_v2 | lgb_group_highwind_l1_v2 | lgb_highwind_l1_v2 | lgb_ldaps_only_l1_v2 | lgb_lowwind_l1_v2 | lgb_spatial_core_l1_v2 | lgb_spatial_huber_v2 | lgb_spatial_l1_forward_interp_v2 | lgb_spatial_l1_g3_regularized_v2 | lgb_spatial_l1_generation_weighted_v2 | lgb_spatial_l1_official_focus_v2 | lgb_spatial_l1_v2 | lgb_spatial_l1_v2_hardened | lgb_spatial_l2_v2 | lgb_time_interaction_l1_v2 | xgb_disagreement_abs_v2 | xgb_highwind_abs_v2 | xgb_spatial_abs_v2 | xgb_spatial_abs_v2_hardened | xgb_spatial_pseudohuber_v2 |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| kpx_group_1 | 0.0000 | 0.0000 | 0.0000 | 0.1561 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0458 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.6444 | 0.1536 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |\n| kpx_group_2 | 0.0000 | 0.0000 | 0.0000 | 0.1518 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.5930 | 0.2476 | 0.0000 | 0.0000 | 0.0034 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0042 |\n| kpx_group_3 | 0.0000 | 0.1873 | 0.0000 | 0.0000 | 0.0000 | 0.0923 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.4738 | 0.2466 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |\n\n그룹별 validation 성능:\n\n| target | fold_score_mean | fold_score_std | fold_score_robust | mae | official_one_minus_nmae | official_ficr | official_score |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| kpx_group_1 | 0.58202 | 0.02530 | 0.57443 | 2196.22589 | 0.86833 | 0.31077 | 0.58955 |\n| kpx_group_2 | 0.64129 | 0.01055 | 0.63813 | 2160.67303 | 0.87273 | 0.41617 | 0.64445 |\n| kpx_group_3 | 0.56395 | 0.02343 | 0.55692 | 2061.77026 | 0.85437 | 0.27303 | 0.56370 |\n\n후보 선택 요약:\n\n| candidate | family | objective | feature_family | target | fold_score_mean | fold_score_std | fold_score_robust | fold_mae_mean | rows | official_eval_rows | mae | rmse | normalized_mae | official_nmae | official_one_minus_nmae | official_ficr | official_score | filter_reason | selected_for_ensemble | optimized_target |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| lgb_spatial_l1_v2_hardened | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_1 | 0.57365 | 0.02564 | 0.56596 | 2251.52394 | 17535 | 10498 | 2189.42660 | 3224.03024 | 0.10136 | 0.13590 | 0.86410 | 0.29839 | 0.58124 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| cat_spatial_mae_v2_hardened | catboost | MAE | spatial_full_hardened | kpx_group_1 | 0.57261 | 0.02267 | 0.56581 | 2235.70890 | 17535 | 10498 | 2183.51137 | 3255.06061 | 0.10109 | 0.13792 | 0.86208 | 0.29674 | 0.57941 |  | True | kpx_group_1 |\n| xgb_spatial_abs_v2_hardened | xgboost | reg:absoluteerror | spatial_full_hardened | kpx_group_1 | 0.57249 | 0.02387 | 0.56533 | 2257.38474 | 17535 | 10498 | 2195.56190 | 3238.02117 | 0.10165 | 0.13678 | 0.86322 | 0.29557 | 0.57940 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_time_interaction_l1_v2 | lightgbm | regression_l1 | time_interaction | kpx_group_1 | 0.56965 | 0.02165 | 0.56316 | 2292.70875 | 17535 | 10498 | 2236.66840 | 3300.11096 | 0.10355 | 0.13941 | 0.86059 | 0.29150 | 0.57605 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_direction_interaction_l1_v2 | lightgbm | regression_l1 | direction_interaction | kpx_group_1 | 0.56834 | 0.02313 | 0.56140 | 2290.74339 | 17535 | 10498 | 2234.59151 | 3296.03759 | 0.10345 | 0.13916 | 0.86084 | 0.28958 | 0.57521 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_gfs_only_l1_v2 | lightgbm | regression_l1 | gfs_only | kpx_group_1 | 0.56629 | 0.02299 | 0.55939 | 2349.73823 | 17535 | 10498 | 2282.37135 | 3366.07108 | 0.10567 | 0.14067 | 0.85933 | 0.28666 | 0.57299 | low_robust_score | False | kpx_group_1 |\n| lgb_ldaps_only_l1_v2 | lightgbm | regression_l1 | ldaps_only | kpx_group_1 | 0.54941 | 0.01924 | 0.54364 | 2483.31128 | 17535 | 10498 | 2425.17895 | 3522.93939 | 0.11228 | 0.15037 | 0.84963 | 0.26074 | 0.55519 | low_robust_score | False | kpx_group_1 |\n| lgb_gfs_plus_disagreement_l1_v2 | lightgbm | regression_l1 | gfs_plus_disagreement | kpx_group_1 | 0.57284 | 0.02263 | 0.56605 | 2265.68619 | 17535 | 10498 | 2203.52215 | 3257.46765 | 0.10201 | 0.13667 | 0.86333 | 0.29569 | 0.57951 |  | True | kpx_group_1 |\n| lgb_lowwind_l1_v2 | lightgbm | regression_l1 | lowwind | kpx_group_1 | 0.57039 | 0.02008 | 0.56437 | 2287.13524 | 17535 | 10498 | 2232.15773 | 3293.03490 | 0.10334 | 0.13896 | 0.86104 | 0.29174 | 0.57639 |  | True | kpx_group_1 |\n| lgb_group_highwind_l1_v2 | lightgbm | regression_l1 | group_highwind | kpx_group_1 | 0.56836 | 0.02052 | 0.56221 | 2286.80635 | 17535 | 10498 | 2233.06836 | 3293.45771 | 0.10338 | 0.13896 | 0.86104 | 0.28799 | 0.57451 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_spatial_l1_official_focus_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_1 | 0.57973 | 0.02588 | 0.57196 | 2363.94327 | 17535 | 10498 | 2313.16000 | 3265.40556 | 0.10709 | 0.13159 | 0.86841 | 0.30600 | 0.58721 |  | True | kpx_group_1 |\n| lgb_spatial_l1_generation_weighted_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_1 | 0.58297 | 0.02632 | 0.57508 | 2265.28969 | 17535 | 10498 | 2211.04202 | 3222.19987 | 0.10236 | 0.13228 | 0.86772 | 0.31379 | 0.59076 |  | True | kpx_group_1 |\n| lgb_spatial_core_l1_v2 | lightgbm | regression_l1 | spatial_core | kpx_group_1 | 0.56817 | 0.01932 | 0.56237 | 2288.12826 | 17535 | 10498 | 2234.42979 | 3291.03723 | 0.10345 | 0.13914 | 0.86086 | 0.28700 | 0.57393 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_spatial_l1_forward_interp_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_1 | 0.57194 | 0.02213 | 0.56530 | 2251.07955 | 17535 | 10498 | 2192.91170 | 3231.13571 | 0.10152 | 0.13617 | 0.86383 | 0.29298 | 0.57840 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_spatial_l1_g3_regularized_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_1 | 0.57194 | 0.02213 | 0.56530 | 2251.07955 | 17535 | 10498 | 2192.91170 | 3231.13571 | 0.10152 | 0.13617 | 0.86383 | 0.29298 | 0.57840 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| gbdt_shared_capacity_v2 | lightgbm | regression_l1 | shared_capacity | kpx_group_1 | 0.56858 | 0.01751 | 0.56333 | 2277.23474 | 17535 | 10498 | 2224.61478 | 3282.12058 | 0.10299 | 0.13857 | 0.86143 | 0.28624 | 0.57384 |  | True | kpx_group_1 |\n| lgb_spatial_l1_v2 | lightgbm | regression_l1 | spatial_full | kpx_group_1 | 0.57282 | 0.02268 | 0.56601 | 2252.33083 | 17535 | 10498 | 2194.05319 | 3233.11557 | 0.10158 | 0.13608 | 0.86392 | 0.29503 | 0.57948 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| cat_spatial_mae_v2 | catboost | MAE | spatial_full | kpx_group_1 | 0.57396 | 0.02501 | 0.56646 | 2261.57000 | 17535 | 10498 | 2206.23873 | 3261.19759 | 0.10214 | 0.13761 | 0.86239 | 0.30054 | 0.58146 |  | True | kpx_group_1 |\n| xgb_spatial_abs_v2 | xgboost | reg:absoluteerror | spatial_full | kpx_group_1 | 0.57483 | 0.02558 | 0.56715 | 2242.59956 | 17535 | 10498 | 2181.70229 | 3217.40088 | 0.10100 | 0.13571 | 0.86429 | 0.30058 | 0.58244 |  | True | kpx_group_1 |\n| lgb_spatial_l2_v2 | lightgbm | regression | spatial_full | kpx_group_1 | 0.57282 | 0.02502 | 0.56531 | 2307.01453 | 17535 | 10498 | 2248.80665 | 3261.50568 | 0.10411 | 0.13542 | 0.86458 | 0.29601 | 0.58029 |  | True | kpx_group_1 |\n| lgb_spatial_huber_v2 | lightgbm | huber | spatial_full | kpx_group_1 | 0.57282 | 0.02502 | 0.56531 | 2307.01453 | 17535 | 10498 | 2248.80665 | 3261.50568 | 0.10411 | 0.13542 | 0.86458 | 0.29601 | 0.58029 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_highwind_l1_v2 | lightgbm | regression_l1 | highwind | kpx_group_1 | 0.56948 | 0.02411 | 0.56224 | 2289.22797 | 17535 | 10498 | 2232.67501 | 3296.13451 | 0.10336 | 0.13902 | 0.86098 | 0.29238 | 0.57668 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_disagreement_l1_v2 | lightgbm | regression_l1 | disagreement | kpx_group_1 | 0.56909 | 0.02235 | 0.56239 | 2284.35360 | 17535 | 10498 | 2228.30984 | 3282.59569 | 0.10316 | 0.13856 | 0.86144 | 0.29003 | 0.57573 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| cat_spatial_rmse_v2 | catboost | RMSE | spatial_full | kpx_group_1 | 0.57198 | 0.02432 | 0.56468 | 2292.21498 | 17535 | 10498 | 2243.07271 | 3230.88832 | 0.10385 | 0.13467 | 0.86533 | 0.29310 | 0.57921 |  | True | kpx_group_1 |\n| cat_highwind_mae_v2 | catboost | MAE | highwind | kpx_group_1 | 0.56504 | 0.01923 | 0.55927 | 2276.58357 | 17535 | 10498 | 2225.51563 | 3305.01373 | 0.10303 | 0.14120 | 0.85880 | 0.28281 | 0.57080 | low_robust_score | False | kpx_group_1 |\n| cat_disagreement_mae_v2 | catboost | MAE | disagreement | kpx_group_1 | 0.56566 | 0.02070 | 0.55945 | 2277.42716 | 17535 | 10498 | 2225.83733 | 3313.44492 | 0.10305 | 0.14118 | 0.85882 | 0.28485 | 0.57184 | low_robust_score | False | kpx_group_1 |\n| xgb_spatial_pseudohuber_v2 | xgboost | reg:pseudohubererror | spatial_full | kpx_group_1 | 0.57311 | 0.02129 | 0.56673 | 2304.85155 | 17535 | 10498 | 2251.40710 | 3248.26124 | 0.10423 | 0.13542 | 0.86458 | 0.29442 | 0.57950 |  | True | kpx_group_1 |\n| xgb_highwind_abs_v2 | xgboost | reg:absoluteerror | highwind | kpx_group_1 | 0.56601 | 0.02254 | 0.55925 | 2297.74055 | 17535 | 10498 | 2241.87942 | 3300.19026 | 0.10379 | 0.13976 | 0.86024 | 0.28531 | 0.57278 | low_robust_score | False | kpx_group_1 |\n| xgb_disagreement_abs_v2 | xgboost | reg:absoluteerror | disagreement | kpx_group_1 | 0.56609 | 0.02141 | 0.55967 | 2291.71004 | 17535 | 10498 | 2235.72553 | 3291.21072 | 0.10351 | 0.13947 | 0.86053 | 0.28450 | 0.57252 | low_robust_score | False | kpx_group_1 |\n| lgb_spatial_l1_v2_hardened | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_2 | 0.63269 | 0.00982 | 0.62975 | 2160.92852 | 17536 | 10450 | 2120.30435 | 3212.37960 | 0.09816 | 0.12996 | 0.87004 | 0.40122 | 0.63563 |  | True | kpx_group_2 |\n| cat_spatial_mae_v2_hardened | catboost | MAE | spatial_full_hardened | kpx_group_2 | 0.63075 | 0.00893 | 0.62807 | 2155.86858 | 17536 | 10450 | 2118.44200 | 3246.88663 | 0.09808 | 0.13275 | 0.86725 | 0.39956 | 0.63340 |  | True | kpx_group_2 |\n| xgb_spatial_abs_v2_hardened | xgboost | reg:absoluteerror | spatial_full_hardened | kpx_group_2 | 0.62837 | 0.01218 | 0.62472 | 2165.54759 | 17536 | 10450 | 2120.41791 | 3213.02603 | 0.09817 | 0.13064 | 0.86936 | 0.39466 | 0.63201 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_time_interaction_l1_v2 | lightgbm | regression_l1 | time_interaction | kpx_group_2 | 0.62407 | 0.00512 | 0.62254 | 2222.89185 | 17536 | 10450 | 2188.98126 | 3302.25774 | 0.10134 | 0.13426 | 0.86574 | 0.38540 | 0.62557 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_direction_interaction_l1_v2 | lightgbm | regression_l1 | direction_interaction | kpx_group_2 | 0.62387 | 0.00452 | 0.62252 | 2216.36583 | 17536 | 10450 | 2180.98365 | 3295.15420 | 0.10097 | 0.13383 | 0.86617 | 0.38421 | 0.62519 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_gfs_only_l1_v2 | lightgbm | regression_l1 | gfs_only | kpx_group_2 | 0.62267 | 0.01098 | 0.61938 | 2257.05786 | 17536 | 10450 | 2204.87226 | 3323.12987 | 0.10208 | 0.13450 | 0.86550 | 0.38476 | 0.62513 | low_robust_score | False | kpx_group_2 |\n| lgb_ldaps_only_l1_v2 | lightgbm | regression_l1 | ldaps_only | kpx_group_2 | 0.60373 | 0.01107 | 0.60041 | 2427.04021 | 17536 | 10450 | 2388.47859 | 3568.42093 | 0.11058 | 0.14565 | 0.85435 | 0.35563 | 0.60499 | low_robust_score | False | kpx_group_2 |\n| lgb_gfs_plus_disagreement_l1_v2 | lightgbm | regression_l1 | gfs_plus_disagreement | kpx_group_2 | 0.62639 | 0.01192 | 0.62281 | 2181.48868 | 17536 | 10450 | 2131.86992 | 3230.56231 | 0.09870 | 0.13070 | 0.86930 | 0.39017 | 0.62974 |  | True | kpx_group_2 |\n| lgb_lowwind_l1_v2 | lightgbm | regression_l1 | lowwind | kpx_group_2 | 0.62177 | 0.00590 | 0.61999 | 2221.03051 | 17536 | 10450 | 2188.25393 | 3299.37896 | 0.10131 | 0.13462 | 0.86538 | 0.38121 | 0.62330 | low_robust_score | False | kpx_group_2 |\n| lgb_group_highwind_l1_v2 | lightgbm | regression_l1 | group_highwind | kpx_group_2 | 0.62455 | 0.00459 | 0.62317 | 2216.95771 | 17536 | 10450 | 2183.74653 | 3293.17584 | 0.10110 | 0.13371 | 0.86629 | 0.38544 | 0.62587 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_spatial_l1_official_focus_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_2 | 0.63528 | 0.01029 | 0.63220 | 2289.55316 | 17536 | 10450 | 2253.27142 | 3261.03885 | 0.10432 | 0.12600 | 0.87400 | 0.40271 | 0.63835 |  | True | kpx_group_2 |\n| lgb_spatial_l1_generation_weighted_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_2 | 0.63992 | 0.01070 | 0.63671 | 2219.80787 | 17536 | 10450 | 2180.20849 | 3276.25403 | 0.10094 | 0.12925 | 0.87075 | 0.41544 | 0.64310 |  | True | kpx_group_2 |\n| lgb_spatial_core_l1_v2 | lightgbm | regression_l1 | spatial_core | kpx_group_2 | 0.62212 | 0.00773 | 0.61980 | 2212.15916 | 17536 | 10450 | 2178.59003 | 3291.37600 | 0.10086 | 0.13373 | 0.86627 | 0.38251 | 0.62439 | low_robust_score | False | kpx_group_2 |\n| lgb_spatial_l1_forward_interp_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_2 | 0.63007 | 0.01128 | 0.62669 | 2168.54941 | 17536 | 10450 | 2126.41849 | 3218.61742 | 0.09845 | 0.13050 | 0.86950 | 0.39692 | 0.63321 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_spatial_l1_g3_regularized_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_2 | 0.63007 | 0.01128 | 0.62669 | 2168.54941 | 17536 | 10450 | 2126.41849 | 3218.61742 | 0.09845 | 0.13050 | 0.86950 | 0.39692 | 0.63321 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| gbdt_shared_capacity_v2 | lightgbm | regression_l1 | shared_capacity | kpx_group_2 | 0.62260 | 0.00629 | 0.62071 | 2217.03164 | 17536 | 10450 | 2181.55250 | 3299.25614 | 0.10100 | 0.13547 | 0.86453 | 0.38382 | 0.62418 | low_robust_score | False | kpx_group_2 |\n| lgb_spatial_l1_v2 | lightgbm | regression_l1 | spatial_full | kpx_group_2 | 0.63149 | 0.01180 | 0.62795 | 2163.56847 | 17536 | 10450 | 2120.37349 | 3212.66287 | 0.09817 | 0.13003 | 0.86997 | 0.40002 | 0.63500 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| cat_spatial_mae_v2 | catboost | MAE | spatial_full | kpx_group_2 | 0.62534 | 0.01334 | 0.62134 | 2187.57942 | 17536 | 10450 | 2146.53727 | 3266.52447 | 0.09938 | 0.13273 | 0.86727 | 0.39104 | 0.62915 | low_robust_score | False | kpx_group_2 |\n| xgb_spatial_abs_v2 | xgboost | reg:absoluteerror | spatial_full | kpx_group_2 | 0.62884 | 0.01083 | 0.62559 | 2166.63232 | 17536 | 10450 | 2125.60210 | 3213.12842 | 0.09841 | 0.13065 | 0.86935 | 0.39477 | 0.63206 |  | True | kpx_group_2 |\n| lgb_spatial_l2_v2 | lightgbm | regression | spatial_full | kpx_group_2 | 0.62948 | 0.00891 | 0.62681 | 2220.55604 | 17536 | 10450 | 2177.29501 | 3223.07674 | 0.10080 | 0.12866 | 0.87134 | 0.39244 | 0.63189 |  | True | kpx_group_2 |\n| lgb_spatial_huber_v2 | lightgbm | huber | spatial_full | kpx_group_2 | 0.62948 | 0.00891 | 0.62681 | 2220.55604 | 17536 | 10450 | 2177.29501 | 3223.07674 | 0.10080 | 0.12866 | 0.87134 | 0.39244 | 0.63189 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_highwind_l1_v2 | lightgbm | regression_l1 | highwind | kpx_group_2 | 0.62533 | 0.00631 | 0.62344 | 2214.18396 | 17536 | 10450 | 2180.61933 | 3292.66485 | 0.10095 | 0.13351 | 0.86649 | 0.38750 | 0.62699 |  | True | kpx_group_2 |\n| lgb_disagreement_l1_v2 | lightgbm | regression_l1 | disagreement | kpx_group_2 | 0.62431 | 0.00657 | 0.62234 | 2214.94152 | 17536 | 10450 | 2181.83676 | 3293.61011 | 0.10101 | 0.13406 | 0.86594 | 0.38604 | 0.62599 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| cat_spatial_rmse_v2 | catboost | RMSE | spatial_full | kpx_group_2 | 0.62544 | 0.01359 | 0.62136 | 2224.89742 | 17536 | 10450 | 2184.95911 | 3208.52035 | 0.10116 | 0.12893 | 0.87107 | 0.38761 | 0.62934 | low_robust_score | False | kpx_group_2 |\n| cat_highwind_mae_v2 | catboost | MAE | highwind | kpx_group_2 | 0.62303 | 0.00934 | 0.62022 | 2209.83479 | 17536 | 10450 | 2170.86037 | 3328.45250 | 0.10050 | 0.13707 | 0.86293 | 0.38862 | 0.62578 | low_robust_score | False | kpx_group_2 |\n| cat_disagreement_mae_v2 | catboost | MAE | disagreement | kpx_group_2 | 0.62463 | 0.00957 | 0.62176 | 2202.89754 | 17536 | 10450 | 2165.13246 | 3330.99997 | 0.10024 | 0.13636 | 0.86364 | 0.39128 | 0.62746 |  | True | kpx_group_2 |\n| xgb_spatial_pseudohuber_v2 | xgboost | reg:pseudohubererror | spatial_full | kpx_group_2 | 0.62699 | 0.00926 | 0.62421 | 2215.98843 | 17536 | 10450 | 2175.54653 | 3216.53431 | 0.10072 | 0.12881 | 0.87119 | 0.38832 | 0.62976 |  | True | kpx_group_2 |\n| xgb_highwind_abs_v2 | xgboost | reg:absoluteerror | highwind | kpx_group_2 | 0.61989 | 0.00823 | 0.61742 | 2222.03410 | 17536 | 10450 | 2186.64911 | 3293.58138 | 0.10123 | 0.13426 | 0.86574 | 0.37874 | 0.62224 | low_robust_score | False | kpx_group_2 |\n| xgb_disagreement_abs_v2 | xgboost | reg:absoluteerror | disagreement | kpx_group_2 | 0.62186 | 0.00729 | 0.61968 | 2222.25311 | 17536 | 10450 | 2188.24001 | 3299.11020 | 0.10131 | 0.13452 | 0.86548 | 0.38248 | 0.62398 | low_robust_score | False | kpx_group_2 |\n| lgb_spatial_l1_v2_hardened | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_3 | 0.54906 | 0.02375 | 0.54194 | 2084.80385 | 13194 | 6877 | 2084.23857 | 3196.66197 | 0.09925 | 0.15277 | 0.84723 | 0.25031 | 0.54877 | low_robust_score | False | kpx_group_3 |\n| cat_spatial_mae_v2_hardened | catboost | MAE | spatial_full_hardened | kpx_group_3 | 0.55656 | 0.02628 | 0.54868 | 2021.22527 | 13194 | 6877 | 2020.74735 | 3130.52832 | 0.09623 | 0.15067 | 0.84933 | 0.26332 | 0.55633 |  | True | kpx_group_3 |\n| xgb_spatial_abs_v2_hardened | xgboost | reg:absoluteerror | spatial_full_hardened | kpx_group_3 | 0.55010 | 0.02743 | 0.54187 | 2063.29602 | 13194 | 6877 | 2062.84686 | 3170.12200 | 0.09823 | 0.15263 | 0.84737 | 0.25229 | 0.54983 | low_robust_score | False | kpx_group_3 |\n| lgb_time_interaction_l1_v2 | lightgbm | regression_l1 | time_interaction | kpx_group_3 | 0.54365 | 0.02132 | 0.53725 | 2102.71015 | 13194 | 6877 | 2102.16560 | 3238.00832 | 0.10010 | 0.15537 | 0.84463 | 0.24213 | 0.54338 | low_robust_score | False | kpx_group_3 |\n| lgb_direction_interaction_l1_v2 | lightgbm | regression_l1 | direction_interaction | kpx_group_3 | 0.54519 | 0.02110 | 0.53886 | 2102.26428 | 13194 | 6877 | 2101.62024 | 3246.25226 | 0.10008 | 0.15562 | 0.84438 | 0.24537 | 0.54488 | low_robust_score | False | kpx_group_3 |\n| lgb_gfs_only_l1_v2 | lightgbm | regression_l1 | gfs_only | kpx_group_3 | 0.53847 | 0.02693 | 0.53039 | 2182.22448 | 13194 | 6877 | 2181.96716 | 3308.15507 | 0.10390 | 0.15912 | 0.84088 | 0.23557 | 0.53822 | low_robust_score | False | kpx_group_3 |\n| lgb_ldaps_only_l1_v2 | lightgbm | regression_l1 | ldaps_only | kpx_group_3 | 0.53063 | 0.01392 | 0.52646 | 2269.06155 | 13194 | 6877 | 2268.44423 | 3438.35581 | 0.10802 | 0.16539 | 0.83461 | 0.22623 | 0.53042 | low_robust_score | False | kpx_group_3 |\n| lgb_gfs_plus_disagreement_l1_v2 | lightgbm | regression_l1 | gfs_plus_disagreement | kpx_group_3 | 0.54728 | 0.02690 | 0.53921 | 2106.05901 | 13194 | 6877 | 2105.67880 | 3205.10471 | 0.10027 | 0.15401 | 0.84599 | 0.24803 | 0.54701 | low_robust_score | False | kpx_group_3 |\n| lgb_lowwind_l1_v2 | lightgbm | regression_l1 | lowwind | kpx_group_3 | 0.54569 | 0.02192 | 0.53911 | 2108.35889 | 13194 | 6877 | 2107.72467 | 3256.67764 | 0.10037 | 0.15628 | 0.84372 | 0.24707 | 0.54539 | low_robust_score | False | kpx_group_3 |\n| lgb_group_highwind_l1_v2 | lightgbm | regression_l1 | group_highwind | kpx_group_3 | 0.54636 | 0.02191 | 0.53979 | 2094.84976 | 13194 | 6877 | 2094.24711 | 3234.54242 | 0.09973 | 0.15473 | 0.84527 | 0.24688 | 0.54608 | low_robust_score | False | kpx_group_3 |\n| lgb_spatial_l1_official_focus_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_3 | 0.55635 | 0.01991 | 0.55037 | 2218.24523 | 13194 | 6877 | 2217.67660 | 3206.71524 | 0.10560 | 0.14800 | 0.85200 | 0.26019 | 0.55609 |  | True | kpx_group_3 |\n| lgb_spatial_l1_generation_weighted_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_3 | 0.56451 | 0.02449 | 0.55717 | 2083.65176 | 13194 | 6877 | 2083.06607 | 3141.64516 | 0.09919 | 0.14660 | 0.85340 | 0.27509 | 0.56424 |  | True | kpx_group_3 |\n| lgb_spatial_core_l1_v2 | lightgbm | regression_l1 | spatial_core | kpx_group_3 | 0.54555 | 0.02160 | 0.53908 | 2095.83084 | 13194 | 6877 | 2095.22653 | 3228.01272 | 0.09977 | 0.15524 | 0.84476 | 0.24576 | 0.54526 | low_robust_score | False | kpx_group_3 |\n| lgb_spatial_l1_forward_interp_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_3 | 0.54712 | 0.02328 | 0.54013 | 2079.40602 | 13194 | 6877 | 2078.81843 | 3194.51822 | 0.09899 | 0.15332 | 0.84668 | 0.24698 | 0.54683 | low_robust_score | False | kpx_group_3 |\n| lgb_spatial_l1_g3_regularized_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_3 | 0.55207 | 0.02644 | 0.54413 | 2044.72591 | 13194 | 6877 | 2044.21577 | 3145.28793 | 0.09734 | 0.15113 | 0.84887 | 0.25466 | 0.55176 |  | True | kpx_group_3 |\n| gbdt_shared_capacity_v2 | lightgbm | regression_l1 | shared_capacity | kpx_group_3 | 0.55296 | 0.02213 | 0.54632 | 2022.61540 | 13194 | 6877 | 2022.30101 | 3088.85818 | 0.09630 | 0.14926 | 0.85074 | 0.25471 | 0.55272 |  | True | kpx_group_3 |\n| lgb_spatial_l1_v2 | lightgbm | regression_l1 | spatial_full | kpx_group_3 | 0.54868 | 0.02425 | 0.54141 | 2079.31897 | 13194 | 6877 | 2078.79272 | 3196.30748 | 0.09899 | 0.15291 | 0.84709 | 0.24973 | 0.54841 | low_robust_score | False | kpx_group_3 |\n| cat_spatial_mae_v2 | catboost | MAE | spatial_full | kpx_group_3 | 0.55303 | 0.02733 | 0.54483 | 2080.57449 | 13194 | 6877 | 2080.03738 | 3182.96103 | 0.09905 | 0.15184 | 0.84816 | 0.25740 | 0.55278 |  | True | kpx_group_3 |\n| xgb_spatial_abs_v2 | xgboost | reg:absoluteerror | spatial_full | kpx_group_3 | 0.54820 | 0.02822 | 0.53973 | 2074.06923 | 13194 | 6877 | 2073.67332 | 3189.77963 | 0.09875 | 0.15326 | 0.84674 | 0.24916 | 0.54795 | low_robust_score | False | kpx_group_3 |\n| lgb_spatial_l2_v2 | lightgbm | regression | spatial_full | kpx_group_3 | 0.54163 | 0.02120 | 0.53527 | 2196.30562 | 13194 | 6877 | 2195.74476 | 3265.81518 | 0.10456 | 0.15573 | 0.84427 | 0.23849 | 0.54138 | low_robust_score | False | kpx_group_3 |\n| lgb_spatial_huber_v2 | lightgbm | huber | spatial_full | kpx_group_3 | 0.54163 | 0.02120 | 0.53527 | 2196.30562 | 13194 | 6877 | 2195.74476 | 3265.81518 | 0.10456 | 0.15573 | 0.84427 | 0.23849 | 0.54138 | low_robust_score | False | kpx_group_3 |\n| lgb_highwind_l1_v2 | lightgbm | regression_l1 | highwind | kpx_group_3 | 0.54580 | 0.02423 | 0.53853 | 2094.44861 | 13194 | 6877 | 2093.84414 | 3236.19524 | 0.09971 | 0.15523 | 0.84477 | 0.24615 | 0.54546 | low_robust_score | False | kpx_group_3 |\n| lgb_disagreement_l1_v2 | lightgbm | regression_l1 | disagreement | kpx_group_3 | 0.54805 | 0.02162 | 0.54157 | 2093.59108 | 13194 | 6877 | 2092.91334 | 3236.74950 | 0.09966 | 0.15466 | 0.84534 | 0.25011 | 0.54772 | low_robust_score | False | kpx_group_3 |\n| cat_spatial_rmse_v2 | catboost | RMSE | spatial_full | kpx_group_3 | 0.54857 | 0.02181 | 0.54203 | 2163.26793 | 13194 | 6877 | 2162.63950 | 3206.10364 | 0.10298 | 0.15269 | 0.84731 | 0.24930 | 0.54830 | low_robust_score | False | kpx_group_3 |\n| cat_highwind_mae_v2 | catboost | MAE | highwind | kpx_group_3 | 0.55164 | 0.02322 | 0.54468 | 2036.01732 | 13194 | 6877 | 2035.57022 | 3153.98433 | 0.09693 | 0.15304 | 0.84696 | 0.25588 | 0.55142 |  | True | kpx_group_3 |\n| cat_disagreement_mae_v2 | catboost | MAE | disagreement | kpx_group_3 | 0.55221 | 0.02124 | 0.54584 | 2045.27350 | 13194 | 6877 | 2044.79848 | 3171.26874 | 0.09737 | 0.15369 | 0.84631 | 0.25765 | 0.55198 | residual_corr_gt_0.985 | False | kpx_group_3 |\n| xgb_spatial_pseudohuber_v2 | xgboost | reg:pseudohubererror | spatial_full | kpx_group_3 | 0.54523 | 0.02664 | 0.53724 | 2188.82716 | 13194 | 6877 | 2188.31450 | 3268.32043 | 0.10421 | 0.15507 | 0.84493 | 0.24506 | 0.54499 | low_robust_score | False | kpx_group_3 |\n| xgb_highwind_abs_v2 | xgboost | reg:absoluteerror | highwind | kpx_group_3 | 0.54712 | 0.01883 | 0.54147 | 2085.28715 | 13194 | 6877 | 2084.84480 | 3203.77159 | 0.09928 | 0.15451 | 0.84549 | 0.24829 | 0.54689 | low_robust_score | False | kpx_group_3 |\n| xgb_disagreement_abs_v2 | xgboost | reg:absoluteerror | disagreement | kpx_group_3 | 0.54949 | 0.02526 | 0.54191 | 2086.65923 | 13194 | 6877 | 2086.17388 | 3211.85308 | 0.09934 | 0.15412 | 0.84588 | 0.25254 | 0.54921 |  | True | kpx_group_3 |\n\n후보별 평균 OOF 성능:\n\n| candidate | family | feature_family | robust_score | mean_score | score_std | mean_mae |\n| --- | --- | --- | --- | --- | --- | --- |\n| lgb_spatial_l1_generation_weighted_v2 | lightgbm | spatial_full_hardened | 0.58965 | 0.59580 | 0.02050 | 2189.58311 |\n| lgb_spatial_l1_official_focus_v2 | lightgbm | spatial_full_hardened | 0.58484 | 0.59045 | 0.01869 | 2290.58055 |\n| cat_spatial_mae_v2_hardened | catboost | spatial_full_hardened | 0.58085 | 0.58664 | 0.01929 | 2137.60092 |\n| lgb_spatial_l1_v2_hardened | lightgbm | spatial_full_hardened | 0.57922 | 0.58514 | 0.01974 | 2165.75210 |\n| lgb_spatial_l1_g3_regularized_v2 | lightgbm | spatial_full_hardened | 0.57871 | 0.58469 | 0.01995 | 2154.78496 |\n| lgb_spatial_l1_v2 | lightgbm | spatial_full | 0.57846 | 0.58433 | 0.01958 | 2165.07276 |\n| cat_spatial_mae_v2 | catboost | spatial_full | 0.57754 | 0.58411 | 0.02189 | 2176.57464 |\n| xgb_spatial_abs_v2 | xgboost | spatial_full | 0.57749 | 0.58396 | 0.02154 | 2161.10037 |\n| lgb_spatial_l1_forward_interp_v2 | lightgbm | spatial_full_hardened | 0.57737 | 0.58304 | 0.01890 | 2166.34499 |\n| xgb_spatial_abs_v2_hardened | xgboost | spatial_full_hardened | 0.57731 | 0.58365 | 0.02116 | 2162.07611 |\n| gbdt_shared_capacity_v2 | lightgbm | shared_capacity | 0.57679 | 0.58138 | 0.01531 | 2172.29393 |\n| xgb_spatial_pseudohuber_v2 | xgboost | spatial_full | 0.57606 | 0.58178 | 0.01906 | 2236.55571 |\n| cat_spatial_rmse_v2 | catboost | spatial_full | 0.57602 | 0.58200 | 0.01991 | 2226.79345 |\n| lgb_gfs_plus_disagreement_l1_v2 | lightgbm | gfs_plus_disagreement | 0.57602 | 0.58217 | 0.02049 | 2184.41129 |\n| lgb_spatial_l2_v2 | lightgbm | spatial_full | 0.57580 | 0.58131 | 0.01837 | 2241.29206 |\n| lgb_spatial_huber_v2 | lightgbm | spatial_full | 0.57580 | 0.58131 | 0.01837 | 2241.29206 |\n| cat_disagreement_mae_v2 | catboost | disagreement | 0.57568 | 0.58083 | 0.01717 | 2175.19940 |\n| lgb_disagreement_l1_v2 | lightgbm | disagreement | 0.57543 | 0.58049 | 0.01685 | 2197.62874 |\n| lgb_group_highwind_l1_v2 | lightgbm | group_highwind | 0.57506 | 0.57976 | 0.01567 | 2199.53794 |\n| lgb_highwind_l1_v2 | lightgbm | highwind | 0.57474 | 0.58020 | 0.01821 | 2199.28685 |\n| cat_highwind_mae_v2 | catboost | highwind | 0.57473 | 0.57990 | 0.01726 | 2174.14523 |\n| lgb_lowwind_l1_v2 | lightgbm | lowwind | 0.57449 | 0.57928 | 0.01597 | 2205.50821 |\n| lgb_time_interaction_l1_v2 | lightgbm | time_interaction | 0.57431 | 0.57912 | 0.01603 | 2206.10358 |\n| lgb_direction_interaction_l1_v2 | lightgbm | direction_interaction | 0.57426 | 0.57914 | 0.01625 | 2203.12450 |\n| xgb_disagreement_abs_v2 | xgboost | disagreement | 0.57375 | 0.57915 | 0.01798 | 2200.20746 |\n| lgb_spatial_core_l1_v2 | lightgbm | spatial_core | 0.57375 | 0.57861 | 0.01622 | 2198.70608 |\n| xgb_highwind_abs_v2 | xgboost | highwind | 0.57271 | 0.57767 | 0.01653 | 2201.68727 |\n| lgb_gfs_only_l1_v2 | lightgbm | gfs_only | 0.56972 | 0.57581 | 0.02030 | 2263.00685 |\n| lgb_ldaps_only_l1_v2 | lightgbm | ldaps_only | 0.55684 | 0.56126 | 0.01474 | 2393.13768 |\n\n생성 산출물:\n- 제출 파일: `open/gbdt_weighted_ensemble_v2_submit.csv`\n- weight 파일: `open/gbdt_weighted_ensemble_v2_models/weights.csv`\n- OOF prediction: `open/gbdt_weighted_ensemble_v2_models/oof_predictions.csv`\n- validation metrics: `open/gbdt_weighted_ensemble_v2_models/validation_metrics.csv`\n"
+  },
+  "created_at_utc": "2026-07-12 07:42:59 UTC",
+  "prediction_path": "open/gbdt_weighted_ensemble_v2_insight_submit.csv",
+  "validation_metrics_path": "open/gbdt_weighted_ensemble_v2_insight_models/validation_metrics.csv",
+  "validation_predictions_path": "open/gbdt_weighted_ensemble_v2_insight_models/validation_predictions.csv",
+  "prediction_summary": {
+    "row_count": 8760,
+    "date_start": "2025-01-01 01:00:00",
+    "date_end": "2026-01-01 00:00:00",
+    "groups": {
+      "kpx_group_1": {
+        "capacity_kwh": 21600,
+        "min": 0.0,
+        "p10": 359.65176474377915,
+        "mean": 7556.19468123879,
+        "median": 6522.39333138936,
+        "p90": 16235.185108355578,
+        "max": 20979.269118290795,
+        "total_mwh": 66192.2654076518,
+        "mean_capacity_factor": 0.34982382783512916,
+        "zero_hours": 12,
+        "above_capacity_hours": 0
+      },
+      "kpx_group_2": {
+        "capacity_kwh": 21600,
+        "min": 0.0,
+        "p10": 381.2567769558508,
+        "mean": 8128.124886574348,
+        "median": 7219.860551225143,
+        "p90": 17377.5384607674,
+        "max": 20938.617444527838,
+        "total_mwh": 71202.37400639128,
+        "mean_capacity_factor": 0.3763020780821458,
+        "zero_hours": 1,
+        "above_capacity_hours": 0
+      },
+      "kpx_group_3": {
+        "capacity_kwh": 21000,
+        "min": 0.0,
+        "p10": 151.42855545296675,
+        "mean": 6513.2619939629385,
+        "median": 5058.816117426462,
+        "p90": 15187.278268505517,
+        "max": 19736.24053755856,
+        "total_mwh": 57056.17506711534,
+        "mean_capacity_factor": 0.3101553330458542,
+        "zero_hours": 3,
+        "above_capacity_hours": 0
+      }
+    },
+    "portfolio": {
+      "total_mwh": 194450.81448115845,
+      "mean_hourly_kwh": 22197.581561776078,
+      "max_hourly_kwh": 60335.128869242115,
+      "peak_time": "2025-02-25 03:00:00",
+      "peak_value_kwh": 60335.128869242115
+    },
+    "quality_checks": {
+      "nan_cells": 0,
+      "negative_values": 0,
+      "above_capacity_values": 0
+    }
+  },
+  "validation": {
+    "available": true,
+    "source": "open/gbdt_weighted_ensemble_v2_insight_models/validation_metrics.csv",
+    "targets": [
+      {
+        "target": "kpx_group_1",
+        "train_rows": 0,
+        "valid_rows": 17535,
+        "official_eval_rows": 10498,
+        "best_iteration": 0,
+        "mae": 2196.225888315783,
+        "rmse": 3199.1456688212693,
+        "normalized_mae": 0.101677124459064,
+        "official_nmae": 0.1316747322006163,
+        "one_minus_nmae": 0.8683252677993837,
+        "ficr": 0.3107660910683347,
+        "score": 0.5895456794338592
+      },
+      {
+        "target": "kpx_group_2",
+        "train_rows": 0,
+        "valid_rows": 17536,
+        "official_eval_rows": 10450,
+        "best_iteration": 0,
+        "mae": 2160.673025675181,
+        "rmse": 3226.775270683038,
+        "normalized_mae": 0.1000311585960732,
+        "official_nmae": 0.1272718991632494,
+        "one_minus_nmae": 0.8727281008367506,
+        "ficr": 0.4161703080789184,
+        "score": 0.6444492044578345
+      },
+      {
+        "target": "kpx_group_3",
+        "train_rows": 0,
+        "valid_rows": 13194,
+        "official_eval_rows": 6877,
+        "best_iteration": 0,
+        "mae": 2061.770255194333,
+        "rmse": 3095.149183169119,
+        "normalized_mae": 0.0981795359616349,
+        "official_nmae": 0.1456339401840237,
+        "one_minus_nmae": 0.8543660598159764,
+        "ficr": 0.2730250353834655,
+        "score": 0.563695547599721
+      }
+    ],
+    "average_normalized_mae": 0.13486019051596312,
+    "local_validation_one_minus_nmae": 0.8651398094840369,
+    "local_validation_ficr": 0.3333204781769062,
+    "local_validation_score": 0.5992301438304716,
+    "note": "This is a local 2024 holdout summary from the training run. When official_nmae and official_ficr are present, it uses the same formula as DACON. It is still not the hidden DACON test score."
+  },
+  "validation_deviation": {
+    "available": true,
+    "source": "open/gbdt_weighted_ensemble_v2_insight_models/validation_predictions.csv",
+    "summary": [
+      {
+        "target": "kpx_group_1",
+        "rows": 17535,
+        "bias_kwh": -184.6017485377135,
+        "mae_kwh": 2196.225888315783,
+        "p50_abs_error_kwh": 1443.200252688779,
+        "p90_abs_error_kwh": 5316.133827489125,
+        "mean_error_rate": 0.101677124459064,
+        "p90_error_rate": 0.24611730682820016,
+        "over_prediction_hours": 9441,
+        "under_prediction_hours": 8078
+      },
+      {
+        "target": "kpx_group_2",
+        "rows": 17536,
+        "bias_kwh": 470.24901885436617,
+        "mae_kwh": 2160.673025675181,
+        "p50_abs_error_kwh": 1339.5512072959198,
+        "p90_abs_error_kwh": 5261.266551447601,
+        "mean_error_rate": 0.10003115859607317,
+        "p90_error_rate": 0.24357715515961115,
+        "over_prediction_hours": 10721,
+        "under_prediction_hours": 6807
+      },
+      {
+        "target": "kpx_group_3",
+        "rows": 13194,
+        "bias_kwh": -54.555202921153615,
+        "mae_kwh": 2061.7702551943335,
+        "p50_abs_error_kwh": 1173.8661438521062,
+        "p90_abs_error_kwh": 5455.762809291408,
+        "mean_error_rate": 0.0981795359616349,
+        "p90_error_rate": 0.25979822901387656,
+        "over_prediction_hours": 7963,
+        "under_prediction_hours": 5227
+      }
+    ],
+    "monthly": [
+      {
+        "month": "2023-01",
+        "kpx_group_1_mae_kwh": 3010.1850667188064,
+        "kpx_group_2_mae_kwh": 2856.3393679415944,
+        "kpx_group_3_mae_kwh": null,
+        "kpx_group_1_bias_kwh": -1180.892131874691,
+        "kpx_group_2_bias_kwh": 207.2549859899696,
+        "kpx_group_3_bias_kwh": null,
+        "kpx_group_1_mean_error_rate": 0.13936041975550026,
+        "kpx_group_2_mean_error_rate": 0.1322379337009997,
+        "kpx_group_3_mean_error_rate": null
+      },
+      {
+        "month": "2023-02",
+        "kpx_group_1_mae_kwh": 2633.11714837006,
+        "kpx_group_2_mae_kwh": 2509.2662780260025,
+        "kpx_group_3_mae_kwh": null,
+        "kpx_group_1_bias_kwh": -399.39838234384564,
+        "kpx_group_2_bias_kwh": 593.1882556184744,
+        "kpx_group_3_bias_kwh": null,
+        "kpx_group_1_mean_error_rate": 0.12190357168379903,
+        "kpx_group_2_mean_error_rate": 0.11616973509379637,
+        "kpx_group_3_mean_error_rate": null
+      },
+      {
+        "month": "2023-03",
+        "kpx_group_1_mae_kwh": 2141.383665781608,
+        "kpx_group_2_mae_kwh": 2086.3274016540972,
+        "kpx_group_3_mae_kwh": null,
+        "kpx_group_1_bias_kwh": 56.036624429957314,
+        "kpx_group_2_bias_kwh": 1059.5152705478984,
+        "kpx_group_3_bias_kwh": null,
+        "kpx_group_1_mean_error_rate": 0.09913813267507439,
+        "kpx_group_2_mean_error_rate": 0.09658923155806001,
+        "kpx_group_3_mean_error_rate": null
+      },
+      {
+        "month": "2023-04",
+        "kpx_group_1_mae_kwh": 2427.8574383903924,
+        "kpx_group_2_mae_kwh": 2317.6968681768244,
+        "kpx_group_3_mae_kwh": null,
+        "kpx_group_1_bias_kwh": -543.5441780752673,
+        "kpx_group_2_bias_kwh": 245.31394704792362,
+        "kpx_group_3_bias_kwh": null,
+        "kpx_group_1_mean_error_rate": 0.1124008073328885,
+        "kpx_group_2_mean_error_rate": 0.1073007809341122,
+        "kpx_group_3_mean_error_rate": null
+      },
+      {
+        "month": "2023-05",
+        "kpx_group_1_mae_kwh": 2329.176590534366,
+        "kpx_group_2_mae_kwh": 2243.562402052484,
+        "kpx_group_3_mae_kwh": null,
+        "kpx_group_1_bias_kwh": -408.4615251269171,
+        "kpx_group_2_bias_kwh": 61.495580019836105,
+        "kpx_group_3_bias_kwh": null,
+        "kpx_group_1_mean_error_rate": 0.10783224956177616,
+        "kpx_group_2_mean_error_rate": 0.10386862972465198,
+        "kpx_group_3_mean_error_rate": null
+      },
+      {
+        "month": "2023-06",
+        "kpx_group_1_mae_kwh": 2050.048425841338,
+        "kpx_group_2_mae_kwh": 1915.2841515526281,
+        "kpx_group_3_mae_kwh": null,
+        "kpx_group_1_bias_kwh": -75.73914192723694,
+        "kpx_group_2_bias_kwh": 389.83665553678713,
+        "kpx_group_3_bias_kwh": null,
+        "kpx_group_1_mean_error_rate": 0.09490964934450634,
+        "kpx_group_2_mean_error_rate": 0.08867056257188088,
+        "kpx_group_3_mean_error_rate": null
+      },
+      {
+        "month": "2023-07",
+        "kpx_group_1_mae_kwh": 2400.3313561521795,
+        "kpx_group_2_mae_kwh": 2368.254546146641,
+        "kpx_group_3_mae_kwh": 2550.758406153387,
+        "kpx_group_1_bias_kwh": -366.7724739143515,
+        "kpx_group_2_bias_kwh": 444.7614426187851,
+        "kpx_group_3_bias_kwh": -210.06800261415296,
+        "kpx_group_1_mean_error_rate": 0.11112645167371198,
+        "kpx_group_2_mean_error_rate": 0.10964141417345556,
+        "kpx_group_3_mean_error_rate": 0.1214646860073041
+      },
+      {
+        "month": "2023-08",
+        "kpx_group_1_mae_kwh": 1514.100660980597,
+        "kpx_group_2_mae_kwh": 1574.6993902933527,
+        "kpx_group_3_mae_kwh": 1406.0077188823075,
+        "kpx_group_1_bias_kwh": 44.01452510702452,
+        "kpx_group_2_bias_kwh": 592.967548738279,
+        "kpx_group_3_bias_kwh": 480.4445249182118,
+        "kpx_group_1_mean_error_rate": 0.07009725282317575,
+        "kpx_group_2_mean_error_rate": 0.07290274955061815,
+        "kpx_group_3_mean_error_rate": 0.06695274851820507
+      },
+      {
+        "month": "2023-09",
+        "kpx_group_1_mae_kwh": 1464.5498601993947,
+        "kpx_group_2_mae_kwh": 1644.0277704780226,
+        "kpx_group_3_mae_kwh": 1225.6807101458276,
+        "kpx_group_1_bias_kwh": -168.47684891854908,
+        "kpx_group_2_bias_kwh": 215.1527633967378,
+        "kpx_group_3_bias_kwh": 14.038017961750061,
+        "kpx_group_1_mean_error_rate": 0.06780323426849046,
+        "kpx_group_2_mean_error_rate": 0.0761123967813899,
+        "kpx_group_3_mean_error_rate": 0.05836574810218221
+      },
+      {
+        "month": "2023-10",
+        "kpx_group_1_mae_kwh": 2161.6763485044557,
+        "kpx_group_2_mae_kwh": 2201.4629940122845,
+        "kpx_group_3_mae_kwh": 1936.9424689425136,
+        "kpx_group_1_bias_kwh": -509.7372279615253,
+        "kpx_group_2_bias_kwh": -230.25355783561403,
+        "kpx_group_3_bias_kwh": 796.5444728578989,
+        "kpx_group_1_mean_error_rate": 0.1000776087270581,
+        "kpx_group_2_mean_error_rate": 0.10191958305612425,
+        "kpx_group_3_mean_error_rate": 0.09223535566392918
+      },
+      {
+        "month": "2023-11",
+        "kpx_group_1_mae_kwh": 2738.4628124418764,
+        "kpx_group_2_mae_kwh": 2420.9450069846043,
+        "kpx_group_3_mae_kwh": 3439.1016225067065,
+        "kpx_group_1_bias_kwh": -676.527560561149,
+        "kpx_group_2_bias_kwh": 927.6646505426858,
+        "kpx_group_3_bias_kwh": -755.6254977167345,
+        "kpx_group_1_mean_error_rate": 0.12678068576119794,
+        "kpx_group_2_mean_error_rate": 0.11208078736039832,
+        "kpx_group_3_mean_error_rate": 0.16376674392889076
+      },
+      {
+        "month": "2023-12",
+        "kpx_group_1_mae_kwh": 3402.819083841783,
+        "kpx_group_2_mae_kwh": 3140.5470591128533,
+        "kpx_group_3_mae_kwh": 2987.2043719234657,
+        "kpx_group_1_bias_kwh": -721.8436508887162,
+        "kpx_group_2_bias_kwh": 590.3819649186639,
+        "kpx_group_3_bias_kwh": -754.8133223290573,
+        "kpx_group_1_mean_error_rate": 0.15753792054823065,
+        "kpx_group_2_mean_error_rate": 0.14539569718115056,
+        "kpx_group_3_mean_error_rate": 0.1422478272344507
+      },
+      {
+        "month": "2024-01",
+        "kpx_group_1_mae_kwh": 3870.7839753807007,
+        "kpx_group_2_mae_kwh": 3799.0879699761326,
+        "kpx_group_3_mae_kwh": 3131.850547416056,
+        "kpx_group_1_bias_kwh": 1509.6980752733896,
+        "kpx_group_2_bias_kwh": 2452.6981041396207,
+        "kpx_group_3_bias_kwh": 166.07048019526505,
+        "kpx_group_1_mean_error_rate": 0.17920296182318055,
+        "kpx_group_2_mean_error_rate": 0.1758837023137098,
+        "kpx_group_3_mean_error_rate": 0.14913574035314547
+      },
+      {
+        "month": "2024-02",
+        "kpx_group_1_mae_kwh": 1992.4803374601115,
+        "kpx_group_2_mae_kwh": 2138.90291129253,
+        "kpx_group_3_mae_kwh": 2195.1084500490297,
+        "kpx_group_1_bias_kwh": 793.1823441604632,
+        "kpx_group_2_bias_kwh": 771.0729619509278,
+        "kpx_group_3_bias_kwh": 612.7595415887209,
+        "kpx_group_1_mean_error_rate": 0.0922444600675977,
+        "kpx_group_2_mean_error_rate": 0.09902328293020969,
+        "kpx_group_3_mean_error_rate": 0.10452897381185851
+      },
+      {
+        "month": "2024-03",
+        "kpx_group_1_mae_kwh": 2310.5147457608364,
+        "kpx_group_2_mae_kwh": 2473.4213966669026,
+        "kpx_group_3_mae_kwh": 2604.77084617631,
+        "kpx_group_1_bias_kwh": -127.29119258773244,
+        "kpx_group_2_bias_kwh": 1001.9162933695104,
+        "kpx_group_3_bias_kwh": -396.5024769150532,
+        "kpx_group_1_mean_error_rate": 0.10696827526670535,
+        "kpx_group_2_mean_error_rate": 0.11451024984568989,
+        "kpx_group_3_mean_error_rate": 0.12403670696077661
+      },
+      {
+        "month": "2024-04",
+        "kpx_group_1_mae_kwh": 1806.897795174038,
+        "kpx_group_2_mae_kwh": 1850.383464581438,
+        "kpx_group_3_mae_kwh": 1785.425815658042,
+        "kpx_group_1_bias_kwh": 51.540346386158205,
+        "kpx_group_2_bias_kwh": 482.60029174539346,
+        "kpx_group_3_bias_kwh": -317.77056838446464,
+        "kpx_group_1_mean_error_rate": 0.08365267570250172,
+        "kpx_group_2_mean_error_rate": 0.0856659011380295,
+        "kpx_group_3_mean_error_rate": 0.08502027693609719
+      },
+      {
+        "month": "2024-05",
+        "kpx_group_1_mae_kwh": 2172.5686384273677,
+        "kpx_group_2_mae_kwh": 2065.5578295431656,
+        "kpx_group_3_mae_kwh": 2282.1596931417957,
+        "kpx_group_1_bias_kwh": -166.39460313154387,
+        "kpx_group_2_bias_kwh": 378.3174771305116,
+        "kpx_group_3_bias_kwh": -72.88791304648012,
+        "kpx_group_1_mean_error_rate": 0.10058188140867438,
+        "kpx_group_2_mean_error_rate": 0.09562767729366504,
+        "kpx_group_3_mean_error_rate": 0.10867427110199022
+      },
+      {
+        "month": "2024-06",
+        "kpx_group_1_mae_kwh": 1605.0755123776833,
+        "kpx_group_2_mae_kwh": 1649.584593701935,
+        "kpx_group_3_mae_kwh": 1502.2180654967142,
+        "kpx_group_1_bias_kwh": 343.29120765128494,
+        "kpx_group_2_bias_kwh": 556.4475938261666,
+        "kpx_group_3_bias_kwh": 7.089497281900833,
+        "kpx_group_1_mean_error_rate": 0.07430905149896679,
+        "kpx_group_2_mean_error_rate": 0.07636965711583027,
+        "kpx_group_3_mean_error_rate": 0.07153419359508158
+      },
+      {
+        "month": "2024-07",
+        "kpx_group_1_mae_kwh": 2354.8065110946263,
+        "kpx_group_2_mae_kwh": 2100.7423451267696,
+        "kpx_group_3_mae_kwh": 2646.008314623296,
+        "kpx_group_1_bias_kwh": -377.84709060600744,
+        "kpx_group_2_bias_kwh": 717.5526549228255,
+        "kpx_group_3_bias_kwh": -564.5135155288335,
+        "kpx_group_1_mean_error_rate": 0.1090188199580845,
+        "kpx_group_2_mean_error_rate": 0.0972565900521652,
+        "kpx_group_3_mean_error_rate": 0.12600039593444262
+      },
+      {
+        "month": "2024-08",
+        "kpx_group_1_mae_kwh": 1209.93033289059,
+        "kpx_group_2_mae_kwh": 1210.6379590528277,
+        "kpx_group_3_mae_kwh": 993.1935402239252,
+        "kpx_group_1_bias_kwh": -455.3285141950673,
+        "kpx_group_2_bias_kwh": -25.142606353342675,
+        "kpx_group_3_bias_kwh": -202.48577141709373,
+        "kpx_group_1_mean_error_rate": 0.056015293189379124,
+        "kpx_group_2_mean_error_rate": 0.05604805365985308,
+        "kpx_group_3_mean_error_rate": 0.047294930486853536
+      },
+      {
+        "month": "2024-09",
+        "kpx_group_1_mae_kwh": 1307.5428247850703,
+        "kpx_group_2_mae_kwh": 1306.3295427856917,
+        "kpx_group_3_mae_kwh": 1010.1204015331512,
+        "kpx_group_1_bias_kwh": -135.50477416563427,
+        "kpx_group_2_bias_kwh": -32.97434674812948,
+        "kpx_group_3_bias_kwh": -269.7262863834858,
+        "kpx_group_1_mean_error_rate": 0.060534390036345795,
+        "kpx_group_2_mean_error_rate": 0.06047821957341161,
+        "kpx_group_3_mean_error_rate": 0.04810097150157858
+      },
+      {
+        "month": "2024-10",
+        "kpx_group_1_mae_kwh": 1458.4932480639795,
+        "kpx_group_2_mae_kwh": 1627.86241615428,
+        "kpx_group_3_mae_kwh": 1376.4886757581305,
+        "kpx_group_1_bias_kwh": -174.2678975481025,
+        "kpx_group_2_bias_kwh": 212.94400614557247,
+        "kpx_group_3_bias_kwh": -362.5281378163595,
+        "kpx_group_1_mean_error_rate": 0.06752283555851753,
+        "kpx_group_2_mean_error_rate": 0.07536400074788328,
+        "kpx_group_3_mean_error_rate": 0.06554707979800617
+      },
+      {
+        "month": "2024-11",
+        "kpx_group_1_mae_kwh": 1707.1776740628184,
+        "kpx_group_2_mae_kwh": 1872.873938350508,
+        "kpx_group_3_mae_kwh": 1795.1306619775892,
+        "kpx_group_1_bias_kwh": 268.7273501423773,
+        "kpx_group_2_bias_kwh": 464.0045234180055,
+        "kpx_group_3_bias_kwh": -209.05850999542344,
+        "kpx_group_1_mean_error_rate": 0.07903600342883414,
+        "kpx_group_2_mean_error_rate": 0.08670712677548645,
+        "kpx_group_3_mean_error_rate": 0.08548241247512325
+      },
+      {
+        "month": "2024-12",
+        "kpx_group_1_mae_kwh": 2591.2524358399905,
+        "kpx_group_2_mae_kwh": 2440.300059295603,
+        "kpx_group_3_mae_kwh": 2204.9778845258443,
+        "kpx_group_1_bias_kwh": -951.4640830480713,
+        "kpx_group_2_bias_kwh": -774.0877027392524,
+        "kpx_group_3_bias_kwh": 1057.1500657677323,
+        "kpx_group_1_mean_error_rate": 0.11996539054814766,
+        "kpx_group_2_mean_error_rate": 0.11297685459701862,
+        "kpx_group_3_mean_error_rate": 0.10499894688218302
+      }
+    ],
+    "hourly": [
+      {
+        "hour": 0,
+        "kpx_group_1_mae_kwh": 2620.643211457614,
+        "kpx_group_2_mae_kwh": 2520.973832847578,
+        "kpx_group_3_mae_kwh": 2410.4789842636014,
+        "kpx_group_1_bias_kwh": -351.73924172943987,
+        "kpx_group_2_bias_kwh": 444.0922686498208,
+        "kpx_group_3_bias_kwh": -178.01635892538707,
+        "kpx_group_1_mean_error_rate": 0.12132607460451914,
+        "kpx_group_2_mean_error_rate": 0.11671175152072115,
+        "kpx_group_3_mean_error_rate": 0.11478471353636194
+      },
+      {
+        "hour": 1,
+        "kpx_group_1_mae_kwh": 2347.905768848762,
+        "kpx_group_2_mae_kwh": 2128.8778352031327,
+        "kpx_group_3_mae_kwh": 2239.115765313765,
+        "kpx_group_1_bias_kwh": -366.5762495207434,
+        "kpx_group_2_bias_kwh": 514.2216559847394,
+        "kpx_group_3_bias_kwh": -72.6991509712713,
+        "kpx_group_1_mean_error_rate": 0.10869934115040561,
+        "kpx_group_2_mean_error_rate": 0.09855915903718203,
+        "kpx_group_3_mean_error_rate": 0.1066245602530364
+      },
+      {
+        "hour": 2,
+        "kpx_group_1_mae_kwh": 2399.436381705577,
+        "kpx_group_2_mae_kwh": 2224.365405029781,
+        "kpx_group_3_mae_kwh": 2304.6793495552224,
+        "kpx_group_1_bias_kwh": -234.57181018347575,
+        "kpx_group_2_bias_kwh": 640.9380192544114,
+        "kpx_group_3_bias_kwh": -17.310857584678683,
+        "kpx_group_1_mean_error_rate": 0.11108501767155446,
+        "kpx_group_2_mean_error_rate": 0.10297987986248983,
+        "kpx_group_3_mean_error_rate": 0.10974663569310579
+      },
+      {
+        "hour": 3,
+        "kpx_group_1_mae_kwh": 2481.7010533036596,
+        "kpx_group_2_mae_kwh": 2251.0732712769427,
+        "kpx_group_3_mae_kwh": 2350.826893948812,
+        "kpx_group_1_bias_kwh": -355.64636021107236,
+        "kpx_group_2_bias_kwh": 522.10039779807,
+        "kpx_group_3_bias_kwh": -160.89581609778907,
+        "kpx_group_1_mean_error_rate": 0.1148935672825768,
+        "kpx_group_2_mean_error_rate": 0.10421635515171028,
+        "kpx_group_3_mean_error_rate": 0.11194413780708627
+      },
+      {
+        "hour": 4,
+        "kpx_group_1_mae_kwh": 2510.688121838867,
+        "kpx_group_2_mae_kwh": 2313.00684427271,
+        "kpx_group_3_mae_kwh": 2368.215107096339,
+        "kpx_group_1_bias_kwh": -521.2262143971604,
+        "kpx_group_2_bias_kwh": 433.9230277082033,
+        "kpx_group_3_bias_kwh": -259.7748746145556,
+        "kpx_group_1_mean_error_rate": 0.11623556119624381,
+        "kpx_group_2_mean_error_rate": 0.10708365019781062,
+        "kpx_group_3_mean_error_rate": 0.1127721479569685
+      },
+      {
+        "hour": 5,
+        "kpx_group_1_mae_kwh": 2517.225021831489,
+        "kpx_group_2_mae_kwh": 2385.475987904808,
+        "kpx_group_3_mae_kwh": 2349.710261058708,
+        "kpx_group_1_bias_kwh": -497.06619677986515,
+        "kpx_group_2_bias_kwh": 386.50586965764614,
+        "kpx_group_3_bias_kwh": -211.79414992239703,
+        "kpx_group_1_mean_error_rate": 0.11653819545516148,
+        "kpx_group_2_mean_error_rate": 0.11043870314374106,
+        "kpx_group_3_mean_error_rate": 0.11189096481231939
+      },
+      {
+        "hour": 6,
+        "kpx_group_1_mae_kwh": 2521.299879079177,
+        "kpx_group_2_mae_kwh": 2383.856163226279,
+        "kpx_group_3_mae_kwh": 2301.834687487973,
+        "kpx_group_1_bias_kwh": -387.21422307642615,
+        "kpx_group_2_bias_kwh": 444.95164587046037,
+        "kpx_group_3_bias_kwh": -4.845496480551415,
+        "kpx_group_1_mean_error_rate": 0.11672684625366556,
+        "kpx_group_2_mean_error_rate": 0.11036371126047584,
+        "kpx_group_3_mean_error_rate": 0.10961117559466535
+      },
+      {
+        "hour": 7,
+        "kpx_group_1_mae_kwh": 2522.1583715427264,
+        "kpx_group_2_mae_kwh": 2362.731202157769,
+        "kpx_group_3_mae_kwh": 2286.1717931514872,
+        "kpx_group_1_bias_kwh": -396.6386135604039,
+        "kpx_group_2_bias_kwh": 438.71848541974776,
+        "kpx_group_3_bias_kwh": 27.61140101026311,
+        "kpx_group_1_mean_error_rate": 0.11676659127512619,
+        "kpx_group_2_mean_error_rate": 0.10938570380360038,
+        "kpx_group_3_mean_error_rate": 0.10886532348340411
+      },
+      {
+        "hour": 8,
+        "kpx_group_1_mae_kwh": 2365.753192702671,
+        "kpx_group_2_mae_kwh": 2198.785455744721,
+        "kpx_group_3_mae_kwh": 2167.9039280863212,
+        "kpx_group_1_bias_kwh": -286.5536968197288,
+        "kpx_group_2_bias_kwh": 484.6685043508082,
+        "kpx_group_3_bias_kwh": -120.0084776216766,
+        "kpx_group_1_mean_error_rate": 0.10952561077327178,
+        "kpx_group_2_mean_error_rate": 0.10179562295114446,
+        "kpx_group_3_mean_error_rate": 0.10323352038506288
+      },
+      {
+        "hour": 9,
+        "kpx_group_1_mae_kwh": 2138.8576727267487,
+        "kpx_group_2_mae_kwh": 2060.908453296959,
+        "kpx_group_3_mae_kwh": 1857.3539210427596,
+        "kpx_group_1_bias_kwh": -144.92886067394542,
+        "kpx_group_2_bias_kwh": 507.50054518344456,
+        "kpx_group_3_bias_kwh": -109.61321423980833,
+        "kpx_group_1_mean_error_rate": 0.09902118855216425,
+        "kpx_group_2_mean_error_rate": 0.0954124283933777,
+        "kpx_group_3_mean_error_rate": 0.08844542481155994
+      },
+      {
+        "hour": 10,
+        "kpx_group_1_mae_kwh": 1923.2940657847005,
+        "kpx_group_2_mae_kwh": 1927.5074126975294,
+        "kpx_group_3_mae_kwh": 1756.221638720374,
+        "kpx_group_1_bias_kwh": -254.8223015409834,
+        "kpx_group_2_bias_kwh": 143.5880332058538,
+        "kpx_group_3_bias_kwh": -154.19079882764387,
+        "kpx_group_1_mean_error_rate": 0.08904139193447683,
+        "kpx_group_2_mean_error_rate": 0.08923645429155225,
+        "kpx_group_3_mean_error_rate": 0.08362960184382727
+      },
+      {
+        "hour": 11,
+        "kpx_group_1_mae_kwh": 1698.660338028228,
+        "kpx_group_2_mae_kwh": 1819.3563243423782,
+        "kpx_group_3_mae_kwh": 1690.9445831362375,
+        "kpx_group_1_bias_kwh": -76.36819360451877,
+        "kpx_group_2_bias_kwh": 218.7837559488504,
+        "kpx_group_3_bias_kwh": 19.168917761952564,
+        "kpx_group_1_mean_error_rate": 0.07864168231612162,
+        "kpx_group_2_mean_error_rate": 0.08422945946029524,
+        "kpx_group_3_mean_error_rate": 0.08052117062553507
+      },
+      {
+        "hour": 12,
+        "kpx_group_1_mae_kwh": 1689.3274893834996,
+        "kpx_group_2_mae_kwh": 1734.6909341462163,
+        "kpx_group_3_mae_kwh": 1515.8680084414773,
+        "kpx_group_1_bias_kwh": -74.5143186601405,
+        "kpx_group_2_bias_kwh": 202.7677687199052,
+        "kpx_group_3_bias_kwh": -24.484423878791464,
+        "kpx_group_1_mean_error_rate": 0.0782096059899768,
+        "kpx_group_2_mean_error_rate": 0.08030976546973218,
+        "kpx_group_3_mean_error_rate": 0.07218419087816555
+      },
+      {
+        "hour": 13,
+        "kpx_group_1_mae_kwh": 1640.1295711458745,
+        "kpx_group_2_mae_kwh": 1759.43661920633,
+        "kpx_group_3_mae_kwh": 1583.73392257678,
+        "kpx_group_1_bias_kwh": 16.115809490759414,
+        "kpx_group_2_bias_kwh": 330.6344160251416,
+        "kpx_group_3_bias_kwh": 46.455728026468904,
+        "kpx_group_1_mean_error_rate": 0.07593192459008673,
+        "kpx_group_2_mean_error_rate": 0.08145539903733005,
+        "kpx_group_3_mean_error_rate": 0.07541590107508472
+      },
+      {
+        "hour": 14,
+        "kpx_group_1_mae_kwh": 1651.2955615696237,
+        "kpx_group_2_mae_kwh": 1819.3776717229673,
+        "kpx_group_3_mae_kwh": 1595.9082002632224,
+        "kpx_group_1_bias_kwh": 66.4450853945658,
+        "kpx_group_2_bias_kwh": 380.89982556347616,
+        "kpx_group_3_bias_kwh": 110.88822145914784,
+        "kpx_group_1_mean_error_rate": 0.07644886859118624,
+        "kpx_group_2_mean_error_rate": 0.08423044776495214,
+        "kpx_group_3_mean_error_rate": 0.07599562858396293
+      },
+      {
+        "hour": 15,
+        "kpx_group_1_mae_kwh": 1666.2170166377439,
+        "kpx_group_2_mae_kwh": 1802.1971111360128,
+        "kpx_group_3_mae_kwh": 1606.0679104653573,
+        "kpx_group_1_bias_kwh": 47.461133313478186,
+        "kpx_group_2_bias_kwh": 437.4784356424273,
+        "kpx_group_3_bias_kwh": 87.04255147093969,
+        "kpx_group_1_mean_error_rate": 0.0771396766961918,
+        "kpx_group_2_mean_error_rate": 0.08343505144148203,
+        "kpx_group_3_mean_error_rate": 0.0764794243078741
+      },
+      {
+        "hour": 16,
+        "kpx_group_1_mae_kwh": 1816.4639322496257,
+        "kpx_group_2_mae_kwh": 1859.8321423369496,
+        "kpx_group_3_mae_kwh": 1643.7032270787656,
+        "kpx_group_1_bias_kwh": 89.21286055234698,
+        "kpx_group_2_bias_kwh": 655.7079518191179,
+        "kpx_group_3_bias_kwh": 215.02114490843394,
+        "kpx_group_1_mean_error_rate": 0.0840955524189641,
+        "kpx_group_2_mean_error_rate": 0.08610333992300688,
+        "kpx_group_3_mean_error_rate": 0.07827158224184594
+      },
+      {
+        "hour": 17,
+        "kpx_group_1_mae_kwh": 1894.3583051849541,
+        "kpx_group_2_mae_kwh": 2032.9219293048461,
+        "kpx_group_3_mae_kwh": 1827.2351060043973,
+        "kpx_group_1_bias_kwh": 162.01233295030914,
+        "kpx_group_2_bias_kwh": 729.939271287614,
+        "kpx_group_3_bias_kwh": 152.55444396839206,
+        "kpx_group_1_mean_error_rate": 0.08770177338819228,
+        "kpx_group_2_mean_error_rate": 0.09411675598633543,
+        "kpx_group_3_mean_error_rate": 0.08701119552401887
+      },
+      {
+        "hour": 18,
+        "kpx_group_1_mae_kwh": 1986.335579924006,
+        "kpx_group_2_mae_kwh": 2112.953120404503,
+        "kpx_group_3_mae_kwh": 1890.8754112360348,
+        "kpx_group_1_bias_kwh": 99.51988640802064,
+        "kpx_group_2_bias_kwh": 728.8635966153093,
+        "kpx_group_3_bias_kwh": 121.63460988280157,
+        "kpx_group_1_mean_error_rate": 0.09195998055203729,
+        "kpx_group_2_mean_error_rate": 0.09782190372243064,
+        "kpx_group_3_mean_error_rate": 0.09004168624933495
+      },
+      {
+        "hour": 19,
+        "kpx_group_1_mae_kwh": 2083.8366238638328,
+        "kpx_group_2_mae_kwh": 2137.86435197388,
+        "kpx_group_3_mae_kwh": 2091.9657720032674,
+        "kpx_group_1_bias_kwh": -66.39131031653037,
+        "kpx_group_2_bias_kwh": 601.4202227812395,
+        "kpx_group_3_bias_kwh": -41.36479484415226,
+        "kpx_group_1_mean_error_rate": 0.0964739177714737,
+        "kpx_group_2_mean_error_rate": 0.09897520148027217,
+        "kpx_group_3_mean_error_rate": 0.09961741771444126
+      },
+      {
+        "hour": 20,
+        "kpx_group_1_mae_kwh": 2323.8736527207384,
+        "kpx_group_2_mae_kwh": 2424.0635055328094,
+        "kpx_group_3_mae_kwh": 2337.3566309584226,
+        "kpx_group_1_bias_kwh": -67.46950733491533,
+        "kpx_group_2_bias_kwh": 636.6211708803961,
+        "kpx_group_3_bias_kwh": -49.948723951979254,
+        "kpx_group_1_mean_error_rate": 0.10758674318151562,
+        "kpx_group_2_mean_error_rate": 0.11222516229318558,
+        "kpx_group_3_mean_error_rate": 0.1113026967123058
+      },
+      {
+        "hour": 21,
+        "kpx_group_1_mae_kwh": 2500.4329322196004,
+        "kpx_group_2_mae_kwh": 2478.688582693928,
+        "kpx_group_3_mae_kwh": 2367.4055156559025,
+        "kpx_group_1_bias_kwh": -240.48811276375338,
+        "kpx_group_2_bias_kwh": 393.46227628207396,
+        "kpx_group_3_bias_kwh": -182.35384518413775,
+        "kpx_group_1_mean_error_rate": 0.11576078389905553,
+        "kpx_group_2_mean_error_rate": 0.11475410105064479,
+        "kpx_group_3_mean_error_rate": 0.11273359598361435
+      },
+      {
+        "hour": 22,
+        "kpx_group_1_mae_kwh": 2668.783242242642,
+        "kpx_group_2_mae_kwh": 2555.943667623412,
+        "kpx_group_3_mae_kwh": 2467.125202237838,
+        "kpx_group_1_bias_kwh": -247.5003046885413,
+        "kpx_group_2_bias_kwh": 574.9376161834408,
+        "kpx_group_3_bias_kwh": -199.03608290752425,
+        "kpx_group_1_mean_error_rate": 0.12355477973345562,
+        "kpx_group_2_mean_error_rate": 0.11833072535293569,
+        "kpx_group_3_mean_error_rate": 0.11748215248751605
+      },
+      {
+        "hour": 23,
+        "kpx_group_1_mae_kwh": 2734.2102564973984,
+        "kpx_group_2_mae_kwh": 2557.018107447814,
+        "kpx_group_3_mae_kwh": 2466.3668480289357,
+        "kpx_group_1_bias_kwh": -339.3831027254416,
+        "kpx_group_2_bias_kwh": 431.18351574160585,
+        "kpx_group_3_bias_kwh": -302.2865493278509,
+        "kpx_group_1_mean_error_rate": 0.12658380817117582,
+        "kpx_group_2_mean_error_rate": 0.11838046793739876,
+        "kpx_group_3_mean_error_rate": 0.11744604038233022
+      }
+    ],
+    "worst_rows": [
+      {
+        "forecast_kst_dtm": "2024-01-22 07:00:00",
+        "target": "kpx_group_2",
+        "actual": 28.926,
+        "prediction": 19297.86282154704,
+        "residual": 19268.93682154704,
+        "abs_error": 19268.93682154704,
+        "error_rate": 0.8920804084049555
+      },
+      {
+        "forecast_kst_dtm": "2024-01-22 06:00:00",
+        "target": "kpx_group_2",
+        "actual": 0.0,
+        "prediction": 18946.38677311911,
+        "residual": 18946.38677311911,
+        "abs_error": 18946.38677311911,
+        "error_rate": 0.8771475357925513
+      },
+      {
+        "forecast_kst_dtm": "2023-12-16 08:00:00",
+        "target": "kpx_group_2",
+        "actual": 752.084,
+        "prediction": 19696.5893481701,
+        "residual": 18944.5053481701,
+        "abs_error": 18944.5053481701,
+        "error_rate": 0.8770604327856528
+      },
+      {
+        "forecast_kst_dtm": "2024-01-22 08:00:00",
+        "target": "kpx_group_2",
+        "actual": 101.242,
+        "prediction": 18920.23114667373,
+        "residual": 18818.98914667373,
+        "abs_error": 18818.98914667373,
+        "error_rate": 0.8712494975311913
+      },
+      {
+        "forecast_kst_dtm": "2023-12-16 09:00:00",
+        "target": "kpx_group_2",
+        "actual": 506.211,
+        "prediction": 19226.5027240325,
+        "residual": 18720.2917240325,
+        "abs_error": 18720.2917240325,
+        "error_rate": 0.866680172408912
+      },
+      {
+        "forecast_kst_dtm": "2024-01-23 05:00:00",
+        "target": "kpx_group_2",
+        "actual": 332.653,
+        "prediction": 18961.72293829588,
+        "residual": 18629.06993829588,
+        "abs_error": 18629.06993829588,
+        "error_rate": 0.8624569415877723
+      },
+      {
+        "forecast_kst_dtm": "2024-01-22 05:00:00",
+        "target": "kpx_group_2",
+        "actual": 0.0,
+        "prediction": 18503.175859328858,
+        "residual": 18503.175859328858,
+        "abs_error": 18503.175859328858,
+        "error_rate": 0.8566285120059657
+      },
+      {
+        "forecast_kst_dtm": "2024-01-23 06:00:00",
+        "target": "kpx_group_2",
+        "actual": 332.653,
+        "prediction": 18741.694332322768,
+        "residual": 18409.04133232277,
+        "abs_error": 18409.04133232277,
+        "error_rate": 0.85227043205198
+      },
+      {
+        "forecast_kst_dtm": "2024-01-22 09:00:00",
+        "target": "kpx_group_2",
+        "actual": 173.558,
+        "prediction": 18566.627686795877,
+        "residual": 18393.069686795872,
+        "abs_error": 18393.069686795872,
+        "error_rate": 0.8515310040183274
+      },
+      {
+        "forecast_kst_dtm": "2024-01-22 10:00:00",
+        "target": "kpx_group_2",
+        "actual": 57.853,
+        "prediction": 18323.56124859742,
+        "residual": 18265.70824859742,
+        "abs_error": 18265.70824859742,
+        "error_rate": 0.8456346411387695
+      },
+      {
+        "forecast_kst_dtm": "2023-12-16 06:00:00",
+        "target": "kpx_group_2",
+        "actual": 882.253,
+        "prediction": 19053.19299255535,
+        "residual": 18170.939992555348,
+        "abs_error": 18170.939992555348,
+        "error_rate": 0.8412472218775624
+      },
+      {
+        "forecast_kst_dtm": "2024-01-22 07:00:00",
+        "target": "kpx_group_1",
+        "actual": 0.0,
+        "prediction": 18023.09171302588,
+        "residual": 18023.09171302588,
+        "abs_error": 18023.09171302588,
+        "error_rate": 0.8344023941215686
+      }
+    ],
+    "note": "Residuals are prediction - actual on the local 2024 validation holdout."
+  },
+  "actual_metrics": {
+    "available": false,
+    "source": null,
+    "mean_nmae": null,
+    "one_minus_nmae": null,
+    "ficr": null,
+    "score": null,
+    "groups": [],
+    "note": "No actual labels were provided. Hidden test labels are not available locally."
+  },
+  "official": {
+    "one_minus_nmae": null,
+    "ficr": null,
+    "score": null,
+    "updated_at_utc": null,
+    "source": null,
+    "note": "Official values can be entered after DACON submission."
+  },
+  "monthly": [
+    {
+      "month": "2025-01",
+      "kpx_group_1": 10525.882649783285,
+      "kpx_group_2": 10948.628418676399,
+      "kpx_group_3": 9085.33755469602,
+      "total": 30559.848623155704
+    },
+    {
+      "month": "2025-02",
+      "kpx_group_1": 11959.259068614248,
+      "kpx_group_2": 12382.700011404442,
+      "kpx_group_3": 10550.682877922049,
+      "total": 34892.64195794074
+    },
+    {
+      "month": "2025-03",
+      "kpx_group_1": 7551.158293258125,
+      "kpx_group_2": 8146.77703583238,
+      "kpx_group_3": 6677.804250384112,
+      "total": 22375.739579474615
+    },
+    {
+      "month": "2025-04",
+      "kpx_group_1": 8189.356280053913,
+      "kpx_group_2": 9025.347513546378,
+      "kpx_group_3": 7390.5978853551815,
+      "total": 24605.30167895547
+    },
+    {
+      "month": "2025-05",
+      "kpx_group_1": 6876.229430512987,
+      "kpx_group_2": 7364.470170680043,
+      "kpx_group_3": 6115.13415506809,
+      "total": 20355.83375626112
+    },
+    {
+      "month": "2025-06",
+      "kpx_group_1": 6498.0323149860205,
+      "kpx_group_2": 7088.702620322417,
+      "kpx_group_3": 5732.089956849804,
+      "total": 19318.82489215824
+    },
+    {
+      "month": "2025-07",
+      "kpx_group_1": 5340.818056208004,
+      "kpx_group_2": 5914.846663191908,
+      "kpx_group_3": 4682.397046745385,
+      "total": 15938.061766145298
+    },
+    {
+      "month": "2025-08",
+      "kpx_group_1": 5301.01966248505,
+      "kpx_group_2": 5917.0238844328005,
+      "kpx_group_3": 4851.022442170166,
+      "total": 16069.065989088016
+    },
+    {
+      "month": "2025-09",
+      "kpx_group_1": 3947.763919812293,
+      "kpx_group_2": 4546.210952349563,
+      "kpx_group_3": 3139.892666655508,
+      "total": 11633.867538817363
+    },
+    {
+      "month": "2025-10",
+      "kpx_group_1": 3258.7607328545087,
+      "kpx_group_2": 3606.000488173815,
+      "kpx_group_3": 2191.3997715798027,
+      "total": 9056.160992608127
+    },
+    {
+      "month": "2025-11",
+      "kpx_group_1": 9945.291043208788,
+      "kpx_group_2": 10184.017594594561,
+      "kpx_group_3": 8206.643454709652,
+      "total": 28335.952092513002
+    },
+    {
+      "month": "2025-12",
+      "kpx_group_1": 11651.073588080253,
+      "kpx_group_2": 12765.385945017895,
+      "kpx_group_3": 9872.683490847283,
+      "total": 34289.143023945435
+    },
+    {
+      "month": "2026-01",
+      "kpx_group_1": 12572.6789813081,
+      "kpx_group_2": 14896.918092990314,
+      "kpx_group_3": 11380.895586719857,
+      "total": 38850.492661018274
+    }
+  ],
+  "hourly": [
+    {
+      "hour": 0,
+      "kpx_group_1": 8967.306270085184,
+      "kpx_group_2": 9644.244765946209,
+      "kpx_group_3": 7725.67617207574,
+      "total": 26337.227208107128
+    },
+    {
+      "hour": 1,
+      "kpx_group_1": 9018.033818271611,
+      "kpx_group_2": 9731.435835642977,
+      "kpx_group_3": 7752.719128669743,
+      "total": 26502.18878258433
+    },
+    {
+      "hour": 2,
+      "kpx_group_1": 9132.846258083388,
+      "kpx_group_2": 9808.76465157603,
+      "kpx_group_3": 7792.557364336484,
+      "total": 26734.168273995903
+    },
+    {
+      "hour": 3,
+      "kpx_group_1": 9168.49642250514,
+      "kpx_group_2": 9772.590304163645,
+      "kpx_group_3": 7755.276716109119,
+      "total": 26696.363442777903
+    },
+    {
+      "hour": 4,
+      "kpx_group_1": 9079.76278807017,
+      "kpx_group_2": 9754.882174839238,
+      "kpx_group_3": 7647.915710970766,
+      "total": 26482.560673880173
+    },
+    {
+      "hour": 5,
+      "kpx_group_1": 8881.8735154189,
+      "kpx_group_2": 9566.13062120462,
+      "kpx_group_3": 7462.546270206918,
+      "total": 25910.550406830436
+    },
+    {
+      "hour": 6,
+      "kpx_group_1": 8609.842691876036,
+      "kpx_group_2": 9320.046616051557,
+      "kpx_group_3": 7183.970229520773,
+      "total": 25113.859537448367
+    },
+    {
+      "hour": 7,
+      "kpx_group_1": 8260.357163264141,
+      "kpx_group_2": 8974.707404963307,
+      "kpx_group_3": 6874.842385403882,
+      "total": 24109.906953631333
+    },
+    {
+      "hour": 8,
+      "kpx_group_1": 7769.370081240818,
+      "kpx_group_2": 8438.539010753248,
+      "kpx_group_3": 6420.115507292108,
+      "total": 22628.024599286175
+    },
+    {
+      "hour": 9,
+      "kpx_group_1": 7147.331876358755,
+      "kpx_group_2": 7848.5129566737705,
+      "kpx_group_3": 5949.621695861942,
+      "total": 20945.466528894467
+    },
+    {
+      "hour": 10,
+      "kpx_group_1": 6273.937985071663,
+      "kpx_group_2": 6928.51391321911,
+      "kpx_group_3": 5512.499626640751,
+      "total": 18714.951524931523
+    },
+    {
+      "hour": 11,
+      "kpx_group_1": 5939.999446272774,
+      "kpx_group_2": 6529.488299808496,
+      "kpx_group_3": 5274.837741400509,
+      "total": 17744.325487481776
+    },
+    {
+      "hour": 12,
+      "kpx_group_1": 5783.669184029887,
+      "kpx_group_2": 6273.161668957781,
+      "kpx_group_3": 5139.8280060185925,
+      "total": 17196.65885900626
+    },
+    {
+      "hour": 13,
+      "kpx_group_1": 5789.185725229481,
+      "kpx_group_2": 6187.027718397156,
+      "kpx_group_3": 5087.62167859054,
+      "total": 17063.835122217177
+    },
+    {
+      "hour": 14,
+      "kpx_group_1": 5901.031164736233,
+      "kpx_group_2": 6258.2508667673455,
+      "kpx_group_3": 5167.861225703737,
+      "total": 17327.143257207317
+    },
+    {
+      "hour": 15,
+      "kpx_group_1": 6016.699169251998,
+      "kpx_group_2": 6356.389340963549,
+      "kpx_group_3": 5317.974462734325,
+      "total": 17691.062972949872
+    },
+    {
+      "hour": 16,
+      "kpx_group_1": 6157.631779974631,
+      "kpx_group_2": 6418.1205915383725,
+      "kpx_group_3": 5390.322011922456,
+      "total": 17966.074383435458
+    },
+    {
+      "hour": 17,
+      "kpx_group_1": 6416.714779245328,
+      "kpx_group_2": 6722.871677118193,
+      "kpx_group_3": 5661.987916020512,
+      "total": 18801.574372384035
+    },
+    {
+      "hour": 18,
+      "kpx_group_1": 6753.0949627263535,
+      "kpx_group_2": 7085.791772723512,
+      "kpx_group_3": 5934.669789367572,
+      "total": 19773.556524817435
+    },
+    {
+      "hour": 19,
+      "kpx_group_1": 7209.748781643444,
+      "kpx_group_2": 7675.9696977955555,
+      "kpx_group_3": 6390.577398662298,
+      "total": 21276.295878101297
+    },
+    {
+      "hour": 20,
+      "kpx_group_1": 7716.165168538556,
+      "kpx_group_2": 8318.385038176655,
+      "kpx_group_3": 6807.06161150578,
+      "total": 22841.61181822099
+    },
+    {
+      "hour": 21,
+      "kpx_group_1": 8031.056222742001,
+      "kpx_group_2": 8677.421873285199,
+      "kpx_group_3": 7089.4656051548645,
+      "total": 23797.943701182066
+    },
+    {
+      "hour": 22,
+      "kpx_group_1": 8563.784762590476,
+      "kpx_group_2": 9282.001262568763,
+      "kpx_group_3": 7415.484245302995,
+      "total": 25261.27027046224
+    },
+    {
+      "hour": 23,
+      "kpx_group_1": 8760.732332503992,
+      "kpx_group_2": 9501.749214650095,
+      "kpx_group_3": 7562.855355638125,
+      "total": 25825.336902792213
+    }
+  ],
+  "run_json_path": "reports/runs/gbdt_weighted_ensemble_v2_insight.json",
+  "report_path": "reports/gbdt_weighted_ensemble_v2_insight_report_ko.md",
+  "daily_csv_path": "reports/runs/gbdt_weighted_ensemble_v2_insight_daily.csv",
+  "monthly_csv_path": "reports/runs/gbdt_weighted_ensemble_v2_insight_monthly.csv",
+  "hourly_csv_path": "reports/runs/gbdt_weighted_ensemble_v2_insight_hourly.csv",
+  "report_ko_path": "reports/gbdt_weighted_ensemble_v2_insight_report_ko.md",
+  "report_markdown_ko": "# GBDT Weighted Ensemble V2 Insight 결과 보고서\n\n생성 시각: 2026-07-12 07:42:59 UTC\n\n## 모델 Run 설명\n\n- 모델명: `GBDT Weighted Ensemble`\n- 모델 버전: `gbdt_weighted_ensemble_v2_insight`\n- Run ID: `gbdt_weighted_ensemble_v2_insight`\n- 생성 시각: 2026-07-12 07:42:59 UTC\n\n`gbdt_weighted_ensemble_v2`는 업그레이드 계획의 Phase 5 결과입니다.\n\n구조:\n- 기존 weighted ensemble run은 후보에서 제외하고, v2 atomic GBDT 후보만 사용했습니다.\n- 후보 모델을 다시 학습하지 않고 각 후보의 3-fold OOF prediction과 2025 test prediction을 조합했습니다.\n- target별로 독립적인 non-negative weight를 찾았습니다.\n- 최적화 목표는 `mean(fold_score) - 0.3 * std(fold_score)`입니다.\n- 제약은 candidate 최대 `0.65`, family 최대 `0.85`, non-zero weight 최대 `5`입니다.\n- clipping은 Phase 4.5 결과를 반영해 기본 `capacity` 상한을 유지했습니다.\n\n최종 OOF 요약:\n- 평균 robust score: `0.589826`\n- 평균 official score: `0.599230`\n- 평균 MAE: `2139.56` kWh\n\n그룹별 최종 weight:\n\n| target | cat_disagreement_mae_v2 | cat_highwind_mae_v2 | cat_spatial_mae_v2 | cat_spatial_mae_v2_hardened | cat_spatial_rmse_v2 | gbdt_shared_capacity_v2 | lgb_direction_interaction_l1_v2 | lgb_disagreement_l1_v2 | lgb_gfs_only_l1_v2 | lgb_gfs_plus_disagreement_l1_v2 | lgb_group_highwind_l1_v2 | lgb_highwind_l1_v2 | lgb_ldaps_only_l1_v2 | lgb_lowwind_l1_v2 | lgb_spatial_core_l1_v2 | lgb_spatial_huber_v2 | lgb_spatial_l1_forward_interp_v2 | lgb_spatial_l1_g3_regularized_v2 | lgb_spatial_l1_generation_weighted_v2 | lgb_spatial_l1_official_focus_v2 | lgb_spatial_l1_v2 | lgb_spatial_l1_v2_hardened | lgb_spatial_l2_v2 | lgb_time_interaction_l1_v2 | xgb_disagreement_abs_v2 | xgb_highwind_abs_v2 | xgb_spatial_abs_v2 | xgb_spatial_abs_v2_hardened | xgb_spatial_pseudohuber_v2 |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| kpx_group_1 | 0.0000 | 0.0000 | 0.0000 | 0.1561 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0458 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.6444 | 0.1536 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |\n| kpx_group_2 | 0.0000 | 0.0000 | 0.0000 | 0.1518 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.5930 | 0.2476 | 0.0000 | 0.0000 | 0.0034 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0042 |\n| kpx_group_3 | 0.0000 | 0.1873 | 0.0000 | 0.0000 | 0.0000 | 0.0923 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.4738 | 0.2466 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |\n\n그룹별 validation 성능:\n\n| target | fold_score_mean | fold_score_std | fold_score_robust | mae | official_one_minus_nmae | official_ficr | official_score |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| kpx_group_1 | 0.58202 | 0.02530 | 0.57443 | 2196.22589 | 0.86833 | 0.31077 | 0.58955 |\n| kpx_group_2 | 0.64129 | 0.01055 | 0.63813 | 2160.67303 | 0.87273 | 0.41617 | 0.64445 |\n| kpx_group_3 | 0.56395 | 0.02343 | 0.55692 | 2061.77026 | 0.85437 | 0.27303 | 0.56370 |\n\n후보 선택 요약:\n\n| candidate | family | objective | feature_family | target | fold_score_mean | fold_score_std | fold_score_robust | fold_mae_mean | rows | official_eval_rows | mae | rmse | normalized_mae | official_nmae | official_one_minus_nmae | official_ficr | official_score | filter_reason | selected_for_ensemble | optimized_target |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| lgb_spatial_l1_v2_hardened | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_1 | 0.57365 | 0.02564 | 0.56596 | 2251.52394 | 17535 | 10498 | 2189.42660 | 3224.03024 | 0.10136 | 0.13590 | 0.86410 | 0.29839 | 0.58124 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| cat_spatial_mae_v2_hardened | catboost | MAE | spatial_full_hardened | kpx_group_1 | 0.57261 | 0.02267 | 0.56581 | 2235.70890 | 17535 | 10498 | 2183.51137 | 3255.06061 | 0.10109 | 0.13792 | 0.86208 | 0.29674 | 0.57941 |  | True | kpx_group_1 |\n| xgb_spatial_abs_v2_hardened | xgboost | reg:absoluteerror | spatial_full_hardened | kpx_group_1 | 0.57249 | 0.02387 | 0.56533 | 2257.38474 | 17535 | 10498 | 2195.56190 | 3238.02117 | 0.10165 | 0.13678 | 0.86322 | 0.29557 | 0.57940 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_time_interaction_l1_v2 | lightgbm | regression_l1 | time_interaction | kpx_group_1 | 0.56965 | 0.02165 | 0.56316 | 2292.70875 | 17535 | 10498 | 2236.66840 | 3300.11096 | 0.10355 | 0.13941 | 0.86059 | 0.29150 | 0.57605 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_direction_interaction_l1_v2 | lightgbm | regression_l1 | direction_interaction | kpx_group_1 | 0.56834 | 0.02313 | 0.56140 | 2290.74339 | 17535 | 10498 | 2234.59151 | 3296.03759 | 0.10345 | 0.13916 | 0.86084 | 0.28958 | 0.57521 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_gfs_only_l1_v2 | lightgbm | regression_l1 | gfs_only | kpx_group_1 | 0.56629 | 0.02299 | 0.55939 | 2349.73823 | 17535 | 10498 | 2282.37135 | 3366.07108 | 0.10567 | 0.14067 | 0.85933 | 0.28666 | 0.57299 | low_robust_score | False | kpx_group_1 |\n| lgb_ldaps_only_l1_v2 | lightgbm | regression_l1 | ldaps_only | kpx_group_1 | 0.54941 | 0.01924 | 0.54364 | 2483.31128 | 17535 | 10498 | 2425.17895 | 3522.93939 | 0.11228 | 0.15037 | 0.84963 | 0.26074 | 0.55519 | low_robust_score | False | kpx_group_1 |\n| lgb_gfs_plus_disagreement_l1_v2 | lightgbm | regression_l1 | gfs_plus_disagreement | kpx_group_1 | 0.57284 | 0.02263 | 0.56605 | 2265.68619 | 17535 | 10498 | 2203.52215 | 3257.46765 | 0.10201 | 0.13667 | 0.86333 | 0.29569 | 0.57951 |  | True | kpx_group_1 |\n| lgb_lowwind_l1_v2 | lightgbm | regression_l1 | lowwind | kpx_group_1 | 0.57039 | 0.02008 | 0.56437 | 2287.13524 | 17535 | 10498 | 2232.15773 | 3293.03490 | 0.10334 | 0.13896 | 0.86104 | 0.29174 | 0.57639 |  | True | kpx_group_1 |\n| lgb_group_highwind_l1_v2 | lightgbm | regression_l1 | group_highwind | kpx_group_1 | 0.56836 | 0.02052 | 0.56221 | 2286.80635 | 17535 | 10498 | 2233.06836 | 3293.45771 | 0.10338 | 0.13896 | 0.86104 | 0.28799 | 0.57451 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_spatial_l1_official_focus_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_1 | 0.57973 | 0.02588 | 0.57196 | 2363.94327 | 17535 | 10498 | 2313.16000 | 3265.40556 | 0.10709 | 0.13159 | 0.86841 | 0.30600 | 0.58721 |  | True | kpx_group_1 |\n| lgb_spatial_l1_generation_weighted_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_1 | 0.58297 | 0.02632 | 0.57508 | 2265.28969 | 17535 | 10498 | 2211.04202 | 3222.19987 | 0.10236 | 0.13228 | 0.86772 | 0.31379 | 0.59076 |  | True | kpx_group_1 |\n| lgb_spatial_core_l1_v2 | lightgbm | regression_l1 | spatial_core | kpx_group_1 | 0.56817 | 0.01932 | 0.56237 | 2288.12826 | 17535 | 10498 | 2234.42979 | 3291.03723 | 0.10345 | 0.13914 | 0.86086 | 0.28700 | 0.57393 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_spatial_l1_forward_interp_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_1 | 0.57194 | 0.02213 | 0.56530 | 2251.07955 | 17535 | 10498 | 2192.91170 | 3231.13571 | 0.10152 | 0.13617 | 0.86383 | 0.29298 | 0.57840 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_spatial_l1_g3_regularized_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_1 | 0.57194 | 0.02213 | 0.56530 | 2251.07955 | 17535 | 10498 | 2192.91170 | 3231.13571 | 0.10152 | 0.13617 | 0.86383 | 0.29298 | 0.57840 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| gbdt_shared_capacity_v2 | lightgbm | regression_l1 | shared_capacity | kpx_group_1 | 0.56858 | 0.01751 | 0.56333 | 2277.23474 | 17535 | 10498 | 2224.61478 | 3282.12058 | 0.10299 | 0.13857 | 0.86143 | 0.28624 | 0.57384 |  | True | kpx_group_1 |\n| lgb_spatial_l1_v2 | lightgbm | regression_l1 | spatial_full | kpx_group_1 | 0.57282 | 0.02268 | 0.56601 | 2252.33083 | 17535 | 10498 | 2194.05319 | 3233.11557 | 0.10158 | 0.13608 | 0.86392 | 0.29503 | 0.57948 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| cat_spatial_mae_v2 | catboost | MAE | spatial_full | kpx_group_1 | 0.57396 | 0.02501 | 0.56646 | 2261.57000 | 17535 | 10498 | 2206.23873 | 3261.19759 | 0.10214 | 0.13761 | 0.86239 | 0.30054 | 0.58146 |  | True | kpx_group_1 |\n| xgb_spatial_abs_v2 | xgboost | reg:absoluteerror | spatial_full | kpx_group_1 | 0.57483 | 0.02558 | 0.56715 | 2242.59956 | 17535 | 10498 | 2181.70229 | 3217.40088 | 0.10100 | 0.13571 | 0.86429 | 0.30058 | 0.58244 |  | True | kpx_group_1 |\n| lgb_spatial_l2_v2 | lightgbm | regression | spatial_full | kpx_group_1 | 0.57282 | 0.02502 | 0.56531 | 2307.01453 | 17535 | 10498 | 2248.80665 | 3261.50568 | 0.10411 | 0.13542 | 0.86458 | 0.29601 | 0.58029 |  | True | kpx_group_1 |\n| lgb_spatial_huber_v2 | lightgbm | huber | spatial_full | kpx_group_1 | 0.57282 | 0.02502 | 0.56531 | 2307.01453 | 17535 | 10498 | 2248.80665 | 3261.50568 | 0.10411 | 0.13542 | 0.86458 | 0.29601 | 0.58029 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_highwind_l1_v2 | lightgbm | regression_l1 | highwind | kpx_group_1 | 0.56948 | 0.02411 | 0.56224 | 2289.22797 | 17535 | 10498 | 2232.67501 | 3296.13451 | 0.10336 | 0.13902 | 0.86098 | 0.29238 | 0.57668 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_disagreement_l1_v2 | lightgbm | regression_l1 | disagreement | kpx_group_1 | 0.56909 | 0.02235 | 0.56239 | 2284.35360 | 17535 | 10498 | 2228.30984 | 3282.59569 | 0.10316 | 0.13856 | 0.86144 | 0.29003 | 0.57573 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| cat_spatial_rmse_v2 | catboost | RMSE | spatial_full | kpx_group_1 | 0.57198 | 0.02432 | 0.56468 | 2292.21498 | 17535 | 10498 | 2243.07271 | 3230.88832 | 0.10385 | 0.13467 | 0.86533 | 0.29310 | 0.57921 |  | True | kpx_group_1 |\n| cat_highwind_mae_v2 | catboost | MAE | highwind | kpx_group_1 | 0.56504 | 0.01923 | 0.55927 | 2276.58357 | 17535 | 10498 | 2225.51563 | 3305.01373 | 0.10303 | 0.14120 | 0.85880 | 0.28281 | 0.57080 | low_robust_score | False | kpx_group_1 |\n| cat_disagreement_mae_v2 | catboost | MAE | disagreement | kpx_group_1 | 0.56566 | 0.02070 | 0.55945 | 2277.42716 | 17535 | 10498 | 2225.83733 | 3313.44492 | 0.10305 | 0.14118 | 0.85882 | 0.28485 | 0.57184 | low_robust_score | False | kpx_group_1 |\n| xgb_spatial_pseudohuber_v2 | xgboost | reg:pseudohubererror | spatial_full | kpx_group_1 | 0.57311 | 0.02129 | 0.56673 | 2304.85155 | 17535 | 10498 | 2251.40710 | 3248.26124 | 0.10423 | 0.13542 | 0.86458 | 0.29442 | 0.57950 |  | True | kpx_group_1 |\n| xgb_highwind_abs_v2 | xgboost | reg:absoluteerror | highwind | kpx_group_1 | 0.56601 | 0.02254 | 0.55925 | 2297.74055 | 17535 | 10498 | 2241.87942 | 3300.19026 | 0.10379 | 0.13976 | 0.86024 | 0.28531 | 0.57278 | low_robust_score | False | kpx_group_1 |\n| xgb_disagreement_abs_v2 | xgboost | reg:absoluteerror | disagreement | kpx_group_1 | 0.56609 | 0.02141 | 0.55967 | 2291.71004 | 17535 | 10498 | 2235.72553 | 3291.21072 | 0.10351 | 0.13947 | 0.86053 | 0.28450 | 0.57252 | low_robust_score | False | kpx_group_1 |\n| lgb_spatial_l1_v2_hardened | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_2 | 0.63269 | 0.00982 | 0.62975 | 2160.92852 | 17536 | 10450 | 2120.30435 | 3212.37960 | 0.09816 | 0.12996 | 0.87004 | 0.40122 | 0.63563 |  | True | kpx_group_2 |\n| cat_spatial_mae_v2_hardened | catboost | MAE | spatial_full_hardened | kpx_group_2 | 0.63075 | 0.00893 | 0.62807 | 2155.86858 | 17536 | 10450 | 2118.44200 | 3246.88663 | 0.09808 | 0.13275 | 0.86725 | 0.39956 | 0.63340 |  | True | kpx_group_2 |\n| xgb_spatial_abs_v2_hardened | xgboost | reg:absoluteerror | spatial_full_hardened | kpx_group_2 | 0.62837 | 0.01218 | 0.62472 | 2165.54759 | 17536 | 10450 | 2120.41791 | 3213.02603 | 0.09817 | 0.13064 | 0.86936 | 0.39466 | 0.63201 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_time_interaction_l1_v2 | lightgbm | regression_l1 | time_interaction | kpx_group_2 | 0.62407 | 0.00512 | 0.62254 | 2222.89185 | 17536 | 10450 | 2188.98126 | 3302.25774 | 0.10134 | 0.13426 | 0.86574 | 0.38540 | 0.62557 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_direction_interaction_l1_v2 | lightgbm | regression_l1 | direction_interaction | kpx_group_2 | 0.62387 | 0.00452 | 0.62252 | 2216.36583 | 17536 | 10450 | 2180.98365 | 3295.15420 | 0.10097 | 0.13383 | 0.86617 | 0.38421 | 0.62519 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_gfs_only_l1_v2 | lightgbm | regression_l1 | gfs_only | kpx_group_2 | 0.62267 | 0.01098 | 0.61938 | 2257.05786 | 17536 | 10450 | 2204.87226 | 3323.12987 | 0.10208 | 0.13450 | 0.86550 | 0.38476 | 0.62513 | low_robust_score | False | kpx_group_2 |\n| lgb_ldaps_only_l1_v2 | lightgbm | regression_l1 | ldaps_only | kpx_group_2 | 0.60373 | 0.01107 | 0.60041 | 2427.04021 | 17536 | 10450 | 2388.47859 | 3568.42093 | 0.11058 | 0.14565 | 0.85435 | 0.35563 | 0.60499 | low_robust_score | False | kpx_group_2 |\n| lgb_gfs_plus_disagreement_l1_v2 | lightgbm | regression_l1 | gfs_plus_disagreement | kpx_group_2 | 0.62639 | 0.01192 | 0.62281 | 2181.48868 | 17536 | 10450 | 2131.86992 | 3230.56231 | 0.09870 | 0.13070 | 0.86930 | 0.39017 | 0.62974 |  | True | kpx_group_2 |\n| lgb_lowwind_l1_v2 | lightgbm | regression_l1 | lowwind | kpx_group_2 | 0.62177 | 0.00590 | 0.61999 | 2221.03051 | 17536 | 10450 | 2188.25393 | 3299.37896 | 0.10131 | 0.13462 | 0.86538 | 0.38121 | 0.62330 | low_robust_score | False | kpx_group_2 |\n| lgb_group_highwind_l1_v2 | lightgbm | regression_l1 | group_highwind | kpx_group_2 | 0.62455 | 0.00459 | 0.62317 | 2216.95771 | 17536 | 10450 | 2183.74653 | 3293.17584 | 0.10110 | 0.13371 | 0.86629 | 0.38544 | 0.62587 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_spatial_l1_official_focus_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_2 | 0.63528 | 0.01029 | 0.63220 | 2289.55316 | 17536 | 10450 | 2253.27142 | 3261.03885 | 0.10432 | 0.12600 | 0.87400 | 0.40271 | 0.63835 |  | True | kpx_group_2 |\n| lgb_spatial_l1_generation_weighted_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_2 | 0.63992 | 0.01070 | 0.63671 | 2219.80787 | 17536 | 10450 | 2180.20849 | 3276.25403 | 0.10094 | 0.12925 | 0.87075 | 0.41544 | 0.64310 |  | True | kpx_group_2 |\n| lgb_spatial_core_l1_v2 | lightgbm | regression_l1 | spatial_core | kpx_group_2 | 0.62212 | 0.00773 | 0.61980 | 2212.15916 | 17536 | 10450 | 2178.59003 | 3291.37600 | 0.10086 | 0.13373 | 0.86627 | 0.38251 | 0.62439 | low_robust_score | False | kpx_group_2 |\n| lgb_spatial_l1_forward_interp_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_2 | 0.63007 | 0.01128 | 0.62669 | 2168.54941 | 17536 | 10450 | 2126.41849 | 3218.61742 | 0.09845 | 0.13050 | 0.86950 | 0.39692 | 0.63321 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_spatial_l1_g3_regularized_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_2 | 0.63007 | 0.01128 | 0.62669 | 2168.54941 | 17536 | 10450 | 2126.41849 | 3218.61742 | 0.09845 | 0.13050 | 0.86950 | 0.39692 | 0.63321 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| gbdt_shared_capacity_v2 | lightgbm | regression_l1 | shared_capacity | kpx_group_2 | 0.62260 | 0.00629 | 0.62071 | 2217.03164 | 17536 | 10450 | 2181.55250 | 3299.25614 | 0.10100 | 0.13547 | 0.86453 | 0.38382 | 0.62418 | low_robust_score | False | kpx_group_2 |\n| lgb_spatial_l1_v2 | lightgbm | regression_l1 | spatial_full | kpx_group_2 | 0.63149 | 0.01180 | 0.62795 | 2163.56847 | 17536 | 10450 | 2120.37349 | 3212.66287 | 0.09817 | 0.13003 | 0.86997 | 0.40002 | 0.63500 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| cat_spatial_mae_v2 | catboost | MAE | spatial_full | kpx_group_2 | 0.62534 | 0.01334 | 0.62134 | 2187.57942 | 17536 | 10450 | 2146.53727 | 3266.52447 | 0.09938 | 0.13273 | 0.86727 | 0.39104 | 0.62915 | low_robust_score | False | kpx_group_2 |\n| xgb_spatial_abs_v2 | xgboost | reg:absoluteerror | spatial_full | kpx_group_2 | 0.62884 | 0.01083 | 0.62559 | 2166.63232 | 17536 | 10450 | 2125.60210 | 3213.12842 | 0.09841 | 0.13065 | 0.86935 | 0.39477 | 0.63206 |  | True | kpx_group_2 |\n| lgb_spatial_l2_v2 | lightgbm | regression | spatial_full | kpx_group_2 | 0.62948 | 0.00891 | 0.62681 | 2220.55604 | 17536 | 10450 | 2177.29501 | 3223.07674 | 0.10080 | 0.12866 | 0.87134 | 0.39244 | 0.63189 |  | True | kpx_group_2 |\n| lgb_spatial_huber_v2 | lightgbm | huber | spatial_full | kpx_group_2 | 0.62948 | 0.00891 | 0.62681 | 2220.55604 | 17536 | 10450 | 2177.29501 | 3223.07674 | 0.10080 | 0.12866 | 0.87134 | 0.39244 | 0.63189 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_highwind_l1_v2 | lightgbm | regression_l1 | highwind | kpx_group_2 | 0.62533 | 0.00631 | 0.62344 | 2214.18396 | 17536 | 10450 | 2180.61933 | 3292.66485 | 0.10095 | 0.13351 | 0.86649 | 0.38750 | 0.62699 |  | True | kpx_group_2 |\n| lgb_disagreement_l1_v2 | lightgbm | regression_l1 | disagreement | kpx_group_2 | 0.62431 | 0.00657 | 0.62234 | 2214.94152 | 17536 | 10450 | 2181.83676 | 3293.61011 | 0.10101 | 0.13406 | 0.86594 | 0.38604 | 0.62599 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| cat_spatial_rmse_v2 | catboost | RMSE | spatial_full | kpx_group_2 | 0.62544 | 0.01359 | 0.62136 | 2224.89742 | 17536 | 10450 | 2184.95911 | 3208.52035 | 0.10116 | 0.12893 | 0.87107 | 0.38761 | 0.62934 | low_robust_score | False | kpx_group_2 |\n| cat_highwind_mae_v2 | catboost | MAE | highwind | kpx_group_2 | 0.62303 | 0.00934 | 0.62022 | 2209.83479 | 17536 | 10450 | 2170.86037 | 3328.45250 | 0.10050 | 0.13707 | 0.86293 | 0.38862 | 0.62578 | low_robust_score | False | kpx_group_2 |\n| cat_disagreement_mae_v2 | catboost | MAE | disagreement | kpx_group_2 | 0.62463 | 0.00957 | 0.62176 | 2202.89754 | 17536 | 10450 | 2165.13246 | 3330.99997 | 0.10024 | 0.13636 | 0.86364 | 0.39128 | 0.62746 |  | True | kpx_group_2 |\n| xgb_spatial_pseudohuber_v2 | xgboost | reg:pseudohubererror | spatial_full | kpx_group_2 | 0.62699 | 0.00926 | 0.62421 | 2215.98843 | 17536 | 10450 | 2175.54653 | 3216.53431 | 0.10072 | 0.12881 | 0.87119 | 0.38832 | 0.62976 |  | True | kpx_group_2 |\n| xgb_highwind_abs_v2 | xgboost | reg:absoluteerror | highwind | kpx_group_2 | 0.61989 | 0.00823 | 0.61742 | 2222.03410 | 17536 | 10450 | 2186.64911 | 3293.58138 | 0.10123 | 0.13426 | 0.86574 | 0.37874 | 0.62224 | low_robust_score | False | kpx_group_2 |\n| xgb_disagreement_abs_v2 | xgboost | reg:absoluteerror | disagreement | kpx_group_2 | 0.62186 | 0.00729 | 0.61968 | 2222.25311 | 17536 | 10450 | 2188.24001 | 3299.11020 | 0.10131 | 0.13452 | 0.86548 | 0.38248 | 0.62398 | low_robust_score | False | kpx_group_2 |\n| lgb_spatial_l1_v2_hardened | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_3 | 0.54906 | 0.02375 | 0.54194 | 2084.80385 | 13194 | 6877 | 2084.23857 | 3196.66197 | 0.09925 | 0.15277 | 0.84723 | 0.25031 | 0.54877 | low_robust_score | False | kpx_group_3 |\n| cat_spatial_mae_v2_hardened | catboost | MAE | spatial_full_hardened | kpx_group_3 | 0.55656 | 0.02628 | 0.54868 | 2021.22527 | 13194 | 6877 | 2020.74735 | 3130.52832 | 0.09623 | 0.15067 | 0.84933 | 0.26332 | 0.55633 |  | True | kpx_group_3 |\n| xgb_spatial_abs_v2_hardened | xgboost | reg:absoluteerror | spatial_full_hardened | kpx_group_3 | 0.55010 | 0.02743 | 0.54187 | 2063.29602 | 13194 | 6877 | 2062.84686 | 3170.12200 | 0.09823 | 0.15263 | 0.84737 | 0.25229 | 0.54983 | low_robust_score | False | kpx_group_3 |\n| lgb_time_interaction_l1_v2 | lightgbm | regression_l1 | time_interaction | kpx_group_3 | 0.54365 | 0.02132 | 0.53725 | 2102.71015 | 13194 | 6877 | 2102.16560 | 3238.00832 | 0.10010 | 0.15537 | 0.84463 | 0.24213 | 0.54338 | low_robust_score | False | kpx_group_3 |\n| lgb_direction_interaction_l1_v2 | lightgbm | regression_l1 | direction_interaction | kpx_group_3 | 0.54519 | 0.02110 | 0.53886 | 2102.26428 | 13194 | 6877 | 2101.62024 | 3246.25226 | 0.10008 | 0.15562 | 0.84438 | 0.24537 | 0.54488 | low_robust_score | False | kpx_group_3 |\n| lgb_gfs_only_l1_v2 | lightgbm | regression_l1 | gfs_only | kpx_group_3 | 0.53847 | 0.02693 | 0.53039 | 2182.22448 | 13194 | 6877 | 2181.96716 | 3308.15507 | 0.10390 | 0.15912 | 0.84088 | 0.23557 | 0.53822 | low_robust_score | False | kpx_group_3 |\n| lgb_ldaps_only_l1_v2 | lightgbm | regression_l1 | ldaps_only | kpx_group_3 | 0.53063 | 0.01392 | 0.52646 | 2269.06155 | 13194 | 6877 | 2268.44423 | 3438.35581 | 0.10802 | 0.16539 | 0.83461 | 0.22623 | 0.53042 | low_robust_score | False | kpx_group_3 |\n| lgb_gfs_plus_disagreement_l1_v2 | lightgbm | regression_l1 | gfs_plus_disagreement | kpx_group_3 | 0.54728 | 0.02690 | 0.53921 | 2106.05901 | 13194 | 6877 | 2105.67880 | 3205.10471 | 0.10027 | 0.15401 | 0.84599 | 0.24803 | 0.54701 | low_robust_score | False | kpx_group_3 |\n| lgb_lowwind_l1_v2 | lightgbm | regression_l1 | lowwind | kpx_group_3 | 0.54569 | 0.02192 | 0.53911 | 2108.35889 | 13194 | 6877 | 2107.72467 | 3256.67764 | 0.10037 | 0.15628 | 0.84372 | 0.24707 | 0.54539 | low_robust_score | False | kpx_group_3 |\n| lgb_group_highwind_l1_v2 | lightgbm | regression_l1 | group_highwind | kpx_group_3 | 0.54636 | 0.02191 | 0.53979 | 2094.84976 | 13194 | 6877 | 2094.24711 | 3234.54242 | 0.09973 | 0.15473 | 0.84527 | 0.24688 | 0.54608 | low_robust_score | False | kpx_group_3 |\n| lgb_spatial_l1_official_focus_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_3 | 0.55635 | 0.01991 | 0.55037 | 2218.24523 | 13194 | 6877 | 2217.67660 | 3206.71524 | 0.10560 | 0.14800 | 0.85200 | 0.26019 | 0.55609 |  | True | kpx_group_3 |\n| lgb_spatial_l1_generation_weighted_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_3 | 0.56451 | 0.02449 | 0.55717 | 2083.65176 | 13194 | 6877 | 2083.06607 | 3141.64516 | 0.09919 | 0.14660 | 0.85340 | 0.27509 | 0.56424 |  | True | kpx_group_3 |\n| lgb_spatial_core_l1_v2 | lightgbm | regression_l1 | spatial_core | kpx_group_3 | 0.54555 | 0.02160 | 0.53908 | 2095.83084 | 13194 | 6877 | 2095.22653 | 3228.01272 | 0.09977 | 0.15524 | 0.84476 | 0.24576 | 0.54526 | low_robust_score | False | kpx_group_3 |\n| lgb_spatial_l1_forward_interp_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_3 | 0.54712 | 0.02328 | 0.54013 | 2079.40602 | 13194 | 6877 | 2078.81843 | 3194.51822 | 0.09899 | 0.15332 | 0.84668 | 0.24698 | 0.54683 | low_robust_score | False | kpx_group_3 |\n| lgb_spatial_l1_g3_regularized_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_3 | 0.55207 | 0.02644 | 0.54413 | 2044.72591 | 13194 | 6877 | 2044.21577 | 3145.28793 | 0.09734 | 0.15113 | 0.84887 | 0.25466 | 0.55176 |  | True | kpx_group_3 |\n| gbdt_shared_capacity_v2 | lightgbm | regression_l1 | shared_capacity | kpx_group_3 | 0.55296 | 0.02213 | 0.54632 | 2022.61540 | 13194 | 6877 | 2022.30101 | 3088.85818 | 0.09630 | 0.14926 | 0.85074 | 0.25471 | 0.55272 |  | True | kpx_group_3 |\n| lgb_spatial_l1_v2 | lightgbm | regression_l1 | spatial_full | kpx_group_3 | 0.54868 | 0.02425 | 0.54141 | 2079.31897 | 13194 | 6877 | 2078.79272 | 3196.30748 | 0.09899 | 0.15291 | 0.84709 | 0.24973 | 0.54841 | low_robust_score | False | kpx_group_3 |\n| cat_spatial_mae_v2 | catboost | MAE | spatial_full | kpx_group_3 | 0.55303 | 0.02733 | 0.54483 | 2080.57449 | 13194 | 6877 | 2080.03738 | 3182.96103 | 0.09905 | 0.15184 | 0.84816 | 0.25740 | 0.55278 |  | True | kpx_group_3 |\n| xgb_spatial_abs_v2 | xgboost | reg:absoluteerror | spatial_full | kpx_group_3 | 0.54820 | 0.02822 | 0.53973 | 2074.06923 | 13194 | 6877 | 2073.67332 | 3189.77963 | 0.09875 | 0.15326 | 0.84674 | 0.24916 | 0.54795 | low_robust_score | False | kpx_group_3 |\n| lgb_spatial_l2_v2 | lightgbm | regression | spatial_full | kpx_group_3 | 0.54163 | 0.02120 | 0.53527 | 2196.30562 | 13194 | 6877 | 2195.74476 | 3265.81518 | 0.10456 | 0.15573 | 0.84427 | 0.23849 | 0.54138 | low_robust_score | False | kpx_group_3 |\n| lgb_spatial_huber_v2 | lightgbm | huber | spatial_full | kpx_group_3 | 0.54163 | 0.02120 | 0.53527 | 2196.30562 | 13194 | 6877 | 2195.74476 | 3265.81518 | 0.10456 | 0.15573 | 0.84427 | 0.23849 | 0.54138 | low_robust_score | False | kpx_group_3 |\n| lgb_highwind_l1_v2 | lightgbm | regression_l1 | highwind | kpx_group_3 | 0.54580 | 0.02423 | 0.53853 | 2094.44861 | 13194 | 6877 | 2093.84414 | 3236.19524 | 0.09971 | 0.15523 | 0.84477 | 0.24615 | 0.54546 | low_robust_score | False | kpx_group_3 |\n| lgb_disagreement_l1_v2 | lightgbm | regression_l1 | disagreement | kpx_group_3 | 0.54805 | 0.02162 | 0.54157 | 2093.59108 | 13194 | 6877 | 2092.91334 | 3236.74950 | 0.09966 | 0.15466 | 0.84534 | 0.25011 | 0.54772 | low_robust_score | False | kpx_group_3 |\n| cat_spatial_rmse_v2 | catboost | RMSE | spatial_full | kpx_group_3 | 0.54857 | 0.02181 | 0.54203 | 2163.26793 | 13194 | 6877 | 2162.63950 | 3206.10364 | 0.10298 | 0.15269 | 0.84731 | 0.24930 | 0.54830 | low_robust_score | False | kpx_group_3 |\n| cat_highwind_mae_v2 | catboost | MAE | highwind | kpx_group_3 | 0.55164 | 0.02322 | 0.54468 | 2036.01732 | 13194 | 6877 | 2035.57022 | 3153.98433 | 0.09693 | 0.15304 | 0.84696 | 0.25588 | 0.55142 |  | True | kpx_group_3 |\n| cat_disagreement_mae_v2 | catboost | MAE | disagreement | kpx_group_3 | 0.55221 | 0.02124 | 0.54584 | 2045.27350 | 13194 | 6877 | 2044.79848 | 3171.26874 | 0.09737 | 0.15369 | 0.84631 | 0.25765 | 0.55198 | residual_corr_gt_0.985 | False | kpx_group_3 |\n| xgb_spatial_pseudohuber_v2 | xgboost | reg:pseudohubererror | spatial_full | kpx_group_3 | 0.54523 | 0.02664 | 0.53724 | 2188.82716 | 13194 | 6877 | 2188.31450 | 3268.32043 | 0.10421 | 0.15507 | 0.84493 | 0.24506 | 0.54499 | low_robust_score | False | kpx_group_3 |\n| xgb_highwind_abs_v2 | xgboost | reg:absoluteerror | highwind | kpx_group_3 | 0.54712 | 0.01883 | 0.54147 | 2085.28715 | 13194 | 6877 | 2084.84480 | 3203.77159 | 0.09928 | 0.15451 | 0.84549 | 0.24829 | 0.54689 | low_robust_score | False | kpx_group_3 |\n| xgb_disagreement_abs_v2 | xgboost | reg:absoluteerror | disagreement | kpx_group_3 | 0.54949 | 0.02526 | 0.54191 | 2086.65923 | 13194 | 6877 | 2086.17388 | 3211.85308 | 0.09934 | 0.15412 | 0.84588 | 0.25254 | 0.54921 |  | True | kpx_group_3 |\n\n후보별 평균 OOF 성능:\n\n| candidate | family | feature_family | robust_score | mean_score | score_std | mean_mae |\n| --- | --- | --- | --- | --- | --- | --- |\n| lgb_spatial_l1_generation_weighted_v2 | lightgbm | spatial_full_hardened | 0.58965 | 0.59580 | 0.02050 | 2189.58311 |\n| lgb_spatial_l1_official_focus_v2 | lightgbm | spatial_full_hardened | 0.58484 | 0.59045 | 0.01869 | 2290.58055 |\n| cat_spatial_mae_v2_hardened | catboost | spatial_full_hardened | 0.58085 | 0.58664 | 0.01929 | 2137.60092 |\n| lgb_spatial_l1_v2_hardened | lightgbm | spatial_full_hardened | 0.57922 | 0.58514 | 0.01974 | 2165.75210 |\n| lgb_spatial_l1_g3_regularized_v2 | lightgbm | spatial_full_hardened | 0.57871 | 0.58469 | 0.01995 | 2154.78496 |\n| lgb_spatial_l1_v2 | lightgbm | spatial_full | 0.57846 | 0.58433 | 0.01958 | 2165.07276 |\n| cat_spatial_mae_v2 | catboost | spatial_full | 0.57754 | 0.58411 | 0.02189 | 2176.57464 |\n| xgb_spatial_abs_v2 | xgboost | spatial_full | 0.57749 | 0.58396 | 0.02154 | 2161.10037 |\n| lgb_spatial_l1_forward_interp_v2 | lightgbm | spatial_full_hardened | 0.57737 | 0.58304 | 0.01890 | 2166.34499 |\n| xgb_spatial_abs_v2_hardened | xgboost | spatial_full_hardened | 0.57731 | 0.58365 | 0.02116 | 2162.07611 |\n| gbdt_shared_capacity_v2 | lightgbm | shared_capacity | 0.57679 | 0.58138 | 0.01531 | 2172.29393 |\n| xgb_spatial_pseudohuber_v2 | xgboost | spatial_full | 0.57606 | 0.58178 | 0.01906 | 2236.55571 |\n| cat_spatial_rmse_v2 | catboost | spatial_full | 0.57602 | 0.58200 | 0.01991 | 2226.79345 |\n| lgb_gfs_plus_disagreement_l1_v2 | lightgbm | gfs_plus_disagreement | 0.57602 | 0.58217 | 0.02049 | 2184.41129 |\n| lgb_spatial_l2_v2 | lightgbm | spatial_full | 0.57580 | 0.58131 | 0.01837 | 2241.29206 |\n| lgb_spatial_huber_v2 | lightgbm | spatial_full | 0.57580 | 0.58131 | 0.01837 | 2241.29206 |\n| cat_disagreement_mae_v2 | catboost | disagreement | 0.57568 | 0.58083 | 0.01717 | 2175.19940 |\n| lgb_disagreement_l1_v2 | lightgbm | disagreement | 0.57543 | 0.58049 | 0.01685 | 2197.62874 |\n| lgb_group_highwind_l1_v2 | lightgbm | group_highwind | 0.57506 | 0.57976 | 0.01567 | 2199.53794 |\n| lgb_highwind_l1_v2 | lightgbm | highwind | 0.57474 | 0.58020 | 0.01821 | 2199.28685 |\n| cat_highwind_mae_v2 | catboost | highwind | 0.57473 | 0.57990 | 0.01726 | 2174.14523 |\n| lgb_lowwind_l1_v2 | lightgbm | lowwind | 0.57449 | 0.57928 | 0.01597 | 2205.50821 |\n| lgb_time_interaction_l1_v2 | lightgbm | time_interaction | 0.57431 | 0.57912 | 0.01603 | 2206.10358 |\n| lgb_direction_interaction_l1_v2 | lightgbm | direction_interaction | 0.57426 | 0.57914 | 0.01625 | 2203.12450 |\n| xgb_disagreement_abs_v2 | xgboost | disagreement | 0.57375 | 0.57915 | 0.01798 | 2200.20746 |\n| lgb_spatial_core_l1_v2 | lightgbm | spatial_core | 0.57375 | 0.57861 | 0.01622 | 2198.70608 |\n| xgb_highwind_abs_v2 | xgboost | highwind | 0.57271 | 0.57767 | 0.01653 | 2201.68727 |\n| lgb_gfs_only_l1_v2 | lightgbm | gfs_only | 0.56972 | 0.57581 | 0.02030 | 2263.00685 |\n| lgb_ldaps_only_l1_v2 | lightgbm | ldaps_only | 0.55684 | 0.56126 | 0.01474 | 2393.13768 |\n\n생성 산출물:\n- 제출 파일: `open/gbdt_weighted_ensemble_v2_submit.csv`\n- weight 파일: `open/gbdt_weighted_ensemble_v2_models/weights.csv`\n- OOF prediction: `open/gbdt_weighted_ensemble_v2_models/oof_predictions.csv`\n- validation metrics: `open/gbdt_weighted_ensemble_v2_models/validation_metrics.csv`\n\n\n\n## 요약\n\n- 예측 파일: `open/gbdt_weighted_ensemble_v2_insight_submit.csv`\n- 행 수: 8760\n- 기간: 2025-01-01 01:00:00 ~ 2026-01-01 00:00:00\n- 전체 예측 발전량 합계: 194450.81 MWh\n- 최대 전체 발전량 시간: 2025-02-25 03:00:00 (60335.13 kWh)\n\n## 공식 점수 상태\n\nhidden test 정답은 로컬에 공개되어 있지 않으므로 DACON 채점 전에는 test 기준 실제 `1-nMAE`와 `FiCR`을 계산할 수 없습니다.\n\n공식 평가 산식 참고: https://dacon.io/competitions/official/236727/overview/evaluation\n\n| 지표 | 값 |\n|---|---:|\n| Official 1-nMAE | N/A |\n| Official FiCR | N/A |\n| Official Score | N/A |\n| Local validation 1-nMAE | 0.86514 |\n| Local validation FiCR | 0.33332 |\n| Local validation Score | 0.59923 |\n\n## 예측 분포\n\n| 그룹 | 평균 kWh | 최대 kWh | 총 MWh | 평균 설비 이용률 |\n|---|---:|---:|---:|---:|\n| kpx_group_1 | 7556.19 | 20979.27 | 66192.27 | 34.98% |\n| kpx_group_2 | 8128.12 | 20938.62 | 71202.37 | 37.63% |\n| kpx_group_3 | 6513.26 | 19736.24 | 57056.18 | 31.02% |\n\n## Local Validation\n\n| 그룹 | 평가 row | MAE | RMSE | nMAE | 1-nMAE | FiCR |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | 10498 | 2196.226 | 3199.146 | 0.13167 | 0.86833 | 0.31077 |\n| kpx_group_2 | 10450 | 2160.673 | 3226.775 | 0.12727 | 0.87273 | 0.41617 |\n| kpx_group_3 | 6877 | 2061.770 | 3095.149 | 0.14563 | 0.85437 | 0.27303 |\n\n## Local Validation 편차\n\n잔차는 validation holdout 기준 `예측값 - 실제값`입니다.\n\n| 그룹 | Bias kWh | MAE kWh | P90 절대오차 kWh | 평균 Error Rate | 과대예측 시간 | 과소예측 시간 |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | -184.602 | 2196.226 | 5316.134 | 0.10168 | 9441 | 8078 |\n| kpx_group_2 | 470.249 | 2160.673 | 5261.267 | 0.10003 | 10721 | 6807 |\n| kpx_group_3 | -54.555 | 2061.770 | 5455.763 | 0.09818 | 7963 | 5227 |\n\n## Validation 오차가 큰 구간\n\n| 시간 | 그룹 | 실제값 | 예측값 | 잔차 | 절대오차 |\n|---|---|---:|---:|---:|---:|\n| 2024-01-22 07:00:00 | kpx_group_2 | 28.93 | 19297.86 | 19268.94 | 19268.94 |\n| 2024-01-22 06:00:00 | kpx_group_2 | 0.00 | 18946.39 | 18946.39 | 18946.39 |\n| 2023-12-16 08:00:00 | kpx_group_2 | 752.08 | 19696.59 | 18944.51 | 18944.51 |\n| 2024-01-22 08:00:00 | kpx_group_2 | 101.24 | 18920.23 | 18818.99 | 18818.99 |\n| 2023-12-16 09:00:00 | kpx_group_2 | 506.21 | 19226.50 | 18720.29 | 18720.29 |\n| 2024-01-23 05:00:00 | kpx_group_2 | 332.65 | 18961.72 | 18629.07 | 18629.07 |\n| 2024-01-22 05:00:00 | kpx_group_2 | 0.00 | 18503.18 | 18503.18 | 18503.18 |\n| 2024-01-23 06:00:00 | kpx_group_2 | 332.65 | 18741.69 | 18409.04 | 18409.04 |\n",
+  "report_markdown": "# GBDT Weighted Ensemble V2 Insight 결과 보고서\n\n생성 시각: 2026-07-12 07:42:59 UTC\n\n## 모델 Run 설명\n\n- 모델명: `GBDT Weighted Ensemble`\n- 모델 버전: `gbdt_weighted_ensemble_v2_insight`\n- Run ID: `gbdt_weighted_ensemble_v2_insight`\n- 생성 시각: 2026-07-12 07:42:59 UTC\n\n`gbdt_weighted_ensemble_v2`는 업그레이드 계획의 Phase 5 결과입니다.\n\n구조:\n- 기존 weighted ensemble run은 후보에서 제외하고, v2 atomic GBDT 후보만 사용했습니다.\n- 후보 모델을 다시 학습하지 않고 각 후보의 3-fold OOF prediction과 2025 test prediction을 조합했습니다.\n- target별로 독립적인 non-negative weight를 찾았습니다.\n- 최적화 목표는 `mean(fold_score) - 0.3 * std(fold_score)`입니다.\n- 제약은 candidate 최대 `0.65`, family 최대 `0.85`, non-zero weight 최대 `5`입니다.\n- clipping은 Phase 4.5 결과를 반영해 기본 `capacity` 상한을 유지했습니다.\n\n최종 OOF 요약:\n- 평균 robust score: `0.589826`\n- 평균 official score: `0.599230`\n- 평균 MAE: `2139.56` kWh\n\n그룹별 최종 weight:\n\n| target | cat_disagreement_mae_v2 | cat_highwind_mae_v2 | cat_spatial_mae_v2 | cat_spatial_mae_v2_hardened | cat_spatial_rmse_v2 | gbdt_shared_capacity_v2 | lgb_direction_interaction_l1_v2 | lgb_disagreement_l1_v2 | lgb_gfs_only_l1_v2 | lgb_gfs_plus_disagreement_l1_v2 | lgb_group_highwind_l1_v2 | lgb_highwind_l1_v2 | lgb_ldaps_only_l1_v2 | lgb_lowwind_l1_v2 | lgb_spatial_core_l1_v2 | lgb_spatial_huber_v2 | lgb_spatial_l1_forward_interp_v2 | lgb_spatial_l1_g3_regularized_v2 | lgb_spatial_l1_generation_weighted_v2 | lgb_spatial_l1_official_focus_v2 | lgb_spatial_l1_v2 | lgb_spatial_l1_v2_hardened | lgb_spatial_l2_v2 | lgb_time_interaction_l1_v2 | xgb_disagreement_abs_v2 | xgb_highwind_abs_v2 | xgb_spatial_abs_v2 | xgb_spatial_abs_v2_hardened | xgb_spatial_pseudohuber_v2 |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| kpx_group_1 | 0.0000 | 0.0000 | 0.0000 | 0.1561 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0458 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.6444 | 0.1536 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |\n| kpx_group_2 | 0.0000 | 0.0000 | 0.0000 | 0.1518 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.5930 | 0.2476 | 0.0000 | 0.0000 | 0.0034 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0042 |\n| kpx_group_3 | 0.0000 | 0.1873 | 0.0000 | 0.0000 | 0.0000 | 0.0923 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.4738 | 0.2466 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |\n\n그룹별 validation 성능:\n\n| target | fold_score_mean | fold_score_std | fold_score_robust | mae | official_one_minus_nmae | official_ficr | official_score |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| kpx_group_1 | 0.58202 | 0.02530 | 0.57443 | 2196.22589 | 0.86833 | 0.31077 | 0.58955 |\n| kpx_group_2 | 0.64129 | 0.01055 | 0.63813 | 2160.67303 | 0.87273 | 0.41617 | 0.64445 |\n| kpx_group_3 | 0.56395 | 0.02343 | 0.55692 | 2061.77026 | 0.85437 | 0.27303 | 0.56370 |\n\n후보 선택 요약:\n\n| candidate | family | objective | feature_family | target | fold_score_mean | fold_score_std | fold_score_robust | fold_mae_mean | rows | official_eval_rows | mae | rmse | normalized_mae | official_nmae | official_one_minus_nmae | official_ficr | official_score | filter_reason | selected_for_ensemble | optimized_target |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| lgb_spatial_l1_v2_hardened | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_1 | 0.57365 | 0.02564 | 0.56596 | 2251.52394 | 17535 | 10498 | 2189.42660 | 3224.03024 | 0.10136 | 0.13590 | 0.86410 | 0.29839 | 0.58124 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| cat_spatial_mae_v2_hardened | catboost | MAE | spatial_full_hardened | kpx_group_1 | 0.57261 | 0.02267 | 0.56581 | 2235.70890 | 17535 | 10498 | 2183.51137 | 3255.06061 | 0.10109 | 0.13792 | 0.86208 | 0.29674 | 0.57941 |  | True | kpx_group_1 |\n| xgb_spatial_abs_v2_hardened | xgboost | reg:absoluteerror | spatial_full_hardened | kpx_group_1 | 0.57249 | 0.02387 | 0.56533 | 2257.38474 | 17535 | 10498 | 2195.56190 | 3238.02117 | 0.10165 | 0.13678 | 0.86322 | 0.29557 | 0.57940 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_time_interaction_l1_v2 | lightgbm | regression_l1 | time_interaction | kpx_group_1 | 0.56965 | 0.02165 | 0.56316 | 2292.70875 | 17535 | 10498 | 2236.66840 | 3300.11096 | 0.10355 | 0.13941 | 0.86059 | 0.29150 | 0.57605 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_direction_interaction_l1_v2 | lightgbm | regression_l1 | direction_interaction | kpx_group_1 | 0.56834 | 0.02313 | 0.56140 | 2290.74339 | 17535 | 10498 | 2234.59151 | 3296.03759 | 0.10345 | 0.13916 | 0.86084 | 0.28958 | 0.57521 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_gfs_only_l1_v2 | lightgbm | regression_l1 | gfs_only | kpx_group_1 | 0.56629 | 0.02299 | 0.55939 | 2349.73823 | 17535 | 10498 | 2282.37135 | 3366.07108 | 0.10567 | 0.14067 | 0.85933 | 0.28666 | 0.57299 | low_robust_score | False | kpx_group_1 |\n| lgb_ldaps_only_l1_v2 | lightgbm | regression_l1 | ldaps_only | kpx_group_1 | 0.54941 | 0.01924 | 0.54364 | 2483.31128 | 17535 | 10498 | 2425.17895 | 3522.93939 | 0.11228 | 0.15037 | 0.84963 | 0.26074 | 0.55519 | low_robust_score | False | kpx_group_1 |\n| lgb_gfs_plus_disagreement_l1_v2 | lightgbm | regression_l1 | gfs_plus_disagreement | kpx_group_1 | 0.57284 | 0.02263 | 0.56605 | 2265.68619 | 17535 | 10498 | 2203.52215 | 3257.46765 | 0.10201 | 0.13667 | 0.86333 | 0.29569 | 0.57951 |  | True | kpx_group_1 |\n| lgb_lowwind_l1_v2 | lightgbm | regression_l1 | lowwind | kpx_group_1 | 0.57039 | 0.02008 | 0.56437 | 2287.13524 | 17535 | 10498 | 2232.15773 | 3293.03490 | 0.10334 | 0.13896 | 0.86104 | 0.29174 | 0.57639 |  | True | kpx_group_1 |\n| lgb_group_highwind_l1_v2 | lightgbm | regression_l1 | group_highwind | kpx_group_1 | 0.56836 | 0.02052 | 0.56221 | 2286.80635 | 17535 | 10498 | 2233.06836 | 3293.45771 | 0.10338 | 0.13896 | 0.86104 | 0.28799 | 0.57451 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_spatial_l1_official_focus_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_1 | 0.57973 | 0.02588 | 0.57196 | 2363.94327 | 17535 | 10498 | 2313.16000 | 3265.40556 | 0.10709 | 0.13159 | 0.86841 | 0.30600 | 0.58721 |  | True | kpx_group_1 |\n| lgb_spatial_l1_generation_weighted_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_1 | 0.58297 | 0.02632 | 0.57508 | 2265.28969 | 17535 | 10498 | 2211.04202 | 3222.19987 | 0.10236 | 0.13228 | 0.86772 | 0.31379 | 0.59076 |  | True | kpx_group_1 |\n| lgb_spatial_core_l1_v2 | lightgbm | regression_l1 | spatial_core | kpx_group_1 | 0.56817 | 0.01932 | 0.56237 | 2288.12826 | 17535 | 10498 | 2234.42979 | 3291.03723 | 0.10345 | 0.13914 | 0.86086 | 0.28700 | 0.57393 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_spatial_l1_forward_interp_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_1 | 0.57194 | 0.02213 | 0.56530 | 2251.07955 | 17535 | 10498 | 2192.91170 | 3231.13571 | 0.10152 | 0.13617 | 0.86383 | 0.29298 | 0.57840 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_spatial_l1_g3_regularized_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_1 | 0.57194 | 0.02213 | 0.56530 | 2251.07955 | 17535 | 10498 | 2192.91170 | 3231.13571 | 0.10152 | 0.13617 | 0.86383 | 0.29298 | 0.57840 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| gbdt_shared_capacity_v2 | lightgbm | regression_l1 | shared_capacity | kpx_group_1 | 0.56858 | 0.01751 | 0.56333 | 2277.23474 | 17535 | 10498 | 2224.61478 | 3282.12058 | 0.10299 | 0.13857 | 0.86143 | 0.28624 | 0.57384 |  | True | kpx_group_1 |\n| lgb_spatial_l1_v2 | lightgbm | regression_l1 | spatial_full | kpx_group_1 | 0.57282 | 0.02268 | 0.56601 | 2252.33083 | 17535 | 10498 | 2194.05319 | 3233.11557 | 0.10158 | 0.13608 | 0.86392 | 0.29503 | 0.57948 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| cat_spatial_mae_v2 | catboost | MAE | spatial_full | kpx_group_1 | 0.57396 | 0.02501 | 0.56646 | 2261.57000 | 17535 | 10498 | 2206.23873 | 3261.19759 | 0.10214 | 0.13761 | 0.86239 | 0.30054 | 0.58146 |  | True | kpx_group_1 |\n| xgb_spatial_abs_v2 | xgboost | reg:absoluteerror | spatial_full | kpx_group_1 | 0.57483 | 0.02558 | 0.56715 | 2242.59956 | 17535 | 10498 | 2181.70229 | 3217.40088 | 0.10100 | 0.13571 | 0.86429 | 0.30058 | 0.58244 |  | True | kpx_group_1 |\n| lgb_spatial_l2_v2 | lightgbm | regression | spatial_full | kpx_group_1 | 0.57282 | 0.02502 | 0.56531 | 2307.01453 | 17535 | 10498 | 2248.80665 | 3261.50568 | 0.10411 | 0.13542 | 0.86458 | 0.29601 | 0.58029 |  | True | kpx_group_1 |\n| lgb_spatial_huber_v2 | lightgbm | huber | spatial_full | kpx_group_1 | 0.57282 | 0.02502 | 0.56531 | 2307.01453 | 17535 | 10498 | 2248.80665 | 3261.50568 | 0.10411 | 0.13542 | 0.86458 | 0.29601 | 0.58029 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_highwind_l1_v2 | lightgbm | regression_l1 | highwind | kpx_group_1 | 0.56948 | 0.02411 | 0.56224 | 2289.22797 | 17535 | 10498 | 2232.67501 | 3296.13451 | 0.10336 | 0.13902 | 0.86098 | 0.29238 | 0.57668 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| lgb_disagreement_l1_v2 | lightgbm | regression_l1 | disagreement | kpx_group_1 | 0.56909 | 0.02235 | 0.56239 | 2284.35360 | 17535 | 10498 | 2228.30984 | 3282.59569 | 0.10316 | 0.13856 | 0.86144 | 0.29003 | 0.57573 | residual_corr_gt_0.985 | False | kpx_group_1 |\n| cat_spatial_rmse_v2 | catboost | RMSE | spatial_full | kpx_group_1 | 0.57198 | 0.02432 | 0.56468 | 2292.21498 | 17535 | 10498 | 2243.07271 | 3230.88832 | 0.10385 | 0.13467 | 0.86533 | 0.29310 | 0.57921 |  | True | kpx_group_1 |\n| cat_highwind_mae_v2 | catboost | MAE | highwind | kpx_group_1 | 0.56504 | 0.01923 | 0.55927 | 2276.58357 | 17535 | 10498 | 2225.51563 | 3305.01373 | 0.10303 | 0.14120 | 0.85880 | 0.28281 | 0.57080 | low_robust_score | False | kpx_group_1 |\n| cat_disagreement_mae_v2 | catboost | MAE | disagreement | kpx_group_1 | 0.56566 | 0.02070 | 0.55945 | 2277.42716 | 17535 | 10498 | 2225.83733 | 3313.44492 | 0.10305 | 0.14118 | 0.85882 | 0.28485 | 0.57184 | low_robust_score | False | kpx_group_1 |\n| xgb_spatial_pseudohuber_v2 | xgboost | reg:pseudohubererror | spatial_full | kpx_group_1 | 0.57311 | 0.02129 | 0.56673 | 2304.85155 | 17535 | 10498 | 2251.40710 | 3248.26124 | 0.10423 | 0.13542 | 0.86458 | 0.29442 | 0.57950 |  | True | kpx_group_1 |\n| xgb_highwind_abs_v2 | xgboost | reg:absoluteerror | highwind | kpx_group_1 | 0.56601 | 0.02254 | 0.55925 | 2297.74055 | 17535 | 10498 | 2241.87942 | 3300.19026 | 0.10379 | 0.13976 | 0.86024 | 0.28531 | 0.57278 | low_robust_score | False | kpx_group_1 |\n| xgb_disagreement_abs_v2 | xgboost | reg:absoluteerror | disagreement | kpx_group_1 | 0.56609 | 0.02141 | 0.55967 | 2291.71004 | 17535 | 10498 | 2235.72553 | 3291.21072 | 0.10351 | 0.13947 | 0.86053 | 0.28450 | 0.57252 | low_robust_score | False | kpx_group_1 |\n| lgb_spatial_l1_v2_hardened | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_2 | 0.63269 | 0.00982 | 0.62975 | 2160.92852 | 17536 | 10450 | 2120.30435 | 3212.37960 | 0.09816 | 0.12996 | 0.87004 | 0.40122 | 0.63563 |  | True | kpx_group_2 |\n| cat_spatial_mae_v2_hardened | catboost | MAE | spatial_full_hardened | kpx_group_2 | 0.63075 | 0.00893 | 0.62807 | 2155.86858 | 17536 | 10450 | 2118.44200 | 3246.88663 | 0.09808 | 0.13275 | 0.86725 | 0.39956 | 0.63340 |  | True | kpx_group_2 |\n| xgb_spatial_abs_v2_hardened | xgboost | reg:absoluteerror | spatial_full_hardened | kpx_group_2 | 0.62837 | 0.01218 | 0.62472 | 2165.54759 | 17536 | 10450 | 2120.41791 | 3213.02603 | 0.09817 | 0.13064 | 0.86936 | 0.39466 | 0.63201 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_time_interaction_l1_v2 | lightgbm | regression_l1 | time_interaction | kpx_group_2 | 0.62407 | 0.00512 | 0.62254 | 2222.89185 | 17536 | 10450 | 2188.98126 | 3302.25774 | 0.10134 | 0.13426 | 0.86574 | 0.38540 | 0.62557 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_direction_interaction_l1_v2 | lightgbm | regression_l1 | direction_interaction | kpx_group_2 | 0.62387 | 0.00452 | 0.62252 | 2216.36583 | 17536 | 10450 | 2180.98365 | 3295.15420 | 0.10097 | 0.13383 | 0.86617 | 0.38421 | 0.62519 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_gfs_only_l1_v2 | lightgbm | regression_l1 | gfs_only | kpx_group_2 | 0.62267 | 0.01098 | 0.61938 | 2257.05786 | 17536 | 10450 | 2204.87226 | 3323.12987 | 0.10208 | 0.13450 | 0.86550 | 0.38476 | 0.62513 | low_robust_score | False | kpx_group_2 |\n| lgb_ldaps_only_l1_v2 | lightgbm | regression_l1 | ldaps_only | kpx_group_2 | 0.60373 | 0.01107 | 0.60041 | 2427.04021 | 17536 | 10450 | 2388.47859 | 3568.42093 | 0.11058 | 0.14565 | 0.85435 | 0.35563 | 0.60499 | low_robust_score | False | kpx_group_2 |\n| lgb_gfs_plus_disagreement_l1_v2 | lightgbm | regression_l1 | gfs_plus_disagreement | kpx_group_2 | 0.62639 | 0.01192 | 0.62281 | 2181.48868 | 17536 | 10450 | 2131.86992 | 3230.56231 | 0.09870 | 0.13070 | 0.86930 | 0.39017 | 0.62974 |  | True | kpx_group_2 |\n| lgb_lowwind_l1_v2 | lightgbm | regression_l1 | lowwind | kpx_group_2 | 0.62177 | 0.00590 | 0.61999 | 2221.03051 | 17536 | 10450 | 2188.25393 | 3299.37896 | 0.10131 | 0.13462 | 0.86538 | 0.38121 | 0.62330 | low_robust_score | False | kpx_group_2 |\n| lgb_group_highwind_l1_v2 | lightgbm | regression_l1 | group_highwind | kpx_group_2 | 0.62455 | 0.00459 | 0.62317 | 2216.95771 | 17536 | 10450 | 2183.74653 | 3293.17584 | 0.10110 | 0.13371 | 0.86629 | 0.38544 | 0.62587 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_spatial_l1_official_focus_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_2 | 0.63528 | 0.01029 | 0.63220 | 2289.55316 | 17536 | 10450 | 2253.27142 | 3261.03885 | 0.10432 | 0.12600 | 0.87400 | 0.40271 | 0.63835 |  | True | kpx_group_2 |\n| lgb_spatial_l1_generation_weighted_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_2 | 0.63992 | 0.01070 | 0.63671 | 2219.80787 | 17536 | 10450 | 2180.20849 | 3276.25403 | 0.10094 | 0.12925 | 0.87075 | 0.41544 | 0.64310 |  | True | kpx_group_2 |\n| lgb_spatial_core_l1_v2 | lightgbm | regression_l1 | spatial_core | kpx_group_2 | 0.62212 | 0.00773 | 0.61980 | 2212.15916 | 17536 | 10450 | 2178.59003 | 3291.37600 | 0.10086 | 0.13373 | 0.86627 | 0.38251 | 0.62439 | low_robust_score | False | kpx_group_2 |\n| lgb_spatial_l1_forward_interp_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_2 | 0.63007 | 0.01128 | 0.62669 | 2168.54941 | 17536 | 10450 | 2126.41849 | 3218.61742 | 0.09845 | 0.13050 | 0.86950 | 0.39692 | 0.63321 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_spatial_l1_g3_regularized_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_2 | 0.63007 | 0.01128 | 0.62669 | 2168.54941 | 17536 | 10450 | 2126.41849 | 3218.61742 | 0.09845 | 0.13050 | 0.86950 | 0.39692 | 0.63321 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| gbdt_shared_capacity_v2 | lightgbm | regression_l1 | shared_capacity | kpx_group_2 | 0.62260 | 0.00629 | 0.62071 | 2217.03164 | 17536 | 10450 | 2181.55250 | 3299.25614 | 0.10100 | 0.13547 | 0.86453 | 0.38382 | 0.62418 | low_robust_score | False | kpx_group_2 |\n| lgb_spatial_l1_v2 | lightgbm | regression_l1 | spatial_full | kpx_group_2 | 0.63149 | 0.01180 | 0.62795 | 2163.56847 | 17536 | 10450 | 2120.37349 | 3212.66287 | 0.09817 | 0.13003 | 0.86997 | 0.40002 | 0.63500 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| cat_spatial_mae_v2 | catboost | MAE | spatial_full | kpx_group_2 | 0.62534 | 0.01334 | 0.62134 | 2187.57942 | 17536 | 10450 | 2146.53727 | 3266.52447 | 0.09938 | 0.13273 | 0.86727 | 0.39104 | 0.62915 | low_robust_score | False | kpx_group_2 |\n| xgb_spatial_abs_v2 | xgboost | reg:absoluteerror | spatial_full | kpx_group_2 | 0.62884 | 0.01083 | 0.62559 | 2166.63232 | 17536 | 10450 | 2125.60210 | 3213.12842 | 0.09841 | 0.13065 | 0.86935 | 0.39477 | 0.63206 |  | True | kpx_group_2 |\n| lgb_spatial_l2_v2 | lightgbm | regression | spatial_full | kpx_group_2 | 0.62948 | 0.00891 | 0.62681 | 2220.55604 | 17536 | 10450 | 2177.29501 | 3223.07674 | 0.10080 | 0.12866 | 0.87134 | 0.39244 | 0.63189 |  | True | kpx_group_2 |\n| lgb_spatial_huber_v2 | lightgbm | huber | spatial_full | kpx_group_2 | 0.62948 | 0.00891 | 0.62681 | 2220.55604 | 17536 | 10450 | 2177.29501 | 3223.07674 | 0.10080 | 0.12866 | 0.87134 | 0.39244 | 0.63189 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| lgb_highwind_l1_v2 | lightgbm | regression_l1 | highwind | kpx_group_2 | 0.62533 | 0.00631 | 0.62344 | 2214.18396 | 17536 | 10450 | 2180.61933 | 3292.66485 | 0.10095 | 0.13351 | 0.86649 | 0.38750 | 0.62699 |  | True | kpx_group_2 |\n| lgb_disagreement_l1_v2 | lightgbm | regression_l1 | disagreement | kpx_group_2 | 0.62431 | 0.00657 | 0.62234 | 2214.94152 | 17536 | 10450 | 2181.83676 | 3293.61011 | 0.10101 | 0.13406 | 0.86594 | 0.38604 | 0.62599 | residual_corr_gt_0.985 | False | kpx_group_2 |\n| cat_spatial_rmse_v2 | catboost | RMSE | spatial_full | kpx_group_2 | 0.62544 | 0.01359 | 0.62136 | 2224.89742 | 17536 | 10450 | 2184.95911 | 3208.52035 | 0.10116 | 0.12893 | 0.87107 | 0.38761 | 0.62934 | low_robust_score | False | kpx_group_2 |\n| cat_highwind_mae_v2 | catboost | MAE | highwind | kpx_group_2 | 0.62303 | 0.00934 | 0.62022 | 2209.83479 | 17536 | 10450 | 2170.86037 | 3328.45250 | 0.10050 | 0.13707 | 0.86293 | 0.38862 | 0.62578 | low_robust_score | False | kpx_group_2 |\n| cat_disagreement_mae_v2 | catboost | MAE | disagreement | kpx_group_2 | 0.62463 | 0.00957 | 0.62176 | 2202.89754 | 17536 | 10450 | 2165.13246 | 3330.99997 | 0.10024 | 0.13636 | 0.86364 | 0.39128 | 0.62746 |  | True | kpx_group_2 |\n| xgb_spatial_pseudohuber_v2 | xgboost | reg:pseudohubererror | spatial_full | kpx_group_2 | 0.62699 | 0.00926 | 0.62421 | 2215.98843 | 17536 | 10450 | 2175.54653 | 3216.53431 | 0.10072 | 0.12881 | 0.87119 | 0.38832 | 0.62976 |  | True | kpx_group_2 |\n| xgb_highwind_abs_v2 | xgboost | reg:absoluteerror | highwind | kpx_group_2 | 0.61989 | 0.00823 | 0.61742 | 2222.03410 | 17536 | 10450 | 2186.64911 | 3293.58138 | 0.10123 | 0.13426 | 0.86574 | 0.37874 | 0.62224 | low_robust_score | False | kpx_group_2 |\n| xgb_disagreement_abs_v2 | xgboost | reg:absoluteerror | disagreement | kpx_group_2 | 0.62186 | 0.00729 | 0.61968 | 2222.25311 | 17536 | 10450 | 2188.24001 | 3299.11020 | 0.10131 | 0.13452 | 0.86548 | 0.38248 | 0.62398 | low_robust_score | False | kpx_group_2 |\n| lgb_spatial_l1_v2_hardened | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_3 | 0.54906 | 0.02375 | 0.54194 | 2084.80385 | 13194 | 6877 | 2084.23857 | 3196.66197 | 0.09925 | 0.15277 | 0.84723 | 0.25031 | 0.54877 | low_robust_score | False | kpx_group_3 |\n| cat_spatial_mae_v2_hardened | catboost | MAE | spatial_full_hardened | kpx_group_3 | 0.55656 | 0.02628 | 0.54868 | 2021.22527 | 13194 | 6877 | 2020.74735 | 3130.52832 | 0.09623 | 0.15067 | 0.84933 | 0.26332 | 0.55633 |  | True | kpx_group_3 |\n| xgb_spatial_abs_v2_hardened | xgboost | reg:absoluteerror | spatial_full_hardened | kpx_group_3 | 0.55010 | 0.02743 | 0.54187 | 2063.29602 | 13194 | 6877 | 2062.84686 | 3170.12200 | 0.09823 | 0.15263 | 0.84737 | 0.25229 | 0.54983 | low_robust_score | False | kpx_group_3 |\n| lgb_time_interaction_l1_v2 | lightgbm | regression_l1 | time_interaction | kpx_group_3 | 0.54365 | 0.02132 | 0.53725 | 2102.71015 | 13194 | 6877 | 2102.16560 | 3238.00832 | 0.10010 | 0.15537 | 0.84463 | 0.24213 | 0.54338 | low_robust_score | False | kpx_group_3 |\n| lgb_direction_interaction_l1_v2 | lightgbm | regression_l1 | direction_interaction | kpx_group_3 | 0.54519 | 0.02110 | 0.53886 | 2102.26428 | 13194 | 6877 | 2101.62024 | 3246.25226 | 0.10008 | 0.15562 | 0.84438 | 0.24537 | 0.54488 | low_robust_score | False | kpx_group_3 |\n| lgb_gfs_only_l1_v2 | lightgbm | regression_l1 | gfs_only | kpx_group_3 | 0.53847 | 0.02693 | 0.53039 | 2182.22448 | 13194 | 6877 | 2181.96716 | 3308.15507 | 0.10390 | 0.15912 | 0.84088 | 0.23557 | 0.53822 | low_robust_score | False | kpx_group_3 |\n| lgb_ldaps_only_l1_v2 | lightgbm | regression_l1 | ldaps_only | kpx_group_3 | 0.53063 | 0.01392 | 0.52646 | 2269.06155 | 13194 | 6877 | 2268.44423 | 3438.35581 | 0.10802 | 0.16539 | 0.83461 | 0.22623 | 0.53042 | low_robust_score | False | kpx_group_3 |\n| lgb_gfs_plus_disagreement_l1_v2 | lightgbm | regression_l1 | gfs_plus_disagreement | kpx_group_3 | 0.54728 | 0.02690 | 0.53921 | 2106.05901 | 13194 | 6877 | 2105.67880 | 3205.10471 | 0.10027 | 0.15401 | 0.84599 | 0.24803 | 0.54701 | low_robust_score | False | kpx_group_3 |\n| lgb_lowwind_l1_v2 | lightgbm | regression_l1 | lowwind | kpx_group_3 | 0.54569 | 0.02192 | 0.53911 | 2108.35889 | 13194 | 6877 | 2107.72467 | 3256.67764 | 0.10037 | 0.15628 | 0.84372 | 0.24707 | 0.54539 | low_robust_score | False | kpx_group_3 |\n| lgb_group_highwind_l1_v2 | lightgbm | regression_l1 | group_highwind | kpx_group_3 | 0.54636 | 0.02191 | 0.53979 | 2094.84976 | 13194 | 6877 | 2094.24711 | 3234.54242 | 0.09973 | 0.15473 | 0.84527 | 0.24688 | 0.54608 | low_robust_score | False | kpx_group_3 |\n| lgb_spatial_l1_official_focus_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_3 | 0.55635 | 0.01991 | 0.55037 | 2218.24523 | 13194 | 6877 | 2217.67660 | 3206.71524 | 0.10560 | 0.14800 | 0.85200 | 0.26019 | 0.55609 |  | True | kpx_group_3 |\n| lgb_spatial_l1_generation_weighted_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_3 | 0.56451 | 0.02449 | 0.55717 | 2083.65176 | 13194 | 6877 | 2083.06607 | 3141.64516 | 0.09919 | 0.14660 | 0.85340 | 0.27509 | 0.56424 |  | True | kpx_group_3 |\n| lgb_spatial_core_l1_v2 | lightgbm | regression_l1 | spatial_core | kpx_group_3 | 0.54555 | 0.02160 | 0.53908 | 2095.83084 | 13194 | 6877 | 2095.22653 | 3228.01272 | 0.09977 | 0.15524 | 0.84476 | 0.24576 | 0.54526 | low_robust_score | False | kpx_group_3 |\n| lgb_spatial_l1_forward_interp_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_3 | 0.54712 | 0.02328 | 0.54013 | 2079.40602 | 13194 | 6877 | 2078.81843 | 3194.51822 | 0.09899 | 0.15332 | 0.84668 | 0.24698 | 0.54683 | low_robust_score | False | kpx_group_3 |\n| lgb_spatial_l1_g3_regularized_v2 | lightgbm | regression_l1 | spatial_full_hardened | kpx_group_3 | 0.55207 | 0.02644 | 0.54413 | 2044.72591 | 13194 | 6877 | 2044.21577 | 3145.28793 | 0.09734 | 0.15113 | 0.84887 | 0.25466 | 0.55176 |  | True | kpx_group_3 |\n| gbdt_shared_capacity_v2 | lightgbm | regression_l1 | shared_capacity | kpx_group_3 | 0.55296 | 0.02213 | 0.54632 | 2022.61540 | 13194 | 6877 | 2022.30101 | 3088.85818 | 0.09630 | 0.14926 | 0.85074 | 0.25471 | 0.55272 |  | True | kpx_group_3 |\n| lgb_spatial_l1_v2 | lightgbm | regression_l1 | spatial_full | kpx_group_3 | 0.54868 | 0.02425 | 0.54141 | 2079.31897 | 13194 | 6877 | 2078.79272 | 3196.30748 | 0.09899 | 0.15291 | 0.84709 | 0.24973 | 0.54841 | low_robust_score | False | kpx_group_3 |\n| cat_spatial_mae_v2 | catboost | MAE | spatial_full | kpx_group_3 | 0.55303 | 0.02733 | 0.54483 | 2080.57449 | 13194 | 6877 | 2080.03738 | 3182.96103 | 0.09905 | 0.15184 | 0.84816 | 0.25740 | 0.55278 |  | True | kpx_group_3 |\n| xgb_spatial_abs_v2 | xgboost | reg:absoluteerror | spatial_full | kpx_group_3 | 0.54820 | 0.02822 | 0.53973 | 2074.06923 | 13194 | 6877 | 2073.67332 | 3189.77963 | 0.09875 | 0.15326 | 0.84674 | 0.24916 | 0.54795 | low_robust_score | False | kpx_group_3 |\n| lgb_spatial_l2_v2 | lightgbm | regression | spatial_full | kpx_group_3 | 0.54163 | 0.02120 | 0.53527 | 2196.30562 | 13194 | 6877 | 2195.74476 | 3265.81518 | 0.10456 | 0.15573 | 0.84427 | 0.23849 | 0.54138 | low_robust_score | False | kpx_group_3 |\n| lgb_spatial_huber_v2 | lightgbm | huber | spatial_full | kpx_group_3 | 0.54163 | 0.02120 | 0.53527 | 2196.30562 | 13194 | 6877 | 2195.74476 | 3265.81518 | 0.10456 | 0.15573 | 0.84427 | 0.23849 | 0.54138 | low_robust_score | False | kpx_group_3 |\n| lgb_highwind_l1_v2 | lightgbm | regression_l1 | highwind | kpx_group_3 | 0.54580 | 0.02423 | 0.53853 | 2094.44861 | 13194 | 6877 | 2093.84414 | 3236.19524 | 0.09971 | 0.15523 | 0.84477 | 0.24615 | 0.54546 | low_robust_score | False | kpx_group_3 |\n| lgb_disagreement_l1_v2 | lightgbm | regression_l1 | disagreement | kpx_group_3 | 0.54805 | 0.02162 | 0.54157 | 2093.59108 | 13194 | 6877 | 2092.91334 | 3236.74950 | 0.09966 | 0.15466 | 0.84534 | 0.25011 | 0.54772 | low_robust_score | False | kpx_group_3 |\n| cat_spatial_rmse_v2 | catboost | RMSE | spatial_full | kpx_group_3 | 0.54857 | 0.02181 | 0.54203 | 2163.26793 | 13194 | 6877 | 2162.63950 | 3206.10364 | 0.10298 | 0.15269 | 0.84731 | 0.24930 | 0.54830 | low_robust_score | False | kpx_group_3 |\n| cat_highwind_mae_v2 | catboost | MAE | highwind | kpx_group_3 | 0.55164 | 0.02322 | 0.54468 | 2036.01732 | 13194 | 6877 | 2035.57022 | 3153.98433 | 0.09693 | 0.15304 | 0.84696 | 0.25588 | 0.55142 |  | True | kpx_group_3 |\n| cat_disagreement_mae_v2 | catboost | MAE | disagreement | kpx_group_3 | 0.55221 | 0.02124 | 0.54584 | 2045.27350 | 13194 | 6877 | 2044.79848 | 3171.26874 | 0.09737 | 0.15369 | 0.84631 | 0.25765 | 0.55198 | residual_corr_gt_0.985 | False | kpx_group_3 |\n| xgb_spatial_pseudohuber_v2 | xgboost | reg:pseudohubererror | spatial_full | kpx_group_3 | 0.54523 | 0.02664 | 0.53724 | 2188.82716 | 13194 | 6877 | 2188.31450 | 3268.32043 | 0.10421 | 0.15507 | 0.84493 | 0.24506 | 0.54499 | low_robust_score | False | kpx_group_3 |\n| xgb_highwind_abs_v2 | xgboost | reg:absoluteerror | highwind | kpx_group_3 | 0.54712 | 0.01883 | 0.54147 | 2085.28715 | 13194 | 6877 | 2084.84480 | 3203.77159 | 0.09928 | 0.15451 | 0.84549 | 0.24829 | 0.54689 | low_robust_score | False | kpx_group_3 |\n| xgb_disagreement_abs_v2 | xgboost | reg:absoluteerror | disagreement | kpx_group_3 | 0.54949 | 0.02526 | 0.54191 | 2086.65923 | 13194 | 6877 | 2086.17388 | 3211.85308 | 0.09934 | 0.15412 | 0.84588 | 0.25254 | 0.54921 |  | True | kpx_group_3 |\n\n후보별 평균 OOF 성능:\n\n| candidate | family | feature_family | robust_score | mean_score | score_std | mean_mae |\n| --- | --- | --- | --- | --- | --- | --- |\n| lgb_spatial_l1_generation_weighted_v2 | lightgbm | spatial_full_hardened | 0.58965 | 0.59580 | 0.02050 | 2189.58311 |\n| lgb_spatial_l1_official_focus_v2 | lightgbm | spatial_full_hardened | 0.58484 | 0.59045 | 0.01869 | 2290.58055 |\n| cat_spatial_mae_v2_hardened | catboost | spatial_full_hardened | 0.58085 | 0.58664 | 0.01929 | 2137.60092 |\n| lgb_spatial_l1_v2_hardened | lightgbm | spatial_full_hardened | 0.57922 | 0.58514 | 0.01974 | 2165.75210 |\n| lgb_spatial_l1_g3_regularized_v2 | lightgbm | spatial_full_hardened | 0.57871 | 0.58469 | 0.01995 | 2154.78496 |\n| lgb_spatial_l1_v2 | lightgbm | spatial_full | 0.57846 | 0.58433 | 0.01958 | 2165.07276 |\n| cat_spatial_mae_v2 | catboost | spatial_full | 0.57754 | 0.58411 | 0.02189 | 2176.57464 |\n| xgb_spatial_abs_v2 | xgboost | spatial_full | 0.57749 | 0.58396 | 0.02154 | 2161.10037 |\n| lgb_spatial_l1_forward_interp_v2 | lightgbm | spatial_full_hardened | 0.57737 | 0.58304 | 0.01890 | 2166.34499 |\n| xgb_spatial_abs_v2_hardened | xgboost | spatial_full_hardened | 0.57731 | 0.58365 | 0.02116 | 2162.07611 |\n| gbdt_shared_capacity_v2 | lightgbm | shared_capacity | 0.57679 | 0.58138 | 0.01531 | 2172.29393 |\n| xgb_spatial_pseudohuber_v2 | xgboost | spatial_full | 0.57606 | 0.58178 | 0.01906 | 2236.55571 |\n| cat_spatial_rmse_v2 | catboost | spatial_full | 0.57602 | 0.58200 | 0.01991 | 2226.79345 |\n| lgb_gfs_plus_disagreement_l1_v2 | lightgbm | gfs_plus_disagreement | 0.57602 | 0.58217 | 0.02049 | 2184.41129 |\n| lgb_spatial_l2_v2 | lightgbm | spatial_full | 0.57580 | 0.58131 | 0.01837 | 2241.29206 |\n| lgb_spatial_huber_v2 | lightgbm | spatial_full | 0.57580 | 0.58131 | 0.01837 | 2241.29206 |\n| cat_disagreement_mae_v2 | catboost | disagreement | 0.57568 | 0.58083 | 0.01717 | 2175.19940 |\n| lgb_disagreement_l1_v2 | lightgbm | disagreement | 0.57543 | 0.58049 | 0.01685 | 2197.62874 |\n| lgb_group_highwind_l1_v2 | lightgbm | group_highwind | 0.57506 | 0.57976 | 0.01567 | 2199.53794 |\n| lgb_highwind_l1_v2 | lightgbm | highwind | 0.57474 | 0.58020 | 0.01821 | 2199.28685 |\n| cat_highwind_mae_v2 | catboost | highwind | 0.57473 | 0.57990 | 0.01726 | 2174.14523 |\n| lgb_lowwind_l1_v2 | lightgbm | lowwind | 0.57449 | 0.57928 | 0.01597 | 2205.50821 |\n| lgb_time_interaction_l1_v2 | lightgbm | time_interaction | 0.57431 | 0.57912 | 0.01603 | 2206.10358 |\n| lgb_direction_interaction_l1_v2 | lightgbm | direction_interaction | 0.57426 | 0.57914 | 0.01625 | 2203.12450 |\n| xgb_disagreement_abs_v2 | xgboost | disagreement | 0.57375 | 0.57915 | 0.01798 | 2200.20746 |\n| lgb_spatial_core_l1_v2 | lightgbm | spatial_core | 0.57375 | 0.57861 | 0.01622 | 2198.70608 |\n| xgb_highwind_abs_v2 | xgboost | highwind | 0.57271 | 0.57767 | 0.01653 | 2201.68727 |\n| lgb_gfs_only_l1_v2 | lightgbm | gfs_only | 0.56972 | 0.57581 | 0.02030 | 2263.00685 |\n| lgb_ldaps_only_l1_v2 | lightgbm | ldaps_only | 0.55684 | 0.56126 | 0.01474 | 2393.13768 |\n\n생성 산출물:\n- 제출 파일: `open/gbdt_weighted_ensemble_v2_submit.csv`\n- weight 파일: `open/gbdt_weighted_ensemble_v2_models/weights.csv`\n- OOF prediction: `open/gbdt_weighted_ensemble_v2_models/oof_predictions.csv`\n- validation metrics: `open/gbdt_weighted_ensemble_v2_models/validation_metrics.csv`\n\n\n\n## 요약\n\n- 예측 파일: `open/gbdt_weighted_ensemble_v2_insight_submit.csv`\n- 행 수: 8760\n- 기간: 2025-01-01 01:00:00 ~ 2026-01-01 00:00:00\n- 전체 예측 발전량 합계: 194450.81 MWh\n- 최대 전체 발전량 시간: 2025-02-25 03:00:00 (60335.13 kWh)\n\n## 공식 점수 상태\n\nhidden test 정답은 로컬에 공개되어 있지 않으므로 DACON 채점 전에는 test 기준 실제 `1-nMAE`와 `FiCR`을 계산할 수 없습니다.\n\n공식 평가 산식 참고: https://dacon.io/competitions/official/236727/overview/evaluation\n\n| 지표 | 값 |\n|---|---:|\n| Official 1-nMAE | N/A |\n| Official FiCR | N/A |\n| Official Score | N/A |\n| Local validation 1-nMAE | 0.86514 |\n| Local validation FiCR | 0.33332 |\n| Local validation Score | 0.59923 |\n\n## 예측 분포\n\n| 그룹 | 평균 kWh | 최대 kWh | 총 MWh | 평균 설비 이용률 |\n|---|---:|---:|---:|---:|\n| kpx_group_1 | 7556.19 | 20979.27 | 66192.27 | 34.98% |\n| kpx_group_2 | 8128.12 | 20938.62 | 71202.37 | 37.63% |\n| kpx_group_3 | 6513.26 | 19736.24 | 57056.18 | 31.02% |\n\n## Local Validation\n\n| 그룹 | 평가 row | MAE | RMSE | nMAE | 1-nMAE | FiCR |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | 10498 | 2196.226 | 3199.146 | 0.13167 | 0.86833 | 0.31077 |\n| kpx_group_2 | 10450 | 2160.673 | 3226.775 | 0.12727 | 0.87273 | 0.41617 |\n| kpx_group_3 | 6877 | 2061.770 | 3095.149 | 0.14563 | 0.85437 | 0.27303 |\n\n## Local Validation 편차\n\n잔차는 validation holdout 기준 `예측값 - 실제값`입니다.\n\n| 그룹 | Bias kWh | MAE kWh | P90 절대오차 kWh | 평균 Error Rate | 과대예측 시간 | 과소예측 시간 |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | -184.602 | 2196.226 | 5316.134 | 0.10168 | 9441 | 8078 |\n| kpx_group_2 | 470.249 | 2160.673 | 5261.267 | 0.10003 | 10721 | 6807 |\n| kpx_group_3 | -54.555 | 2061.770 | 5455.763 | 0.09818 | 7963 | 5227 |\n\n## Validation 오차가 큰 구간\n\n| 시간 | 그룹 | 실제값 | 예측값 | 잔차 | 절대오차 |\n|---|---|---:|---:|---:|---:|\n| 2024-01-22 07:00:00 | kpx_group_2 | 28.93 | 19297.86 | 19268.94 | 19268.94 |\n| 2024-01-22 06:00:00 | kpx_group_2 | 0.00 | 18946.39 | 18946.39 | 18946.39 |\n| 2023-12-16 08:00:00 | kpx_group_2 | 752.08 | 19696.59 | 18944.51 | 18944.51 |\n| 2024-01-22 08:00:00 | kpx_group_2 | 101.24 | 18920.23 | 18818.99 | 18818.99 |\n| 2023-12-16 09:00:00 | kpx_group_2 | 506.21 | 19226.50 | 18720.29 | 18720.29 |\n| 2024-01-23 05:00:00 | kpx_group_2 | 332.65 | 18961.72 | 18629.07 | 18629.07 |\n| 2024-01-22 05:00:00 | kpx_group_2 | 0.00 | 18503.18 | 18503.18 | 18503.18 |\n| 2024-01-23 06:00:00 | kpx_group_2 | 332.65 | 18741.69 | 18409.04 | 18409.04 |\n"
+}

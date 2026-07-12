@@ -94,6 +94,54 @@
 - `open/lgb_lowwind_l1_v2_submit.csv`
 - `open/lgb_group_highwind_l1_v2_submit.csv`
 
+3차 실행 결과:
+
+| candidate | feature / role | mean score | robust score | mean MAE |
+|---|---|---:|---:|---:|
+| `lgb_spatial_l1_generation_weighted_v2` | generation-weighted sample weight | 0.599365 | 0.584187 | 2158.11 |
+| `lgb_spatial_l1_official_focus_v2` | official-eval focused sample weight | 0.593885 | 0.578885 | 2261.37 |
+| `lgb_spatial_l1_g3_regularized_v2` | group 3 stronger regularization | 0.587792 | 0.572943 | 2121.18 |
+| `lgb_spatial_l1_forward_interp_v2` | forward-only missing value policy | 0.586149 | 0.571064 | 2132.72 |
+| `lgb_spatial_core_l1_v2` | reduced spatial core feature set | 0.581191 | 0.567667 | 2169.42 |
+| `gbdt_shared_capacity_v2` | shared capacity-factor model | dashboard run 생성 | ensemble 후보 포함 | - |
+
+SCADA probability gate 결과:
+
+| gate | target | mean AUC | robust AUC | AP lift | gate |
+|---|---|---:|---:|---:|---|
+| cutout | `kpx_group_3` | N/A | N/A | N/A | fail |
+| stopped | `kpx_group_1` | 0.823400 | 0.800272 | 5.879610 | pass |
+| stopped | `kpx_group_2` | 0.827911 | 0.806654 | 7.931514 | pass |
+| stopped | `kpx_group_3` | 0.763786 | 0.728873 | 8.059863 | pass |
+
+해석:
+
+- `generation_weighted` sample weight 후보가 3차 후보 중 가장 높았다.
+- cutout classifier는 유효 fold가 부족해 gate를 통과하지 못했다.
+- stopped classifier는 gate를 통과했지만, 이번 v2 완료 범위에서는 발전량 모델에 probability feature를 추가하지 않고 분석 산출물로 남겼다. 확률 feature 통합은 별도 구현/검증 비용이 커서 후속 개선으로 분리한다.
+- `gbdt_shared_capacity_v2`는 group 3 ensemble에 소량 포함되어 diversity 후보로 활용됐다.
+
+최종 ensemble 결과:
+
+| run | mean score | mean MAE | 제출 파일 |
+|---|---:|---:|---|
+| `gbdt_weighted_ensemble_v2` | 0.591796 | 2108.47 | `open/gbdt_weighted_ensemble_v2_submit.csv` |
+| `gbdt_weighted_ensemble_v2_insight` | 0.599230 | 2139.56 | `open/gbdt_weighted_ensemble_v2_insight_submit.csv` |
+
+최종 `gbdt_weighted_ensemble_v2_insight` target별 non-zero weight:
+
+| target | selected candidates |
+|---|---|
+| `kpx_group_1` | `cat_spatial_mae_v2_hardened` 0.1561, `lgb_gfs_plus_disagreement_l1_v2` 0.0458, `lgb_spatial_l1_official_focus_v2` 0.1536, `lgb_spatial_l1_generation_weighted_v2` 0.6444 |
+| `kpx_group_2` | `cat_spatial_mae_v2_hardened` 0.1518, `lgb_spatial_l1_official_focus_v2` 0.2476, `lgb_spatial_l1_generation_weighted_v2` 0.5930, `lgb_spatial_l2_v2` 0.0034, `xgb_spatial_pseudohuber_v2` 0.0042 |
+| `kpx_group_3` | `lgb_spatial_l1_official_focus_v2` 0.2466, `lgb_spatial_l1_generation_weighted_v2` 0.4738, `gbdt_shared_capacity_v2` 0.0923, `cat_highwind_mae_v2` 0.1873 |
+
+최종 제출 파일 검증:
+
+- shape: `(8760, 5)`
+- NaN: 0
+- 기간: `2025-01-01 01:00:00` ~ `2026-01-01 00:00:00`
+
 ## 남은 작업에 포함할 항목
 
 아래 항목은 현재 모델에 부분 반영되었거나, 아직 미반영이지만 적용 가치가 충분한 항목이다.
@@ -743,18 +791,22 @@
 - 이 문서의 범위는 예측 모델과 ensemble 개선이다.
 - SCADA probability feature는 포함하지만, 분석 dashboard 구조 변경은 별도 작업으로 분리한다.
 
-## 다음 바로 실행할 작업
+## 완료 상태와 다음 후보 작업
 
-권장 첫 작업:
+v2 계획의 1차, 2차, 3차 실행은 완료됐다.
 
-1. Phase 3 baseline 후보 3개를 hardened feature builder로 재학습한다.
-   - `lgb_spatial_l1_v2_hardened`
-   - `cat_spatial_mae_v2_hardened`
-   - `xgb_spatial_abs_v2_hardened`
-2. `features_gbdt_v2.py`에서 disagreement hard weighting 제거/분리.
-3. `is_jan_or_dec`, daytime interaction, W/SW interaction 추가.
-4. feature audit run 생성.
-5. LightGBM 단일 후보 2~3개만 먼저 학습.
-6. OOF 결과가 좋을 때 CatBoost/XGBoost로 확장.
+완료 산출물:
 
-이 순서가 기존 계획서의 미실행 핵심 항목과 현재 부분 반영된 인사이트를 가장 작은 단위로 검증하는 흐름이다.
+- `open/gbdt_weighted_ensemble_v2_insight_submit.csv`
+- `open/gbdt_weighted_ensemble_v2_insight_models/`
+- `reports/gbdt_weighted_ensemble_v2_insight_report_ko.md`
+- `reports/analysis_runs/gbdt_v2_stage3_candidates_audit_summary.csv`
+- `reports/analysis_runs/scada_cutout_classifier_v2_audit_summary.csv`
+- `reports/analysis_runs/scada_stopped_classifier_v2_audit_summary.csv`
+
+후속 개선 후보:
+
+1. stopped classifier probability를 OOF-safe feature로 발전량 모델에 통합한다.
+2. cutout pseudo-label 정의를 완화하거나 fold window를 재설계해 유효 fold를 확보한다.
+3. `generation_weighted` sample-weight 후보를 CatBoost/XGBoost 계열에도 확장한다.
+4. 최종 ensemble의 group 3 score 개선을 위해 high-wind/SCADA stopped feature를 별도 후보로 분리한다.
