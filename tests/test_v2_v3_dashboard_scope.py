@@ -135,3 +135,14 @@ class V2V3DashboardScopeTests(unittest.TestCase):
             source,
         )
         self.assertIn("FINAL_V3_PREDICTION_RUN_ID", source)
+
+    def test_final_v3_dashboard_artifacts_remain_compact(self) -> None:
+        diagnostics = (
+            REPORTS / "analysis_runs/gbdt_v3_ensemble_diagnostics.json"
+        )
+        self.assertLess(diagnostics.stat().st_size, 1_000_000)
+        self.assertLess((REPORTS / "dashboard.html").stat().st_size, 4_000_000)
+        self.assertLess(
+            (REPORTS / "results_manifest.json").stat().st_size,
+            5_000_000,
+        )

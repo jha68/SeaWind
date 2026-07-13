@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -1152,13 +1153,72 @@ def test_diagnostics_run_encodes_unavailable_table_cells_as_null(tmp_path: Path)
         output_root=tmp_path,
     )
 
-    assert run["diagnostics"]["residuals"] == [{"residual_pearson": None}]
+    artifact = tmp_path / run["artifacts"]["residuals"]
+    metadata = run["diagnostic_tables"]["residuals"]
+    assert "residuals" not in run["diagnostics"]
+    assert metadata == {
+        "artifact_path": "reports/analysis_runs/gbdt_v3_ensemble_diagnostics_residuals.csv",
+        "row_count": 1,
+        "columns": ["residual_pearson"],
+        "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
+    }
+    assert pd.isna(pd.read_csv(artifact).loc[0, "residual_pearson"])
     saved = json.loads(
         (tmp_path / "reports/analysis_runs/gbdt_v3_ensemble_diagnostics.json").read_text(
             encoding="utf-8"
         )
     )
-    assert saved["diagnostics"]["residuals"] == [{"residual_pearson": None}]
+    assert "residuals" not in saved["diagnostics"]
+    assert saved["diagnostic_tables"]["residuals"] == metadata
+
+
+def test_diagnostics_run_keeps_full_csvs_but_only_small_json_previews(
+    tmp_path: Path,
+) -> None:
+    condition_gate = pd.DataFrame(
+        {
+            "condition": [f"condition-{index}" for index in range(5_000)],
+            "eligible": [index % 2 == 0 for index in range(5_000)],
+        }
+    )
+    pair_win_loss = pd.DataFrame(
+        {
+            "candidate_a": ["a"] * 20_000,
+            "candidate_b": ["b"] * 20_000,
+            "delta": np.arange(20_000, dtype=float),
+        }
+    )
+    pool_selection = pd.DataFrame(
+        [{"candidate": "a", "family": "catboost", "selected": True}]
+    )
+
+    run = write_diagnostics_run(
+        {
+            "condition_gate": condition_gate,
+            "pair_win_loss": pair_win_loss,
+            "pool_selection": pool_selection,
+        },
+        output_root=tmp_path,
+    )
+    json_path = (
+        tmp_path / "reports/analysis_runs/gbdt_v3_ensemble_diagnostics.json"
+    )
+    full_pair = pd.read_csv(tmp_path / run["artifacts"]["pair_win_loss"])
+
+    assert len(full_pair) == 20_000
+    assert len(run["diagnostics"]["condition_gate"]) == 200
+    assert run["diagnostics"]["pool_selection"] == [
+        {"candidate": "a", "family": "catboost", "selected": True}
+    ]
+    assert "pair_win_loss" not in run["diagnostics"]
+    assert run["summary"]["conditional_directions"] == 5_000
+    assert run["diagnostic_tables"]["pair_win_loss"]["row_count"] == 20_000
+    assert run["diagnostic_tables"]["pair_win_loss"]["columns"] == [
+        "candidate_a",
+        "candidate_b",
+        "delta",
+    ]
+    assert json_path.stat().st_size < 100_000
 
 
 def test_diagnostics_only_run_references_only_existing_artifacts(tmp_path: Path) -> None:
@@ -1250,6 +1310,12 @@ def publish_valid_artifacts(tmp_path: Path) -> pd.DataFrame:
         "pool_selection": pd.DataFrame(
             [{"candidate": "p_stopped", "selected": False, "reason": "power gate failed"}]
         ),
+        "top_errors": pd.DataFrame({"value": [1]}),
+        "ficr_segments": pd.DataFrame({"value": [1]}),
+        "pair_win_loss": pd.DataFrame({"value": [1]}),
+        "pair_diagnostics": pd.DataFrame({"value": [1]}),
+        "oracle_summary": pd.DataFrame({"value": [1]}),
+        "spread_diagnostics": pd.DataFrame({"value": [1]}),
     }
     write_diagnostics_run(diagnostics, output_root=tmp_path)
     write_final_outputs(
@@ -1376,6 +1442,20 @@ def test_validate_final_artifacts_rejects_cross_artifact_candidate_drift(
     path.write_text(json.dumps(manifest), encoding="utf-8")
 
     with pytest.raises(ValueError, match="candidate families.*artifacts"):
+        validate_final_artifacts(tmp_path, sample)
+
+
+def test_validate_final_artifacts_rejects_diagnostics_csv_sha_mismatch(
+    tmp_path: Path,
+) -> None:
+    sample = publish_valid_artifacts(tmp_path)
+    path = (
+        tmp_path
+        / "reports/analysis_runs/gbdt_v3_ensemble_diagnostics_pair_win_loss.csv"
+    )
+    path.write_bytes(path.read_bytes() + b"\n")
+
+    with pytest.raises(ValueError, match="diagnostics.*SHA-256"):
         validate_final_artifacts(tmp_path, sample)
 
 

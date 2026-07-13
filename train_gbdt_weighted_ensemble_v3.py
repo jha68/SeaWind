@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
@@ -30,6 +31,22 @@ MIN_CONDITIONAL_ROBUST_GAIN = 0.0005
 MIN_CONDITIONAL_IMPROVED_FOLDS = 2
 MAX_CONDITIONAL_TARGET_DROP = 0.001
 MAX_TEST_TOTAL_MOVEMENT = 0.05
+DIAGNOSTIC_PREVIEW_LIMITS: dict[str, int | None] = {
+    "condition_gate": 200,
+    "pool_selection": None,
+}
+FINAL_DIAGNOSTIC_TABLE_NAMES = frozenset(
+    {
+        "top_errors",
+        "ficr_segments",
+        "pair_win_loss",
+        "pair_diagnostics",
+        "oracle_summary",
+        "spread_diagnostics",
+        "condition_gate",
+        "pool_selection",
+    }
+)
 
 
 def _simplex_units(candidate_count: int, units: int) -> list[tuple[int, ...]]:
@@ -1370,6 +1387,7 @@ def write_diagnostics_run(
     analysis_dir = root / "reports" / "analysis_runs"
     analysis_dir.mkdir(parents=True, exist_ok=True)
     artifact_paths: dict[str, str] = {}
+    diagnostic_tables: dict[str, dict[str, Any]] = {}
     normalized: dict[str, Any] = {}
     for name, raw in diagnostics.items():
         if isinstance(raw, pd.DataFrame):
@@ -1384,8 +1402,18 @@ def write_diagnostics_run(
         table.to_csv(path, index=False, encoding="utf-8-sig")
         relative = path.relative_to(root).as_posix()
         artifact_paths[table_name] = relative
-        json_table = table.astype(object).where(pd.notna(table), None)
-        normalized[str(name)] = _json_ready(json_table)
+        csv_bytes = path.read_bytes()
+        diagnostic_tables[table_name] = {
+            "artifact_path": relative,
+            "row_count": int(len(table)),
+            "columns": [str(column) for column in table.columns],
+            "sha256": hashlib.sha256(csv_bytes).hexdigest(),
+        }
+        if table_name in DIAGNOSTIC_PREVIEW_LIMITS:
+            limit = DIAGNOSTIC_PREVIEW_LIMITS[table_name]
+            preview = table if limit is None else table.head(limit)
+            json_table = preview.astype(object).where(pd.notna(preview), None)
+            normalized[table_name] = _json_ready(json_table)
 
     run = {
         "run_id": "gbdt_v3_ensemble_diagnostics",
@@ -1396,7 +1424,9 @@ def write_diagnostics_run(
         "description": "Frozen rolling OOF diagnostics and conditional expert evidence gate.",
         "summary": {
             "table_count": len(artifact_paths),
-            "conditional_directions": len(normalized.get("condition_gate", [])),
+            "conditional_directions": diagnostic_tables.get(
+                "condition_gate", {}
+            ).get("row_count", 0),
         },
         "summary_cards": [
             {
@@ -1406,6 +1436,7 @@ def write_diagnostics_run(
             }
         ],
         "diagnostics": normalized,
+        "diagnostic_tables": diagnostic_tables,
         "artifacts": artifact_paths,
     }
     path = analysis_dir / "gbdt_v3_ensemble_diagnostics.json"
@@ -1946,9 +1977,63 @@ def validate_final_artifacts(
         raise ValueError("prediction run target weights differ across artifacts")
 
     diagnostics_run = json_payloads["diagnostics_run"]
-    for artifact_path in diagnostics_run.get("artifacts", {}).values():
-        if not isinstance(artifact_path, str) or not (root / artifact_path).is_file():
+    diagnostics_artifacts = diagnostics_run.get("artifacts")
+    diagnostics_metadata = diagnostics_run.get("diagnostic_tables")
+    if not isinstance(diagnostics_artifacts, dict) or not isinstance(
+        diagnostics_metadata, dict
+    ):
+        raise ValueError("diagnostics run artifact metadata is missing")
+    if (
+        set(diagnostics_artifacts) != FINAL_DIAGNOSTIC_TABLE_NAMES
+        or set(diagnostics_metadata) != FINAL_DIAGNOSTIC_TABLE_NAMES
+    ):
+        raise ValueError("diagnostics run requires the exact final table set")
+    expected_csv_paths = set()
+    for table_name in sorted(FINAL_DIAGNOSTIC_TABLE_NAMES):
+        expected_path = (
+            "reports/analysis_runs/"
+            f"gbdt_v3_ensemble_diagnostics_{table_name}.csv"
+        )
+        artifact_path = diagnostics_artifacts.get(table_name)
+        metadata = diagnostics_metadata.get(table_name)
+        if artifact_path != expected_path or not isinstance(metadata, dict):
+            raise ValueError("diagnostics artifact paths differ from expected paths")
+        if set(metadata) != {"artifact_path", "row_count", "columns", "sha256"}:
+            raise ValueError("diagnostics table metadata schema is invalid")
+        if metadata.get("artifact_path") != expected_path:
+            raise ValueError("diagnostics metadata artifact paths are inconsistent")
+        expected_csv_paths.add(expected_path)
+        csv_path = root / expected_path
+        if not csv_path.is_file():
             raise ValueError("diagnostics run artifact paths are invalid")
+        csv_bytes = csv_path.read_bytes()
+        if hashlib.sha256(csv_bytes).hexdigest() != metadata.get("sha256"):
+            raise ValueError(f"diagnostics {table_name} CSV SHA-256 mismatch")
+        table = pd.read_csv(csv_path, encoding="utf-8-sig")
+        if len(table) != metadata.get("row_count"):
+            raise ValueError(f"diagnostics {table_name} CSV row count mismatch")
+        if list(table.columns) != metadata.get("columns"):
+            raise ValueError(f"diagnostics {table_name} CSV columns mismatch")
+    actual_csv_paths = {
+        path.relative_to(root).as_posix() for path in diagnostic_csvs
+    }
+    if actual_csv_paths != expected_csv_paths:
+        raise ValueError("diagnostics CSV files differ from declared artifacts")
+    diagnostics_preview = diagnostics_run.get("diagnostics")
+    if not isinstance(diagnostics_preview, dict):
+        raise ValueError("diagnostics preview payload is invalid")
+    condition_preview = diagnostics_preview.get("condition_gate")
+    pool_preview = diagnostics_preview.get("pool_selection")
+    if not isinstance(condition_preview, list) or len(condition_preview) > 200:
+        raise ValueError("diagnostics condition preview is invalid")
+    if not isinstance(pool_preview, list) or len(pool_preview) != int(
+        diagnostics_metadata["pool_selection"]["row_count"]
+    ):
+        raise ValueError("diagnostics pool preview is invalid")
+    if diagnostics_run.get("summary", {}).get("conditional_directions") != int(
+        diagnostics_metadata["condition_gate"]["row_count"]
+    ):
+        raise ValueError("diagnostics conditional direction count is invalid")
     report = required["report"].read_text(encoding="utf-8")
     if "## 모델 Run 설명" not in report or "## 요약" not in report:
         raise ValueError("Korean final report structure is invalid")
