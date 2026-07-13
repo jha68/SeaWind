@@ -6,3 +6,6 @@ __pycache__/
 # Raw competition data is kept locally and is too large for regular GitHub pushes.
 open/train/
 open/test/
+
+# Training artifacts stay local or in an external artifact store.
+open/*_models/
