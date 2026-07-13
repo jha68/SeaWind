@@ -64,6 +64,17 @@ def json_safe(value: Any) -> Any:
     return value
 
 
+def write_strict_json(path: Path, payload: Any) -> Any:
+    """Write a dashboard artifact with no non-finite JSON numeric constants."""
+    safe_payload = json_safe(payload)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(safe_payload, ensure_ascii=False, indent=2, allow_nan=False),
+        encoding="utf-8",
+    )
+    return safe_payload
+
+
 def fmt(value: float | None, digits: int = 4) -> str:
     if value is None:
         return "N/A"
@@ -2535,7 +2546,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
 
       document.getElementById('analysisGroupRelationSummary').innerHTML = table(
-        ['Candidate', 'Family', 'Feature Set', 'Objective', 'Clip / Weight', 'Mean Score', 'Robust', 'Mean MAE', 'Fold Std'],
+        ['Candidate', 'Family', 'Feature Set', 'Objective', 'Clip / Weight', 'Mean Score', 'Robust', 'Mean MAE', 'Fold Std', 'G1 Source', 'G2 Source', 'G3 Source'],
         candidates.map(row => [
           esc(row.candidate),
           esc(row.family),
@@ -2545,10 +2556,14 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
           num(row.mean_score, 5),
           num(row.fold_robust_score ?? row.robust_score, 5),
           num(row.mean_mae, 1),
-          num(row.fold_score_std, 5)
+          num(row.fold_score_std, 5),
+          esc(row.g1_source ?? 'N/A'),
+          esc(row.g2_source ?? 'N/A'),
+          esc(row.g3_source ?? 'N/A')
         ])
       );
 
+      const stoppedGateRows = run.stopped_power_gate || [];
       document.getElementById('analysisRegimeSummary').innerHTML = table(
         ['Candidate', 'Target', 'Fold', 'Train Rows', 'Valid Rows', 'Score', '1-nMAE', 'FiCR', 'MAE'],
         foldRows.map(row => [
@@ -2562,7 +2577,20 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
           num(row.ficr, 5),
           num(row.mae, 1)
         ])
-      );
+      ) + (stoppedGateRows.length ? (
+        '<h2 style="padding:16px 0 6px">Stopped probability gate</h2>' +
+        table(
+          ['Family', 'Candidate', 'Status', 'Reason', 'Overall gain', 'Group 3 gain'],
+          stoppedGateRows.map(row => [
+            esc(row.family),
+            esc(row.candidate ?? 'N/A'),
+            esc(row.status),
+            esc(row.reason),
+            num(row.overall_gain, 6),
+            num(row.group3_gain, 6)
+          ])
+        )
+      ) : '');
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
     function renderGbdtClippingPolicyAudit(run) {{

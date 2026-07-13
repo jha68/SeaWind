@@ -83,6 +83,14 @@ class V2V3DashboardScopeTests(unittest.TestCase):
             html,
         )
 
+    def test_dashboard_candidate_audit_supports_phase2_sources_and_stopped_gate(self) -> None:
+        source = (ROOT / "report_results.py").read_text()
+
+        self.assertIn("row.g1_source", source)
+        self.assertIn("row.g2_source", source)
+        self.assertIn("row.g3_source", source)
+        self.assertIn("run.stopped_power_gate", source)
+
     def test_dashboard_does_not_reference_retired_training_script(self) -> None:
         source = (ROOT / "report_results.py").read_text()
         html = (REPORTS / "dashboard.html").read_text()

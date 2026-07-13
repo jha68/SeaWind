@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from features_gbdt_v2 import CAPACITY_KWH, DATA_DIR, TARGET_COLS, build_feature_bundle
+from report_results import build_dashboard, json_safe as report_json_safe, write_strict_json
 from train_gbdt_backbone_v3 import (
     actual_model_objective,
     file_sha256,
@@ -29,7 +30,12 @@ from train_gbdt_candidates_v2 import (
     save_model,
     select_feature_frame,
 )
-from train_gbdt_weight_sweep_v3 import fit_fold_weights, fit_weighted_model, strict_config_matches
+from train_gbdt_weight_sweep_v3 import (
+    fit_fold_weights,
+    fit_weighted_model,
+    robust_score,
+    strict_config_matches,
+)
 from validation_gbdt_v3 import (
     FOLD_SCHEMA_VERSION,
     assert_oof_keys,
@@ -44,6 +50,29 @@ from weights_gbdt_v3 import WeightPolicy, fit_weight_policy
 
 
 RANDOM_STATE = 42
+FROZEN_FULL_OOF_KEY_FINGERPRINT = (
+    "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100"
+)
+PHASE1_ANCHOR_IDS = {
+    "lightgbm": "lgb_spatial_l1_genw_a225_v3",
+    "catboost": "cat_spatial_mae_genw_a225_v3",
+    "xgboost": "xgb_spatial_abs_genw_a225_v3",
+}
+COMPOSED_CANDIDATE_IDS = {
+    "lightgbm": "lgb_group3_target_composed_v3",
+    "catboost": "cat_group3_target_composed_v3",
+    "xgboost": "xgb_group3_target_composed_v3",
+}
+ANCHOR_SIGNATURE_FIELDS = (
+    "candidate",
+    "fold_schema_version",
+    "fold_schema_fingerprint",
+    "feature_schema_hashes",
+    "feature_counts",
+    "random_state",
+    "software_versions",
+    "training_code_hashes",
+)
 STOPPED_OVERALL_GAIN_THRESHOLD = 0.0005
 STOPPED_GROUP3_GAIN_THRESHOLD = 0.001
 STOPPED_OTHER_TARGET_DROP_LIMIT = 0.001
@@ -1090,6 +1119,615 @@ def train_target_candidate(
         expected_signature=signature,
         expected_full_oof_fingerprint=full_oof_fingerprint,
     )
+
+
+def _result_run_id(result: dict[str, Any]) -> str:
+    run_id = result.get("run_id")
+    if run_id:
+        return str(run_id)
+    spec = result.get("spec")
+    if spec is not None and getattr(spec, "run_id", None):
+        return str(spec.run_id)
+    config = result.get("config") or {}
+    if config.get("run_id"):
+        return str(config["run_id"])
+    candidate = config.get("candidate") or {}
+    if candidate.get("run_id"):
+        return str(candidate["run_id"])
+    raise ValueError("composition source is missing run id")
+
+
+def _result_family(result: dict[str, Any]) -> str:
+    family = result.get("family")
+    if family:
+        return str(family)
+    spec = result.get("spec")
+    if spec is not None and getattr(spec, "family", None):
+        return str(spec.family)
+    candidate = (result.get("config") or {}).get("candidate") or {}
+    if candidate.get("family"):
+        return str(candidate["family"])
+    raise ValueError(f"{_result_run_id(result)}: composition source is missing family")
+
+
+def _frame(result: dict[str, Any], key: str) -> pd.DataFrame:
+    value = result.get(key)
+    if isinstance(value, pd.DataFrame):
+        return value.copy()
+    path_value = (result.get("paths") or {}).get(key)
+    if path_value:
+        return pd.read_csv(path_value, encoding="utf-8-sig")
+    raise ValueError(f"{_result_run_id(result)}: missing {key}")
+
+
+def _anchor_test_predictions(anchor: dict[str, Any]) -> pd.DataFrame:
+    if isinstance(anchor.get("test_predictions"), pd.DataFrame):
+        return anchor["test_predictions"].copy()
+    paths = anchor.get("paths") or {}
+    path = paths.get("submit") or paths.get("test_predictions")
+    if path:
+        return pd.read_csv(path, encoding="utf-8-sig")
+    raise ValueError(f"{_result_run_id(anchor)}: missing test predictions")
+
+
+def _source_feature_schema(result: dict[str, Any], target: str) -> list[str]:
+    if isinstance(result.get("feature_schema"), (list, tuple)):
+        return [str(value) for value in result["feature_schema"]]
+    schemas = result.get("feature_schemas")
+    if isinstance(schemas, dict) and target in schemas:
+        return [str(value) for value in schemas[target]]
+    paths = result.get("paths") or {}
+    feature_path = paths.get("feature_schema")
+    if feature_path:
+        frame = pd.read_csv(feature_path, encoding="utf-8-sig")
+        if list(frame.columns) != ["feature"]:
+            raise ValueError(f"{_result_run_id(result)}: invalid feature schema file")
+        return frame["feature"].astype(str).tolist()
+    model_dir = paths.get("model_dir")
+    if model_dir:
+        candidate_path = Path(model_dir) / f"feature_schema_{target}.csv"
+        if candidate_path.exists():
+            frame = pd.read_csv(candidate_path, encoding="utf-8-sig")
+            if list(frame.columns) != ["feature"]:
+                raise ValueError(f"{_result_run_id(result)}: invalid feature schema file")
+            return frame["feature"].astype(str).tolist()
+    raise ValueError(f"{_result_run_id(result)}: missing feature schema for {target}")
+
+
+def _assert_signature(config: dict[str, Any], fields: tuple[str, ...], run_id: str) -> None:
+    missing = [field for field in fields if field not in config]
+    if missing:
+        raise ValueError(f"{run_id}: artifact signature payload missing fields {missing}")
+    payload = {field: config[field] for field in fields}
+    if canonical_sha256(payload) != config.get("artifact_signature"):
+        raise ValueError(f"{run_id}: artifact signature mismatch")
+
+
+def _normalize_prediction_keys(frame: pd.DataFrame, run_id: str) -> pd.DataFrame:
+    required = ["forecast_id", "forecast_kst_dtm"]
+    missing = [column for column in required if column not in frame.columns]
+    if missing:
+        raise ValueError(f"{run_id}: test key mismatch: missing {missing}")
+    keys = frame.loc[:, required].copy()
+    keys["forecast_kst_dtm"] = pd.to_datetime(keys["forecast_kst_dtm"])
+    if keys.duplicated(required).any():
+        raise ValueError(f"{run_id}: test key mismatch: duplicate keys")
+    return keys.reset_index(drop=True)
+
+
+def _validate_anchor(anchor: dict[str, Any]) -> dict[str, Any]:
+    run_id = _result_run_id(anchor)
+    family = _result_family(anchor)
+    if PHASE1_ANCHOR_IDS.get(family) != run_id:
+        raise ValueError(f"{run_id}: expected Phase 1 alpha-2.25 anchor for {family}")
+    config = anchor.get("config")
+    if not isinstance(config, dict):
+        config_path = (anchor.get("paths") or {}).get("config")
+        if not config_path:
+            raise ValueError(f"{run_id}: missing anchor config")
+        config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+        anchor["config"] = config
+    _assert_signature(config, ANCHOR_SIGNATURE_FIELDS, run_id)
+    if config.get("fold_schema_version") != FOLD_SCHEMA_VERSION:
+        raise ValueError(f"{run_id}: fold schema version mismatch")
+    if config.get("fold_schema_fingerprint") != fold_schema_fingerprint():
+        raise ValueError(f"{run_id}: fold schema fingerprint mismatch")
+    configured_fingerprint = config.get("oof_key_fingerprint")
+    if configured_fingerprint != FROZEN_FULL_OOF_KEY_FINGERPRINT:
+        raise ValueError(f"{run_id}: OOF fingerprint mismatch")
+
+    oof = _frame(anchor, "oof")
+    if oof_key_fingerprint(oof) != FROZEN_FULL_OOF_KEY_FINGERPRINT:
+        raise ValueError(f"{run_id}: OOF fingerprint mismatch")
+    if set(oof["target"].astype(str)) != set(TARGET_COLS):
+        raise ValueError(f"{run_id}: OOF target mismatch")
+    if oof[["target", "fold_id", "forecast_kst_dtm"]].duplicated().any():
+        raise ValueError(f"{run_id}: OOF key mismatch: duplicate keys")
+
+    expected_hashes = config["feature_schema_hashes"]
+    expected_counts = config["feature_counts"]
+    if set(expected_hashes) != set(TARGET_COLS) or set(expected_counts) != set(TARGET_COLS):
+        raise ValueError(f"{run_id}: incomplete anchor feature schema fingerprints")
+    for target in TARGET_COLS:
+        schema = _source_feature_schema(anchor, target)
+        if (
+            canonical_sha256(schema) != expected_hashes[target]
+            or len(schema) != int(expected_counts[target])
+        ):
+            raise ValueError(f"{run_id}: feature schema fingerprint mismatch for {target}")
+
+    fold_metrics = _frame(anchor, "fold_metrics")
+    if set(fold_metrics["target"].astype(str)) != set(TARGET_COLS):
+        raise ValueError(f"{run_id}: fold metric target mismatch")
+    test_predictions = _anchor_test_predictions(anchor)
+    _normalize_prediction_keys(test_predictions, run_id)
+    if any(target not in test_predictions for target in TARGET_COLS):
+        raise ValueError(f"{run_id}: missing test target predictions")
+    return {
+        **anchor,
+        "run_id": run_id,
+        "family": family,
+        "config": config,
+        "oof": oof,
+        "fold_metrics": fold_metrics,
+        "test_predictions": test_predictions,
+    }
+
+
+def _validate_target_source(
+    result: dict[str, Any],
+    anchor: dict[str, Any],
+) -> dict[str, Any]:
+    run_id = _result_run_id(result)
+    spec = result.get("spec")
+    if not isinstance(spec, TargetCandidateSpec):
+        raise ValueError(f"{run_id}: target source is missing TargetCandidateSpec")
+    declared = {candidate.run_id: candidate for candidate in phase2_target_specs()}
+    if run_id not in declared or asdict(spec) != asdict(declared[run_id]):
+        raise ValueError(f"{run_id}: target source is not a declared Phase 2 candidate")
+    if spec.family != anchor["family"]:
+        raise ValueError(f"{run_id}: target family mismatch")
+    if spec.target not in {"kpx_group_1", "kpx_group_3"}:
+        raise ValueError(f"{run_id}: target is outside Phase 2 composition scope")
+
+    config = result.get("config")
+    if not isinstance(config, dict):
+        config_path = (result.get("paths") or {}).get("config")
+        if not config_path:
+            raise ValueError(f"{run_id}: missing target config")
+        config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    if config.get("candidate") != asdict(spec):
+        raise ValueError(f"{run_id}: candidate config mismatch")
+    _assert_signature(config, TARGET_SIGNATURE_FIELDS, run_id)
+    if config.get("fold_schema_version") != FOLD_SCHEMA_VERSION:
+        raise ValueError(f"{run_id}: fold schema version mismatch")
+    if config.get("fold_schema_fingerprint") != fold_schema_fingerprint():
+        raise ValueError(f"{run_id}: fold schema fingerprint mismatch")
+    if config.get("full_oof_key_fingerprint") != FROZEN_FULL_OOF_KEY_FINGERPRINT:
+        raise ValueError(f"{run_id}: OOF fingerprint mismatch")
+
+    source_oof = _frame(result, "oof")
+    expected = anchor["oof"].loc[
+        anchor["oof"]["target"].astype(str).eq(spec.target),
+        ["target", "fold_id", "forecast_kst_dtm"],
+    ]
+    try:
+        assert_target_oof_keys(source_oof, expected)
+    except ValueError as exc:
+        raise ValueError(f"{run_id}: OOF key mismatch: {exc}") from exc
+    target_fingerprint = oof_key_fingerprint(source_oof)
+    if config.get("target_oof_key_fingerprint") != target_fingerprint:
+        raise ValueError(f"{run_id}: target OOF fingerprint mismatch")
+    feature_schema = _source_feature_schema(result, spec.target)
+    if (
+        canonical_sha256(feature_schema) != config.get("feature_hash")
+        or len(feature_schema) != int(config.get("feature_count", -1))
+    ):
+        raise ValueError(f"{run_id}: feature schema fingerprint mismatch")
+
+    fold_metrics = _frame(result, "fold_metrics")
+    if set(fold_metrics["target"].astype(str)) != {spec.target}:
+        raise ValueError(f"{run_id}: target fold metric mismatch")
+    expected_fold_ids = set(source_oof["fold_id"].astype(str))
+    if set(fold_metrics["fold_id"].astype(str)) != expected_fold_ids:
+        raise ValueError(f"{run_id}: target fold metric identity mismatch")
+    test_predictions = _frame(result, "test_predictions")
+    anchor_test_keys = _normalize_prediction_keys(anchor["test_predictions"], anchor["run_id"])
+    test_keys = _normalize_prediction_keys(test_predictions, run_id)
+    if not test_keys.equals(anchor_test_keys):
+        raise ValueError(f"{run_id}: test key mismatch")
+    if spec.target not in test_predictions:
+        raise ValueError(f"{run_id}: missing target test prediction")
+    return {
+        **result,
+        "run_id": run_id,
+        "family": spec.family,
+        "config": config,
+        "oof": source_oof,
+        "fold_metrics": fold_metrics,
+        "test_predictions": test_predictions,
+        "feature_schema": feature_schema,
+    }
+
+
+def _target_robust(result: dict[str, Any], target: str) -> float:
+    part = result["fold_metrics"].loc[
+        result["fold_metrics"]["target"].astype(str).eq(target)
+    ]
+    return robust_score(part["official_score"])
+
+
+def composed_artifact_paths(family: str, output_root: Path = DATA_DIR) -> dict[str, Path]:
+    if family not in COMPOSED_CANDIDATE_IDS:
+        raise ValueError(f"Unknown composed family: {family}")
+    run_id = COMPOSED_CANDIDATE_IDS[family]
+    model_dir = output_root / f"{run_id}_models"
+    return {
+        "model_dir": model_dir,
+        "submit": output_root / f"{run_id}_submit.csv",
+        "oof": model_dir / "oof_predictions.csv",
+        "fold_metrics": model_dir / "fold_metrics.csv",
+        "config": model_dir / "candidate_config.json",
+    }
+
+
+def compose_family_candidate(
+    anchor: dict[str, Any],
+    target_results: list[dict[str, Any]] | tuple[dict[str, Any], ...] | dict[str, Any],
+    output_root: Path = DATA_DIR,
+) -> dict[str, Any]:
+    """Compose a family from validated target artifacts without retraining models."""
+    anchor = _validate_anchor(dict(anchor))
+    if isinstance(target_results, dict):
+        target_results = [target_results]
+    validated_targets = [
+        _validate_target_source(dict(result), anchor) for result in target_results
+    ]
+    candidate_ids = [_result_run_id(result) for result in validated_targets]
+    if len(candidate_ids) != len(set(candidate_ids)):
+        raise ValueError("duplicate target candidate source")
+
+    anchor_sources = {
+        target: {
+            **anchor,
+            "oof": anchor["oof"].loc[
+                anchor["oof"]["target"].astype(str).eq(target)
+            ].copy(),
+            "fold_metrics": anchor["fold_metrics"].loc[
+                anchor["fold_metrics"]["target"].astype(str).eq(target)
+            ].copy(),
+        }
+        for target in TARGET_COLS
+    }
+    selected: dict[str, dict[str, Any]] = {"kpx_group_2": anchor_sources["kpx_group_2"]}
+    selection_scores: dict[str, dict[str, float]] = {}
+    for target in ("kpx_group_1", "kpx_group_3"):
+        choices = [anchor_sources[target]] + [
+            result for result in validated_targets if result["spec"].target == target
+        ]
+        selection_scores[target] = {
+            _result_run_id(result): _target_robust(result, target) for result in choices
+        }
+        selected[target] = sorted(
+            choices,
+            key=lambda result: (-_target_robust(result, target), _result_run_id(result)),
+        )[0]
+
+    run_id = COMPOSED_CANDIDATE_IDS[anchor["family"]]
+    oof_parts = []
+    metric_parts = []
+    source_runs: dict[str, str] = {}
+    feature_sources: dict[str, dict[str, Any]] = {}
+    for target in TARGET_COLS:
+        source = selected[target]
+        source_run = _result_run_id(source)
+        source_runs[target] = source_run
+        oof_parts.append(source["oof"].loc[source["oof"]["target"].eq(target)].copy())
+        metrics = source["fold_metrics"].loc[
+            source["fold_metrics"]["target"].eq(target)
+        ].copy()
+        metrics["source_run_id"] = source_run
+        metrics["candidate"] = run_id
+        metric_parts.append(metrics)
+        source_config = source["config"]
+        if source is anchor_sources.get(target):
+            schema_hash = source_config["feature_schema_hashes"][target]
+        else:
+            schema_hash = source_config["feature_hash"]
+        feature_sources[target] = {
+            "run_id": source_run,
+            "artifact_signature": source_config["artifact_signature"],
+            "feature_schema_hash": schema_hash,
+        }
+
+    oof = pd.concat(oof_parts, ignore_index=True).sort_values(
+        ["target", "fold_id", "forecast_kst_dtm"]
+    ).reset_index(drop=True)
+    try:
+        assert_oof_keys(oof, anchor["oof"])
+    except ValueError as exc:
+        raise ValueError(f"{run_id}: OOF key mismatch: {exc}") from exc
+    if oof_key_fingerprint(oof) != FROZEN_FULL_OOF_KEY_FINGERPRINT:
+        raise ValueError(f"{run_id}: OOF fingerprint mismatch")
+    fold_metrics = pd.concat(metric_parts, ignore_index=True)
+
+    anchor_test = anchor["test_predictions"].reset_index(drop=True)
+    test_predictions = anchor_test.loc[:, ["forecast_id", "forecast_kst_dtm"]].copy()
+    for target in TARGET_COLS:
+        source_test = selected[target]["test_predictions"].reset_index(drop=True)
+        test_predictions[target] = pd.to_numeric(source_test[target], errors="raise")
+    values = test_predictions[TARGET_COLS].to_numpy(dtype=float)
+    if not np.isfinite(values).all():
+        raise ValueError(f"{run_id}: composed test predictions contain non-finite values")
+    for target in TARGET_COLS:
+        if not test_predictions[target].between(0.0, CAPACITY_KWH[target]).all():
+            raise ValueError(f"{run_id}: composed prediction outside capacity for {target}")
+
+    target_robust = {
+        target: _target_robust(
+            {"fold_metrics": fold_metrics.loc[fold_metrics["target"].eq(target)]},
+            target,
+        )
+        for target in TARGET_COLS
+    }
+    anchor_robust = robust_score(anchor["fold_metrics"]["official_score"])
+    composed_robust = robust_score(fold_metrics["official_score"])
+    payload = {
+        "run_id": run_id,
+        "family": anchor["family"],
+        "anchor_run_id": anchor["run_id"],
+        "fold_schema_version": FOLD_SCHEMA_VERSION,
+        "fold_schema_fingerprint": fold_schema_fingerprint(),
+        "full_oof_key_fingerprint": FROZEN_FULL_OOF_KEY_FINGERPRINT,
+        "selected_source_runs": source_runs,
+        "source_artifacts": feature_sources,
+        "selection_target_robust": selection_scores,
+        "unchanged_targets_retrained": False,
+    }
+    config = {
+        **payload,
+        "artifact_signature": canonical_sha256(payload),
+        "created_at_utc": utc_now_string(),
+    }
+    paths = composed_artifact_paths(anchor["family"], Path(output_root))
+    paths["model_dir"].mkdir(parents=True, exist_ok=True)
+    oof.to_csv(paths["oof"], index=False, encoding="utf-8-sig")
+    fold_metrics.to_csv(paths["fold_metrics"], index=False, encoding="utf-8-sig")
+    test_predictions.to_csv(paths["submit"], index=False, encoding="utf-8-sig")
+    write_strict_json(paths["config"], config)
+
+    target_mean_scores = [
+        float(fold_metrics.loc[fold_metrics["target"].eq(target), "official_score"].mean())
+        for target in TARGET_COLS
+    ]
+    return {
+        "run_id": run_id,
+        "family": anchor["family"],
+        "anchor_run_id": anchor["run_id"],
+        "anchor_robust_score": anchor_robust,
+        "mean_score": float(np.mean(target_mean_scores)),
+        "robust_score": composed_robust,
+        "robust_delta": composed_robust - anchor_robust,
+        "fold_score_std": float(fold_metrics["official_score"].std(ddof=0)),
+        "mean_one_minus_nmae": float(fold_metrics["official_one_minus_nmae"].mean()),
+        "mean_ficr": float(fold_metrics["official_ficr"].mean()),
+        "mean_mae": float(fold_metrics["mae"].mean()),
+        "target_robust": target_robust,
+        "selected_source_runs": source_runs,
+        "selection_target_robust": selection_scores,
+        "oof": oof,
+        "fold_metrics": fold_metrics,
+        "test_predictions": test_predictions,
+        "config": config,
+        "paths": {key: str(value) for key, value in paths.items()},
+    }
+
+
+def _json_records(frame: pd.DataFrame) -> list[dict[str, Any]]:
+    return report_json_safe(frame.astype(object).where(pd.notna(frame), None).to_dict("records"))
+
+
+def _normalize_stopped_rows(stopped_results: Any) -> list[dict[str, Any]]:
+    if isinstance(stopped_results, dict):
+        if "family" in stopped_results:
+            rows = [stopped_results]
+        else:
+            rows = []
+            for family, value in stopped_results.items():
+                if isinstance(value, dict):
+                    rows.append({"family": family, **value})
+    elif isinstance(stopped_results, (list, tuple)):
+        rows = list(stopped_results)
+    else:
+        raise ValueError("stopped results must be a mapping or sequence")
+    normalized = []
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("family"):
+            raise ValueError("stopped gate row is missing family")
+        passed = bool(row.get("pass", row.get("passed", False)))
+        normalized.append(
+            {
+                **row,
+                "family": str(row["family"]),
+                "status": str(row.get("status") or ("PASS" if passed else "SKIP")),
+                "pass": passed,
+            }
+        )
+    return normalized
+
+
+def create_group3_summary(
+    family_results: list[dict[str, Any]],
+    stopped_results: Any,
+    report_dir: Path = Path("reports"),
+) -> dict[str, Any]:
+    """Write the finite Phase 2 analysis payload used by the existing dashboard."""
+    if len(family_results) != 3:
+        raise ValueError("Group 3 summary requires exactly three family candidates")
+    families = [_result_family(result) for result in family_results]
+    if set(families) != set(PHASE1_ANCHOR_IDS) or len(families) != len(set(families)):
+        raise ValueError("Group 3 summary requires unique LightGBM/CatBoost/XGBoost families")
+    stopped_rows = _normalize_stopped_rows(stopped_results)
+
+    summary_rows = []
+    target_rows = []
+    fold_frames = []
+    for result in family_results:
+        family = _result_family(result)
+        run_id = _result_run_id(result)
+        selected_sources = result.get("selected_source_runs") or {}
+        target_robust = result.get("target_robust") or {}
+        if set(selected_sources) != set(TARGET_COLS) or set(target_robust) != set(TARGET_COLS):
+            raise ValueError(f"{run_id}: incomplete target source/robust summary")
+        summary_rows.append(
+            {
+                "candidate": run_id,
+                "family": family,
+                "feature_family": "target_composed",
+                "objective": "target_specific",
+                "weight_kind": "generation",
+                "mean_score": float(result["mean_score"]),
+                "robust_score": float(result["robust_score"]),
+                "fold_score_std": float(result["fold_score_std"]),
+                "mean_one_minus_nmae": float(result["mean_one_minus_nmae"]),
+                "mean_ficr": float(result["mean_ficr"]),
+                "mean_mae": float(result["mean_mae"]),
+                "anchor_candidate": str(result["anchor_run_id"]),
+                "anchor_robust_score": float(result["anchor_robust_score"]),
+                "robust_delta": float(result["robust_delta"]),
+                "g1_source": str(selected_sources["kpx_group_1"]),
+                "g2_source": str(selected_sources["kpx_group_2"]),
+                "g3_source": str(selected_sources["kpx_group_3"]),
+                "submit_path": str((result.get("paths") or {}).get("submit", "")),
+                "oof_predictions_path": str((result.get("paths") or {}).get("oof", "")),
+            }
+        )
+        for target in TARGET_COLS:
+            target_rows.append(
+                {
+                    "candidate": run_id,
+                    "family": family,
+                    "target": target,
+                    "source_run_id": str(selected_sources[target]),
+                    "robust_score": float(target_robust[target]),
+                }
+            )
+        folds = result.get("fold_metrics")
+        if isinstance(folds, pd.DataFrame):
+            fold_frames.append(folds.assign(candidate=run_id, family=family))
+
+    summary = pd.DataFrame(summary_rows).sort_values(
+        ["robust_score", "candidate"], ascending=[False, True]
+    ).reset_index(drop=True)
+    target_df = pd.DataFrame(target_rows)
+    stopped_df = pd.DataFrame(stopped_rows)
+    fold_df = pd.concat(fold_frames, ignore_index=True) if fold_frames else pd.DataFrame()
+    if not np.isfinite(
+        summary[
+            [
+                "mean_score",
+                "robust_score",
+                "fold_score_std",
+                "mean_one_minus_nmae",
+                "mean_ficr",
+                "mean_mae",
+                "anchor_robust_score",
+                "robust_delta",
+            ]
+        ].to_numpy(dtype=float)
+    ).all():
+        raise ValueError("Group 3 summary contains non-finite candidate metrics")
+
+    analysis_dir = Path(report_dir) / "analysis_runs"
+    analysis_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = analysis_dir / "gbdt_v3_group3_summary.csv"
+    target_path = analysis_dir / "gbdt_v3_group3_target_robust.csv"
+    stopped_path = analysis_dir / "gbdt_v3_stopped_power_gate.csv"
+    json_path = analysis_dir / "gbdt_v3_group3_analysis.json"
+    report_path = Path(report_dir) / "gbdt_v3_group3_report_ko.md"
+    summary.to_csv(summary_path, index=False, encoding="utf-8-sig")
+    target_df.to_csv(target_path, index=False, encoding="utf-8-sig")
+    stopped_df.to_csv(stopped_path, index=False, encoding="utf-8-sig")
+
+    best = summary.iloc[0]
+    lgb_gate = next(
+        (row for row in stopped_rows if row["family"] == "lightgbm"),
+        None,
+    )
+    stopped_decision = "PASS" if lgb_gate and lgb_gate["pass"] else "SKIP"
+    lines = [
+        "# GBDT V3 Phase 2 Group 3 최적화",
+        "",
+        "## 결론",
+        f"- 비교 family: `{len(summary)}`개",
+        f"- 최고 조합 후보: `{best['candidate']}`",
+        f"- 최고 robust score: `{best['robust_score']:.6f}`",
+        f"- stopped probability gate: `{stopped_decision}`",
+        "- Group 2는 Phase 1 alpha=2.25 anchor를 그대로 사용했고 재학습하지 않았습니다.",
+        "",
+        "## 타깃별 선택 source",
+        "| family | Group 1 | Group 2 | Group 3 | robust | anchor 대비 |",
+        "|---|---|---|---|---:|---:|",
+    ]
+    for row in summary.to_dict("records"):
+        lines.append(
+            f"| {row['family']} | {row['g1_source']} | {row['g2_source']} | "
+            f"{row['g3_source']} | {row['robust_score']:.6f} | {row['robust_delta']:+.6f} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## 판정 원칙",
+            "- 후보 선택 전에 frozen rolling fold, OOF timestamp/key fingerprint, feature schema, artifact signature를 확인했습니다.",
+            "- Group 1/3은 사전 선언 후보의 target robust score로 선택했고 Group 2 anchor는 고정했습니다.",
+            "- stopped feature는 사전 선언 gate를 통과한 경우에만 승격 대상으로 기록합니다.",
+            "- 이 점수는 hidden test 점수가 아니라 local rolling OOF 결과입니다.",
+            "",
+        ]
+    )
+    report = "\n".join(lines)
+    report_path.write_text(report, encoding="utf-8")
+
+    run = {
+        "run_id": "gbdt_v3_group3_analysis",
+        "run_name": "GBDT V3 Phase 2 Group 3 최적화",
+        "run_type": "analysis",
+        "analysis_type": "gbdt_candidates_v2_audit",
+        "created_at_utc": utc_now_string(),
+        "description": "Phase 1 anchor와 target-only 후보를 strict fingerprint로 조합하고 stopped probability gate를 평가했습니다.",
+        "summary": {
+            "family_count": int(len(summary)),
+            "best_candidate": str(best["candidate"]),
+            "best_robust_score": float(best["robust_score"]),
+            "stopped_gate_decision": stopped_decision,
+        },
+        "summary_cards": [
+            {"label": "Families", "value": int(len(summary)), "note": "target composed", "format": "number"},
+            {"label": "Best", "value": str(best["candidate"]), "note": "robust score", "format": "text"},
+            {"label": "Best Robust", "value": float(best["robust_score"]), "note": "mean - 0.3*std", "format": "number"},
+            {"label": "Stopped Gate", "value": stopped_decision, "note": "LightGBM first", "format": "text"},
+        ],
+        "candidate_summary": _json_records(summary),
+        "target_robust": _json_records(target_df),
+        "stopped_power_gate": _json_records(stopped_df),
+        "fold_metrics": _json_records(fold_df),
+        "report_path": str(report_path),
+        "report_ko_path": str(report_path),
+        "report_markdown": report,
+        "report_markdown_ko": report,
+        "artifacts": {
+            "candidate_summary_csv_path": str(summary_path),
+            "target_robust_csv_path": str(target_path),
+            "stopped_power_gate_csv_path": str(stopped_path),
+            "report_path": str(report_path),
+            "report_ko_path": str(report_path),
+        },
+        "run_json_path": str(json_path),
+    }
+    safe_run = write_strict_json(json_path, run)
+    if Path(report_dir).resolve() == Path("reports").resolve():
+        build_dashboard()
+    return safe_run
 
 
 def build_target_arg_parser() -> argparse.ArgumentParser:

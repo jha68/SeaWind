@@ -14,7 +14,9 @@ from train_gbdt_group3_v3 import (
     assert_target_oof_keys,
     append_stopped_features,
     build_target_arg_parser,
+    compose_family_candidate,
     conditional_stopped_candidates,
+    create_group3_summary,
     expected_target_oof_keys,
     load_target_result,
     phase2_target_specs,
@@ -685,3 +687,303 @@ def test_target_cli_family_only_selection_uses_catalog_order():
         "xgb_g3_genw_a175_v3",
         "xgb_g3_genw_a275_v3",
     ]
+
+
+def composition_oof() -> pd.DataFrame:
+    rows = []
+    for target_index, target in enumerate(TARGET_COLS, start=1):
+        for fold_index in range(1, 4):
+            actual = 1000.0 + target_index * 100.0 + fold_index
+            rows.append(
+                {
+                    "target": target,
+                    "fold_id": f"G{target_index}-F{fold_index}",
+                    "forecast_kst_dtm": pd.Timestamp("2024-01-01")
+                    + pd.Timedelta(hours=target_index * 10 + fold_index),
+                    "actual": actual,
+                    "prediction": actual - 10.0,
+                    "prediction_raw": actual - 10.0,
+                    "prediction_cf_raw": 0.5,
+                    "residual": -10.0,
+                    "abs_error": 10.0,
+                    "error_rate": 0.01,
+                    "is_official_eval": True,
+                    "month": 1,
+                    "hour": fold_index,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def composition_fold_metrics(run_id: str, scores: dict[str, float]) -> pd.DataFrame:
+    rows = []
+    for target_index, target in enumerate(TARGET_COLS, start=1):
+        for fold_index in range(1, 4):
+            score = scores[target] + (fold_index - 2) * 0.001
+            rows.append(
+                {
+                    "candidate": run_id,
+                    "target": target,
+                    "fold_id": f"G{target_index}-F{fold_index}",
+                    "train_rows": 10,
+                    "valid_rows": 1,
+                    "best_iteration": 12,
+                    "one_minus_nmae": score + 0.2,
+                    "ficr": score - 0.2,
+                    "official_one_minus_nmae": score + 0.2,
+                    "official_ficr": score - 0.2,
+                    "official_score": score,
+                    "mae": 10.0,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def anchor_signature_config(family: str, full_fingerprint: str) -> dict:
+    prefix = {"lightgbm": "lgb", "catboost": "cat", "xgboost": "xgb"}[family]
+    run_id = {
+        "lightgbm": "lgb_spatial_l1_genw_a225_v3",
+        "catboost": "cat_spatial_mae_genw_a225_v3",
+        "xgboost": "xgb_spatial_abs_genw_a225_v3",
+    }[family]
+    payload = {
+        "candidate": {
+            "run_id": run_id,
+            "family": family,
+            "policy": {"kind": "generation", "alpha": 2.25, "beta": None},
+        },
+        "fold_schema_version": FOLD_SCHEMA_VERSION,
+        "fold_schema_fingerprint": fold_schema_fingerprint(),
+        "feature_schema_hashes": {
+            target: canonical_sha256([f"{prefix}_{target}_feature"])
+            for target in TARGET_COLS
+        },
+        "feature_counts": {target: 1 for target in TARGET_COLS},
+        "random_state": 42,
+        "software_versions": {"fixture": "1"},
+        "training_code_hashes": {"fixture.py": "abc"},
+    }
+    return {
+        **payload,
+        "artifact_signature": canonical_sha256(payload),
+        "run_id": run_id,
+        "oof_key_fingerprint": full_fingerprint,
+    }
+
+
+def anchor_fixture(family: str = "lightgbm") -> dict:
+    oof = composition_oof()
+    fingerprint = oof_key_fingerprint(oof)
+    config = anchor_signature_config(family, fingerprint)
+    run_id = config["run_id"]
+    return {
+        "run_id": run_id,
+        "family": family,
+        "oof": oof,
+        "fold_metrics": composition_fold_metrics(
+            run_id,
+            {target: 0.60 for target in TARGET_COLS},
+        ),
+        "test_predictions": pd.DataFrame(
+            {
+                "forecast_id": [1, 2],
+                "forecast_kst_dtm": pd.to_datetime(["2025-01-01", "2025-01-02"]),
+                **{target: [100.0, 200.0] for target in TARGET_COLS},
+            }
+        ),
+        "config": config,
+        "feature_schemas": {
+            target: [f"lgb_{target}_feature"] for target in TARGET_COLS
+        },
+    }
+
+
+def target_fixture(
+    target: str = "kpx_group_3",
+    score: float = 0.62,
+    oof_fingerprint: str | None = None,
+) -> dict:
+    spec = next(
+        spec
+        for spec in phase2_target_specs()
+        if spec.family == "lightgbm" and spec.target == target
+    )
+    anchor = anchor_fixture()
+    full_fingerprint = (
+        anchor["config"]["oof_key_fingerprint"]
+        if oof_fingerprint is None
+        else oof_fingerprint
+    )
+    oof = anchor["oof"].loc[lambda frame: frame["target"].eq(target)].copy()
+    feature_schema = [f"target_{target}_feature"]
+    payload = target_signature_payload(
+        spec,
+        canonical_sha256(feature_schema),
+        feature_count=1,
+        full_oof_fingerprint=full_fingerprint,
+        target_oof_fingerprint=oof_key_fingerprint(oof),
+    )
+    config = {**payload, "artifact_signature": canonical_sha256(payload)}
+    return {
+        "spec": spec,
+        "oof": oof,
+        "fold_metrics": composition_fold_metrics(
+            spec.run_id,
+            {candidate_target: score for candidate_target in TARGET_COLS},
+        ).loc[lambda frame: frame["target"].eq(target)].copy(),
+        "test_predictions": anchor["test_predictions"].loc[
+            :, ["forecast_id", "forecast_kst_dtm", target]
+        ].assign(**{target: [300.0, 400.0]}),
+        "config": config,
+        "feature_schema": feature_schema,
+    }
+
+
+def test_composition_rejects_fingerprint_mismatch(tmp_path, monkeypatch):
+    anchor = anchor_fixture()
+    monkeypatch.setattr(
+        group3,
+        "FROZEN_FULL_OOF_KEY_FINGERPRINT",
+        anchor["config"]["oof_key_fingerprint"],
+    )
+
+    with pytest.raises(ValueError, match="OOF fingerprint mismatch"):
+        compose_family_candidate(
+            anchor,
+            [target_fixture(oof_fingerprint="wrong")],
+            tmp_path,
+        )
+
+
+def test_composition_selects_target_sources_without_retraining_and_writes_metadata(
+    tmp_path,
+    monkeypatch,
+):
+    anchor = anchor_fixture()
+    monkeypatch.setattr(
+        group3,
+        "FROZEN_FULL_OOF_KEY_FINGERPRINT",
+        anchor["config"]["oof_key_fingerprint"],
+    )
+    g1 = target_fixture("kpx_group_1", score=0.61)
+    g3 = target_fixture("kpx_group_3", score=0.62)
+
+    result = compose_family_candidate(anchor, [g1, g3], tmp_path)
+
+    assert result["selected_source_runs"] == {
+        "kpx_group_1": g1["spec"].run_id,
+        "kpx_group_2": anchor["run_id"],
+        "kpx_group_3": g3["spec"].run_id,
+    }
+    assert result["test_predictions"]["kpx_group_1"].tolist() == [300.0, 400.0]
+    assert result["test_predictions"]["kpx_group_2"].tolist() == [100.0, 200.0]
+    assert result["test_predictions"]["kpx_group_3"].tolist() == [300.0, 400.0]
+    assert len(result["oof"]) == len(anchor["oof"])
+    assert result["config"]["unchanged_targets_retrained"] is False
+    assert Path(result["paths"]["submit"]).exists()
+    assert Path(result["paths"]["config"]).exists()
+
+
+def test_composition_rejects_schema_signature_or_timestamp_mismatch(tmp_path, monkeypatch):
+    anchor = anchor_fixture()
+    monkeypatch.setattr(
+        group3,
+        "FROZEN_FULL_OOF_KEY_FINGERPRINT",
+        anchor["config"]["oof_key_fingerprint"],
+    )
+    bad_schema = target_fixture()
+    bad_schema["feature_schema"] = ["tampered"]
+    with pytest.raises(ValueError, match="feature schema fingerprint mismatch"):
+        compose_family_candidate(anchor, [bad_schema], tmp_path)
+
+    bad_signature = target_fixture()
+    bad_signature["config"]["artifact_signature"] = "tampered"
+    with pytest.raises(ValueError, match="artifact signature mismatch"):
+        compose_family_candidate(anchor, [bad_signature], tmp_path)
+
+    bad_time = target_fixture()
+    bad_time["oof"].loc[bad_time["oof"].index[0], "forecast_kst_dtm"] += pd.Timedelta(hours=1)
+    with pytest.raises(ValueError, match="OOF key mismatch"):
+        compose_family_candidate(anchor, [bad_time], tmp_path)
+
+
+def family_result_fixtures() -> list[dict]:
+    return [
+        {
+            "run_id": f"{family}_group3_composed_v3",
+            "family": family,
+            "mean_score": 0.60 + index * 0.001,
+            "robust_score": 0.59 + index * 0.001,
+            "fold_score_std": 0.01,
+            "mean_one_minus_nmae": 0.86,
+            "mean_ficr": 0.34,
+            "mean_mae": 2100.0,
+            "anchor_run_id": f"{family}_anchor_v3",
+            "anchor_robust_score": 0.58,
+            "robust_delta": 0.01 + index * 0.001,
+            "selected_source_runs": {
+                target: f"{family}_{target}_source_v3" for target in TARGET_COLS
+            },
+            "target_robust": {target: 0.57 + index * 0.001 for target in TARGET_COLS},
+            "fold_metrics": composition_fold_metrics(
+                f"{family}_group3_composed_v3",
+                {target: 0.60 for target in TARGET_COLS},
+            ),
+            "paths": {
+                "submit": f"open/{family}_group3_composed_v3_submit.csv",
+                "oof": f"open/{family}_group3_composed_v3_models/oof_predictions.csv",
+            },
+        }
+        for index, family in enumerate(("lightgbm", "catboost", "xgboost"))
+    ]
+
+
+def stopped_result_fixture() -> list[dict]:
+    return [
+        {
+            "family": family,
+            "candidate": f"{family}_stopped_v3",
+            "status": "PASS" if family == "lightgbm" else "SKIP",
+            "pass": family == "lightgbm",
+            "reason": "overall_gain" if family == "lightgbm" else "lightgbm_gate_not_passed",
+            "overall_gain": 0.0006 if family == "lightgbm" else None,
+            "group3_gain": 0.0002 if family == "lightgbm" else None,
+        }
+        for family in ("lightgbm", "catboost", "xgboost")
+    ]
+
+
+def test_group3_analysis_payload_has_dashboard_contract_and_strict_outputs(tmp_path):
+    run = create_group3_summary(
+        family_results=family_result_fixtures(),
+        stopped_results=stopped_result_fixture(),
+        report_dir=tmp_path,
+    )
+
+    assert run["run_id"] == "gbdt_v3_group3_analysis"
+    assert run["run_name"] == "GBDT V3 Phase 2 Group 3 최적화"
+    assert run["analysis_type"] == "gbdt_candidates_v2_audit"
+    assert len(run["candidate_summary"]) == 3
+    assert run["summary"]["family_count"] == 3
+    assert {card["label"] for card in run["summary_cards"]} == {
+        "Families",
+        "Best",
+        "Best Robust",
+        "Stopped Gate",
+    }
+    expected_paths = [
+        tmp_path / "analysis_runs/gbdt_v3_group3_summary.csv",
+        tmp_path / "analysis_runs/gbdt_v3_group3_target_robust.csv",
+        tmp_path / "analysis_runs/gbdt_v3_stopped_power_gate.csv",
+        tmp_path / "analysis_runs/gbdt_v3_group3_analysis.json",
+        tmp_path / "gbdt_v3_group3_report_ko.md",
+    ]
+    assert all(path.exists() for path in expected_paths)
+    raw_json = expected_paths[3].read_text(encoding="utf-8")
+    parsed = json.loads(
+        raw_json,
+        parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)),
+    )
+    assert parsed["run_name"] == run["run_name"]
+    assert "NaN" not in raw_json and "Infinity" not in raw_json
+    assert "Group 3" in expected_paths[4].read_text(encoding="utf-8")
