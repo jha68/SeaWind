@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import argparse
+import json
 from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
 from itertools import product
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -21,6 +25,11 @@ SUBMISSION_KEY_COLUMNS = ("forecast_id", "forecast_kst_dtm")
 COARSE_STEP = 0.10
 REFINEMENT_STEP = 0.05
 SEARCH_TOP_K = 10
+CONDITIONAL_SHIFTS = (0.05, 0.10, 0.15)
+MIN_CONDITIONAL_ROBUST_GAIN = 0.0005
+MIN_CONDITIONAL_IMPROVED_FOLDS = 2
+MAX_CONDITIONAL_TARGET_DROP = 0.001
+MAX_TEST_TOTAL_MOVEMENT = 0.05
 
 
 def _simplex_units(candidate_count: int, units: int) -> list[tuple[int, ...]]:
@@ -867,13 +876,1271 @@ def build_submission(
     return output
 
 
+def _metrics_from_oof(oof: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, Any]]:
+    fold_rows: list[dict[str, Any]] = []
+    for (target, fold_id), part in oof.groupby(["target", "fold_id"], sort=True):
+        metrics = official_group_metrics(
+            str(target),
+            part["actual"].to_numpy(dtype=float),
+            part["prediction"].to_numpy(dtype=float),
+        )
+        score = metrics["official_score"]
+        if score is None or not np.isfinite(score):
+            raise ValueError(f"{target}/{fold_id}: official score is unavailable")
+        fold_rows.append(
+            {"target": str(target), "fold_id": str(fold_id), **metrics}
+        )
+    folds = pd.DataFrame(fold_rows)
+    scores = folds["official_score"].to_numpy(dtype=float)
+    robust = float(scores.mean() - ROBUST_STD_PENALTY * scores.std(ddof=0))
+    target_robust: dict[str, float] = {}
+    for target, part in folds.groupby("target", sort=True):
+        target_scores = part["official_score"].to_numpy(dtype=float)
+        target_robust[str(target)] = float(
+            target_scores.mean()
+            - ROBUST_STD_PENALTY * target_scores.std(ddof=0)
+        )
+    return folds, {
+        "mean_score": float(scores.mean()),
+        "score_std": float(scores.std(ddof=0)),
+        "robust_score": robust,
+        "target_robust_scores": target_robust,
+    }
+
+
+def _condition_mask(
+    name: str,
+    masks: Mapping[str, pd.Series | Sequence[bool] | np.ndarray],
+    reference: pd.DataFrame,
+) -> np.ndarray:
+    if name not in masks:
+        raise ValueError(f"Eligible condition {name} has no OOF mask")
+    raw = masks[name]
+    if len(raw) != len(reference):
+        raise ValueError(f"Condition {name} does not align to OOF rows")
+    if isinstance(raw, pd.Series) and not raw.index.equals(reference.index):
+        raise ValueError(f"Condition {name} does not align to OOF rows")
+    return pd.Series(np.asarray(raw), index=reference.index).fillna(False).to_numpy(
+        dtype=bool
+    )
+
+
+def evaluate_conditional_shifts(
+    aligned: Mapping[str, pd.DataFrame],
+    base_target_weights: Mapping[
+        str, Mapping[str, float] | Sequence[float]
+    ],
+    expert_gate: pd.DataFrame,
+    condition_masks: Mapping[str, pd.Series | Sequence[bool] | np.ndarray],
+    *,
+    candidate_submissions: Mapping[str, pd.DataFrame] | None = None,
+    sample_submission: pd.DataFrame | None = None,
+    test_condition_masks: Mapping[
+        str, pd.Series | Sequence[bool] | np.ndarray
+    ]
+    | None = None,
+) -> dict[str, Any]:
+    """Evaluate frozen condition-local expert shifts against the base ensemble."""
+    ordered = _candidate_order(aligned, None)
+    families = _candidate_families(aligned, ordered)
+    reference = _aligned_reference(aligned, ordered)
+    base_oof, _base_folds_from_builder, base_validation = build_ensemble_oof(
+        aligned,
+        base_target_weights,
+        ordered,
+    )
+    base_folds, base_metrics = _metrics_from_oof(base_oof)
+    test_inputs = (
+        candidate_submissions,
+        sample_submission,
+        test_condition_masks,
+    )
+    if any(value is None for value in test_inputs) and not all(
+        value is None for value in test_inputs
+    ):
+        raise ValueError(
+            "candidate_submissions, sample_submission, and test_condition_masks "
+            "must be provided together"
+        )
+    candidate_family_map = dict(zip(ordered, families, strict=True))
+    base_submission = (
+        None
+        if candidate_submissions is None or sample_submission is None
+        else build_submission(
+            candidate_submissions,
+            base_target_weights,
+            sample_submission,
+            candidate_family_map,
+            ordered,
+        )
+    )
+    required_gate = {"condition", "winner", "loser", "eligible", "reason"}
+    missing_gate = sorted(required_gate.difference(expert_gate.columns))
+    if missing_gate:
+        raise ValueError(f"Conditional expert gate is missing columns {missing_gate}")
+
+    prediction_matrix = np.column_stack(
+        [
+            aligned[candidate]
+            .reset_index(drop=True)["prediction"]
+            .to_numpy(dtype=float)
+            for candidate in ordered
+        ]
+    )
+    candidate_index = {candidate: index for index, candidate in enumerate(ordered)}
+    target_values = reference["target"].astype(str)
+    evaluations: list[dict[str, Any]] = []
+    gate_rejections: list[str] = []
+    eligible_rows = expert_gate[expert_gate["eligible"].astype(bool)]
+    for row in expert_gate[~expert_gate["eligible"].astype(bool)].to_dict(
+        orient="records"
+    ):
+        gate_rejections.append(
+            f"{row['condition']}/{row['winner']}>{row['loser']}: {row['reason']}"
+        )
+
+    for direction in eligible_rows.to_dict(orient="records"):
+        condition = str(direction["condition"])
+        winner = str(direction["winner"])
+        loser = str(direction["loser"])
+        if winner == loser or winner not in candidate_index or loser not in candidate_index:
+            raise ValueError("Eligible conditional direction has invalid candidates")
+        mask = _condition_mask(condition, condition_masks, reference)
+        affected_targets = tuple(
+            target
+            for target in TARGET_COLS
+            if (mask & target_values.eq(target).to_numpy(dtype=bool)).any()
+        )
+        test_mask: np.ndarray | None = None
+        if test_condition_masks is not None and sample_submission is not None:
+            if condition not in test_condition_masks:
+                raise ValueError(f"Eligible condition {condition} has no test mask")
+            raw_test_mask = test_condition_masks[condition]
+            if len(raw_test_mask) != len(sample_submission):
+                raise ValueError(f"Test condition {condition} does not align to rows")
+            if isinstance(raw_test_mask, pd.Series) and not raw_test_mask.index.equals(
+                sample_submission.index
+            ):
+                raise ValueError(f"Test condition {condition} does not align to rows")
+            test_mask = (
+                pd.Series(np.asarray(raw_test_mask), index=sample_submission.index)
+                .fillna(False)
+                .to_numpy(dtype=bool)
+            )
+        for shift in CONDITIONAL_SHIFTS:
+            shifted_oof = base_oof.copy(deep=True)
+            rejection_reasons: list[str] = []
+            affected_rows = 0
+            for target in TARGET_COLS:
+                target_mask = mask & target_values.eq(target).to_numpy(dtype=bool)
+                if not target_mask.any():
+                    continue
+                base_weight = _target_weight_array(
+                    target, base_target_weights, ordered
+                )
+                shifted_weight = base_weight.copy()
+                shifted_weight[candidate_index[loser]] -= shift
+                shifted_weight[candidate_index[winner]] += shift
+                if not weight_passes_constraints(shifted_weight, families):
+                    rejection_reasons.append(
+                        f"{target}: shifted weights violate constraints"
+                    )
+                    continue
+                shifted_oof.loc[target_mask, "prediction"] = _blend_and_clip(
+                    target,
+                    prediction_matrix[target_mask],
+                    shifted_weight,
+                )
+                affected_rows += int(target_mask.sum())
+            if affected_rows == 0:
+                rejection_reasons.append("condition has no applicable OOF rows")
+
+            shifted_capacities = shifted_oof["target"].map(CAPACITY_KWH).to_numpy(
+                dtype=float
+            )
+            shifted_oof["residual"] = (
+                shifted_oof["prediction"] - shifted_oof["actual"]
+            )
+            shifted_oof["abs_error"] = shifted_oof["residual"].abs()
+            shifted_oof["error_rate"] = (
+                shifted_oof["abs_error"].to_numpy(dtype=float)
+                / shifted_capacities
+            )
+
+            folds, metrics = _metrics_from_oof(shifted_oof)
+            base_scores = base_folds["official_score"].to_numpy(dtype=float)
+            shifted_scores = folds["official_score"].to_numpy(dtype=float)
+            if not folds[["target", "fold_id"]].equals(
+                base_folds[["target", "fold_id"]]
+            ):
+                raise ValueError("Conditional fold metrics do not align to base folds")
+            improved_folds = int(np.count_nonzero(shifted_scores > base_scores))
+            robust_gain = float(
+                metrics["robust_score"] - base_metrics["robust_score"]
+            )
+            worst_target_drop = max(
+                0.0,
+                max(
+                    base_metrics["target_robust_scores"][target]
+                    - metrics["target_robust_scores"][target]
+                    for target in base_metrics["target_robust_scores"]
+                ),
+            )
+            if robust_gain < MIN_CONDITIONAL_ROBUST_GAIN:
+                rejection_reasons.append("robust gain below 0.0005")
+            if improved_folds < MIN_CONDITIONAL_IMPROVED_FOLDS:
+                rejection_reasons.append("fewer than two folds improved")
+            if worst_target_drop > MAX_CONDITIONAL_TARGET_DROP:
+                rejection_reasons.append("worst target drop exceeds 0.001")
+            shifted_submission = base_submission
+            test_total_movement = 0.0
+            if (
+                base_submission is not None
+                and candidate_submissions is not None
+                and sample_submission is not None
+                and test_mask is not None
+                and not any(
+                    "shifted weights violate constraints" in reason
+                    for reason in rejection_reasons
+                )
+            ):
+                shifted_test_weights: dict[str, np.ndarray] = {}
+                for target in TARGET_COLS:
+                    values = _target_weight_array(
+                        target, base_target_weights, ordered
+                    ).copy()
+                    if target in affected_targets:
+                        values[candidate_index[loser]] -= shift
+                        values[candidate_index[winner]] += shift
+                    shifted_test_weights[target] = values
+                full_shifted = build_submission(
+                    candidate_submissions,
+                    shifted_test_weights,
+                    sample_submission,
+                    candidate_family_map,
+                    ordered,
+                )
+                shifted_submission = base_submission.copy(deep=True)
+                for target in affected_targets:
+                    shifted_submission.loc[test_mask, target] = full_shifted.loc[
+                        test_mask, target
+                    ]
+                base_values = base_submission[TARGET_COLS].to_numpy(dtype=float)
+                shifted_values = shifted_submission[TARGET_COLS].to_numpy(dtype=float)
+                denominator = float(np.abs(base_values).sum())
+                numerator = float(np.abs(shifted_values - base_values).sum())
+                test_total_movement = (
+                    numerator / denominator
+                    if denominator > 0.0
+                    else (0.0 if numerator == 0.0 else float("inf"))
+                )
+                if test_total_movement > MAX_TEST_TOTAL_MOVEMENT:
+                    rejection_reasons.append("test total movement exceeds 5%")
+            evaluations.append(
+                {
+                    "condition": condition,
+                    "winner": winner,
+                    "loser": loser,
+                    "shift": shift,
+                    "affected_oof_rows": affected_rows,
+                    "robust_score": metrics["robust_score"],
+                    "robust_gain": robust_gain,
+                    "improved_folds": improved_folds,
+                    "worst_target_drop": worst_target_drop,
+                    "test_total_movement": test_total_movement,
+                    "passed": not rejection_reasons,
+                    "rejection_reasons": rejection_reasons,
+                    "oof_predictions": shifted_oof,
+                    "fold_metrics": folds,
+                    "submission": shifted_submission,
+                }
+            )
+
+    passing = [row for row in evaluations if row["passed"]]
+    if not passing:
+        rejection_reasons = gate_rejections + [
+            f"{row['condition']}/{row['winner']}>{row['loser']}@{row['shift']:.2f}: {reason}"
+            for row in evaluations
+            for reason in row["rejection_reasons"]
+        ]
+        return {
+            "status": "VERIFIED_NOT_APPLIED",
+            "decision": "NOT_APPLIED",
+            "selected_shift": None,
+            "selected_condition": None,
+            "selected_winner": None,
+            "selected_loser": None,
+            "robust_gain": 0.0,
+            "improved_folds": 0,
+            "worst_target_drop": 0.0,
+            "test_total_movement": 0.0,
+            "rejection_reasons": rejection_reasons,
+            "evaluations": [
+                {
+                    key: value
+                    for key, value in row.items()
+                    if key
+                    not in {"oof_predictions", "fold_metrics", "submission"}
+                }
+                for row in evaluations
+            ],
+            "oof_predictions": base_oof,
+            "fold_metrics": base_folds,
+            "validation_metrics": base_validation,
+            "submission": base_submission,
+        }
+
+    selected = sorted(
+        passing,
+        key=lambda row: (
+            -float(row["robust_score"]),
+            -int(row["improved_folds"]),
+            float(row["worst_target_drop"]),
+            str(row["condition"]),
+            str(row["winner"]),
+            str(row["loser"]),
+            -float(row["shift"]),
+        ),
+    )[0]
+    selected_validation_rows: list[dict[str, Any]] = []
+    for target, part in selected["fold_metrics"].groupby("target", sort=True):
+        values = part["official_score"].to_numpy(dtype=float)
+        selected_validation_rows.append(
+            {
+                "target": target,
+                "fold_score_mean": float(values.mean()),
+                "fold_score_std": float(values.std(ddof=0)),
+                "fold_score_robust": float(
+                    values.mean() - ROBUST_STD_PENALTY * values.std(ddof=0)
+                ),
+            }
+        )
+    return {
+        "status": "APPLIED",
+        "decision": "APPLIED",
+        "selected_shift": selected["shift"],
+        "selected_condition": selected["condition"],
+        "selected_winner": selected["winner"],
+        "selected_loser": selected["loser"],
+        "robust_gain": selected["robust_gain"],
+        "improved_folds": selected["improved_folds"],
+        "worst_target_drop": selected["worst_target_drop"],
+        "test_total_movement": selected["test_total_movement"],
+        "rejection_reasons": gate_rejections,
+        "evaluations": [
+            {
+                key: value
+                for key, value in row.items()
+                if key not in {"oof_predictions", "fold_metrics", "submission"}
+            }
+            for row in evaluations
+        ],
+        "oof_predictions": selected["oof_predictions"],
+        "fold_metrics": selected["fold_metrics"],
+        "validation_metrics": pd.DataFrame(selected_validation_rows),
+        "submission": selected["submission"],
+    }
+
+
+def validate_submission(
+    submission: pd.DataFrame,
+    sample_submission: pd.DataFrame,
+) -> dict[str, Any]:
+    """Validate the exact competition submission contract."""
+    columns = [*SUBMISSION_KEY_COLUMNS, *TARGET_COLS]
+    expected_shape = (8760, 5)
+    if tuple(sample_submission.shape) != expected_shape:
+        raise ValueError(
+            f"sample shape must be {expected_shape}, found {sample_submission.shape}"
+        )
+    if tuple(submission.shape) != expected_shape:
+        raise ValueError(
+            f"submission shape must be {expected_shape}, found {submission.shape}"
+        )
+    if list(sample_submission.columns) != columns:
+        raise ValueError("sample columns must exactly match the frozen submission schema")
+    if list(submission.columns) != columns:
+        raise ValueError("submission columns must exactly match the sample order")
+    if submission["forecast_id"].tolist() != sample_submission["forecast_id"].tolist():
+        raise ValueError("submission keys do not match sample forecast_id order")
+
+    try:
+        sample_dates = pd.to_datetime(
+            sample_submission["forecast_kst_dtm"], errors="raise"
+        )
+        submission_dates = pd.to_datetime(
+            submission["forecast_kst_dtm"], errors="raise"
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError("submission dates are invalid") from exc
+    if not submission_dates.equals(sample_dates):
+        raise ValueError("submission dates do not exactly match the sample order")
+    expected_dates = pd.date_range("2025-01-01 01:00:00", periods=8760, freq="h")
+    if not pd.DatetimeIndex(sample_dates).equals(expected_dates):
+        raise ValueError("sample dates do not match the frozen hourly horizon")
+    if submission[list(SUBMISSION_KEY_COLUMNS)].duplicated().any():
+        raise ValueError("submission keys must be unique")
+
+    try:
+        predictions = submission.loc[:, TARGET_COLS].to_numpy(dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("submission targets must be finite numeric values") from exc
+    if not np.isfinite(predictions).all():
+        raise ValueError("submission targets must be finite")
+    if (predictions < 0.0).any():
+        raise ValueError("submission targets must be non-negative")
+    for index, target in enumerate(TARGET_COLS):
+        if (predictions[:, index] > CAPACITY_KWH[target]).any():
+            raise ValueError(f"submission capacity exceeded for {target}")
+    return {
+        "shape": list(expected_shape),
+        "keys_exact": True,
+        "date_start": submission_dates.iloc[0].strftime("%Y-%m-%d %H:%M:%S"),
+        "date_end": submission_dates.iloc[-1].strftime("%Y-%m-%d %H:%M:%S"),
+        "finite": True,
+        "non_negative": True,
+        "within_capacity": True,
+        "target_totals": {
+            target: float(predictions[:, index].sum())
+            for index, target in enumerate(TARGET_COLS)
+        },
+    }
+
+
+def _json_ready(value: Any) -> Any:
+    if isinstance(value, pd.DataFrame):
+        return [_json_ready(row) for row in value.to_dict(orient="records")]
+    if isinstance(value, pd.Series):
+        return [_json_ready(item) for item in value.tolist()]
+    if isinstance(value, Mapping):
+        return {str(key): _json_ready(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_ready(item) for item in value]
+    if isinstance(value, (pd.Timestamp, np.datetime64)):
+        return pd.Timestamp(value).isoformat()
+    if isinstance(value, np.generic):
+        value = value.item()
+    if value is pd.NA:
+        return None
+    if isinstance(value, float) and not np.isfinite(value):
+        return None
+    return value
+
+
+def _write_strict_json(path: Path, payload: Any) -> dict[str, Any]:
+    ready = _json_ready(payload)
+    if not isinstance(ready, dict):
+        raise TypeError("Top-level artifact JSON must be an object")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(ready, ensure_ascii=False, indent=2, allow_nan=False),
+        encoding="utf-8",
+    )
+    return ready
+
+
+def _created_at_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _safe_table_name(name: str) -> str:
+    cleaned = "".join(character if character.isalnum() else "_" for character in name)
+    return cleaned.strip("_").lower() or "table"
+
+
+def write_diagnostics_run(
+    diagnostics: Mapping[str, Any],
+    *,
+    output_root: str | Path = Path("."),
+) -> dict[str, Any]:
+    """Write the diagnostics dashboard run plus one CSV per diagnostic table."""
+    root = Path(output_root)
+    analysis_dir = root / "reports" / "analysis_runs"
+    analysis_dir.mkdir(parents=True, exist_ok=True)
+    artifact_paths: dict[str, str] = {}
+    normalized: dict[str, Any] = {}
+    for name, raw in diagnostics.items():
+        if isinstance(raw, pd.DataFrame):
+            table = raw.copy()
+        elif isinstance(raw, list) and (not raw or isinstance(raw[0], Mapping)):
+            table = pd.DataFrame(raw)
+        else:
+            normalized[str(name)] = _json_ready(raw)
+            continue
+        table_name = _safe_table_name(str(name))
+        path = analysis_dir / f"gbdt_v3_ensemble_diagnostics_{table_name}.csv"
+        table.to_csv(path, index=False, encoding="utf-8-sig")
+        relative = path.relative_to(root).as_posix()
+        artifact_paths[table_name] = relative
+        normalized[str(name)] = _json_ready(table)
+
+    run = {
+        "run_id": "gbdt_v3_ensemble_diagnostics",
+        "run_name": "GBDT V3 Final Ensemble OOF 진단",
+        "run_type": "analysis",
+        "analysis_type": "gbdt_v3_ensemble_diagnostics",
+        "created_at_utc": _created_at_utc(),
+        "description": "Frozen rolling OOF diagnostics and conditional expert evidence gate.",
+        "summary": {
+            "table_count": len(artifact_paths),
+            "conditional_directions": len(normalized.get("condition_gate", [])),
+        },
+        "summary_cards": [
+            {
+                "label": "진단 표",
+                "value": len(artifact_paths),
+                "detail": "frozen OOF 기반",
+            }
+        ],
+        "diagnostics": normalized,
+        "artifacts": {
+            **artifact_paths,
+            "report_ko_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
+        },
+        "report_ko_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
+    }
+    path = analysis_dir / "gbdt_v3_ensemble_diagnostics.json"
+    written = _write_strict_json(path, run)
+    written["run_json_path"] = path.relative_to(root).as_posix()
+    return written
+
+
+def _prediction_summary(submission: pd.DataFrame) -> dict[str, Any]:
+    dates = pd.to_datetime(submission["forecast_kst_dtm"], errors="raise")
+    totals = submission[TARGET_COLS].sum(axis=1)
+    groups: dict[str, Any] = {}
+    for target in TARGET_COLS:
+        values = submission[target].to_numpy(dtype=float)
+        groups[target] = {
+            "capacity_kwh": CAPACITY_KWH[target],
+            "min": float(values.min()),
+            "p10": float(np.quantile(values, 0.10)),
+            "mean": float(values.mean()),
+            "median": float(np.median(values)),
+            "p90": float(np.quantile(values, 0.90)),
+            "max": float(values.max()),
+            "total_mwh": float(values.sum() / 1000.0),
+            "mean_capacity_factor": float(values.mean() / CAPACITY_KWH[target]),
+            "zero_hours": int(np.count_nonzero(values <= 1e-9)),
+            "above_capacity_hours": int(
+                np.count_nonzero(values > CAPACITY_KWH[target])
+            ),
+        }
+    peak_index = int(np.argmax(totals.to_numpy(dtype=float)))
+    return {
+        "row_count": len(submission),
+        "date_start": dates.iloc[0].strftime("%Y-%m-%d %H:%M:%S"),
+        "date_end": dates.iloc[-1].strftime("%Y-%m-%d %H:%M:%S"),
+        "groups": groups,
+        "portfolio": {
+            "total_mwh": float(totals.sum() / 1000.0),
+            "mean_hourly_kwh": float(totals.mean()),
+            "max_hourly_kwh": float(totals.max()),
+            "peak_time": dates.iloc[peak_index].strftime("%Y-%m-%d %H:%M:%S"),
+            "peak_value_kwh": float(totals.iloc[peak_index]),
+        },
+        "quality_checks": {
+            "nan_cells": 0,
+            "negative_values": 0,
+            "above_capacity_values": 0,
+        },
+    }
+
+
+def _model_description(
+    target_weights: Mapping[str, Mapping[str, float] | Sequence[float]],
+    candidate_families: Mapping[str, str],
+    manifest: Mapping[str, Any],
+    final_metrics: Mapping[str, Any],
+) -> str:
+    candidates = tuple(candidate_families)
+    weight_lines = []
+    for target in TARGET_COLS:
+        values = _target_weight_array(target, target_weights, candidates)
+        rendered = ", ".join(
+            f"{candidate}={value:.2f}"
+            for candidate, value in zip(candidates, values, strict=True)
+            if value > 0.0
+        )
+        weight_lines.append(f"- {target}: {rendered}")
+    family_policy = ", ".join(
+        f"{candidate}={family}" for candidate, family in candidate_families.items()
+    )
+    fold_schema = manifest.get("fold_schema", manifest.get("fold_schema_version"))
+    fingerprint = manifest.get(
+        "oof_key_fingerprint", manifest.get("full_oof_key_fingerprint")
+    )
+    return "\n".join(
+        [
+            "Target별 weight:",
+            *weight_lines,
+            f"- family policy: {family_policy}",
+            f"- objective policy: {final_metrics.get('objective')}",
+            f"- feature policy: {final_metrics.get('feature_policy')}",
+            f"- weight policy: {final_metrics.get('weight_policy')}",
+            f"- fold schema: {fold_schema}",
+            f"- OOF key fingerprint: {fingerprint}",
+            f"- V2 score delta: {final_metrics.get('v2_score_delta')}",
+            f"- V2 test total delta: {final_metrics.get('v2_test_total_delta')}",
+            f"- p_stopped 제외 사유: {final_metrics.get('stopped_reason')}",
+            "- p_cutout 제외 사유: zero valid audit folds",
+            (
+                "- conditional decision: "
+                f"{final_metrics.get('conditional_status')} / "
+                f"{final_metrics.get('conditional_reason')}"
+            ),
+        ]
+    )
+
+
+def write_final_outputs(
+    submission: pd.DataFrame,
+    sample_submission: pd.DataFrame,
+    target_weights: Mapping[str, Mapping[str, float] | Sequence[float]],
+    candidate_families: Mapping[str, str],
+    oof_predictions: pd.DataFrame,
+    fold_metrics: pd.DataFrame,
+    candidate_manifest: Mapping[str, Any],
+    final_metrics: Mapping[str, Any],
+    *,
+    output_root: str | Path = Path("."),
+) -> dict[str, Any]:
+    """Publish the validated V3 ensemble outputs and prediction dashboard run."""
+    checks = validate_submission(submission, sample_submission)
+    root = Path(output_root)
+    model_dir = root / "open" / "gbdt_weighted_ensemble_v3_models"
+    report_dir = root / "reports"
+    run_dir = report_dir / "runs"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    submission_path = root / "open" / "gbdt_weighted_ensemble_v3_submit.csv"
+    submission_path.parent.mkdir(parents=True, exist_ok=True)
+    submission.to_csv(submission_path, index=False, encoding="utf-8-sig")
+    candidates = tuple(candidate_families)
+    weight_rows: list[dict[str, Any]] = []
+    for target in TARGET_COLS:
+        values = _target_weight_array(target, target_weights, candidates)
+        if not weight_passes_constraints(
+            values, tuple(candidate_families[candidate] for candidate in candidates)
+        ):
+            raise ValueError(f"{target}: final weights violate constraints")
+        weight_rows.extend(
+            {
+                "target": target,
+                "candidate": candidate,
+                "family": candidate_families[candidate],
+                "weight": float(value),
+            }
+            for candidate, value in zip(candidates, values, strict=True)
+        )
+    pd.DataFrame(weight_rows).to_csv(
+        model_dir / "ensemble_weights.csv", index=False, encoding="utf-8-sig"
+    )
+    oof_predictions.to_csv(
+        model_dir / "oof_predictions.csv", index=False, encoding="utf-8-sig"
+    )
+    fold_metrics.to_csv(
+        model_dir / "fold_metrics.csv", index=False, encoding="utf-8-sig"
+    )
+    manifest_payload = {
+        **dict(candidate_manifest),
+        "run_id": "gbdt_weighted_ensemble_v3",
+        "candidate_families": dict(candidate_families),
+        "target_weights": {
+            target: {
+                candidate: float(value)
+                for candidate, value in zip(
+                    candidates,
+                    _target_weight_array(target, target_weights, candidates),
+                    strict=True,
+                )
+            }
+            for target in TARGET_COLS
+        },
+        "final_metrics": dict(final_metrics),
+    }
+    _write_strict_json(model_dir / "candidate_manifest.json", manifest_payload)
+
+    model_description = _model_description(
+        target_weights, candidate_families, candidate_manifest, final_metrics
+    )
+    validation_targets: list[dict[str, Any]] = []
+    for target in TARGET_COLS:
+        part = fold_metrics[fold_metrics["target"].astype(str).eq(target)]
+        scores = pd.to_numeric(part.get("official_score"), errors="coerce").to_numpy(
+            dtype=float
+        )
+        validation_targets.append(
+            {
+                "target": target,
+                "train_rows": 0,
+                "valid_rows": int(
+                    oof_predictions["target"].astype(str).eq(target).sum()
+                ),
+                "official_eval_rows": int(
+                    oof_predictions["target"].astype(str).eq(target).sum()
+                ),
+                "best_iteration": 0,
+                "mae": None,
+                "rmse": None,
+                "normalized_mae": None,
+                "official_nmae": None,
+                "one_minus_nmae": None,
+                "ficr": None,
+                "score": float(scores.mean()) if len(scores) else None,
+            }
+        )
+    run = {
+        "run_id": "gbdt_weighted_ensemble_v3",
+        "run_name": "GBDT Weighted Ensemble V3 Final",
+        "run_type": "prediction",
+        "model_name": "GBDT Weighted Ensemble V3",
+        "model_info": {
+            "model_name": "GBDT Weighted Ensemble V3",
+            "model_version": "gbdt_weighted_ensemble_v3",
+            "description": model_description,
+        },
+        "created_at_utc": _created_at_utc(),
+        "prediction_path": submission_path.relative_to(root).as_posix(),
+        "validation_metrics_path": (
+            model_dir / "fold_metrics.csv"
+        ).relative_to(root).as_posix(),
+        "validation_predictions_path": (
+            model_dir / "oof_predictions.csv"
+        ).relative_to(root).as_posix(),
+        "prediction_summary": _prediction_summary(submission),
+        "validation": {
+            "available": True,
+            "targets": validation_targets,
+            "local_validation_one_minus_nmae": None,
+            "local_validation_ficr": None,
+            "local_validation_score": final_metrics.get("robust_score"),
+        },
+        "validation_deviation": {
+            "available": False,
+            "summary": [],
+            "worst_rows": [],
+        },
+        "actual_metrics": {"available": False, "groups": []},
+        "official": {
+            "available": False,
+            "one_minus_nmae": None,
+            "ficr": None,
+            "score": None,
+        },
+        "monthly": [],
+        "hourly": [],
+        "submission_checks": checks,
+        "ensemble": _json_ready(final_metrics),
+        "run_json_path": "reports/runs/gbdt_weighted_ensemble_v3.json",
+        "report_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
+        "report_ko_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
+        "artifacts": {
+            "ensemble_weights": "open/gbdt_weighted_ensemble_v3_models/ensemble_weights.csv",
+            "oof_predictions": "open/gbdt_weighted_ensemble_v3_models/oof_predictions.csv",
+            "fold_metrics": "open/gbdt_weighted_ensemble_v3_models/fold_metrics.csv",
+            "candidate_manifest": "open/gbdt_weighted_ensemble_v3_models/candidate_manifest.json",
+            "report_ko_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
+        },
+    }
+    from report_results import render_markdown_report_ko
+
+    report_path = report_dir / "gbdt_weighted_ensemble_v3_report_ko.md"
+    english_report_path = report_dir / "gbdt_weighted_ensemble_v3_report_en.md"
+    if english_report_path.exists():
+        english_report_path.unlink()
+    report_path.write_text(render_markdown_report_ko(run), encoding="utf-8")
+    written = _write_strict_json(
+        run_dir / "gbdt_weighted_ensemble_v3.json", run
+    )
+    return written
+
+
+def _read_strict_json(path: Path) -> dict[str, Any]:
+    def reject(value: str) -> None:
+        raise ValueError(f"non-finite JSON constant {value} in {path}")
+
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid JSON artifact {path}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"JSON artifact must contain an object: {path}")
+    return payload
+
+
+def validate_final_artifacts(
+    output_root: str | Path,
+    sample_submission: pd.DataFrame,
+) -> dict[str, Any]:
+    """Validate every required publication file without executing the pipeline."""
+    root = Path(output_root)
+    required = {
+        "submission": root / "open" / "gbdt_weighted_ensemble_v3_submit.csv",
+        "weights": root
+        / "open"
+        / "gbdt_weighted_ensemble_v3_models"
+        / "ensemble_weights.csv",
+        "oof": root
+        / "open"
+        / "gbdt_weighted_ensemble_v3_models"
+        / "oof_predictions.csv",
+        "folds": root
+        / "open"
+        / "gbdt_weighted_ensemble_v3_models"
+        / "fold_metrics.csv",
+        "manifest": root
+        / "open"
+        / "gbdt_weighted_ensemble_v3_models"
+        / "candidate_manifest.json",
+        "report": root / "reports" / "gbdt_weighted_ensemble_v3_report_ko.md",
+        "diagnostics_run": root
+        / "reports"
+        / "analysis_runs"
+        / "gbdt_v3_ensemble_diagnostics.json",
+        "prediction_run": root
+        / "reports"
+        / "runs"
+        / "gbdt_weighted_ensemble_v3.json",
+    }
+    missing = [name for name, path in required.items() if not path.is_file()]
+    if missing:
+        raise ValueError(f"required final artifacts are missing: {missing}")
+    diagnostic_csvs = sorted(
+        (root / "reports" / "analysis_runs").glob(
+            "gbdt_v3_ensemble_diagnostics_*.csv"
+        )
+    )
+    if not diagnostic_csvs:
+        raise ValueError("required diagnostics CSV artifacts are missing")
+    english_reports = list(
+        (root / "reports").glob("gbdt_weighted_ensemble_v3_report_en.md")
+    )
+    if english_reports:
+        raise ValueError("English final report must not be generated")
+
+    submission = pd.read_csv(required["submission"], encoding="utf-8-sig")
+    submission_checks = validate_submission(submission, sample_submission)
+    weights = pd.read_csv(required["weights"], encoding="utf-8-sig")
+    if list(weights.columns) != ["target", "candidate", "family", "weight"]:
+        raise ValueError("ensemble weights schema is invalid")
+    if not np.isfinite(weights["weight"].to_numpy(dtype=float)).all():
+        raise ValueError("ensemble weights must be finite")
+    if set(weights["target"].astype(str)) != set(TARGET_COLS):
+        raise ValueError("ensemble weights targets are incomplete")
+    for target, part in weights.groupby("target", sort=True):
+        if not weight_passes_constraints(
+            part["weight"].to_numpy(dtype=float),
+            part["family"].astype(str).tolist(),
+        ):
+            raise ValueError(f"{target}: ensemble weights violate constraints")
+
+    oof = pd.read_csv(required["oof"], encoding="utf-8-sig")
+    required_oof = [*OOF_KEY_COLUMNS, "actual", "prediction"]
+    if any(column not in oof for column in required_oof):
+        raise ValueError("OOF predictions schema is invalid")
+    if oof.duplicated(list(OOF_KEY_COLUMNS)).any():
+        raise ValueError("OOF predictions contain duplicate keys")
+    if not np.isfinite(oof[["actual", "prediction"]].to_numpy(dtype=float)).all():
+        raise ValueError("OOF predictions must be finite")
+    oof_capacities = oof["target"].map(CAPACITY_KWH).to_numpy(dtype=float)
+    oof_values = oof["prediction"].to_numpy(dtype=float)
+    if not np.isfinite(oof_capacities).all() or (
+        (oof_values < 0.0) | (oof_values > oof_capacities)
+    ).any():
+        raise ValueError("OOF predictions must remain within target capacities")
+
+    folds = pd.read_csv(required["folds"], encoding="utf-8-sig")
+    if any(column not in folds for column in ("target", "fold_id", "official_score")):
+        raise ValueError("fold metrics schema is invalid")
+    if folds.duplicated(["target", "fold_id"]).any():
+        raise ValueError("fold metrics contain duplicate target/fold rows")
+    if not np.isfinite(folds["official_score"].to_numpy(dtype=float)).all():
+        raise ValueError("fold official scores must be finite")
+
+    json_payloads = {
+        name: _read_strict_json(path)
+        for name, path in required.items()
+        if path.suffix == ".json"
+    }
+    if json_payloads["diagnostics_run"].get("run_id") != "gbdt_v3_ensemble_diagnostics":
+        raise ValueError("diagnostics dashboard run id is invalid")
+    if json_payloads["prediction_run"].get("run_id") != "gbdt_weighted_ensemble_v3":
+        raise ValueError("prediction dashboard run id is invalid")
+    manifest = json_payloads["manifest"]
+    if manifest.get("fold_schema", manifest.get("fold_schema_version")) != "rolling_3fold_v3_frozen":
+        raise ValueError("candidate manifest fold schema is invalid")
+    if manifest.get(
+        "oof_key_fingerprint", manifest.get("full_oof_key_fingerprint")
+    ) != "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100":
+        raise ValueError("candidate manifest OOF fingerprint is invalid")
+    report = required["report"].read_text(encoding="utf-8")
+    if "## 모델 Run 설명" not in report or "## 요약" not in report:
+        raise ValueError("Korean final report structure is invalid")
+    return {
+        "submission": submission_checks,
+        "diagnostics_csv_files": len(diagnostic_csvs),
+        "json_files": len(json_payloads),
+        "report_ko_only": True,
+    }
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Build frozen GBDT V3 diagnostics and final ensemble artifacts."
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("diagnostics", "ensemble", "all"),
+        default="all",
+    )
+    parser.add_argument("--data-dir", type=Path, default=Path("open"))
+    return parser.parse_args(argv)
+
+
+def _load_candidate_submissions(
+    data_dir: Path,
+    candidates: Sequence[str],
+) -> dict[str, pd.DataFrame]:
+    submissions: dict[str, pd.DataFrame] = {}
+    for candidate in candidates:
+        path = data_dir / f"{candidate}_submit.csv"
+        try:
+            frame = pd.read_csv(path, encoding="utf-8-sig")
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(
+                f"Missing selected candidate submission: {path}"
+            ) from exc
+        if "forecast_kst_dtm" in frame:
+            frame["forecast_kst_dtm"] = pd.to_datetime(
+                frame["forecast_kst_dtm"], errors="raise"
+            )
+        submissions[candidate] = frame
+    return submissions
+
+
+def _test_condition_masks(
+    sample_submission: pd.DataFrame,
+    test_weather: pd.DataFrame,
+    submissions: Mapping[str, pd.DataFrame],
+) -> dict[str, pd.Series]:
+    required_weather = [
+        "forecast_kst_dtm",
+        "gfs_ws100_mean",
+        "ldaps_ws50_mean",
+        "forecast_disagreement_index",
+    ]
+    missing = [column for column in required_weather if column not in test_weather]
+    if missing:
+        raise ValueError(f"Test weather is missing conditional columns {missing}")
+    weather = test_weather.loc[:, required_weather].copy()
+    weather["forecast_kst_dtm"] = pd.to_datetime(
+        weather["forecast_kst_dtm"], errors="raise"
+    )
+    if weather["forecast_kst_dtm"].duplicated().any():
+        raise ValueError("Test weather must have one row per timestamp")
+    keys = sample_submission.loc[:, list(SUBMISSION_KEY_COLUMNS)].copy()
+    keys["forecast_kst_dtm"] = pd.to_datetime(
+        keys["forecast_kst_dtm"], errors="raise"
+    )
+    aligned_weather = keys[["forecast_kst_dtm"]].merge(
+        weather,
+        on="forecast_kst_dtm",
+        how="left",
+        sort=False,
+        validate="one_to_one",
+    )
+    weather_values = aligned_weather[required_weather[1:]].to_numpy(dtype=float)
+    if not np.isfinite(weather_values).all():
+        raise ValueError("Test weather does not align with every submission row")
+    disagreement = aligned_weather["forecast_disagreement_index"]
+    disagreement_top = disagreement.rank(method="first", pct=True).gt(0.90)
+
+    spread_top = pd.Series(False, index=sample_submission.index)
+    ordered = tuple(submissions)
+    for target in TARGET_COLS:
+        target_predictions: list[np.ndarray] = []
+        for candidate in ordered:
+            frame = submissions[candidate]
+            aligned = keys.merge(
+                frame.loc[:, [*SUBMISSION_KEY_COLUMNS, target]].assign(
+                    forecast_kst_dtm=lambda value: pd.to_datetime(
+                        value["forecast_kst_dtm"], errors="raise"
+                    )
+                ),
+                on=list(SUBMISSION_KEY_COLUMNS),
+                how="left",
+                sort=False,
+                validate="one_to_one",
+            )
+            target_predictions.append(aligned[target].to_numpy(dtype=float))
+        matrix = np.column_stack(target_predictions) / CAPACITY_KWH[target]
+        spread = pd.Series(matrix.max(axis=1) - matrix.min(axis=1))
+        spread_top |= spread.rank(method="first", pct=True).gt(0.90)
+    return {
+        "group3_disagreement_top_decile": disagreement_top.reset_index(drop=True),
+        "group3_low_wind_5": (
+            aligned_weather["gfs_ws100_mean"].le(5.0)
+            & aligned_weather["ldaps_ws50_mean"].le(5.0)
+        ).reset_index(drop=True),
+        "high_wind_risk_18": (
+            aligned_weather["gfs_ws100_mean"].ge(18.0)
+            | aligned_weather["ldaps_ws50_mean"].ge(18.0)
+        ).reset_index(drop=True),
+        "prediction_spread_top_decile": spread_top.reset_index(drop=True),
+    }
+
+
+def _v2_comparison(
+    data_dir: Path,
+    final_folds: pd.DataFrame,
+    final_submission: pd.DataFrame,
+) -> dict[str, Any]:
+    v2_fold_path = (
+        data_dir / "gbdt_weighted_ensemble_v2_insight_models" / "fold_metrics.csv"
+    )
+    v2_submission_path = data_dir / "gbdt_weighted_ensemble_v2_insight_submit.csv"
+    v2_folds = pd.read_csv(v2_fold_path, encoding="utf-8-sig")
+    if "official_score" not in v2_folds:
+        raise ValueError("V2 benchmark fold metrics are missing official_score")
+    v2_scores = v2_folds["official_score"].to_numpy(dtype=float)
+    final_scores = final_folds["official_score"].to_numpy(dtype=float)
+    if len(v2_scores) != len(final_scores):
+        raise ValueError("V2 and V3 benchmark fold metrics do not align")
+    v2_keys = v2_folds.loc[:, ["target", "fold_id"]].astype(str).reset_index(drop=True)
+    final_keys = (
+        final_folds.loc[:, ["target", "fold_id"]]
+        .astype(str)
+        .reset_index(drop=True)
+    )
+    if not v2_keys.equals(final_keys):
+        raise ValueError("V2 and V3 benchmark fold keys do not align")
+    v2_robust = float(
+        v2_scores.mean() - ROBUST_STD_PENALTY * v2_scores.std(ddof=0)
+    )
+    final_robust = float(
+        final_scores.mean() - ROBUST_STD_PENALTY * final_scores.std(ddof=0)
+    )
+    v2_target_robust: dict[str, float] = {}
+    final_target_robust: dict[str, float] = {}
+    for target in TARGET_COLS:
+        v2_values = v2_folds.loc[
+            v2_folds["target"].astype(str).eq(target), "official_score"
+        ].to_numpy(dtype=float)
+        final_values = final_folds.loc[
+            final_folds["target"].astype(str).eq(target), "official_score"
+        ].to_numpy(dtype=float)
+        v2_target_robust[target] = float(
+            v2_values.mean() - ROBUST_STD_PENALTY * v2_values.std(ddof=0)
+        )
+        final_target_robust[target] = float(
+            final_values.mean()
+            - ROBUST_STD_PENALTY * final_values.std(ddof=0)
+        )
+    worst_target_drop = max(
+        v2_target_robust[target] - final_target_robust[target]
+        for target in TARGET_COLS
+    )
+    robust_gain = final_robust - v2_robust
+    mean_gain = float(final_scores.mean() - v2_scores.mean())
+    promoted = bool(
+        robust_gain >= 0.001
+        or (mean_gain >= 0.0015 and worst_target_drop <= 0.001)
+    )
+
+    v2_submission = pd.read_csv(v2_submission_path, encoding="utf-8-sig")
+    final_total = float(final_submission[TARGET_COLS].to_numpy(dtype=float).sum())
+    v2_total = float(v2_submission[TARGET_COLS].to_numpy(dtype=float).sum())
+    return {
+        "robust_score": final_robust,
+        "mean_score": float(final_scores.mean()),
+        "v2_robust_score": v2_robust,
+        "v2_mean_score": float(v2_scores.mean()),
+        "v2_score_delta": robust_gain,
+        "v2_mean_score_delta": mean_gain,
+        "v2_test_total_delta": (final_total - v2_total) / v2_total,
+        "v2_worst_target_drop": worst_target_drop,
+        "promotion_decision": "PROMOTE_V3" if promoted else "KEEP_V2",
+    }
+
+
+def _run_pipeline(mode: str, data_dir: Path) -> dict[str, Any]:
+    from analyze_gbdt_oof_v3 import (
+        FROZEN_OOF_KEY_FINGERPRINT,
+        build_diagnostics_payload,
+        candidate_registry,
+        condition_masks,
+        load_aligned_oof,
+    )
+    from features_gbdt_v2 import build_weather_frames, load_raw_data
+    from validation_gbdt_v3 import FOLD_SCHEMA_VERSION
+
+    registry = candidate_registry()
+    aligned = load_aligned_oof(registry, data_dir)
+    raw = load_raw_data(data_dir)
+    train_weather, test_weather = build_weather_frames(raw)
+    diagnostics = build_diagnostics_payload(
+        aligned,
+        train_weather,
+        registry=registry,
+    )
+    result: dict[str, Any] = {"mode": mode}
+    if mode in {"diagnostics", "all"}:
+        result["diagnostics_run"] = write_diagnostics_run(diagnostics)
+    if mode == "diagnostics":
+        return result
+
+    pool = pd.DataFrame(diagnostics["pool_selection"])
+    selected_candidates = tuple(
+        pool.loc[pool["selected"].astype(bool), "candidate"].astype(str)
+    )
+    if len(selected_candidates) < 2:
+        raise ValueError("Final ensemble pool must retain at least two candidates")
+    selected_aligned = {
+        candidate: aligned[candidate] for candidate in selected_candidates
+    }
+    target_results: dict[str, pd.DataFrame] = {}
+    for target in TARGET_COLS:
+        coarse = coarse_target_search(target, selected_aligned, selected_candidates)
+        target_results[target] = refine_target_search(
+            target,
+            selected_aligned,
+            coarse,
+            selected_candidates,
+        )
+    selected = choose_global_target_weights(
+        target_results,
+        selected_aligned,
+        selected_candidates,
+    )
+    target_weights = {
+        target: dict(
+            zip(
+                selected_candidates,
+                selected["target_weights"][target],
+                strict=True,
+            )
+        )
+        for target in TARGET_COLS
+    }
+    candidate_families = {
+        candidate: str(selected_aligned[candidate]["family"].iloc[0])
+        for candidate in selected_candidates
+    }
+    sample_submission = raw.sample_submission.copy()
+    candidate_submissions = _load_candidate_submissions(
+        data_dir, selected_candidates
+    )
+    oof_masks = condition_masks(aligned, train_weather)
+    condition_submissions = _load_candidate_submissions(
+        data_dir, tuple(aligned)
+    )
+    test_masks = _test_condition_masks(
+        sample_submission,
+        test_weather,
+        condition_submissions,
+    )
+    gate = pd.DataFrame(diagnostics["condition_gate"])
+    gate = gate[
+        gate["winner"].astype(str).isin(selected_candidates)
+        & gate["loser"].astype(str).isin(selected_candidates)
+    ].reset_index(drop=True)
+    conditional = evaluate_conditional_shifts(
+        selected_aligned,
+        target_weights,
+        gate,
+        oof_masks,
+        candidate_submissions=candidate_submissions,
+        sample_submission=sample_submission,
+        test_condition_masks=test_masks,
+    )
+    final_submission = conditional["submission"]
+    if final_submission is None:
+        final_submission = build_submission(
+            candidate_submissions,
+            target_weights,
+            sample_submission,
+            candidate_families,
+            selected_candidates,
+        )
+    comparison = _v2_comparison(
+        data_dir,
+        conditional["fold_metrics"],
+        final_submission,
+    )
+    final_metrics = {
+        **comparison,
+        "objective": selected["objective"],
+        "feature_policy": "frozen V3 candidate feature schemas",
+        "weight_policy": "target-wise constrained 0.10 coarse / 0.05 refinement",
+        "stopped_reason": "Phase 2 power gate failed",
+        "cutout_reason": "zero valid audit folds",
+        "conditional_status": conditional["status"],
+        "conditional_reason": (
+            f"{conditional['selected_condition']} {conditional['selected_winner']}"
+            f">{conditional['selected_loser']} @ {conditional['selected_shift']:.2f}"
+            if conditional["decision"] == "APPLIED"
+            else "; ".join(conditional["rejection_reasons"])
+        ),
+        "conditional_robust_gain": conditional["robust_gain"],
+        "conditional_improved_folds": conditional["improved_folds"],
+        "conditional_worst_target_drop": conditional["worst_target_drop"],
+        "conditional_test_total_movement": conditional["test_total_movement"],
+    }
+    manifest = {
+        "candidates": list(selected_candidates),
+        "pool_selection": diagnostics["pool_selection"],
+        "fold_schema": FOLD_SCHEMA_VERSION,
+        "oof_key_fingerprint": FROZEN_OOF_KEY_FINGERPRINT,
+        "conditional_decision": conditional["decision"],
+        "conditional_evaluations": conditional["evaluations"],
+    }
+    final_run = write_final_outputs(
+        final_submission,
+        sample_submission,
+        target_weights,
+        candidate_families,
+        conditional["oof_predictions"],
+        conditional["fold_metrics"],
+        manifest,
+        final_metrics,
+    )
+    result["final_run"] = final_run
+    if mode == "all":
+        result["validation"] = validate_final_artifacts(
+            Path("."), sample_submission
+        )
+        from report_results import build_dashboard
+
+        build_dashboard()
+    return result
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = parse_args(argv)
+    result = _run_pipeline(args.mode, args.data_dir)
+    print(json.dumps(_json_ready(result), ensure_ascii=False, allow_nan=False))
+
+
 __all__ = [
     "build_ensemble_oof",
     "build_submission",
     "choose_global_target_weights",
     "coarse_target_search",
     "enumerate_simplex",
+    "evaluate_conditional_shifts",
     "evaluate_target_weight",
+    "main",
+    "parse_args",
     "refine_target_search",
+    "validate_final_artifacts",
+    "validate_submission",
     "weight_passes_constraints",
+    "write_diagnostics_run",
+    "write_final_outputs",
 ]
+
+
+if __name__ == "__main__":
+    main()

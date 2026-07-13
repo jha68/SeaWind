@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -13,9 +14,14 @@ from train_gbdt_weighted_ensemble_v3 import (
     choose_global_target_weights,
     coarse_target_search,
     enumerate_simplex,
+    evaluate_conditional_shifts,
     evaluate_target_weight,
     refine_target_search,
+    validate_final_artifacts,
+    validate_submission,
     weight_passes_constraints,
+    write_diagnostics_run,
+    write_final_outputs,
 )
 from validation_gbdt_v3 import CAPACITY_KWH, TARGET_COLS, official_group_metrics
 
@@ -864,3 +870,340 @@ def test_build_submission_rejects_non_authoritative_family_mapping(
 
     with pytest.raises(ValueError, match="candidate_families"):
         build_submission(submissions, weights, sample, candidate_families)
+
+
+def conditional_aligned(
+    *,
+    tiny_gain: bool = False,
+    one_fold_only: bool = False,
+) -> dict[str, pd.DataFrame]:
+    actual: list[float] = []
+    targets: list[str] = []
+    folds: list[str] = []
+    a_predictions: list[float] = []
+    b_predictions: list[float] = []
+    for target in TARGET_COLS:
+        capacity = CAPACITY_KWH[target]
+        for fold_index in range(3):
+            value = capacity * 0.50
+            actual.append(value)
+            targets.append(target)
+            folds.append(f"F{fold_index + 1}")
+            a_predictions.append(value + (1.0 if tiny_gain else 600.0))
+            b_predictions.append(
+                value
+                if not one_fold_only or fold_index == 0
+                else value + (1.0 if tiny_gain else 900.0)
+            )
+    return synthetic_aligned(
+        {"a": a_predictions, "b": b_predictions},
+        actual=actual,
+        targets=targets,
+        folds=folds,
+        families={"a": "lgb", "b": "xgb"},
+    )
+
+
+def eligible_direction() -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "condition": "expert_zone",
+                "winner": "b",
+                "loser": "a",
+                "eligible": True,
+                "reason": "eligible conditional expert direction",
+            }
+        ]
+    )
+
+
+def base_conditional_weights() -> dict[str, dict[str, float]]:
+    return {target: {"a": 0.60, "b": 0.40} for target in TARGET_COLS}
+
+
+def test_conditional_gate_failure_is_verified_not_applied_and_byte_exact() -> None:
+    aligned = conditional_aligned()
+    masks = {"expert_zone": pd.Series(True, index=aligned["a"].index)}
+    gate = eligible_direction().assign(eligible=False, reason="oracle gain below 0.005")
+    base_oof = build_ensemble_oof(aligned, base_conditional_weights(), ("a", "b"))[0]
+
+    result = evaluate_conditional_shifts(
+        aligned,
+        base_conditional_weights(),
+        gate,
+        masks,
+    )
+
+    assert result["status"] == "VERIFIED_NOT_APPLIED"
+    assert result["decision"] == "NOT_APPLIED"
+    assert result["selected_shift"] is None
+    assert result["oof_predictions"].to_csv(index=False) == base_oof.to_csv(index=False)
+    assert any(
+        "oracle gain below 0.005" in item for item in result["rejection_reasons"]
+    )
+
+
+def test_conditional_evaluates_only_frozen_shifts_and_adopts_robust_direction() -> None:
+    aligned = conditional_aligned()
+    masks = {"expert_zone": pd.Series(True, index=aligned["a"].index)}
+
+    result = evaluate_conditional_shifts(
+        aligned,
+        base_conditional_weights(),
+        eligible_direction(),
+        masks,
+    )
+
+    assert {row["shift"] for row in result["evaluations"]} == {0.05, 0.10, 0.15}
+    assert max(row["shift"] for row in result["evaluations"]) == 0.15
+    assert result["decision"] == "APPLIED"
+    assert result["status"] == "APPLIED"
+    assert result["selected_shift"] == 0.15
+    assert result["robust_gain"] >= 0.0005
+    assert result["improved_folds"] >= 2
+    assert result["worst_target_drop"] <= 0.001
+    shifted_oof = result["oof_predictions"]
+    expected_residual = shifted_oof["prediction"] - shifted_oof["actual"]
+    np.testing.assert_array_equal(shifted_oof["residual"], expected_residual)
+    np.testing.assert_array_equal(shifted_oof["abs_error"], expected_residual.abs())
+
+
+def test_conditional_rejects_non_robust_shift() -> None:
+    aligned = conditional_aligned(tiny_gain=True)
+    masks = {"expert_zone": pd.Series(True, index=aligned["a"].index)}
+
+    result = evaluate_conditional_shifts(
+        aligned,
+        base_conditional_weights(),
+        eligible_direction(),
+        masks,
+    )
+
+    assert result["status"] == "VERIFIED_NOT_APPLIED"
+    assert any(
+        "robust gain below 0.0005" in item for item in result["rejection_reasons"]
+    )
+
+
+def test_conditional_rejects_shift_that_improves_only_one_fold() -> None:
+    aligned = conditional_aligned(one_fold_only=True)
+    masks = {
+        "expert_zone": aligned["a"]["target"].eq("kpx_group_1").reset_index(drop=True)
+    }
+
+    result = evaluate_conditional_shifts(
+        aligned,
+        base_conditional_weights(),
+        eligible_direction(),
+        masks,
+    )
+
+    assert result["status"] == "VERIFIED_NOT_APPLIED"
+    assert any(
+        "fewer than two folds improved" in item
+        for item in result["rejection_reasons"]
+    )
+
+
+def test_conditional_rejects_worst_target_drop_above_point_001() -> None:
+    actual: list[float] = []
+    targets: list[str] = []
+    folds: list[str] = []
+    a_predictions: list[float] = []
+    b_predictions: list[float] = []
+    for target in TARGET_COLS:
+        capacity = CAPACITY_KWH[target]
+        for fold_index in range(3):
+            value = capacity * 0.50
+            actual.append(value)
+            targets.append(target)
+            folds.append(f"F{fold_index + 1}")
+            if target == "kpx_group_3":
+                a_predictions.append(value)
+                b_predictions.append(value + 1_000.0)
+            else:
+                a_predictions.append(value + 2_000.0)
+                b_predictions.append(value)
+    aligned = synthetic_aligned(
+        {"a": a_predictions, "b": b_predictions},
+        actual=actual,
+        targets=targets,
+        folds=folds,
+        families={"a": "lgb", "b": "xgb"},
+    )
+    masks = {"expert_zone": pd.Series(True, index=aligned["a"].index)}
+
+    result = evaluate_conditional_shifts(
+        aligned,
+        base_conditional_weights(),
+        eligible_direction(),
+        masks,
+    )
+
+    assert result["status"] == "VERIFIED_NOT_APPLIED"
+    assert any(
+        "worst target drop exceeds 0.001" in item
+        for item in result["rejection_reasons"]
+    )
+
+
+def test_conditional_rejects_test_distribution_movement_above_five_percent() -> None:
+    aligned = conditional_aligned()
+    masks = {"expert_zone": pd.Series(True, index=aligned["a"].index)}
+    sample, submissions = minimal_submission_frames()
+    for target in TARGET_COLS:
+        submissions["a"][target] = 0.0
+        submissions["b"][target] = 20_000.0
+    test_masks = {"expert_zone": pd.Series([True])}
+
+    result = evaluate_conditional_shifts(
+        aligned,
+        base_conditional_weights(),
+        eligible_direction(),
+        masks,
+        candidate_submissions=submissions,
+        sample_submission=sample,
+        test_condition_masks=test_masks,
+    )
+
+    assert result["status"] == "VERIFIED_NOT_APPLIED"
+    assert result["decision"] == "NOT_APPLIED"
+    assert any(
+        "test total movement exceeds 5%" in item
+        for item in result["rejection_reasons"]
+    )
+
+
+def strict_sample_submission() -> pd.DataFrame:
+    timestamps = pd.date_range("2025-01-01 01:00:00", periods=8760, freq="h")
+    return pd.DataFrame(
+        {
+            "forecast_id": np.arange(1, 8761),
+            "forecast_kst_dtm": timestamps.strftime("%Y-%m-%d %H:%M:%S"),
+            **{target: np.zeros(8760) for target in TARGET_COLS},
+        }
+    )
+
+
+def test_validate_submission_enforces_exact_shape_keys_dates_finite_and_caps() -> None:
+    sample = strict_sample_submission()
+    submission = sample.copy()
+    for target in TARGET_COLS:
+        submission[target] = CAPACITY_KWH[target] * 0.50
+
+    checks = validate_submission(submission, sample)
+    assert checks["shape"] == [8760, 5]
+    assert checks["date_start"] == "2025-01-01 01:00:00"
+    assert checks["date_end"] == "2026-01-01 00:00:00"
+
+    invalid_cases = {
+        "keys": submission.iloc[::-1].reset_index(drop=True),
+        "dates": submission.assign(forecast_kst_dtm="2025-01-01 01:00:00"),
+        "finite": submission.assign(kpx_group_1=np.inf),
+        "capacity": submission.assign(kpx_group_3=21_001.0),
+    }
+    for label, invalid in invalid_cases.items():
+        with pytest.raises(ValueError, match=label):
+            validate_submission(invalid, sample)
+
+
+def publication_frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    sample = strict_sample_submission()
+    submission = sample.copy()
+    for target in TARGET_COLS:
+        submission[target] = CAPACITY_KWH[target] * 0.50
+    aligned = conditional_aligned()
+    oof, folds, _ = build_ensemble_oof(aligned, base_conditional_weights(), ("a", "b"))
+    return sample, submission, oof.merge(
+        folds[["target", "fold_id", "official_score"]],
+        on=["target", "fold_id"],
+        how="left",
+    )
+
+
+def test_publish_writes_strict_required_artifacts_and_korean_only_report(
+    tmp_path: Path,
+) -> None:
+    sample, submission, combined = publication_frames()
+    fold_metrics = combined[["target", "fold_id", "official_score"]].drop_duplicates()
+    diagnostics = {
+        "condition_gate": eligible_direction(),
+        "pool_selection": pd.DataFrame(
+            [{"candidate": "p_stopped", "selected": False, "reason": "power gate failed"}]
+        ),
+    }
+    diagnostics_run = write_diagnostics_run(diagnostics, output_root=tmp_path)
+    final_run = write_final_outputs(
+        submission,
+        sample,
+        base_conditional_weights(),
+        {"a": "lgb", "b": "xgb"},
+        combined.drop(columns="official_score"),
+        fold_metrics,
+        {
+            "candidates": ["a", "b"],
+            "fold_schema": "rolling_3fold_v3_frozen",
+            "oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+        },
+        {
+            "objective": 0.91,
+            "robust_score": 0.92,
+            "v2_score_delta": 0.0012,
+            "v2_test_total_delta": 0.02,
+            "feature_policy": "frozen V3 candidate features",
+            "weight_policy": "target-wise constrained 0.10/0.05 simplex",
+            "stopped_reason": "Phase 2 power gate failed",
+            "conditional_status": "VERIFIED_NOT_APPLIED",
+            "conditional_reason": "robust gain below 0.0005",
+        },
+        output_root=tmp_path,
+    )
+
+    assert diagnostics_run["run_id"] == "gbdt_v3_ensemble_diagnostics"
+    assert final_run["run_id"] == "gbdt_weighted_ensemble_v3"
+    required = [
+        "open/gbdt_weighted_ensemble_v3_submit.csv",
+        "open/gbdt_weighted_ensemble_v3_models/ensemble_weights.csv",
+        "open/gbdt_weighted_ensemble_v3_models/oof_predictions.csv",
+        "open/gbdt_weighted_ensemble_v3_models/fold_metrics.csv",
+        "open/gbdt_weighted_ensemble_v3_models/candidate_manifest.json",
+        "reports/gbdt_weighted_ensemble_v3_report_ko.md",
+        "reports/analysis_runs/gbdt_v3_ensemble_diagnostics.json",
+        "reports/runs/gbdt_weighted_ensemble_v3.json",
+    ]
+    assert all((tmp_path / path).exists() for path in required)
+    assert list((tmp_path / "reports/analysis_runs").glob("gbdt_v3_ensemble_diagnostics_*.csv"))
+    assert not (tmp_path / "reports/gbdt_weighted_ensemble_v3_report_en.md").exists()
+
+    for path in tmp_path.rglob("*.json"):
+        json.loads(
+            path.read_text(encoding="utf-8"),
+            parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)),
+        )
+    report = (tmp_path / "reports/gbdt_weighted_ensemble_v3_report_ko.md").read_text()
+    assert report.index("Target별 weight") < report.index("## 요약")
+    for phrase in (
+        "family policy",
+        "objective policy",
+        "feature policy",
+        "weight policy",
+        "rolling_3fold_v3_frozen",
+        "25382f80",
+        "V2 score delta",
+        "V2 test total delta",
+        "p_stopped",
+        "VERIFIED_NOT_APPLIED",
+    ):
+        assert phrase in report
+
+    checks = validate_final_artifacts(tmp_path, sample)
+    assert checks["submission"]["shape"] == [8760, 5]
+    assert checks["json_files"] >= 3
+
+
+def test_cli_accepts_only_diagnostics_ensemble_and_all() -> None:
+    for mode in ("diagnostics", "ensemble", "all"):
+        assert optimizer.parse_args(["--mode", mode]).mode == mode
+    with pytest.raises(SystemExit):
+        optimizer.parse_args(["--mode", "train"])

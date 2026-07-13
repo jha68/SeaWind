@@ -119,3 +119,14 @@ class V2V3DashboardScopeTests(unittest.TestCase):
         html = (REPORTS / "dashboard.html").read_text()
         self.assertNotIn("train_lightgbm.py", source)
         self.assertNotIn("train_lightgbm.py", html)
+
+    def test_dashboard_registers_final_v3_diagnostics_and_prediction_conventions(self) -> None:
+        source = (ROOT / "report_results.py").read_text()
+
+        self.assertIn("gbdt_v3_ensemble_diagnostics", source)
+        self.assertIn("gbdt_weighted_ensemble_v3", source)
+        self.assertIn(
+            "run.analysis_type === 'gbdt_v3_ensemble_diagnostics'",
+            source,
+        )
+        self.assertIn("FINAL_V3_PREDICTION_RUN_ID", source)

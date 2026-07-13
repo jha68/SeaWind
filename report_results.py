@@ -8,7 +8,10 @@ import re
 from datetime import datetime, timezone
 from numbers import Integral, Real
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 
 TARGET_COLS = ["kpx_group_1", "kpx_group_2", "kpx_group_3"]
@@ -24,6 +27,8 @@ DASHBOARD_PATH = REPORT_DIR / "dashboard.html"
 MANIFEST_PATH = REPORT_DIR / "results_manifest.json"
 OFFICIAL_SCORES_PATH = Path(os.environ.get("OFFICIAL_SCORES_PATH", REPORT_DIR / "official_scores.json"))
 DACON_EVAL_URL = "https://dacon.io/competitions/official/236727/overview/evaluation"
+FINAL_V3_DIAGNOSTICS_RUN_ID = "gbdt_v3_ensemble_diagnostics"
+FINAL_V3_PREDICTION_RUN_ID = "gbdt_weighted_ensemble_v3"
 
 
 def utc_now() -> datetime:
@@ -670,6 +675,10 @@ def model_description_for_language(run: dict[str, Any], language: str) -> str:
     if language == "ko":
         model_version = (model_info.get("model_version") or "").lower()
         model_name = (model_info.get("model_name") or run.get("model_name") or run["run_name"]).lower()
+        if run.get("run_id") == FINAL_V3_PREDICTION_RUN_ID:
+            return model_info.get("description") or default_model_description_ko(
+                model_info.get("model_name") or run.get("model_name") or run["run_name"]
+            )
         if "gbdt_ensemble" in model_version or run.get("run_id") == "gbdt_ensemble":
             return gbdt_ensemble_description_ko()
         if "lightgbm_regime" in model_version or run.get("run_id") == "lightgbm_regime":
@@ -2698,8 +2707,37 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtV3EnsembleDiagnostics(run) {{
+      showRunView('analysis');
+      const diagnostics = run.diagnostics || {{}};
+      const conditions = diagnostics.condition_gate || [];
+      const pool = diagnostics.pool_selection || [];
+      document.getElementById('analysisNotice').innerHTML = esc(
+        run.description || 'Frozen rolling OOF ensemble diagnostics.'
+      );
+      document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{esc(card.value)}}</div><div class="sub">${{esc(card.detail || '')}}</div></div>`
+      )).join('');
+      document.getElementById('analysisRegimeDistributionChart').innerHTML = table(
+        ['Condition', 'Winner', 'Loser', 'Eligible', 'Reason'],
+        conditions.slice(0, 200).map(row => [
+          esc(row.condition), esc(row.winner), esc(row.loser), esc(row.eligible), esc(row.reason)
+        ])
+      );
+      document.getElementById('analysisGenerationByRegimeChart').innerHTML = table(
+        ['Candidate', 'Family', 'Selected', 'Reason'],
+        pool.map(row => [esc(row.candidate), esc(row.family), esc(row.selected), esc(row.reason)])
+      );
+      document.getElementById('analysisCorrelationChart').innerHTML = '';
+      document.getElementById('analysisPowerCurveChart').innerHTML = '';
+      document.getElementById('analysisGroupRelationSummary').innerHTML = '';
+      document.getElementById('analysisRegimeSummary').innerHTML = '';
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
-      if (run.analysis_type === 'weather_regime_classifier') {{
+      if (run.analysis_type === 'gbdt_v3_ensemble_diagnostics') {{
+        renderGbdtV3EnsembleDiagnostics(run);
+      }} else if (run.analysis_type === 'weather_regime_classifier') {{
         renderWeatherRegimeAnalysis(run);
       }} else if (run.analysis_type === 'monthly_error_diagnostics') {{
         renderMonthlyErrorDiagnostics(run);
