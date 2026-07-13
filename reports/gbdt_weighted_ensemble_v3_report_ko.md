@@ -1,13 +1,13 @@
 # GBDT Weighted Ensemble V3 Final 결과 보고서
 
-생성 시각: 2026-07-13 13:07:49 UTC
+생성 시각: 2026-07-13 13:20:49 UTC
 
 ## 모델 Run 설명
 
 - 모델명: `GBDT Weighted Ensemble V3`
 - 모델 버전: `gbdt_weighted_ensemble_v3`
 - Run ID: `gbdt_weighted_ensemble_v3`
-- 생성 시각: 2026-07-13 13:07:49 UTC
+- 생성 시각: 2026-07-13 13:20:49 UTC
 
 Target별 weight:
 - kpx_group_1: cat_group3_target_composed_v3=0.70, xgb_group3_target_composed_v3=0.10, lgb_spatial_l1_mixed_a225_b025_v3=0.20

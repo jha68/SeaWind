@@ -1377,6 +1377,14 @@ def _safe_table_name(name: str) -> str:
     return cleaned.strip("_").lower() or "table"
 
 
+def _normalized_table_records(table: pd.DataFrame) -> list[dict[str, Any]]:
+    normalized = table.astype(object).where(pd.notna(table), None)
+    records = _json_ready(normalized)
+    if not isinstance(records, list):
+        raise TypeError("normalized diagnostic table must contain record rows")
+    return records
+
+
 def write_diagnostics_run(
     diagnostics: Mapping[str, Any],
     *,
@@ -1399,21 +1407,23 @@ def write_diagnostics_run(
             continue
         table_name = _safe_table_name(str(name))
         path = analysis_dir / f"gbdt_v3_ensemble_diagnostics_{table_name}.csv"
+        if len(table.columns) == 0:
+            raise ValueError(f"diagnostics table {table_name} requires columns")
         table.to_csv(path, index=False, encoding="utf-8-sig")
+        authoritative = pd.read_csv(path, encoding="utf-8-sig")
         relative = path.relative_to(root).as_posix()
         artifact_paths[table_name] = relative
         csv_bytes = path.read_bytes()
         diagnostic_tables[table_name] = {
             "artifact_path": relative,
-            "row_count": int(len(table)),
-            "columns": [str(column) for column in table.columns],
+            "row_count": int(len(authoritative)),
+            "columns": [str(column) for column in authoritative.columns],
             "sha256": hashlib.sha256(csv_bytes).hexdigest(),
         }
         if table_name in DIAGNOSTIC_PREVIEW_LIMITS:
             limit = DIAGNOSTIC_PREVIEW_LIMITS[table_name]
-            preview = table if limit is None else table.head(limit)
-            json_table = preview.astype(object).where(pd.notna(preview), None)
-            normalized[table_name] = _json_ready(json_table)
+            preview = authoritative if limit is None else authoritative.head(limit)
+            normalized[table_name] = _normalized_table_records(preview)
 
     run = {
         "run_id": "gbdt_v3_ensemble_diagnostics",
@@ -1989,6 +1999,7 @@ def validate_final_artifacts(
     ):
         raise ValueError("diagnostics run requires the exact final table set")
     expected_csv_paths = set()
+    diagnostics_csv_tables: dict[str, pd.DataFrame] = {}
     for table_name in sorted(FINAL_DIAGNOSTIC_TABLE_NAMES):
         expected_path = (
             "reports/analysis_runs/"
@@ -2010,6 +2021,7 @@ def validate_final_artifacts(
         if hashlib.sha256(csv_bytes).hexdigest() != metadata.get("sha256"):
             raise ValueError(f"diagnostics {table_name} CSV SHA-256 mismatch")
         table = pd.read_csv(csv_path, encoding="utf-8-sig")
+        diagnostics_csv_tables[table_name] = table
         if len(table) != metadata.get("row_count"):
             raise ValueError(f"diagnostics {table_name} CSV row count mismatch")
         if list(table.columns) != metadata.get("columns"):
@@ -2022,14 +2034,22 @@ def validate_final_artifacts(
     diagnostics_preview = diagnostics_run.get("diagnostics")
     if not isinstance(diagnostics_preview, dict):
         raise ValueError("diagnostics preview payload is invalid")
-    condition_preview = diagnostics_preview.get("condition_gate")
-    pool_preview = diagnostics_preview.get("pool_selection")
-    if not isinstance(condition_preview, list) or len(condition_preview) > 200:
-        raise ValueError("diagnostics condition preview is invalid")
-    if not isinstance(pool_preview, list) or len(pool_preview) != int(
-        diagnostics_metadata["pool_selection"]["row_count"]
-    ):
-        raise ValueError("diagnostics pool preview is invalid")
+    if set(diagnostics_preview) != set(DIAGNOSTIC_PREVIEW_LIMITS):
+        raise ValueError("diagnostics preview table keys are invalid")
+    for table_name, limit in DIAGNOSTIC_PREVIEW_LIMITS.items():
+        table = diagnostics_csv_tables[table_name]
+        if len(table) == 0:
+            raise ValueError(f"diagnostics {table_name} preview cannot be empty")
+        expected_rows = len(table) if limit is None else min(limit, len(table))
+        preview = diagnostics_preview.get(table_name)
+        if not isinstance(preview, list) or len(preview) != expected_rows:
+            raise ValueError(f"diagnostics {table_name} preview row count is invalid")
+        columns = list(table.columns)
+        if any(not isinstance(row, dict) or list(row) != columns for row in preview):
+            raise ValueError(f"diagnostics {table_name} preview columns are invalid")
+        expected_preview = _normalized_table_records(table.head(expected_rows))
+        if preview != expected_preview:
+            raise ValueError(f"diagnostics {table_name} preview values are invalid")
     if diagnostics_run.get("summary", {}).get("conditional_directions") != int(
         diagnostics_metadata["condition_gate"]["row_count"]
     ):

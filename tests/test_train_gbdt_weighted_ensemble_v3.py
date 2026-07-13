@@ -1179,6 +1179,9 @@ def test_diagnostics_run_keeps_full_csvs_but_only_small_json_previews(
         {
             "condition": [f"condition-{index}" for index in range(5_000)],
             "eligible": [index % 2 == 0 for index in range(5_000)],
+            "fold_win_rates": [
+                {"F1": 0.60} if index == 0 else np.nan for index in range(5_000)
+            ],
         }
     )
     pair_win_loss = pd.DataFrame(
@@ -1207,6 +1210,10 @@ def test_diagnostics_run_keeps_full_csvs_but_only_small_json_previews(
 
     assert len(full_pair) == 20_000
     assert len(run["diagnostics"]["condition_gate"]) == 200
+    assert run["diagnostics"]["condition_gate"][0]["fold_win_rates"] == (
+        "{'F1': 0.6}"
+    )
+    assert run["diagnostics"]["condition_gate"][1]["fold_win_rates"] is None
     assert run["diagnostics"]["pool_selection"] == [
         {"candidate": "a", "family": "catboost", "selected": True}
     ]
@@ -1456,6 +1463,36 @@ def test_validate_final_artifacts_rejects_diagnostics_csv_sha_mismatch(
     path.write_bytes(path.read_bytes() + b"\n")
 
     with pytest.raises(ValueError, match="diagnostics.*SHA-256"):
+        validate_final_artifacts(tmp_path, sample)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    (
+        "empty_condition",
+        "tampered_condition",
+        "tampered_pool",
+        "unexpected_preview",
+    ),
+)
+def test_validate_final_artifacts_rejects_diagnostics_preview_drift(
+    tmp_path: Path,
+    mutation: str,
+) -> None:
+    sample = publish_valid_artifacts(tmp_path)
+    path = tmp_path / "reports/analysis_runs/gbdt_v3_ensemble_diagnostics.json"
+    run = json.loads(path.read_text(encoding="utf-8"))
+    if mutation == "empty_condition":
+        run["diagnostics"]["condition_gate"] = []
+    elif mutation == "tampered_condition":
+        run["diagnostics"]["condition_gate"][0]["winner"] = "tampered"
+    elif mutation == "tampered_pool":
+        run["diagnostics"]["pool_selection"][0]["candidate"] = "tampered"
+    else:
+        run["diagnostics"]["pair_win_loss"] = []
+    path.write_text(json.dumps(run, ensure_ascii=False), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="diagnostics.*preview"):
         validate_final_artifacts(tmp_path, sample)
 
 
