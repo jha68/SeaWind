@@ -784,6 +784,42 @@ v3는 단순히 제출 CSV가 생성됐을 때가 아니라 아래가 모두 끝
 
 Phase 4 조건부 correction은 gate가 실패하면 미적용 상태로도 v3 완료가 가능하다. 중요한 것은 조건부 보정을 억지로 넣는 것이 아니라, 적용 또는 제외 결정이 rolling OOF 근거로 남는 것이다.
 
+### Phase 3~4 실행 결과: COMPLETE
+
+2026-07-13에 Phase 3 진단, constrained target별 ensemble, v2 비교, Phase 4 조건부 weight shift gate, 제출 파일과 dashboard 생성을 모두 실행했다. 모든 입력은 `rolling_3fold_v3_frozen`, OOF `48,265`행, fingerprint `25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100`으로 재검증했다.
+
+최종 optimizer pool은 아래 네 후보로 고정됐다. 진단 전용 네 후보는 상위 base와의 residual Pearson correlation이 `0.934247~0.938116`으로 다양성 조건은 충족했지만 best pair gain이 모두 `0.000000`이라 `0.0005` gate를 통과하지 못했다. 신뢰할 수 있는 full-OOF Huber/L2/RMSE artifact는 없어 objective diversity는 `unavailable`로 유지했고, `p_stopped`와 `p_cutout`도 Phase 2 결정대로 제외했다.
+
+- `cat_group3_target_composed_v3`
+- `xgb_group3_target_composed_v3`
+- `lgb_group3_target_composed_v3`
+- `lgb_spatial_l1_mixed_a225_b025_v3`
+
+선택한 target별 weight는 다음과 같다.
+
+| target | CatBoost composed | XGBoost composed | LightGBM composed | LightGBM mixed |
+|---|---:|---:|---:|---:|
+| Group 1 | 0.70 | 0.10 | 0.00 | 0.20 |
+| Group 2 | 0.25 | 0.25 | 0.00 | 0.50 |
+| Group 3 | 0.60 | 0.35 | 0.00 | 0.05 |
+
+최종 9-fold mean score는 `0.6040732141`, robust score와 penalty 적용 objective는 모두 `0.5926545179`다. target robust는 Group 1 `0.5862441628`, Group 2 `0.6441017257`, Group 3 `0.5639486879`다. 동일 key로 재정렬한 v2는 mean `0.5957546419`, robust `0.5840399621`이며, v3 delta는 각각 `+0.0083185722`, `+0.0086145559`다. v2 대비 가장 불리한 target delta도 `+0.0059738355`라 target drop penalty는 `0`이다. test 총예측량 변화는 v2 대비 `+4.818045%`로 5% guard 안이다. 따라서 승격 결정은 `PROMOTE_V3`다.
+
+전체 8개 진단 후보의 OOF oracle은 score `0.6942916458`, 최고 단일 후보 `cat_group3_target_composed_v3`의 `0.5908723807` 대비 gain `+0.1034192651`로 Phase 4 실행 기준 `0.005`를 통과했다. 조건별 expert gate 결과는 아래와 같다.
+
+| condition | 전체 방향 | eligible 방향 | 결정 근거 |
+|---|---:|---:|---|
+| Group 3 + disagreement 상위 decile | 56 | 18 | fold별 official row `386~432`; 일부 방향이 2개 이상 fold에서 win rate 55% 통과 |
+| Group 3 + low-wind | 56 | 0 | 모든 방향이 fold별 official row 최소 200 조건 실패 |
+| high-wind risk | 56 | 0 | 모든 방향이 fold별 official row 최소 200 조건 실패 |
+| prediction spread 상위 decile | 56 | 20 | 일부 방향이 row/win-rate gate 통과 |
+
+최종 pool 안에서 gate를 통과한 5개 expert 방향에 대해 weight 이동 `0.05`, `0.10`, `0.15`의 15개 조합을 검증했다. 통과 조합은 `0`개다. 가장 큰 robust gain은 prediction-spread 조건에서 XGBoost로 `0.05` 이동한 `+0.0000168516`으로, 필수 `+0.0005`에 못 미쳤다. 일부 조합은 weight 제약, 적용 가능한 OOF row, 또는 2-fold 개선 조건도 실패했다. 따라서 Phase 4는 base OOF/submission을 변경하지 않은 `VERIFIED_NOT_APPLIED`로 완료했다. 최종 conditional gain, 적용 fold 수, worst target drop, test 총이동은 모두 `0`이다.
+
+제출 파일 `open/gbdt_weighted_ensemble_v3_submit.csv`는 `(8760, 5)`이며 sample key와 순서가 완전히 일치한다. 날짜 범위는 `2025-01-01 01:00:00`~`2026-01-01 00:00:00`, finite/비음수/capacity 검사는 모두 통과했다. target별 총예측량은 Group 1 `68,789,067.6195 kWh`, Group 2 `74,497,033.2281 kWh`, Group 3 `60,533,441.7771 kWh`다. 한국어 최종 report와 `gbdt_v3_ensemble_diagnostics`, `gbdt_weighted_ensemble_v3` 두 dashboard run도 생성·등록했다.
+
+완료 정의의 Phase 0 integrity/objective 결정, Phase 1 세 family weighting 비교, Phase 2 Group 3/stopped gate, Phase 3 official Top Error·FiCR·win/loss·residual correlation·oracle·spread 분석, constrained OOF ensemble, 동일-key v2 비교, 제출 검증, 한국어 report/dashboard 반영이 모두 산출물과 검증 결과로 확인됐다.
+
 ## 10. 예상 우선순위와 기대효과
 
 | 우선순위 | 작업 | 기대효과 |

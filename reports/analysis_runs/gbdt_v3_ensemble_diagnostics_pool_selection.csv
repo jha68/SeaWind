@@ -1,0 +1,12 @@
+﻿candidate,family,role,selected,reason,robust_score,residual_pearson,pair_gain
+cat_group3_target_composed_v3,catboost,base,True,fixed base retained,0.5908723806986316,,
+xgb_group3_target_composed_v3,xgboost,base,True,fixed base retained,0.5865215895795478,,
+lgb_group3_target_composed_v3,lightgbm,base,True,fixed base retained,0.5840649001076086,,
+lgb_spatial_l1_mixed_a225_b025_v3,lightgbm,base,True,fixed base retained,0.5869507094169454,,
+lgb_highwind_l1_v2,lightgbm,diagnostic,False,diagnostic excluded: pair gain is below 0.0005,0.5685277071157253,0.9370578349225027,0.0
+lgb_disagreement_l1_v2,lightgbm,diagnostic,False,diagnostic excluded: pair gain is below 0.0005,0.5693786268528924,0.9381158274395681,0.0
+xgb_highwind_abs_v2,xgboost,diagnostic,False,diagnostic excluded: pair gain is below 0.0005,0.5670228634286745,0.9346793708064611,0.0
+xgb_disagreement_abs_v2,xgboost,diagnostic,False,diagnostic excluded: pair gain is below 0.0005,0.568161763480322,0.9342472929280183,0.0
+objective_diversity,objective_diversity,unavailable,False,objective diversity unavailable: no trusted full-OOF Huber/L2/RMSE artifact,,,
+p_stopped,stopped_probability,excluded,False,stopped excluded: Phase 2 power gate failed,,,
+p_cutout,cutout_probability,excluded,False,cutout excluded: zero valid audit folds,,,
