@@ -5,6 +5,8 @@ import json
 import unittest
 from pathlib import Path
 
+from report_results import analysis_report_path
+
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORTS = ROOT / "reports"
@@ -90,6 +92,17 @@ class V2V3DashboardScopeTests(unittest.TestCase):
         self.assertIn("row.g2_source", source)
         self.assertIn("row.g3_source", source)
         self.assertIn("run.stopped_power_gate", source)
+
+    def test_dashboard_preserves_declared_group3_report_path(self) -> None:
+        run = {
+            "run_id": "gbdt_v3_group3_analysis",
+            "report_ko_path": "reports/gbdt_v3_group3_report_ko.md",
+        }
+
+        self.assertEqual(
+            analysis_report_path(run),
+            Path("reports/gbdt_v3_group3_report_ko.md"),
+        )
 
     def test_dashboard_does_not_reference_retired_training_script(self) -> None:
         source = (ROOT / "report_results.py").read_text()

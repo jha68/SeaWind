@@ -58,11 +58,79 @@ PHASE1_ANCHOR_IDS = {
     "catboost": "cat_spatial_mae_genw_a225_v3",
     "xgboost": "xgb_spatial_abs_genw_a225_v3",
 }
+PHASE1_ANCHOR_CANDIDATES = {
+    "lightgbm": {
+        "run_id": "lgb_spatial_l1_genw_a225_v3",
+        "run_name": "LightGBM spatial_l1 Generation Weight A2.25 V3",
+        "family": "lightgbm",
+        "objective": "regression_l1",
+        "feature_family": "spatial_full_hardened",
+        "max_estimators": 1400,
+        "learning_rate": 0.035,
+        "policy": {"kind": "generation", "alpha": 2.25, "beta": None},
+        "reference_run_id": None,
+        "regularization_profile": "default",
+        "clip_policy": "capacity",
+    },
+    "catboost": {
+        "run_id": "cat_spatial_mae_genw_a225_v3",
+        "run_name": "CatBoost spatial_mae Generation Weight A2.25 V3",
+        "family": "catboost",
+        "objective": "MAE",
+        "feature_family": "spatial_full",
+        "max_estimators": 900,
+        "learning_rate": 0.04,
+        "policy": {"kind": "generation", "alpha": 2.25, "beta": None},
+        "reference_run_id": None,
+        "regularization_profile": "default",
+        "clip_policy": "capacity",
+    },
+    "xgboost": {
+        "run_id": "xgb_spatial_abs_genw_a225_v3",
+        "run_name": "XGBoost spatial_abs Generation Weight A2.25 V3",
+        "family": "xgboost",
+        "objective": "reg:absoluteerror",
+        "feature_family": "spatial_full",
+        "max_estimators": 1000,
+        "learning_rate": 0.04,
+        "policy": {"kind": "generation", "alpha": 2.25, "beta": None},
+        "reference_run_id": None,
+        "regularization_profile": "default",
+        "clip_policy": "capacity",
+    },
+}
 COMPOSED_CANDIDATE_IDS = {
     "lightgbm": "lgb_group3_target_composed_v3",
     "catboost": "cat_group3_target_composed_v3",
     "xgboost": "xgb_group3_target_composed_v3",
 }
+COMPOSED_SIGNATURE_FIELDS = (
+    "run_id",
+    "family",
+    "anchor_run_id",
+    "fold_schema_version",
+    "fold_schema_fingerprint",
+    "full_oof_key_fingerprint",
+    "selected_source_runs",
+    "source_artifacts",
+    "selection_target_robust",
+    "unchanged_targets_retrained",
+)
+CANONICAL_OOF_PREDICTION_COLUMNS = (
+    "fold_id",
+    "forecast_kst_dtm",
+    "target",
+    "actual",
+    "prediction",
+    "prediction_raw",
+    "prediction_cf_raw",
+    "residual",
+    "abs_error",
+    "error_rate",
+    "is_official_eval",
+    "month",
+    "hour",
+)
 ANCHOR_SIGNATURE_FIELDS = (
     "candidate",
     "fold_schema_version",
@@ -1215,6 +1283,157 @@ def _normalize_prediction_keys(frame: pd.DataFrame, run_id: str) -> pd.DataFrame
     return keys.reset_index(drop=True)
 
 
+def _validate_oof_prediction_evidence(
+    oof: pd.DataFrame,
+    run_id: str,
+    expected_targets: set[str],
+) -> None:
+    if tuple(oof.columns) != CANONICAL_OOF_PREDICTION_COLUMNS:
+        raise ValueError(f"{run_id}: canonical OOF columns mismatch")
+    if set(oof["target"].astype(str)) != expected_targets:
+        raise ValueError(f"{run_id}: OOF target mismatch")
+    numeric_columns = [
+        "actual",
+        "prediction",
+        "prediction_raw",
+        "prediction_cf_raw",
+        "residual",
+        "abs_error",
+        "error_rate",
+    ]
+    numeric = oof[numeric_columns].apply(pd.to_numeric, errors="coerce")
+    if not np.isfinite(numeric.to_numpy(dtype=float)).all():
+        raise ValueError(f"{run_id}: non-finite OOF prediction evidence")
+    timestamps = pd.to_datetime(oof["forecast_kst_dtm"], errors="coerce")
+    if timestamps.isna().any():
+        raise ValueError(f"{run_id}: invalid OOF timestamp")
+    capacities = oof["target"].map(CAPACITY_KWH).to_numpy(dtype=float)
+    actual = numeric["actual"].to_numpy(dtype=float)
+    prediction = numeric["prediction"].to_numpy(dtype=float)
+    prediction_raw = numeric["prediction_raw"].to_numpy(dtype=float)
+    prediction_cf_raw = numeric["prediction_cf_raw"].to_numpy(dtype=float)
+    residual = prediction - actual
+    derived = {
+        "prediction_cf_raw": (prediction_raw / capacities, prediction_cf_raw),
+        "residual": (residual, numeric["residual"].to_numpy(dtype=float)),
+        "abs_error": (np.abs(residual), numeric["abs_error"].to_numpy(dtype=float)),
+        "error_rate": (
+            np.abs(residual) / capacities,
+            numeric["error_rate"].to_numpy(dtype=float),
+        ),
+    }
+    for field, (expected, actual_values) in derived.items():
+        if not np.allclose(expected, actual_values, rtol=1e-10, atol=1e-8):
+            raise ValueError(f"{run_id}: canonical OOF {field} mismatch")
+    expected_official = actual >= capacities * 0.10
+    actual_official = oof["is_official_eval"].astype(bool).to_numpy()
+    if not np.array_equal(expected_official, actual_official):
+        raise ValueError(f"{run_id}: canonical OOF official flag mismatch")
+    if not np.array_equal(timestamps.dt.month.to_numpy(), oof["month"].to_numpy()):
+        raise ValueError(f"{run_id}: OOF key mismatch: canonical month")
+    if not np.array_equal(timestamps.dt.hour.to_numpy(), oof["hour"].to_numpy()):
+        raise ValueError(f"{run_id}: OOF key mismatch: canonical hour")
+
+
+def _validate_fold_metric_evidence(
+    fold_metrics: pd.DataFrame,
+    oof: pd.DataFrame,
+    run_id: str,
+) -> None:
+    required = {
+        "candidate",
+        "target",
+        "fold_id",
+        "valid_rows",
+        "one_minus_nmae",
+        "ficr",
+        "official_one_minus_nmae",
+        "official_ficr",
+        "official_score",
+        "mae",
+    }
+    missing = sorted(required - set(fold_metrics.columns))
+    if missing:
+        raise ValueError(f"{run_id}: fold metric columns missing {missing}")
+    if set(fold_metrics["candidate"].astype(str)) != {run_id}:
+        raise ValueError(f"{run_id}: fold metric candidate mismatch")
+    expected_pairs = (
+        oof.loc[:, ["target", "fold_id"]]
+        .drop_duplicates()
+        .sort_values(["target", "fold_id"])
+        .reset_index(drop=True)
+    )
+    actual_pairs = fold_metrics.loc[:, ["target", "fold_id"]]
+    if actual_pairs.duplicated().any():
+        raise ValueError(f"{run_id}: fold metric identity duplicate")
+    actual_pairs = actual_pairs.sort_values(["target", "fold_id"]).reset_index(drop=True)
+    if not actual_pairs.equals(expected_pairs):
+        raise ValueError(f"{run_id}: fold metric identity mismatch")
+    finite_columns = [
+        column
+        for column in (
+            "one_minus_nmae",
+            "ficr",
+            "official_one_minus_nmae",
+            "official_ficr",
+            "official_score",
+            "mae",
+        )
+        if column in fold_metrics
+    ]
+    finite = fold_metrics[finite_columns].apply(pd.to_numeric, errors="coerce")
+    if not np.isfinite(finite.to_numpy(dtype=float)).all():
+        raise ValueError(f"{run_id}: non-finite fold metric evidence")
+
+    comparable_fields = (
+        "rows",
+        "official_eval_rows",
+        "mae",
+        "rmse",
+        "normalized_mae",
+        "official_nmae",
+        "official_one_minus_nmae",
+        "official_ficr",
+        "official_score",
+    )
+    for row in fold_metrics.to_dict("records"):
+        target = str(row["target"])
+        fold_id = str(row["fold_id"])
+        part = oof.loc[
+            oof["target"].astype(str).eq(target)
+            & oof["fold_id"].astype(str).eq(fold_id)
+        ]
+        recomputed = metrics_from_predictions(target, part)
+        if int(row["valid_rows"]) != len(part):
+            raise ValueError(f"{run_id}: fold metric recomputation mismatch for valid_rows")
+        for field in comparable_fields:
+            if field not in fold_metrics.columns:
+                continue
+            if not np.isclose(
+                float(row[field]),
+                float(recomputed[field]),
+                rtol=1e-9,
+                atol=1e-8,
+            ):
+                raise ValueError(
+                    f"{run_id}: fold metric recomputation mismatch for {target}/{fold_id}/{field}"
+                )
+        alias_pairs = {
+            "one_minus_nmae": "official_one_minus_nmae",
+            "ficr": "official_ficr",
+        }
+        for alias, canonical in alias_pairs.items():
+            if not np.isclose(
+                float(row[alias]),
+                float(recomputed[canonical]),
+                rtol=1e-9,
+                atol=1e-8,
+            ):
+                raise ValueError(
+                    f"{run_id}: fold metric recomputation mismatch for {target}/{fold_id}/{alias}"
+                )
+
+
 def _validate_anchor(anchor: dict[str, Any]) -> dict[str, Any]:
     run_id = _result_run_id(anchor)
     family = _result_family(anchor)
@@ -1228,6 +1447,8 @@ def _validate_anchor(anchor: dict[str, Any]) -> dict[str, Any]:
         config = json.loads(Path(config_path).read_text(encoding="utf-8"))
         anchor["config"] = config
     _assert_signature(config, ANCHOR_SIGNATURE_FIELDS, run_id)
+    if config.get("candidate") != PHASE1_ANCHOR_CANDIDATES[family]:
+        raise ValueError(f"{run_id}: anchor candidate spec mismatch")
     if config.get("fold_schema_version") != FOLD_SCHEMA_VERSION:
         raise ValueError(f"{run_id}: fold schema version mismatch")
     if config.get("fold_schema_fingerprint") != fold_schema_fingerprint():
@@ -1237,10 +1458,9 @@ def _validate_anchor(anchor: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"{run_id}: OOF fingerprint mismatch")
 
     oof = _frame(anchor, "oof")
+    _validate_oof_prediction_evidence(oof, run_id, set(TARGET_COLS))
     if oof_key_fingerprint(oof) != FROZEN_FULL_OOF_KEY_FINGERPRINT:
         raise ValueError(f"{run_id}: OOF fingerprint mismatch")
-    if set(oof["target"].astype(str)) != set(TARGET_COLS):
-        raise ValueError(f"{run_id}: OOF target mismatch")
     if oof[["target", "fold_id", "forecast_kst_dtm"]].duplicated().any():
         raise ValueError(f"{run_id}: OOF key mismatch: duplicate keys")
 
@@ -1257,8 +1477,7 @@ def _validate_anchor(anchor: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"{run_id}: feature schema fingerprint mismatch for {target}")
 
     fold_metrics = _frame(anchor, "fold_metrics")
-    if set(fold_metrics["target"].astype(str)) != set(TARGET_COLS):
-        raise ValueError(f"{run_id}: fold metric target mismatch")
+    _validate_fold_metric_evidence(fold_metrics, oof, run_id)
     test_predictions = _anchor_test_predictions(anchor)
     _normalize_prediction_keys(test_predictions, run_id)
     if any(target not in test_predictions for target in TARGET_COLS):
@@ -1307,6 +1526,7 @@ def _validate_target_source(
         raise ValueError(f"{run_id}: OOF fingerprint mismatch")
 
     source_oof = _frame(result, "oof")
+    _validate_oof_prediction_evidence(source_oof, run_id, {spec.target})
     expected = anchor["oof"].loc[
         anchor["oof"]["target"].astype(str).eq(spec.target),
         ["target", "fold_id", "forecast_kst_dtm"],
@@ -1326,11 +1546,7 @@ def _validate_target_source(
         raise ValueError(f"{run_id}: feature schema fingerprint mismatch")
 
     fold_metrics = _frame(result, "fold_metrics")
-    if set(fold_metrics["target"].astype(str)) != {spec.target}:
-        raise ValueError(f"{run_id}: target fold metric mismatch")
-    expected_fold_ids = set(source_oof["fold_id"].astype(str))
-    if set(fold_metrics["fold_id"].astype(str)) != expected_fold_ids:
-        raise ValueError(f"{run_id}: target fold metric identity mismatch")
+    _validate_fold_metric_evidence(fold_metrics, source_oof, run_id)
     test_predictions = _frame(result, "test_predictions")
     anchor_test_keys = _normalize_prediction_keys(anchor["test_predictions"], anchor["run_id"])
     test_keys = _normalize_prediction_keys(test_predictions, run_id)
@@ -1544,16 +1760,223 @@ def _normalize_stopped_rows(stopped_results: Any) -> list[dict[str, Any]]:
     for row in rows:
         if not isinstance(row, dict) or not row.get("family"):
             raise ValueError("stopped gate row is missing family")
+        family = str(row["family"])
+        if family not in STOPPED_CANDIDATE_IDS:
+            raise ValueError(f"unknown stopped gate family: {family}")
         passed = bool(row.get("pass", row.get("passed", False)))
+        status = str(row.get("status", "")).upper()
+        if status not in {"PASS", "FAIL", "SKIP"}:
+            raise ValueError(f"{family}: invalid stopped gate status")
+        if passed != (status == "PASS"):
+            raise ValueError(f"{family}: stopped pass/status mismatch")
+        if row.get("candidate") != STOPPED_CANDIDATE_IDS[family]:
+            raise ValueError(f"{family}: stopped candidate identity mismatch")
+        gain_values = np.asarray(
+            [row.get("overall_gain"), row.get("group3_gain")], dtype=float
+        )
+        if not np.isfinite(gain_values).all():
+            raise ValueError(f"{family}: finite stopped gate evidence required")
+        classifier_values = np.asarray(
+            [
+                row.get("classifier_roc_auc"),
+                row.get("classifier_average_precision"),
+                row.get("classifier_brier"),
+            ],
+            dtype=float,
+        )
+        if not np.isfinite(classifier_values).all():
+            raise ValueError(f"{family}: finite stopped classifier evidence required")
+        if ((classifier_values < 0.0) | (classifier_values > 1.0)).any():
+            raise ValueError(f"{family}: stopped classifier evidence outside [0, 1]")
+        guard = row.get("other_target_guard_pass")
+        if not isinstance(guard, (bool, np.bool_)):
+            raise ValueError(f"{family}: stopped gate guard evidence missing")
+        gain_pass = bool(
+            gain_values[0] + STOPPED_GATE_EPS >= STOPPED_OVERALL_GAIN_THRESHOLD
+            or gain_values[1] + STOPPED_GATE_EPS >= STOPPED_GROUP3_GAIN_THRESHOLD
+        )
+        if status != "SKIP" and passed != bool(gain_pass and guard):
+            raise ValueError(f"{family}: stopped gate decision mismatch")
         normalized.append(
             {
                 **row,
-                "family": str(row["family"]),
-                "status": str(row.get("status") or ("PASS" if passed else "SKIP")),
+                "family": family,
+                "status": status,
                 "pass": passed,
             }
         )
-    return normalized
+    families = [row["family"] for row in normalized]
+    if len(families) != len(set(families)):
+        raise ValueError("unique stopped gate rows are required")
+    if set(families) != set(STOPPED_CANDIDATE_IDS):
+        raise ValueError("stopped gate rows for all families are required")
+    by_family = {row["family"]: row for row in normalized}
+    lgb_status = by_family["lightgbm"]["status"]
+    if lgb_status == "SKIP":
+        raise ValueError("LightGBM stopped gate row cannot be skipped")
+    expected_conditional_status = {"PASS", "FAIL"} if lgb_status == "PASS" else {"SKIP"}
+    for family in ("catboost", "xgboost"):
+        if by_family[family]["status"] not in expected_conditional_status:
+            raise ValueError(f"{family}: conditional stopped status mismatch")
+    classifier_tuples = {
+        (
+            row["classifier_roc_auc"],
+            row["classifier_average_precision"],
+            row["classifier_brier"],
+        )
+        for row in normalized
+    }
+    if len(classifier_tuples) != 1:
+        raise ValueError("stopped classifier evidence must match across family rows")
+    return [by_family[family] for family in ("lightgbm", "catboost", "xgboost")]
+
+
+def _allowed_target_source_ids(family: str, target: str) -> set[str]:
+    allowed = {PHASE1_ANCHOR_IDS[family]}
+    allowed.update(
+        spec.run_id
+        for spec in phase2_target_specs()
+        if spec.family == family and spec.target == target
+    )
+    return allowed
+
+
+def _validate_composed_summary_result(result: dict[str, Any], family: str) -> None:
+    run_id = _result_run_id(result)
+    expected_run_id = COMPOSED_CANDIDATE_IDS[family]
+    if run_id != expected_run_id:
+        raise ValueError(f"{family}: composed candidate id mismatch")
+    anchor_id = str(result.get("anchor_run_id", ""))
+    if anchor_id != PHASE1_ANCHOR_IDS[family]:
+        raise ValueError(f"{family}: anchor id mismatch")
+    selected = result.get("selected_source_runs")
+    if not isinstance(selected, dict) or set(selected) != set(TARGET_COLS):
+        raise ValueError(f"{run_id}: incomplete selected source runs")
+    if selected["kpx_group_2"] != anchor_id:
+        raise ValueError(f"{run_id}: Group 2 source must be Phase 1 anchor")
+    for target in ("kpx_group_1", "kpx_group_3"):
+        if selected[target] not in _allowed_target_source_ids(family, target):
+            raise ValueError(f"{run_id}: undeclared target source for {target}")
+
+    config = result.get("config")
+    if not isinstance(config, dict):
+        config_path = (result.get("paths") or {}).get("config")
+        if not config_path:
+            raise ValueError(f"{run_id}: missing composed config")
+        config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    missing = [field for field in COMPOSED_SIGNATURE_FIELDS if field not in config]
+    if missing:
+        raise ValueError(f"{run_id}: composed signature fields missing {missing}")
+    signature_payload = {field: config[field] for field in COMPOSED_SIGNATURE_FIELDS}
+    if canonical_sha256(signature_payload) != config.get("artifact_signature"):
+        raise ValueError(f"{run_id}: composed artifact signature mismatch")
+    if (
+        config.get("run_id") != run_id
+        or config.get("family") != family
+        or config.get("anchor_run_id") != anchor_id
+        or config.get("selected_source_runs") != selected
+    ):
+        raise ValueError(f"{run_id}: composed config identity mismatch")
+    if config.get("fold_schema_version") != FOLD_SCHEMA_VERSION:
+        raise ValueError(f"{run_id}: composed fold schema version mismatch")
+    if config.get("fold_schema_fingerprint") != fold_schema_fingerprint():
+        raise ValueError(f"{run_id}: composed fold schema fingerprint mismatch")
+    if config.get("full_oof_key_fingerprint") != FROZEN_FULL_OOF_KEY_FINGERPRINT:
+        raise ValueError(f"{run_id}: composed OOF fingerprint mismatch")
+    if config.get("unchanged_targets_retrained") is not False:
+        raise ValueError(f"{run_id}: unchanged target retraining provenance mismatch")
+    selection_scores = config.get("selection_target_robust")
+    if not isinstance(selection_scores, dict) or set(selection_scores) != {
+        "kpx_group_1",
+        "kpx_group_3",
+    }:
+        raise ValueError(f"{run_id}: selection target robust metadata mismatch")
+    for target, scores in selection_scores.items():
+        if (
+            not isinstance(scores, dict)
+            or selected[target] not in scores
+            or not scores
+            or not np.isfinite(np.asarray(list(scores.values()), dtype=float)).all()
+        ):
+            raise ValueError(f"{run_id}: selection target robust metadata mismatch")
+    source_artifacts = config.get("source_artifacts")
+    if not isinstance(source_artifacts, dict) or set(source_artifacts) != set(TARGET_COLS):
+        raise ValueError(f"{run_id}: source artifact metadata mismatch")
+    for target, source_run in selected.items():
+        metadata = source_artifacts.get(target)
+        if (
+            not isinstance(metadata, dict)
+            or metadata.get("run_id") != source_run
+            or not isinstance(metadata.get("artifact_signature"), str)
+            or not metadata["artifact_signature"]
+            or not isinstance(metadata.get("feature_schema_hash"), str)
+            or not metadata["feature_schema_hash"]
+        ):
+            raise ValueError(f"{run_id}: source artifact metadata mismatch for {target}")
+
+    folds = result.get("fold_metrics")
+    if not isinstance(folds, pd.DataFrame):
+        raise ValueError(f"{run_id}: missing composed fold metrics")
+    required_columns = {
+        "candidate",
+        "source_run_id",
+        "target",
+        "fold_id",
+        "official_score",
+        "official_one_minus_nmae",
+        "official_ficr",
+        "mae",
+    }
+    if not required_columns.issubset(folds.columns):
+        raise ValueError(f"{run_id}: incomplete composed fold metric columns")
+    expected_pairs = {
+        (fold.target, fold.fold_id) for fold in rolling_fold_definitions()
+    }
+    actual_pairs = list(zip(folds["target"].astype(str), folds["fold_id"].astype(str)))
+    if len(actual_pairs) != len(expected_pairs) or set(actual_pairs) != expected_pairs:
+        raise ValueError(f"{run_id}: composed fold metric identity mismatch")
+    if set(folds["candidate"].astype(str)) != {run_id}:
+        raise ValueError(f"{run_id}: composed fold candidate mismatch")
+    expected_fold_sources = folds["target"].map(selected).astype(str)
+    if not folds["source_run_id"].astype(str).equals(expected_fold_sources):
+        raise ValueError(f"{run_id}: composed fold source mismatch")
+    finite = folds[
+        ["official_score", "official_one_minus_nmae", "official_ficr", "mae"]
+    ].apply(pd.to_numeric, errors="coerce")
+    if not np.isfinite(finite.to_numpy(dtype=float)).all():
+        raise ValueError(f"{run_id}: non-finite composed fold metrics")
+    expected_metrics = {
+        "mean_score": float(folds["official_score"].mean()),
+        "robust_score": robust_score(folds["official_score"]),
+        "fold_score_std": float(folds["official_score"].std(ddof=0)),
+        "mean_one_minus_nmae": float(folds["official_one_minus_nmae"].mean()),
+        "mean_ficr": float(folds["official_ficr"].mean()),
+        "mean_mae": float(folds["mae"].mean()),
+    }
+    for field, expected in expected_metrics.items():
+        if not np.isclose(float(result.get(field)), expected, rtol=1e-9, atol=1e-8):
+            raise ValueError(f"{run_id}: composed metric mismatch for {field}")
+    target_robust = result.get("target_robust")
+    if not isinstance(target_robust, dict) or set(target_robust) != set(TARGET_COLS):
+        raise ValueError(f"{run_id}: composed target robust identity mismatch")
+    for target in TARGET_COLS:
+        expected = robust_score(
+            folds.loc[folds["target"].astype(str).eq(target), "official_score"]
+        )
+        if not np.isclose(float(target_robust[target]), expected, rtol=1e-9, atol=1e-8):
+            raise ValueError(f"{run_id}: composed target robust mismatch for {target}")
+    anchor_robust = float(result.get("anchor_robust_score"))
+    robust_delta = float(result.get("robust_delta"))
+    if (
+        not np.isfinite([anchor_robust, robust_delta]).all()
+        or not np.isclose(
+            robust_delta,
+            expected_metrics["robust_score"] - anchor_robust,
+            rtol=1e-9,
+            atol=1e-8,
+        )
+    ):
+        raise ValueError(f"{run_id}: composed metric mismatch for anchor delta")
 
 
 def create_group3_summary(
@@ -1567,6 +1990,8 @@ def create_group3_summary(
     families = [_result_family(result) for result in family_results]
     if set(families) != set(PHASE1_ANCHOR_IDS) or len(families) != len(set(families)):
         raise ValueError("Group 3 summary requires unique LightGBM/CatBoost/XGBoost families")
+    for result, family in zip(family_results, families):
+        _validate_composed_summary_result(result, family)
     stopped_rows = _normalize_stopped_rows(stopped_results)
 
     summary_rows = []
@@ -1655,6 +2080,7 @@ def create_group3_summary(
         None,
     )
     stopped_decision = "PASS" if lgb_gate and lgb_gate["pass"] else "SKIP"
+    classifier_evidence = stopped_rows[0]
     lines = [
         "# GBDT V3 Phase 2 Group 3 최적화",
         "",
@@ -1663,6 +2089,9 @@ def create_group3_summary(
         f"- 최고 조합 후보: `{best['candidate']}`",
         f"- 최고 robust score: `{best['robust_score']:.6f}`",
         f"- stopped probability gate: `{stopped_decision}`",
+        f"- stopped classifier ROC-AUC: `{classifier_evidence['classifier_roc_auc']:.6f}`",
+        f"- stopped classifier Average Precision(AP): `{classifier_evidence['classifier_average_precision']:.6f}`",
+        f"- stopped classifier Brier: `{classifier_evidence['classifier_brier']:.6f}`",
         "- Group 2는 Phase 1 alpha=2.25 anchor를 그대로 사용했고 재학습하지 않았습니다.",
         "",
         "## 타깃별 선택 source",

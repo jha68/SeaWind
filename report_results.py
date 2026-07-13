@@ -2580,14 +2580,17 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       ) + (stoppedGateRows.length ? (
         '<h2 style="padding:16px 0 6px">Stopped probability gate</h2>' +
         table(
-          ['Family', 'Candidate', 'Status', 'Reason', 'Overall gain', 'Group 3 gain'],
+          ['Family', 'Candidate', 'Status', 'Reason', 'Overall gain', 'Group 3 gain', 'ROC-AUC', 'Average Precision', 'Brier'],
           stoppedGateRows.map(row => [
             esc(row.family),
             esc(row.candidate ?? 'N/A'),
             esc(row.status),
             esc(row.reason),
             num(row.overall_gain, 6),
-            num(row.group3_gain, 6)
+            num(row.group3_gain, 6),
+            num(row.classifier_roc_auc, 5),
+            num(row.classifier_average_precision, 5),
+            num(row.classifier_brier, 5)
           ])
         )
       ) : '');
@@ -2863,6 +2866,20 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
 """
 
 
+def analysis_report_path(run: dict[str, Any]) -> Path:
+    """Return an explicitly declared Korean analysis report path when present."""
+    declared = run.get("report_ko_path") or run.get("report_path")
+    if not declared and isinstance(run.get("artifacts"), dict):
+        declared = run["artifacts"].get("report_ko_path") or run["artifacts"].get(
+            "report_path"
+        )
+    if declared:
+        path = Path(str(declared))
+        if path.suffix == ".md":
+            return path
+    return REPORT_DIR / f"{run['run_id']}_report_ko.md"
+
+
 def build_dashboard() -> None:
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     ANALYSIS_RUN_DIR.mkdir(parents=True, exist_ok=True)
@@ -2886,7 +2903,7 @@ def build_dashboard() -> None:
         with path.open(encoding="utf-8") as f:
             run = json.load(f)
         run.setdefault("run_type", "analysis")
-        ko_path = REPORT_DIR / f"{run['run_id']}_report_ko.md"
+        ko_path = analysis_report_path(run)
         legacy_report_path = REPORT_DIR / f"{run['run_id']}_report.md"
         if legacy_report_path.exists():
             legacy_report_path.unlink()

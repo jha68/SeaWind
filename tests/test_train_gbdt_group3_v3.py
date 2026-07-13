@@ -1,3 +1,4 @@
+import copy
 import json
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
@@ -11,6 +12,9 @@ import train_gbdt_group3_v3 as group3
 from features_gbdt_v2 import CAPACITY_KWH, TARGET_COLS
 from train_gbdt_candidates_v2 import target_hyperparams
 from train_gbdt_group3_v3 import (
+    COMPOSED_CANDIDATE_IDS,
+    FROZEN_FULL_OOF_KEY_FINGERPRINT,
+    PHASE1_ANCHOR_IDS,
     assert_target_oof_keys,
     append_stopped_features,
     build_target_arg_parser,
@@ -693,65 +697,101 @@ def composition_oof() -> pd.DataFrame:
     rows = []
     for target_index, target in enumerate(TARGET_COLS, start=1):
         for fold_index in range(1, 4):
-            actual = 1000.0 + target_index * 100.0 + fold_index
+            actual = CAPACITY_KWH[target] * 0.50
+            prediction = actual - CAPACITY_KWH[target] * 0.07
+            fold_prefix = "G3" if target == "kpx_group_3" else "G12"
+            timestamp = pd.Timestamp("2024-01-01") + pd.Timedelta(
+                hours=target_index * 10 + fold_index
+            )
             rows.append(
                 {
+                    "fold_id": f"{fold_prefix}-F{fold_index}",
+                    "forecast_kst_dtm": timestamp,
                     "target": target,
-                    "fold_id": f"G{target_index}-F{fold_index}",
-                    "forecast_kst_dtm": pd.Timestamp("2024-01-01")
-                    + pd.Timedelta(hours=target_index * 10 + fold_index),
                     "actual": actual,
-                    "prediction": actual - 10.0,
-                    "prediction_raw": actual - 10.0,
-                    "prediction_cf_raw": 0.5,
-                    "residual": -10.0,
-                    "abs_error": 10.0,
-                    "error_rate": 0.01,
+                    "prediction": prediction,
+                    "prediction_raw": prediction,
+                    "prediction_cf_raw": prediction / CAPACITY_KWH[target],
+                    "residual": prediction - actual,
+                    "abs_error": abs(prediction - actual),
+                    "error_rate": abs(prediction - actual) / CAPACITY_KWH[target],
                     "is_official_eval": True,
-                    "month": 1,
-                    "hour": fold_index,
+                    "month": timestamp.month,
+                    "hour": timestamp.hour,
                 }
             )
     return pd.DataFrame(rows)
 
 
-def composition_fold_metrics(run_id: str, scores: dict[str, float]) -> pd.DataFrame:
+def composition_fold_metrics(run_id: str, oof: pd.DataFrame) -> pd.DataFrame:
     rows = []
-    for target_index, target in enumerate(TARGET_COLS, start=1):
-        for fold_index in range(1, 4):
-            score = scores[target] + (fold_index - 2) * 0.001
-            rows.append(
-                {
-                    "candidate": run_id,
-                    "target": target,
-                    "fold_id": f"G{target_index}-F{fold_index}",
-                    "train_rows": 10,
-                    "valid_rows": 1,
-                    "best_iteration": 12,
-                    "one_minus_nmae": score + 0.2,
-                    "ficr": score - 0.2,
-                    "official_one_minus_nmae": score + 0.2,
-                    "official_ficr": score - 0.2,
-                    "official_score": score,
-                    "mae": 10.0,
-                }
-            )
+    for (target, fold_id), part in oof.groupby(["target", "fold_id"], sort=False):
+        metrics = group3.metrics_from_predictions(target, part)
+        rows.append(
+            {
+                "candidate": run_id,
+                "target": target,
+                "fold_id": fold_id,
+                "train_rows": 10,
+                "valid_rows": len(part),
+                "best_iteration": 12,
+                "one_minus_nmae": metrics["official_one_minus_nmae"],
+                "ficr": metrics["official_ficr"],
+                **metrics,
+            }
+        )
     return pd.DataFrame(rows)
+
+
+def expected_anchor_candidate(family: str) -> dict:
+    settings = {
+        "lightgbm": (
+            "lgb_spatial_l1_genw_a225_v3",
+            "LightGBM spatial_l1 Generation Weight A2.25 V3",
+            "regression_l1",
+            "spatial_full_hardened",
+            1400,
+            0.035,
+        ),
+        "catboost": (
+            "cat_spatial_mae_genw_a225_v3",
+            "CatBoost spatial_mae Generation Weight A2.25 V3",
+            "MAE",
+            "spatial_full",
+            900,
+            0.04,
+        ),
+        "xgboost": (
+            "xgb_spatial_abs_genw_a225_v3",
+            "XGBoost spatial_abs Generation Weight A2.25 V3",
+            "reg:absoluteerror",
+            "spatial_full",
+            1000,
+            0.04,
+        ),
+    }
+    run_id, run_name, objective, feature_family, estimators, learning_rate = settings[family]
+    return {
+        "run_id": run_id,
+        "run_name": run_name,
+        "family": family,
+        "objective": objective,
+        "feature_family": feature_family,
+        "max_estimators": estimators,
+        "learning_rate": learning_rate,
+        "policy": {"kind": "generation", "alpha": 2.25, "beta": None},
+        "reference_run_id": None,
+        "regularization_profile": "default",
+        "clip_policy": "capacity",
+    }
 
 
 def anchor_signature_config(family: str, full_fingerprint: str) -> dict:
     prefix = {"lightgbm": "lgb", "catboost": "cat", "xgboost": "xgb"}[family]
-    run_id = {
-        "lightgbm": "lgb_spatial_l1_genw_a225_v3",
-        "catboost": "cat_spatial_mae_genw_a225_v3",
-        "xgboost": "xgb_spatial_abs_genw_a225_v3",
-    }[family]
+    candidate = expected_anchor_candidate(family)
+    run_id = candidate["run_id"]
     payload = {
-        "candidate": {
-            "run_id": run_id,
-            "family": family,
-            "policy": {"kind": "generation", "alpha": 2.25, "beta": None},
-        },
+        "candidate": candidate,
         "fold_schema_version": FOLD_SCHEMA_VERSION,
         "fold_schema_fingerprint": fold_schema_fingerprint(),
         "feature_schema_hashes": {
@@ -776,14 +816,12 @@ def anchor_fixture(family: str = "lightgbm") -> dict:
     fingerprint = oof_key_fingerprint(oof)
     config = anchor_signature_config(family, fingerprint)
     run_id = config["run_id"]
+    prefix = {"lightgbm": "lgb", "catboost": "cat", "xgboost": "xgb"}[family]
     return {
         "run_id": run_id,
         "family": family,
         "oof": oof,
-        "fold_metrics": composition_fold_metrics(
-            run_id,
-            {target: 0.60 for target in TARGET_COLS},
-        ),
+        "fold_metrics": composition_fold_metrics(run_id, oof),
         "test_predictions": pd.DataFrame(
             {
                 "forecast_id": [1, 2],
@@ -793,7 +831,8 @@ def anchor_fixture(family: str = "lightgbm") -> dict:
         ),
         "config": config,
         "feature_schemas": {
-            target: [f"lgb_{target}_feature"] for target in TARGET_COLS
+            target: [f"{prefix}_{target}_feature"]
+            for target in TARGET_COLS
         },
     }
 
@@ -815,6 +854,13 @@ def target_fixture(
         else oof_fingerprint
     )
     oof = anchor["oof"].loc[lambda frame: frame["target"].eq(target)].copy()
+    prediction = oof["actual"] - CAPACITY_KWH[target] * (0.05 if score > 0.60 else 0.08)
+    oof["prediction"] = prediction
+    oof["prediction_raw"] = prediction
+    oof["prediction_cf_raw"] = prediction / CAPACITY_KWH[target]
+    oof["residual"] = prediction - oof["actual"]
+    oof["abs_error"] = oof["residual"].abs()
+    oof["error_rate"] = oof["abs_error"] / CAPACITY_KWH[target]
     feature_schema = [f"target_{target}_feature"]
     payload = target_signature_payload(
         spec,
@@ -827,16 +873,21 @@ def target_fixture(
     return {
         "spec": spec,
         "oof": oof,
-        "fold_metrics": composition_fold_metrics(
-            spec.run_id,
-            {candidate_target: score for candidate_target in TARGET_COLS},
-        ).loc[lambda frame: frame["target"].eq(target)].copy(),
+        "fold_metrics": composition_fold_metrics(spec.run_id, oof),
         "test_predictions": anchor["test_predictions"].loc[
             :, ["forecast_id", "forecast_kst_dtm", target]
         ].assign(**{target: [300.0, 400.0]}),
         "config": config,
         "feature_schema": feature_schema,
     }
+
+
+def resign_anchor_config(anchor: dict) -> None:
+    payload = {
+        field: anchor["config"][field]
+        for field in group3.ANCHOR_SIGNATURE_FIELDS
+    }
+    anchor["config"]["artifact_signature"] = canonical_sha256(payload)
 
 
 def test_composition_rejects_fingerprint_mismatch(tmp_path, monkeypatch):
@@ -853,6 +904,108 @@ def test_composition_rejects_fingerprint_mismatch(tmp_path, monkeypatch):
             [target_fixture(oof_fingerprint="wrong")],
             tmp_path,
         )
+
+
+def test_composition_rejects_self_consistent_wrong_signed_anchor_candidate(
+    tmp_path,
+    monkeypatch,
+):
+    anchor = anchor_fixture()
+    monkeypatch.setattr(
+        group3,
+        "FROZEN_FULL_OOF_KEY_FINGERPRINT",
+        anchor["config"]["oof_key_fingerprint"],
+    )
+    anchor["config"]["candidate"]["family"] = "xgboost"
+    resign_anchor_config(anchor)
+
+    with pytest.raises(ValueError, match="anchor candidate spec mismatch"):
+        compose_family_candidate(anchor, [], tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("tamper", "error"),
+    [
+        ("missing_oof_column", "canonical OOF columns"),
+        ("nan_oof_prediction", "non-finite OOF"),
+        ("duplicate_fold_metric", "fold metric identity"),
+        ("wrong_fold_candidate", "fold metric candidate mismatch"),
+        ("skewed_official_score", "fold metric recomputation mismatch"),
+    ],
+)
+def test_composition_rejects_untrusted_anchor_prediction_and_metric_evidence(
+    tmp_path,
+    monkeypatch,
+    tamper,
+    error,
+):
+    anchor = anchor_fixture()
+    monkeypatch.setattr(
+        group3,
+        "FROZEN_FULL_OOF_KEY_FINGERPRINT",
+        anchor["config"]["oof_key_fingerprint"],
+    )
+    if tamper == "missing_oof_column":
+        anchor["oof"] = anchor["oof"].drop(columns="prediction_raw")
+    elif tamper == "nan_oof_prediction":
+        anchor["oof"].loc[0, "prediction"] = np.nan
+    elif tamper == "duplicate_fold_metric":
+        anchor["fold_metrics"] = pd.concat(
+            [anchor["fold_metrics"], anchor["fold_metrics"].iloc[[0]]],
+            ignore_index=True,
+        )
+    elif tamper == "wrong_fold_candidate":
+        anchor["fold_metrics"].loc[0, "candidate"] = "wrong"
+    else:
+        anchor["fold_metrics"].loc[0, "official_score"] += 0.1
+
+    with pytest.raises(ValueError, match=error):
+        compose_family_candidate(anchor, [], tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("tamper", "error"),
+    [
+        ("nan_actual", "non-finite OOF"),
+        ("duplicate_fold_metric", "fold metric identity"),
+        ("wrong_fold_candidate", "fold metric candidate mismatch"),
+        ("nan_metric", "non-finite fold metric"),
+        ("skewed_official_score", "fold metric recomputation mismatch"),
+    ],
+)
+def test_composition_rejects_untrusted_target_prediction_and_metric_evidence(
+    tmp_path,
+    monkeypatch,
+    tamper,
+    error,
+):
+    anchor = anchor_fixture()
+    monkeypatch.setattr(
+        group3,
+        "FROZEN_FULL_OOF_KEY_FINGERPRINT",
+        anchor["config"]["oof_key_fingerprint"],
+    )
+    target = target_fixture()
+    if tamper == "nan_actual":
+        target["oof"].loc[target["oof"].index[0], "actual"] = np.nan
+    elif tamper == "duplicate_fold_metric":
+        target["fold_metrics"] = pd.concat(
+            [target["fold_metrics"], target["fold_metrics"].iloc[[0]]],
+            ignore_index=True,
+        )
+    elif tamper == "wrong_fold_candidate":
+        target["fold_metrics"].loc[target["fold_metrics"].index[0], "candidate"] = "wrong"
+    elif tamper == "nan_metric":
+        target["fold_metrics"].loc[
+            target["fold_metrics"].index[0], "official_ficr"
+        ] = np.nan
+    else:
+        target["fold_metrics"].loc[
+            target["fold_metrics"].index[0], "official_score"
+        ] += 0.1
+
+    with pytest.raises(ValueError, match=error):
+        compose_family_candidate(anchor, [target], tmp_path)
 
 
 def test_composition_selects_target_sources_without_retraining_and_writes_metadata(
@@ -908,49 +1061,215 @@ def test_composition_rejects_schema_signature_or_timestamp_mismatch(tmp_path, mo
 
 
 def family_result_fixtures() -> list[dict]:
-    return [
-        {
-            "run_id": f"{family}_group3_composed_v3",
-            "family": family,
-            "mean_score": 0.60 + index * 0.001,
-            "robust_score": 0.59 + index * 0.001,
-            "fold_score_std": 0.01,
-            "mean_one_minus_nmae": 0.86,
-            "mean_ficr": 0.34,
-            "mean_mae": 2100.0,
-            "anchor_run_id": f"{family}_anchor_v3",
-            "anchor_robust_score": 0.58,
-            "robust_delta": 0.01 + index * 0.001,
-            "selected_source_runs": {
-                target: f"{family}_{target}_source_v3" for target in TARGET_COLS
-            },
-            "target_robust": {target: 0.57 + index * 0.001 for target in TARGET_COLS},
-            "fold_metrics": composition_fold_metrics(
-                f"{family}_group3_composed_v3",
-                {target: 0.60 for target in TARGET_COLS},
+    results = []
+    for index, family in enumerate(("lightgbm", "catboost", "xgboost")):
+        run_id = COMPOSED_CANDIDATE_IDS[family]
+        anchor_id = PHASE1_ANCHOR_IDS[family]
+        target_specs = [spec for spec in phase2_target_specs() if spec.family == family]
+        selected_sources = {
+            "kpx_group_1": next(
+                spec.run_id for spec in target_specs if spec.target == "kpx_group_1"
             ),
-            "paths": {
-                "submit": f"open/{family}_group3_composed_v3_submit.csv",
-                "oof": f"open/{family}_group3_composed_v3_models/oof_predictions.csv",
-            },
+            "kpx_group_2": anchor_id,
+            "kpx_group_3": next(
+                spec.run_id for spec in target_specs if spec.target == "kpx_group_3"
+            ),
         }
-        for index, family in enumerate(("lightgbm", "catboost", "xgboost"))
-    ]
+        source_artifacts = {
+            target: {
+                "run_id": source,
+                "artifact_signature": f"signature-{family}-{target}",
+                "feature_schema_hash": f"schema-{family}-{target}",
+            }
+            for target, source in selected_sources.items()
+        }
+        config_payload = {
+            "run_id": run_id,
+            "family": family,
+            "anchor_run_id": anchor_id,
+            "fold_schema_version": FOLD_SCHEMA_VERSION,
+            "fold_schema_fingerprint": fold_schema_fingerprint(),
+            "full_oof_key_fingerprint": FROZEN_FULL_OOF_KEY_FINGERPRINT,
+            "selected_source_runs": selected_sources,
+            "source_artifacts": source_artifacts,
+            "selection_target_robust": {
+                target: {source: 0.57 + index * 0.001}
+                for target, source in selected_sources.items()
+                if target != "kpx_group_2"
+            },
+            "unchanged_targets_retrained": False,
+        }
+        config = {
+            **config_payload,
+            "artifact_signature": canonical_sha256(config_payload),
+            "created_at_utc": "2026-07-13 00:00:00 UTC",
+        }
+        oof = composition_oof()
+        folds = composition_fold_metrics(run_id, oof)
+        folds["source_run_id"] = folds["target"].map(selected_sources)
+        composed_robust = group3.robust_score(folds["official_score"])
+        anchor_robust = composed_robust - 0.01
+        target_robust = {
+            target: group3.robust_score(
+                folds.loc[folds["target"].eq(target), "official_score"]
+            )
+            for target in TARGET_COLS
+        }
+        results.append(
+            {
+                "run_id": run_id,
+                "family": family,
+                "mean_score": float(folds["official_score"].mean()),
+                "robust_score": composed_robust,
+                "fold_score_std": float(folds["official_score"].std(ddof=0)),
+                "mean_one_minus_nmae": float(
+                    folds["official_one_minus_nmae"].mean()
+                ),
+                "mean_ficr": float(folds["official_ficr"].mean()),
+                "mean_mae": float(folds["mae"].mean()),
+                "anchor_run_id": anchor_id,
+                "anchor_robust_score": anchor_robust,
+                "robust_delta": composed_robust - anchor_robust,
+                "selected_source_runs": selected_sources,
+                "target_robust": target_robust,
+                "fold_metrics": folds,
+                "config": config,
+                "paths": {
+                    "submit": f"open/{family}_group3_composed_v3_submit.csv",
+                    "oof": f"open/{family}_group3_composed_v3_models/oof_predictions.csv",
+                },
+            }
+        )
+    return results
 
 
 def stopped_result_fixture() -> list[dict]:
     return [
         {
             "family": family,
-            "candidate": f"{family}_stopped_v3",
-            "status": "PASS" if family == "lightgbm" else "SKIP",
-            "pass": family == "lightgbm",
-            "reason": "overall_gain" if family == "lightgbm" else "lightgbm_gate_not_passed",
-            "overall_gain": 0.0006 if family == "lightgbm" else None,
-            "group3_gain": 0.0002 if family == "lightgbm" else None,
+            "candidate": group3.STOPPED_CANDIDATE_IDS[family],
+            "status": status,
+            "pass": status == "PASS",
+            "reason": reason,
+            "overall_gain": overall_gain,
+            "group3_gain": group3_gain,
+            "other_target_guard_pass": True,
+            "classifier_roc_auc": 0.83,
+            "classifier_average_precision": 0.72,
+            "classifier_brier": 0.16,
         }
-        for family in ("lightgbm", "catboost", "xgboost")
+        for family, status, reason, overall_gain, group3_gain in (
+            ("lightgbm", "PASS", "overall_gain", 0.0006, 0.0002),
+            ("catboost", "FAIL", "insufficient_overall_and_group3_gain", 0.0001, 0.0002),
+            ("xgboost", "PASS", "group3_gain", 0.0002, 0.0011),
+        )
     ]
+
+
+def resign_composed_config(result: dict) -> None:
+    fields = (
+        "run_id",
+        "family",
+        "anchor_run_id",
+        "fold_schema_version",
+        "fold_schema_fingerprint",
+        "full_oof_key_fingerprint",
+        "selected_source_runs",
+        "source_artifacts",
+        "selection_target_robust",
+        "unchanged_targets_retrained",
+    )
+    payload = {field: result["config"][field] for field in fields}
+    result["config"]["artifact_signature"] = canonical_sha256(payload)
+
+
+@pytest.mark.parametrize(
+    ("tamper", "error"),
+    [
+        ("wrong_run", "composed candidate id mismatch"),
+        ("wrong_anchor", "anchor id mismatch"),
+        ("wrong_g2", "Group 2 source must be Phase 1 anchor"),
+        ("bad_signature", "composed artifact signature mismatch"),
+        ("missing_source_metadata", "source artifact metadata mismatch"),
+        ("missing_fold", "composed fold metric identity"),
+        ("duplicate_fold", "composed fold metric identity"),
+        ("wrong_fold_source", "composed fold source mismatch"),
+        ("skewed_robust", "composed metric mismatch"),
+    ],
+)
+def test_group3_summary_rejects_untrusted_composed_family_evidence(
+    tmp_path,
+    tamper,
+    error,
+):
+    results = copy.deepcopy(family_result_fixtures())
+    result = results[0]
+    if tamper == "wrong_run":
+        result["run_id"] = "wrong_v3"
+    elif tamper == "wrong_anchor":
+        result["anchor_run_id"] = "wrong_anchor_v3"
+    elif tamper == "wrong_g2":
+        result["selected_source_runs"]["kpx_group_2"] = "wrong_g2_v3"
+        result["config"]["selected_source_runs"]["kpx_group_2"] = "wrong_g2_v3"
+        result["config"]["source_artifacts"]["kpx_group_2"]["run_id"] = "wrong_g2_v3"
+        resign_composed_config(result)
+    elif tamper == "bad_signature":
+        result["config"]["artifact_signature"] = "tampered"
+    elif tamper == "missing_source_metadata":
+        result["config"]["source_artifacts"].pop("kpx_group_3")
+        resign_composed_config(result)
+    elif tamper == "missing_fold":
+        result["fold_metrics"] = result["fold_metrics"].iloc[:-1].copy()
+    elif tamper == "skewed_robust":
+        result["robust_score"] += 0.1
+    elif tamper == "wrong_fold_source":
+        result["fold_metrics"].loc[0, "source_run_id"] = "wrong_source_v3"
+    else:
+        result["fold_metrics"] = pd.concat(
+            [result["fold_metrics"], result["fold_metrics"].iloc[[0]]],
+            ignore_index=True,
+        )
+
+    with pytest.raises(ValueError, match=error):
+        create_group3_summary(results, stopped_result_fixture(), tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("tamper", "error"),
+    [
+        ("duplicate_family", "unique stopped gate rows"),
+        ("missing_family", "stopped gate rows for all families"),
+        ("unknown_family", "unknown stopped gate family"),
+        ("nan_gain", "finite stopped gate evidence"),
+        ("pass_status_mismatch", "stopped pass/status mismatch"),
+        ("conditional_skip_mismatch", "conditional stopped status mismatch"),
+        ("nan_classifier_metric", "finite stopped classifier evidence"),
+    ],
+)
+def test_group3_summary_rejects_invalid_stopped_gate_evidence(
+    tmp_path,
+    tamper,
+    error,
+):
+    stopped = copy.deepcopy(stopped_result_fixture())
+    if tamper == "duplicate_family":
+        stopped.append(copy.deepcopy(stopped[0]))
+    elif tamper == "missing_family":
+        stopped.pop()
+    elif tamper == "unknown_family":
+        stopped[2]["family"] = "random_forest"
+    elif tamper == "nan_gain":
+        stopped[0]["overall_gain"] = np.nan
+    elif tamper == "pass_status_mismatch":
+        stopped[0]["pass"] = False
+    elif tamper == "conditional_skip_mismatch":
+        stopped[1]["status"] = "SKIP"
+        stopped[1]["pass"] = False
+    else:
+        stopped[0]["classifier_average_precision"] = np.nan
+
+    with pytest.raises(ValueError, match=error):
+        create_group3_summary(family_result_fixtures(), stopped, tmp_path)
 
 
 def test_group3_analysis_payload_has_dashboard_contract_and_strict_outputs(tmp_path):
@@ -986,4 +1305,13 @@ def test_group3_analysis_payload_has_dashboard_contract_and_strict_outputs(tmp_p
     )
     assert parsed["run_name"] == run["run_name"]
     assert "NaN" not in raw_json and "Infinity" not in raw_json
-    assert "Group 3" in expected_paths[4].read_text(encoding="utf-8")
+    report = expected_paths[4].read_text(encoding="utf-8")
+    assert "Group 3" in report
+    assert "ROC-AUC" in report and "Average Precision" in report and "Brier" in report
+    stopped_csv = pd.read_csv(expected_paths[2], encoding="utf-8-sig")
+    assert {
+        "classifier_roc_auc",
+        "classifier_average_precision",
+        "classifier_brier",
+    }.issubset(stopped_csv.columns)
+    assert len(parsed["stopped_power_gate"]) == 3
