@@ -269,3 +269,23 @@ def test_cache_signature_changes_when_scada_labels_change(tmp_path, monkeypatch)
 
     assert first.cache_signature != second.cache_signature
     assert second.reused is False
+
+
+def test_cache_payload_records_runtime_versions_and_versions_change_signature(monkeypatch):
+    bundle, scada, folds = _tiny_inputs()
+    monkeypatch.setattr(stopped, "select_feature_frame", lambda frame, family: frame.copy())
+    first = stopped._cache_payload(bundle, scada, folds)
+
+    assert set(first["software_versions"]) == {
+        "python",
+        "numpy",
+        "pandas",
+        "lightgbm",
+        "scikit_learn",
+    }
+
+    changed = {**first["software_versions"], "lightgbm": "changed-for-test"}
+    monkeypatch.setattr(stopped, "stopped_software_versions", lambda: changed)
+    second = stopped._cache_payload(bundle, scada, folds)
+
+    assert stopped.canonical_sha256(first) != stopped.canonical_sha256(second)

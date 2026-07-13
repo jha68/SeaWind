@@ -655,6 +655,95 @@ def test_target_cli_selects_declared_candidates_and_rejects_unknown_ids(tmp_path
         select_target_specs("not-a-candidate")
 
 
+@pytest.mark.parametrize("mode", ["train", "stopped", "summary"])
+def test_phase2_cli_parser_supports_all_execution_modes(mode):
+    args = build_target_arg_parser().parse_args(["--mode", mode])
+
+    assert args.mode == mode
+
+
+@pytest.mark.parametrize(
+    ("mode", "runner_name"),
+    [
+        ("train", "run_train_mode"),
+        ("stopped", "run_stopped_mode"),
+        ("summary", "run_summary_mode"),
+    ],
+)
+def test_phase2_cli_main_dispatches_to_selected_mode(monkeypatch, tmp_path, mode, runner_name):
+    calls = []
+    for name in ("run_train_mode", "run_stopped_mode", "run_summary_mode"):
+        monkeypatch.setattr(
+            group3,
+            name,
+            lambda args, selected=name: calls.append((selected, args.mode, args.output_root)),
+            raising=False,
+        )
+
+    group3.main(["--mode", mode, "--output-root", str(tmp_path)])
+
+    assert calls == [(runner_name, mode, str(tmp_path))]
+
+
+def test_stopped_orchestration_skips_catboost_and_xgboost_when_lgb_gate_fails(
+    monkeypatch,
+    tmp_path,
+):
+    family_results = family_result_fixtures()
+    probability_bundle = SimpleNamespace(
+        classifier_metrics=pd.DataFrame(
+            {"roc_auc": [0.8], "average_precision": [0.2], "brier": [0.03]}
+        )
+    )
+    calls = []
+
+    def runner(family, selected_specs, base_result, bundle, probabilities, output_root):
+        calls.append(family)
+        return {"family": family, "fold_metrics": base_result["fold_metrics"].copy()}
+
+    monkeypatch.setattr(group3, "load_or_train_stopped_candidate", runner, raising=False)
+    rows, _ = group3.orchestrate_stopped_candidates(
+        family_results,
+        bundle=object(),
+        probability_bundle=probability_bundle,
+        output_root=tmp_path,
+    )
+
+    assert calls == ["lightgbm"]
+    assert [row["status"] for row in rows] == ["FAIL", "SKIP", "SKIP"]
+    assert rows[1]["reason"] == group3.STOPPED_CONDITIONAL_SKIP_REASON
+
+
+def test_stopped_orchestration_runs_all_families_only_after_lgb_gate_passes(
+    monkeypatch,
+    tmp_path,
+):
+    family_results = family_result_fixtures()
+    probability_bundle = SimpleNamespace(
+        classifier_metrics=pd.DataFrame(
+            {"roc_auc": [0.8], "average_precision": [0.2], "brier": [0.03]}
+        )
+    )
+    calls = []
+
+    def runner(family, selected_specs, base_result, bundle, probabilities, output_root):
+        calls.append(family)
+        folds = base_result["fold_metrics"].copy()
+        folds["official_score"] += 0.001
+        return {"family": family, "fold_metrics": folds}
+
+    monkeypatch.setattr(group3, "load_or_train_stopped_candidate", runner, raising=False)
+    rows, _ = group3.orchestrate_stopped_candidates(
+        family_results,
+        bundle=object(),
+        probability_bundle=probability_bundle,
+        output_root=tmp_path,
+    )
+
+    assert calls == ["lightgbm", "catboost", "xgboost"]
+    assert [row["status"] for row in rows] == ["PASS", "PASS", "PASS"]
+
+
 def test_target_cli_selects_families_and_intersects_explicit_candidates():
     parser = build_target_arg_parser()
     args = parser.parse_args(

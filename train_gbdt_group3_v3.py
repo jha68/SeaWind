@@ -12,6 +12,11 @@ import pandas as pd
 
 from features_gbdt_v2 import CAPACITY_KWH, DATA_DIR, TARGET_COLS, build_feature_bundle
 from report_results import build_dashboard, json_safe as report_json_safe, write_strict_json
+from stopped_probability_v3 import (
+    METRIC_COLUMNS as STOPPED_METRIC_COLUMNS,
+    _load_cached_bundle as load_cached_stopped_probability_bundle,
+    build_stopped_probability_bundle,
+)
 from train_gbdt_backbone_v3 import (
     actual_model_objective,
     file_sha256,
@@ -175,6 +180,31 @@ TARGET_SIGNATURE_FIELDS = (
     "software_versions",
     "training_code_hashes",
 )
+STOPPED_SIGNATURE_FIELDS = (
+    "run_id",
+    "family",
+    "selected_target_specs",
+    "fold_schema_version",
+    "fold_schema_fingerprint",
+    "full_oof_key_fingerprint",
+    "probability_cache_signature",
+    "feature_schemas",
+    "base_feature_schema_hashes",
+    "augmented_feature_schema_hashes",
+    "feature_counts",
+    "fold_feature_schema_hashes",
+    "random_state",
+    "software_versions",
+    "training_code_hashes",
+)
+STOPPED_CACHE_RUNTIME_FIELDS = {
+    "cache_signature",
+    "calibration_applied",
+    "calibration_policy",
+    "fit_intervals",
+    "probabilities_file_hash",
+    "metrics_file_hash",
+}
 
 
 def stopped_power_gate(
@@ -2204,9 +2234,459 @@ def create_group3_summary(
     return safe_run
 
 
+def phase1_anchor_artifact(family: str, output_root: Path = DATA_DIR) -> dict[str, Any]:
+    if family not in PHASE1_ANCHOR_IDS:
+        raise ValueError(f"Unknown Phase 1 anchor family: {family}")
+    run_id = PHASE1_ANCHOR_IDS[family]
+    model_dir = Path(output_root) / f"{run_id}_models"
+    paths = {
+        "model_dir": model_dir,
+        "oof": model_dir / "oof_predictions.csv",
+        "fold_metrics": model_dir / "fold_metrics.csv",
+        "config": model_dir / "candidate_config.json",
+        "submit": Path(output_root) / f"{run_id}_submit.csv",
+    }
+    missing = [str(path) for key, path in paths.items() if key != "model_dir" and not path.exists()]
+    if missing:
+        raise FileNotFoundError(f"{run_id}: missing Phase 1 anchor artifacts {missing}")
+    return {
+        "run_id": run_id,
+        "family": family,
+        "paths": {key: str(value) for key, value in paths.items()},
+    }
+
+
+def existing_target_artifact(
+    spec: TargetCandidateSpec,
+    output_root: Path = DATA_DIR,
+) -> dict[str, Any]:
+    paths = target_artifact_paths(spec, Path(output_root))
+    required = [path for key, path in paths.items() if key != "model_dir"]
+    required.append(target_model_path(spec, paths["model_dir"]))
+    missing = [str(path) for path in required if not path.exists()]
+    if missing:
+        raise FileNotFoundError(f"{spec.run_id}: missing target artifacts {missing}")
+    config = json.loads(paths["config"].read_text(encoding="utf-8"))
+    _assert_signature(config, TARGET_SIGNATURE_FIELDS, spec.run_id)
+    return {
+        "spec": spec,
+        "config": config,
+        "paths": {key: str(value) for key, value in paths.items()},
+    }
+
+
+def load_phase2_family_results(output_root: Path = DATA_DIR) -> list[dict[str, Any]]:
+    """Strictly compose all three families from historical self-signed artifacts."""
+    results = []
+    for family in ("lightgbm", "catboost", "xgboost"):
+        targets = [
+            existing_target_artifact(spec, output_root)
+            for spec in phase2_target_specs()
+            if spec.family == family
+        ]
+        results.append(
+            compose_family_candidate(
+                phase1_anchor_artifact(family, output_root),
+                targets,
+                output_root,
+            )
+        )
+    return results
+
+
+def phase1_target_spec(family: str, target: str) -> TargetCandidateSpec:
+    if target not in TARGET_COLS:
+        raise ValueError(f"Unknown target for Phase 1 anchor: {target}")
+    candidate = PHASE1_ANCHOR_CANDIDATES[family]
+    policy = candidate["policy"]
+    return TargetCandidateSpec(
+        run_id=PHASE1_ANCHOR_IDS[family],
+        family=family,
+        target=target,
+        objective=str(candidate["objective"]),
+        feature_family=str(candidate["feature_family"]),
+        alpha=float(policy["alpha"]),
+        regularization_profile=str(candidate["regularization_profile"]),
+        max_estimators=int(candidate["max_estimators"]),
+        learning_rate=float(candidate["learning_rate"]),
+    )
+
+
+def selected_target_specs_for_composed(
+    result: dict[str, Any],
+) -> dict[str, TargetCandidateSpec]:
+    family = _result_family(result)
+    selected_sources = result.get("selected_source_runs") or {}
+    if set(selected_sources) != set(TARGET_COLS):
+        raise ValueError(f"{_result_run_id(result)}: incomplete selected target sources")
+    catalog = {spec.run_id: spec for spec in phase2_target_specs()}
+    selected: dict[str, TargetCandidateSpec] = {}
+    for target in TARGET_COLS:
+        source_run = str(selected_sources[target])
+        if source_run == PHASE1_ANCHOR_IDS[family]:
+            spec = phase1_target_spec(family, target)
+        elif source_run in catalog:
+            spec = catalog[source_run]
+        else:
+            raise ValueError(f"{source_run}: unknown selected target source")
+        if spec.family != family or spec.target != target:
+            raise ValueError(f"{source_run}: selected target source identity mismatch")
+        selected[target] = spec
+    return selected
+
+
+def stopped_metric_summary(fold_metrics: pd.DataFrame) -> dict[str, Any]:
+    required = {"target", "official_score"}
+    if not required.issubset(fold_metrics.columns):
+        raise ValueError("stopped gate fold metrics are missing target/official_score")
+    scores = pd.to_numeric(fold_metrics["official_score"], errors="coerce")
+    if not np.isfinite(scores.to_numpy(dtype=float)).all():
+        raise ValueError("stopped gate fold metrics contain non-finite scores")
+    if set(fold_metrics["target"].astype(str)) != set(TARGET_COLS):
+        raise ValueError("stopped gate fold metrics require every target")
+    return {
+        "robust_score": robust_score(scores),
+        "target_robust": {
+            target: robust_score(
+                pd.to_numeric(
+                    fold_metrics.loc[
+                        fold_metrics["target"].astype(str).eq(target),
+                        "official_score",
+                    ],
+                    errors="raise",
+                )
+            )
+            for target in TARGET_COLS
+        },
+    }
+
+
+def stopped_classifier_evidence(metrics: pd.DataFrame) -> dict[str, float]:
+    columns = ("roc_auc", "average_precision", "brier")
+    if any(column not in metrics.columns for column in columns) or metrics.empty:
+        raise ValueError("stopped classifier evidence is incomplete")
+    values = metrics.loc[:, columns].apply(pd.to_numeric, errors="coerce")
+    if not np.isfinite(values.to_numpy(dtype=float)).all():
+        raise ValueError("stopped classifier evidence must be finite")
+    if ((values < 0.0) | (values > 1.0)).any().any():
+        raise ValueError("stopped classifier evidence must be within [0, 1]")
+    return {
+        "classifier_roc_auc": float(values["roc_auc"].mean()),
+        "classifier_average_precision": float(values["average_precision"].mean()),
+        "classifier_brier": float(values["brier"].mean()),
+    }
+
+
+def stopped_gate_row(
+    family: str,
+    base_result: dict[str, Any],
+    stopped_result: dict[str, Any],
+    classifier_evidence: dict[str, float],
+) -> dict[str, Any]:
+    decision = stopped_power_gate(
+        stopped_metric_summary(base_result["fold_metrics"]),
+        stopped_metric_summary(stopped_result["fold_metrics"]),
+    )
+    return {
+        "family": family,
+        "candidate": STOPPED_CANDIDATE_IDS[family],
+        "status": "PASS" if decision["pass"] else "FAIL",
+        **decision,
+        **classifier_evidence,
+    }
+
+
+def skipped_stopped_gate_row(
+    family: str,
+    classifier_evidence: dict[str, float],
+) -> dict[str, Any]:
+    return {
+        "family": family,
+        "candidate": STOPPED_CANDIDATE_IDS[family],
+        "status": "SKIP",
+        "pass": False,
+        "reason": STOPPED_CONDITIONAL_SKIP_REASON,
+        "overall_gain": 0.0,
+        "group3_gain": 0.0,
+        "other_target_guard_pass": True,
+        **classifier_evidence,
+    }
+
+
+def _required_stopped_paths(
+    family: str,
+    selected_specs: dict[str, TargetCandidateSpec],
+    output_root: Path,
+) -> list[Path]:
+    paths = stopped_artifact_paths(family, output_root)
+    required = [path for key, path in paths.items() if key != "model_dir"]
+    for target in TARGET_COLS:
+        required.extend(
+            [
+                target_model_path(
+                    _power_target_spec(selected_specs[target], STOPPED_CANDIDATE_IDS[family]),
+                    paths["model_dir"],
+                ),
+                paths["model_dir"] / f"feature_schema_{target}.csv",
+            ]
+        )
+    return required
+
+
+def load_existing_stopped_candidate(
+    family: str,
+    selected_specs: dict[str, TargetCandidateSpec],
+    base_result: dict[str, Any],
+    output_root: Path = DATA_DIR,
+    probability_cache_signature: str | None = None,
+) -> dict[str, Any] | None:
+    paths = stopped_artifact_paths(family, Path(output_root))
+    if not paths["config"].exists():
+        return None
+    missing = [
+        str(path)
+        for path in _required_stopped_paths(family, selected_specs, Path(output_root))
+        if not path.exists()
+    ]
+    if missing:
+        raise ValueError(f"{STOPPED_CANDIDATE_IDS[family]}: incomplete artifact {missing}")
+    config = json.loads(paths["config"].read_text(encoding="utf-8"))
+    _assert_signature(config, STOPPED_SIGNATURE_FIELDS, STOPPED_CANDIDATE_IDS[family])
+    if (
+        probability_cache_signature is not None
+        and config.get("probability_cache_signature") != probability_cache_signature
+    ):
+        raise ValueError(f"{STOPPED_CANDIDATE_IDS[family]}: probability cache mismatch")
+    signature_payload = {field: config[field] for field in STOPPED_SIGNATURE_FIELDS}
+    result = load_stopped_result(
+        selected_specs,
+        paths,
+        expected_signature=str(config["artifact_signature"]),
+        expected_signature_payload=signature_payload,
+        expected_oof=base_result["oof"],
+        reused=True,
+    )
+    _validate_oof_prediction_evidence(
+        result["oof"], STOPPED_CANDIDATE_IDS[family], set(TARGET_COLS)
+    )
+    _validate_fold_metric_evidence(
+        result["fold_metrics"], result["oof"], STOPPED_CANDIDATE_IDS[family]
+    )
+    base_keys = _normalize_prediction_keys(base_result["test_predictions"], _result_run_id(base_result))
+    test_keys = _normalize_prediction_keys(result["test_predictions"], STOPPED_CANDIDATE_IDS[family])
+    if not test_keys.equals(base_keys):
+        raise ValueError(f"{STOPPED_CANDIDATE_IDS[family]}: test key mismatch")
+    for target in TARGET_COLS:
+        values = pd.to_numeric(result["test_predictions"][target], errors="raise")
+        if not values.between(0.0, CAPACITY_KWH[target]).all():
+            raise ValueError(f"{STOPPED_CANDIDATE_IDS[family]}: test capacity mismatch")
+    return result
+
+
+def load_or_train_stopped_candidate(
+    family: str,
+    selected_specs: dict[str, TargetCandidateSpec],
+    base_result: dict[str, Any],
+    bundle: Any,
+    probability_bundle: Any,
+    output_root: Path,
+) -> dict[str, Any]:
+    existing = load_existing_stopped_candidate(
+        family,
+        selected_specs,
+        base_result,
+        output_root,
+        probability_bundle.cache_signature,
+    )
+    if existing is not None:
+        print(
+            f"{STOPPED_CANDIDATE_IDS[family]}: reusing historical self-signed artifact",
+            flush=True,
+        )
+        return existing
+    return train_stopped_candidate(
+        selected_specs,
+        bundle,
+        probability_bundle,
+        output_root,
+    )
+
+
+def orchestrate_stopped_candidates(
+    family_results: list[dict[str, Any]],
+    bundle: Any,
+    probability_bundle: Any,
+    output_root: Path = DATA_DIR,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    by_family = {_result_family(result): result for result in family_results}
+    if set(by_family) != set(PHASE1_ANCHOR_IDS):
+        raise ValueError("stopped orchestration requires three composed families")
+    evidence = stopped_classifier_evidence(probability_bundle.classifier_metrics)
+    stopped_results: dict[str, dict[str, Any]] = {}
+    rows: list[dict[str, Any]] = []
+
+    family = "lightgbm"
+    selected = selected_target_specs_for_composed(by_family[family])
+    stopped_results[family] = load_or_train_stopped_candidate(
+        family, selected, by_family[family], bundle, probability_bundle, Path(output_root)
+    )
+    lightgbm_row = stopped_gate_row(
+        family, by_family[family], stopped_results[family], evidence
+    )
+    rows.append(lightgbm_row)
+
+    if lightgbm_row["pass"]:
+        for family in ("catboost", "xgboost"):
+            selected = selected_target_specs_for_composed(by_family[family])
+            stopped_results[family] = load_or_train_stopped_candidate(
+                family,
+                selected,
+                by_family[family],
+                bundle,
+                probability_bundle,
+                Path(output_root),
+            )
+            rows.append(
+                stopped_gate_row(
+                    family, by_family[family], stopped_results[family], evidence
+                )
+            )
+    else:
+        rows.extend(
+            skipped_stopped_gate_row(family, evidence)
+            for family in ("catboost", "xgboost")
+        )
+    return _normalize_stopped_rows(rows), stopped_results
+
+
+def validate_stopped_cache_files(cache_dir: Path) -> tuple[dict[str, Any], pd.DataFrame]:
+    config_path = cache_dir / "cache_config.json"
+    probabilities_path = cache_dir / "probabilities.csv"
+    metrics_path = cache_dir / "stopped_classifier_metrics.csv"
+    missing = [
+        str(path)
+        for path in (config_path, probabilities_path, metrics_path)
+        if not path.exists()
+    ]
+    if missing:
+        raise FileNotFoundError(f"missing stopped probability cache artifacts {missing}")
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    payload = {
+        key: value
+        for key, value in config.items()
+        if key not in STOPPED_CACHE_RUNTIME_FIELDS
+    }
+    if canonical_sha256(payload) != config.get("cache_signature"):
+        raise ValueError("stopped probability cache self-signature mismatch")
+    if config.get("probabilities_file_hash") != file_sha256(probabilities_path):
+        raise ValueError("stopped probability cache rows hash mismatch")
+    if config.get("metrics_file_hash") != file_sha256(metrics_path):
+        raise ValueError("stopped probability cache metrics hash mismatch")
+
+    probabilities = pd.read_csv(probabilities_path, encoding="utf-8-sig")
+    required_probability_columns = {
+        "scope",
+        "target",
+        "fold_id",
+        "partition",
+        "row_index",
+        "forecast_kst_dtm",
+        "p_stopped",
+        "prior_fallback",
+    }
+    if not required_probability_columns.issubset(probabilities.columns):
+        raise ValueError("stopped probability cache schema mismatch")
+    values = pd.to_numeric(probabilities["p_stopped"], errors="coerce")
+    if not np.isfinite(values.to_numpy(dtype=float)).all() or not values.between(0.0, 1.0).all():
+        raise ValueError("stopped probability cache values are invalid")
+    probability_keys = [
+        "scope", "target", "fold_id", "partition", "row_index"
+    ]
+    if probabilities.duplicated(probability_keys).any():
+        raise ValueError("stopped probability cache contains duplicate rows")
+
+    metrics = pd.read_csv(metrics_path, encoding="utf-8-sig")
+    if tuple(metrics.columns) != STOPPED_METRIC_COLUMNS:
+        raise ValueError("stopped classifier metric schema mismatch")
+    if len(metrics) != len(rolling_fold_definitions()):
+        raise ValueError("stopped classifier metric row count mismatch")
+    stopped_classifier_evidence(metrics)
+    for interval in config.get("fit_intervals", []):
+        if not pd.Timestamp(interval["train_end"]) < pd.Timestamp(interval["predict_start"]):
+            raise ValueError("stopped probability cache chronology violation")
+    return config, metrics
+
+
+def load_or_build_probability_bundle(
+    bundle: Any,
+    output_root: Path = DATA_DIR,
+) -> Any:
+    cache_dir = Path(output_root) / "gbdt_stopped_probability_v3_models"
+    if (cache_dir / "cache_config.json").exists():
+        config, _ = validate_stopped_cache_files(cache_dir)
+        historical = load_cached_stopped_probability_bundle(
+            cache_dir,
+            str(config["cache_signature"]),
+            bundle,
+            list(rolling_fold_definitions()),
+        )
+        if historical is not None:
+            print("Reusing historical self-signed stopped probability cache", flush=True)
+            return historical
+    return build_stopped_probability_bundle(bundle, DATA_DIR / "train", cache_dir)
+
+
+def load_stopped_rows_from_artifacts(
+    family_results: list[dict[str, Any]],
+    output_root: Path = DATA_DIR,
+) -> list[dict[str, Any]]:
+    by_family = {_result_family(result): result for result in family_results}
+    if set(by_family) != set(PHASE1_ANCHOR_IDS):
+        raise ValueError("stopped summary requires three composed families")
+    cache_config, metrics = validate_stopped_cache_files(
+        Path(output_root) / "gbdt_stopped_probability_v3_models"
+    )
+    evidence = stopped_classifier_evidence(metrics)
+    lgb_selected = selected_target_specs_for_composed(by_family["lightgbm"])
+    lgb_stopped = load_existing_stopped_candidate(
+        "lightgbm",
+        lgb_selected,
+        by_family["lightgbm"],
+        output_root,
+        str(cache_config["cache_signature"]),
+    )
+    if lgb_stopped is None:
+        raise FileNotFoundError("missing LightGBM stopped power artifact")
+    lgb_row = stopped_gate_row(
+        "lightgbm", by_family["lightgbm"], lgb_stopped, evidence
+    )
+    rows = [lgb_row]
+    if lgb_row["pass"]:
+        for family in ("catboost", "xgboost"):
+            selected = selected_target_specs_for_composed(by_family[family])
+            stopped = load_existing_stopped_candidate(
+                family,
+                selected,
+                by_family[family],
+                output_root,
+                str(cache_config["cache_signature"]),
+            )
+            if stopped is None:
+                raise FileNotFoundError(
+                    f"missing conditionally required {family} stopped power artifact"
+                )
+            rows.append(stopped_gate_row(family, by_family[family], stopped, evidence))
+    else:
+        rows.extend(
+            skipped_stopped_gate_row(family, evidence)
+            for family in ("catboost", "xgboost")
+        )
+    return _normalize_stopped_rows(rows)
+
+
 def build_target_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Train GBDT v3 target-only Phase 2 candidates.")
-    parser.add_argument("--mode", choices=["train"], default="train")
+    parser.add_argument("--mode", choices=["train", "stopped", "summary"], default="train")
     parser.add_argument("--candidates", help="Comma-separated Phase 2 target candidate ids")
     parser.add_argument(
         "--families",
@@ -2245,8 +2725,7 @@ def select_target_specs(
     return selected
 
 
-def main() -> None:
-    args = build_target_arg_parser().parse_args()
+def run_train_mode(args: argparse.Namespace) -> None:
     selected = select_target_specs(args.candidates, args.families)
     output_root = Path(args.output_root)
     print("Building shared Spatial full feature bundle for Phase 2...", flush=True)
@@ -2262,6 +2741,74 @@ def main() -> None:
         ),
         flush=True,
     )
+
+
+def run_stopped_mode(args: argparse.Namespace) -> None:
+    if args.candidates:
+        raise ValueError("--candidates is only valid in train mode")
+    output_root = Path(args.output_root)
+    family_results = load_phase2_family_results(output_root)
+    print("Building shared Spatial full feature bundle for stopped gate...", flush=True)
+    bundle = build_feature_bundle(DATA_DIR, interpolate=False)
+    probability_bundle = load_or_build_probability_bundle(bundle, output_root)
+    rows, stopped_results = orchestrate_stopped_candidates(
+        family_results,
+        bundle,
+        probability_bundle,
+        output_root,
+    )
+    cache_dir = output_root / "gbdt_stopped_probability_v3_models"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    write_strict_json(
+        cache_dir / "stopped_gate_results.json",
+        {
+            "created_at_utc": utc_now_string(),
+            "probability_cache_signature": probability_bundle.cache_signature,
+            "rows": rows,
+        },
+    )
+    print(
+        json.dumps(
+            {
+                "mode": args.mode,
+                "trained_or_reused": sorted(stopped_results),
+                "stopped_gate": rows,
+            },
+            ensure_ascii=False,
+        ),
+        flush=True,
+    )
+
+
+def run_summary_mode(args: argparse.Namespace) -> None:
+    if args.candidates:
+        raise ValueError("--candidates is only valid in train mode")
+    output_root = Path(args.output_root)
+    family_results = load_phase2_family_results(output_root)
+    stopped_rows = load_stopped_rows_from_artifacts(family_results, output_root)
+    run = create_group3_summary(family_results, stopped_rows, Path("reports"))
+    print(
+        json.dumps(
+            {
+                "mode": args.mode,
+                "run_id": run["run_id"],
+                "best_candidate": run["summary"]["best_candidate"],
+                "stopped_gate_decision": run["summary"]["stopped_gate_decision"],
+            },
+            ensure_ascii=False,
+        ),
+        flush=True,
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_target_arg_parser().parse_args(argv)
+    runners = {
+        "train": run_train_mode,
+        "stopped": run_stopped_mode,
+        "summary": run_summary_mode,
+    }
+    runners[args.mode](args)
 
 
 if __name__ == "__main__":

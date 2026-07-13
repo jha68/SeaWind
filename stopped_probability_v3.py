@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import platform
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -9,6 +10,7 @@ from typing import Any, Callable
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
+import sklearn
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 
 from analyze_scada_regimes import load_scada_long
@@ -75,6 +77,16 @@ def make_classifier() -> lgb.LGBMClassifier:
         force_col_wise=True,
         verbosity=-1,
     )
+
+
+def stopped_software_versions() -> dict[str, str]:
+    return {
+        "python": platform.python_version(),
+        "numpy": np.__version__,
+        "pandas": pd.__version__,
+        "lightgbm": lgb.__version__,
+        "scikit_learn": sklearn.__version__,
+    }
 
 
 def chronological_inner_blocks(
@@ -305,6 +317,7 @@ def _cache_payload(bundle: Any, scada: pd.DataFrame, folds: list[Any]) -> dict[s
         "target_availability_hashes": target_availability_hashes,
         "training_code_hash": code_hash,
         "random_state": RANDOM_STATE,
+        "software_versions": stopped_software_versions(),
     }
 
 
@@ -761,5 +774,6 @@ __all__ = [
     "chronological_inner_blocks",
     "expanding_crossfit_probability",
     "load_stopped_hourly",
+    "stopped_software_versions",
     "stopped_classifier_metrics",
 ]

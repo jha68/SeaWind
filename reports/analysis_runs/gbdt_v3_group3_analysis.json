@@ -3,7 +3,7 @@
   "run_name": "GBDT V3 Phase 2 Group 3 최적화",
   "run_type": "analysis",
   "analysis_type": "gbdt_candidates_v2_audit",
-  "created_at_utc": "2026-07-13 08:44:18 UTC",
+  "created_at_utc": "2026-07-13 09:09:46 UTC",
   "description": "Phase 1 anchor와 target-only 후보를 strict fingerprint로 조합하고 stopped probability gate를 평가했습니다.",
   "summary": {
     "family_count": 3,
