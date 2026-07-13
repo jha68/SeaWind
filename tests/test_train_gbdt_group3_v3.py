@@ -1,10 +1,96 @@
-from dataclasses import FrozenInstanceError
+import json
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
+import pandas as pd
 import pytest
 
+import train_gbdt_group3_v3 as group3
+from features_gbdt_v2 import CAPACITY_KWH, TARGET_COLS
 from train_gbdt_candidates_v2 import target_hyperparams
-from train_gbdt_group3_v3 import phase2_target_specs, target_artifact_paths
+from train_gbdt_group3_v3 import (
+    assert_target_oof_keys,
+    build_target_arg_parser,
+    expected_target_oof_keys,
+    phase2_target_specs,
+    select_target_specs,
+    target_artifact_paths,
+    target_signature_payload,
+    train_target_candidate,
+)
+from validation_gbdt_v3 import FOLD_SCHEMA_VERSION, canonical_sha256, fold_schema_fingerprint
+
+
+def fake_spec(alpha=2.25, profile="default"):
+    return replace(
+        phase2_target_specs()[3],
+        alpha=alpha,
+        regularization_profile=profile,
+    )
+
+
+def labels_fixture():
+    return pd.DataFrame(
+        {
+            "forecast_kst_dtm": pd.to_datetime(
+                ["2023-01-01", "2023-07-01", "2024-01-01", "2024-07-01"]
+            ),
+            "kpx_group_3": [10.0, 20.0, 30.0, 40.0],
+        }
+    )
+
+
+def training_labels_fixture():
+    timestamps = pd.to_datetime(
+        ["2022-01-01", "2023-01-01", "2023-07-01", "2024-01-01", "2024-07-01"]
+    )
+    fractions = np.linspace(0.2, 0.6, len(timestamps))
+    return pd.DataFrame(
+        {
+            "forecast_kst_dtm": timestamps,
+            **{
+                target: fractions * CAPACITY_KWH[target]
+                for target in TARGET_COLS
+            },
+        }
+    )
+
+
+def tiny_bundle():
+    labels = training_labels_fixture()
+    target = "kpx_group_3"
+    return SimpleNamespace(
+        base=SimpleNamespace(
+            train_df=labels,
+            test_df=pd.DataFrame(
+                {
+                    "forecast_id": [101, 102],
+                    "forecast_kst_dtm": pd.to_datetime(
+                        ["2025-01-01 00:00:00", "2025-01-01 01:00:00"]
+                    ),
+                }
+            ),
+        ),
+        x_train={target: pd.DataFrame({"wind": np.arange(len(labels), dtype=float)})},
+        x_test={target: pd.DataFrame({"wind": [5.0, 6.0]})},
+    )
+
+
+class FakeBooster:
+    params = {"objective": "regression_l1"}
+
+    def save_model(self, path):
+        Path(path).write_text("fake model", encoding="utf-8")
+
+
+class FakeWeightedModel:
+    best_iteration_ = 12
+    booster_ = FakeBooster()
+
+    def predict(self, frame):
+        return np.full(len(frame), 0.5, dtype=float)
 
 
 def test_phase2_grid_has_only_predeclared_group3_settings():
@@ -67,3 +153,132 @@ def test_target_artifact_paths_are_isolated_by_candidate(tmp_path):
         "config": tmp_path / f"{spec.run_id}_models" / "candidate_config.json",
     }
     assert all(isinstance(path, Path) for path in paths.values())
+
+
+def test_target_signature_changes_with_alpha_profile_and_feature_hash():
+    base = target_signature_payload(fake_spec(alpha=2.25), "feature-a")
+    assert canonical_sha256(base) != canonical_sha256(
+        target_signature_payload(fake_spec(alpha=2.75), "feature-a")
+    )
+    assert canonical_sha256(base) != canonical_sha256(
+        target_signature_payload(fake_spec(profile="g3_stronger"), "feature-a")
+    )
+    assert canonical_sha256(base) != canonical_sha256(
+        target_signature_payload(fake_spec(alpha=2.25), "feature-b")
+    )
+
+
+def test_target_oof_keys_must_match_expected_target_fold_rows():
+    expected = expected_target_oof_keys(labels_fixture(), "kpx_group_3")
+    assert_target_oof_keys(expected.copy(), expected)
+    with pytest.raises(ValueError, match="target OOF key mismatch"):
+        assert_target_oof_keys(expected.iloc[:-1].copy(), expected)
+
+
+def test_target_signature_payload_freezes_strict_artifact_inputs():
+    payload = target_signature_payload(
+        fake_spec(),
+        "feature-a",
+        feature_count=3,
+        full_oof_fingerprint="full-oof",
+        target_oof_fingerprint="target-oof",
+    )
+
+    assert payload["fold_schema_version"] == FOLD_SCHEMA_VERSION
+    assert payload["fold_schema_fingerprint"] == fold_schema_fingerprint()
+    assert payload["full_oof_key_fingerprint"] == "full-oof"
+    assert payload["target_oof_key_fingerprint"] == "target-oof"
+    assert payload["feature_hash"] == "feature-a"
+    assert payload["feature_count"] == 3
+    assert payload["alpha"] == 2.25
+    assert payload["regularization_profile"] == "default"
+    assert payload["software_versions"]
+    assert payload["training_code_hashes"]
+
+
+def test_target_oof_keys_reject_duplicates_and_unexpected_keys():
+    expected = expected_target_oof_keys(labels_fixture(), "kpx_group_3")
+    duplicate = pd.concat([expected, expected.iloc[[0]]], ignore_index=True)
+    unexpected = expected.copy()
+    unexpected.loc[0, "fold_id"] = "unexpected"
+
+    with pytest.raises(ValueError, match="target OOF key mismatch"):
+        assert_target_oof_keys(duplicate, expected)
+    with pytest.raises(ValueError, match="target OOF key mismatch"):
+        assert_target_oof_keys(unexpected, expected)
+
+
+def test_train_target_candidate_writes_strict_target_only_artifacts_and_reuses_cache(
+    tmp_path,
+    monkeypatch,
+):
+    spec = replace(
+        fake_spec(),
+        feature_family="spatial_full",
+        max_estimators=20,
+    )
+    fit_calls = []
+
+    def fake_fit_weighted_model(**kwargs):
+        fit_calls.append(kwargs)
+        return FakeWeightedModel()
+
+    monkeypatch.setattr(group3, "fit_weighted_model", fake_fit_weighted_model)
+
+    result = train_target_candidate(spec, tiny_bundle(), tmp_path)
+    paths = target_artifact_paths(spec, tmp_path)
+
+    assert len(fit_calls) == 4
+    assert {call["target"] for call in fit_calls} == {spec.target}
+    assert [call["early_stopping"] for call in fit_calls] == [True, True, True, False]
+    assert all(call["sample_weight_fit"].mean() == pytest.approx(1.0) for call in fit_calls)
+    assert all(paths[key].exists() for key in paths if key != "model_dir")
+    assert (paths["model_dir"] / f"{spec.target}.txt").exists()
+
+    oof = pd.read_csv(paths["oof"], encoding="utf-8-sig")
+    fold_metrics = pd.read_csv(paths["fold_metrics"], encoding="utf-8-sig")
+    test_predictions = pd.read_csv(paths["test_predictions"], encoding="utf-8-sig")
+    config = json.loads(paths["config"].read_text(encoding="utf-8"))
+    expected_keys = expected_target_oof_keys(training_labels_fixture(), spec.target)
+
+    assert_target_oof_keys(oof, expected_keys)
+    assert set(oof["target"]) == {spec.target}
+    assert set(fold_metrics["fold_id"]) == {"G3-F1", "G3-F2", "G3-F3"}
+    assert "weighted_eval_mae_cf" in fold_metrics
+    assert "official_score" in fold_metrics
+    assert list(test_predictions.columns) == ["forecast_id", "forecast_kst_dtm", spec.target]
+    assert test_predictions[spec.target].between(0, CAPACITY_KWH[spec.target]).all()
+    assert config["actual_objective"] == spec.objective
+    assert config["weighted_early_stopping"] is True
+    assert config["unweighted_official_metrics"] is True
+    assert config["full_oof_key_fingerprint"]
+    assert config["target_oof_key_fingerprint"]
+    assert result["reused"] is False
+
+    reused = train_target_candidate(spec, tiny_bundle(), tmp_path)
+    assert reused["reused"] is True
+    assert len(fit_calls) == 4
+
+
+def test_target_cli_selects_declared_candidates_and_rejects_unknown_ids(tmp_path):
+    parser = build_target_arg_parser()
+    args = parser.parse_args(
+        [
+            "--mode",
+            "train",
+            "--candidates",
+            "lgb_g1_basic_genw_a225_v3,lgb_g3_genw_a175_v3",
+            "--output-root",
+            str(tmp_path),
+        ]
+    )
+
+    selected = select_target_specs(args.candidates)
+    assert args.mode == "train"
+    assert args.output_root == str(tmp_path)
+    assert [spec.run_id for spec in selected] == [
+        "lgb_g1_basic_genw_a225_v3",
+        "lgb_g3_genw_a175_v3",
+    ]
+    with pytest.raises(ValueError, match="Unknown target candidates"):
+        select_target_specs("not-a-candidate")
