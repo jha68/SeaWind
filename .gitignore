@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 .ipynb_checkpoints/
 .colab/
+.worktrees/
 
 # Raw competition data is kept locally and is too large for regular GitHub pushes.
 open/train/
