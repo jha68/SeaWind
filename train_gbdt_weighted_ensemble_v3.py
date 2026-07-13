@@ -18,6 +18,9 @@ MAX_FAMILY_WEIGHT = 0.85
 WEIGHT_TOLERANCE = 1e-8
 OOF_KEY_COLUMNS = ("target", "fold_id", "forecast_kst_dtm")
 SUBMISSION_KEY_COLUMNS = ("forecast_id", "forecast_kst_dtm")
+COARSE_STEP = 0.10
+REFINEMENT_STEP = 0.05
+SEARCH_TOP_K = 10
 
 
 def _simplex_units(candidate_count: int, units: int) -> list[tuple[int, ...]]:
@@ -67,14 +70,15 @@ def weight_passes_constraints(
         return False
     if abs(float(values.sum()) - 1.0) > tolerance:
         return False
-    support = int(np.count_nonzero(values > tolerance))
+    support = int(np.count_nonzero(values > 0.0))
     if support == 0 or support > max_nonzero:
         return False
-    if float(values.max()) > max_candidate_weight:
+    if float(values.max()) > np.nextafter(float(max_candidate_weight), np.inf):
         return False
     family_values = np.asarray([str(family) for family in families], dtype=object)
     for family in sorted(set(family_values)):
-        if float(values[family_values == family].sum()) > max_family_weight:
+        family_total = float(values[family_values == family].sum())
+        if family_total > np.nextafter(float(max_family_weight), np.inf):
             return False
     return True
 
@@ -190,7 +194,8 @@ def evaluate_target_weight(
     actual, prediction_matrix, fold_values, fold_ids = _target_arrays(
         target, aligned, ordered
     )
-    blended = prediction_matrix @ values
+    anchor = prediction_matrix[:, 0]
+    blended = anchor + (prediction_matrix - anchor[:, None]) @ values
     fold_scores: list[float] = []
     for fold_id in fold_ids:
         mask = fold_values == fold_id
@@ -214,27 +219,8 @@ def evaluate_target_weight(
         "score_std": score_std,
         "robust_score": robust,
         "objective": robust,
-        "support": int(np.count_nonzero(values > WEIGHT_TOLERANCE)),
+        "support": int(np.count_nonzero(values > 0.0)),
     }
-
-
-def _official_score_batch(
-    target: str, actual: np.ndarray, predictions: np.ndarray
-) -> np.ndarray:
-    capacity = float(CAPACITY_KWH[target])
-    official = actual >= capacity * 0.10
-    actual_eval = actual[official]
-    if len(actual_eval) == 0:
-        raise ValueError(f"{target}: official score is unavailable")
-    error_rate = np.abs(predictions[:, official] - actual_eval[None, :]) / capacity
-    one_minus_nmae = 1.0 - error_rate.mean(axis=1)
-    unit_price = np.select(
-        [error_rate <= 0.06, error_rate <= 0.08],
-        [4.0, 3.0],
-        default=0.0,
-    )
-    ficr = (unit_price * actual_eval[None, :]).sum(axis=1) / np.sum(actual_eval * 4.0)
-    return 0.5 * one_minus_nmae + 0.5 * ficr
 
 
 def _evaluate_target_weights(
@@ -255,17 +241,22 @@ def _evaluate_target_weights(
     all_scores: list[np.ndarray] = []
     for start in range(0, len(weight_matrix), batch_size):
         batch = weight_matrix[start : start + batch_size]
-        blended = batch @ prediction_matrix.T
-        fold_scores = np.column_stack(
-            [
-                _official_score_batch(
+        anchor = prediction_matrix[:, 0]
+        blended = anchor[None, :] + batch @ (prediction_matrix - anchor[:, None]).T
+        fold_scores = np.empty((len(batch), len(fold_ids)), dtype=float)
+        for row_index, prediction in enumerate(blended):
+            for fold_index, fold_id in enumerate(fold_ids):
+                mask = fold_values == fold_id
+                score = official_group_metrics(
                     target,
-                    actual[fold_values == fold_id],
-                    blended[:, fold_values == fold_id],
-                )
-                for fold_id in fold_ids
-            ]
-        )
+                    actual[mask],
+                    prediction[mask],
+                )["official_score"]
+                if score is None or not np.isfinite(score):
+                    raise ValueError(
+                        f"{target}/{fold_id}: official score is unavailable"
+                    )
+                fold_scores[row_index, fold_index] = float(score)
         all_scores.append(fold_scores)
     score_matrix = np.vstack(all_scores)
     means = score_matrix.mean(axis=1)
@@ -284,10 +275,23 @@ def _evaluate_target_weights(
                 "score_std": float(standard_deviations[index]),
                 "robust_score": robust,
                 "objective": robust,
-                "support": int(np.count_nonzero(values > WEIGHT_TOLERANCE)),
+                "support": int(np.count_nonzero(values > 0.0)),
             }
         )
     return records
+
+
+def _ranking_key(record: Mapping[str, Any]) -> tuple[Any, ...]:
+    weights = record.get("_weight_key", record.get("weights"))
+    if weights is None:
+        raise ValueError("Ranked result is missing weights")
+    return (
+        -float(record["objective"]),
+        -float(record["mean_score"]),
+        float(record["score_std"]),
+        int(record["support"]),
+        tuple(float(value) for value in weights),
+    )
 
 
 def _rank_records(records: Sequence[Mapping[str, Any]], top_k: int) -> pd.DataFrame:
@@ -295,19 +299,8 @@ def _rank_records(records: Sequence[Mapping[str, Any]], top_k: int) -> pd.DataFr
         raise ValueError("top_k must be positive")
     if not records:
         raise ValueError("Search generated no eligible weight rows")
-    ranked = pd.DataFrame([dict(record) for record in records])
-    ranked["_weight_key"] = ranked["weights"].map(tuple)
-    ranked["_objective_key"] = ranked["objective"].round(12)
-    ranked["_mean_key"] = ranked["mean_score"].round(12)
-    ranked["_std_key"] = ranked["score_std"].round(12)
-    ranked = ranked.sort_values(
-        ["_objective_key", "_mean_key", "_std_key", "support", "_weight_key"],
-        ascending=[False, False, True, True, True],
-        kind="mergesort",
-    ).head(top_k)
-    ranked = ranked.drop(
-        columns=["_weight_key", "_objective_key", "_mean_key", "_std_key"]
-    ).reset_index(drop=True)
+    ranked_records = sorted((dict(record) for record in records), key=_ranking_key)
+    ranked = pd.DataFrame(ranked_records[:top_k]).reset_index(drop=True)
     ranked.insert(0, "rank", np.arange(1, len(ranked) + 1, dtype=int))
     return ranked
 
@@ -320,6 +313,10 @@ def coarse_target_search(
     step: float = 0.10,
     top_k: int = 10,
 ) -> pd.DataFrame:
+    if step != COARSE_STEP:
+        raise ValueError("Coarse search uses the frozen 0.10 step")
+    if top_k != SEARCH_TOP_K:
+        raise ValueError("Coarse search uses the frozen top 10 retention")
     ordered = _candidate_order(aligned, candidates)
     families = _candidate_families(aligned, ordered)
     simplex = enumerate_simplex(len(ordered), step)
@@ -351,8 +348,11 @@ def refine_target_search(
     *,
     step: float = 0.05,
     top_k: int = 10,
-    improvement_tolerance: float = 1e-12,
 ) -> pd.DataFrame:
+    if step != REFINEMENT_STEP:
+        raise ValueError("Refinement search uses the frozen 0.05 step")
+    if top_k != SEARCH_TOP_K:
+        raise ValueError("Refinement search uses the frozen top 10 retention")
     if coarse_results.empty:
         raise ValueError("Refinement requires at least one coarse parent")
     required = {"rank", "weights", "fold_scores"}
@@ -436,9 +436,7 @@ def refine_target_search(
         scores = np.asarray(record["fold_scores"], dtype=float)
         if scores.shape != parent_scores.shape:
             raise ValueError("Refined and parent fold scores do not align")
-        improved_folds = int(
-            np.count_nonzero(scores - parent_scores > improvement_tolerance)
-        )
+        improved_folds = int(np.count_nonzero(scores - parent_scores > 0.0))
         if improved_folds < 2:
             continue
         record.update(
@@ -490,24 +488,122 @@ def _atomic_target_robust_scores(
     return best
 
 
+def _canonical_global_candidates(
+    target_results: Mapping[str, pd.DataFrame],
+    aligned: Mapping[str, pd.DataFrame],
+    candidates: Sequence[str] | None,
+) -> tuple[str, ...]:
+    if candidates is not None:
+        return _candidate_order(aligned, candidates)
+    first_target = TARGET_COLS[0]
+    if first_target not in target_results or target_results[first_target].empty:
+        raise ValueError(f"{first_target}: cannot infer global candidate order")
+    first_row = target_results[first_target].iloc[0]
+    if "candidates" not in first_row or not isinstance(
+        first_row["candidates"], Sequence
+    ):
+        raise ValueError(f"{first_target}: result row is missing candidate order")
+    return _candidate_order(aligned, tuple(first_row["candidates"]))
+
+
+def _validated_target_choices(
+    target: str,
+    frame: pd.DataFrame,
+    aligned: Mapping[str, pd.DataFrame],
+    candidates: Sequence[str],
+    families: Sequence[str],
+) -> list[dict[str, Any]]:
+    required = {
+        "rank",
+        "target",
+        "candidates",
+        "weights",
+        "fold_ids",
+        "fold_scores",
+        "mean_score",
+        "score_std",
+        "robust_score",
+        "objective",
+        "support",
+    }
+    missing = sorted(required.difference(frame.columns))
+    if missing:
+        raise ValueError(f"{target}: result rows are missing columns {missing}")
+    expected_fold_ids = _target_arrays(target, aligned, candidates)[3]
+    if len(expected_fold_ids) != 3:
+        raise ValueError(f"{target}: global selection requires exact aligned fold IDs")
+
+    validated: list[dict[str, Any]] = []
+    for row_number, raw_row in enumerate(frame.to_dict(orient="records"), start=1):
+        label = f"{target} result row {row_number}"
+        if str(raw_row["target"]) != target:
+            raise ValueError(f"{label}: target identity mismatch")
+        if tuple(raw_row["candidates"]) != tuple(candidates):
+            raise ValueError(f"{label}: candidate order mismatch")
+        weights = np.asarray(raw_row["weights"], dtype=float)
+        if weights.shape != (len(candidates),):
+            raise ValueError(f"{label}: weight length does not match candidate order")
+        if not weight_passes_constraints(weights, families):
+            raise ValueError(f"{label}: weights violate constraints")
+        if tuple(raw_row["fold_ids"]) != expected_fold_ids:
+            raise ValueError(f"{label}: result does not use exact aligned fold IDs")
+        fold_scores = np.asarray(raw_row["fold_scores"], dtype=float)
+        if fold_scores.shape != (3,):
+            raise ValueError(f"{label}: result does not use exact aligned fold IDs")
+        summary_values = np.asarray(
+            [
+                raw_row["mean_score"],
+                raw_row["score_std"],
+                raw_row["robust_score"],
+                raw_row["objective"],
+            ],
+            dtype=float,
+        )
+        if not np.isfinite(fold_scores).all() or not np.isfinite(summary_values).all():
+            raise ValueError(f"{label}: scores must be finite")
+
+        recomputed = evaluate_target_weight(target, aligned, candidates, weights)
+        if not np.array_equal(
+            fold_scores,
+            np.asarray(recomputed["fold_scores"], dtype=float),
+        ):
+            raise ValueError(f"{label}: fold scores do not match recomputed scores")
+        for field in ("mean_score", "score_std", "robust_score", "objective"):
+            if float(raw_row[field]) != float(recomputed[field]):
+                raise ValueError(
+                    f"{label}: score summary does not match recomputed scores"
+                )
+        expected_support = int(np.count_nonzero(weights > 0.0))
+        if int(raw_row["support"]) != expected_support:
+            raise ValueError(f"{label}: score summary support does not match weights")
+        validated.append(raw_row)
+
+    eligible = [row for row in validated if bool(row.get("eligible", True))]
+    if not eligible:
+        raise ValueError(f"{target}: no eligible target weight rows")
+    return sorted(eligible, key=lambda row: int(row["rank"]))
+
+
 def choose_global_target_weights(
     target_results: Mapping[str, pd.DataFrame],
     aligned: Mapping[str, pd.DataFrame],
     candidates: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    ordered = _candidate_order(aligned, candidates)
     missing_targets = [target for target in TARGET_COLS if target not in target_results]
     if missing_targets:
         raise ValueError(f"Target search results are missing {missing_targets}")
+    ordered = _canonical_global_candidates(target_results, aligned, candidates)
+    families = _candidate_families(aligned, ordered)
     choices: list[list[dict[str, Any]]] = []
     for target in TARGET_COLS:
-        frame = target_results[target]
-        if "eligible" in frame:
-            frame = frame[frame["eligible"].astype(bool)]
-        if frame.empty:
-            raise ValueError(f"{target}: no eligible target weight rows")
         choices.append(
-            frame.sort_values("rank", kind="mergesort").to_dict(orient="records")
+            _validated_target_choices(
+                target,
+                target_results[target],
+                aligned,
+                ordered,
+                families,
+            )
         )
     atomic_best = _atomic_target_robust_scores(aligned, ordered)
 
@@ -538,6 +634,7 @@ def choose_global_target_weights(
         }
         global_records.append(
             {
+                "candidates": ordered,
                 "target_weights": weights_by_target,
                 "target_rows": {
                     target: dict(row)
@@ -559,16 +656,7 @@ def choose_global_target_weights(
                 ),
             }
         )
-    winner = sorted(
-        global_records,
-        key=lambda row: (
-            -row["objective"],
-            -row["mean_score"],
-            row["score_std"],
-            row["support"],
-            row["_weight_key"],
-        ),
-    )[0]
+    winner = sorted(global_records, key=_ranking_key)[0]
     winner.pop("_weight_key")
     return winner
 
@@ -676,6 +764,7 @@ def build_submission(
     submissions: Mapping[str, pd.DataFrame],
     target_weights: Mapping[str, Mapping[str, float] | Sequence[float]],
     sample_submission: pd.DataFrame,
+    candidate_families: Mapping[str, str],
     candidates: Sequence[str] | None = None,
 ) -> pd.DataFrame:
     ordered = tuple(
@@ -689,6 +778,16 @@ def build_submission(
     ]
     if missing_candidates:
         raise ValueError(f"Submissions are missing candidates {missing_candidates}")
+    if set(candidate_families) != set(ordered):
+        raise ValueError(
+            "candidate_families keys must exactly match submission candidates"
+        )
+    families: list[str] = []
+    for candidate in ordered:
+        family = candidate_families[candidate]
+        if not isinstance(family, str) or not family.strip():
+            raise ValueError("candidate_families values must be non-empty strings")
+        families.append(family)
     missing_sample_columns = [
         column
         for column in (*SUBMISSION_KEY_COLUMNS, *TARGET_COLS)
@@ -736,24 +835,11 @@ def build_submission(
             raise ValueError(f"{candidate}: submission predictions must be finite")
         aligned_predictions[candidate] = values
 
-    family_by_candidate: dict[str, str] = {}
-    for candidate in ordered:
-        if "family" in submissions[candidate]:
-            family_values = (
-                submissions[candidate]["family"].drop_duplicates().astype(str).tolist()
-            )
-            family_by_candidate[candidate] = (
-                family_values[0] if len(family_values) == 1 else candidate
-            )
-        else:
-            family_by_candidate[candidate] = candidate
     output = sample_submission.copy()
     for target_index, target in enumerate(TARGET_COLS):
         values = _target_weight_array(target, target_weights, ordered)
-        if not weight_passes_constraints(
-            values, [family_by_candidate[candidate] for candidate in ordered]
-        ):
-            raise ValueError(f"{target}: ensemble weights violate constraints")
+        if not weight_passes_constraints(values, families):
+            raise ValueError(f"{target}: ensemble family weights violate constraints")
         blended = sum(
             values[index] * aligned_predictions[candidate][:, target_index]
             for index, candidate in enumerate(ordered)

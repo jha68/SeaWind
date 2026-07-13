@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import train_gbdt_weighted_ensemble_v3 as optimizer
 from train_gbdt_weighted_ensemble_v3 import (
     build_ensemble_oof,
     build_submission,
@@ -49,6 +50,77 @@ def synthetic_aligned(
     return aligned
 
 
+def three_target_aligned(
+    *,
+    candidate_order: tuple[str, ...] = ("a", "b"),
+    identical: bool = False,
+    include_perfect_extra: bool = False,
+) -> dict[str, pd.DataFrame]:
+    actual: list[float] = []
+    targets: list[str] = []
+    folds: list[str] = []
+    for target in TARGET_COLS:
+        for fold_index in range(3):
+            actual.append(CAPACITY_KWH[target] * 0.50)
+            targets.append(target)
+            folds.append(f"F{fold_index + 1}")
+    actual_values = np.asarray(actual, dtype=float)
+    all_predictions = {
+        "a": actual_values + 100.0,
+        "b": actual_values + (100.0 if identical else 200.0),
+        "perfect_extra": actual_values,
+    }
+    predictions = {
+        candidate: all_predictions[candidate] for candidate in candidate_order
+    }
+    families = {"a": "lgb", "b": "xgb", "perfect_extra": "cat"}
+    aligned = synthetic_aligned(
+        predictions,
+        actual=actual_values,
+        targets=targets,
+        folds=folds,
+        families=families,
+    )
+    if include_perfect_extra and "perfect_extra" not in aligned:
+        aligned["perfect_extra"] = synthetic_aligned(
+            {"perfect_extra": all_predictions["perfect_extra"]},
+            actual=actual_values,
+            targets=targets,
+            folds=folds,
+            families=families,
+        )["perfect_extra"]
+    return aligned
+
+
+def valid_target_results(
+    aligned: dict[str, pd.DataFrame],
+    candidates: tuple[str, ...] = ("a", "b"),
+    weights: tuple[float, ...] = (0.60, 0.40),
+) -> dict[str, pd.DataFrame]:
+    results: dict[str, pd.DataFrame] = {}
+    for target in TARGET_COLS:
+        evaluated = evaluate_target_weight(target, aligned, candidates, weights)
+        results[target] = pd.DataFrame(
+            [{**evaluated, "rank": 1, "eligible": True, "source": "coarse"}]
+        )
+    return results
+
+
+def minimal_submission_frames() -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
+    sample = pd.DataFrame(
+        {
+            "forecast_id": [1],
+            "forecast_kst_dtm": ["2025-01-01 01:00:00"],
+            **{target: [0.0] for target in TARGET_COLS},
+        }
+    )
+    submissions = {
+        "a": sample.assign(**{target: 1_000.0 for target in TARGET_COLS}),
+        "b": sample.assign(**{target: 2_000.0 for target in TARGET_COLS}),
+    }
+    return sample, submissions
+
+
 def test_enumerate_simplex_uses_exact_integer_units_for_point_10_and_point_05() -> None:
     coarse = enumerate_simplex(2, step=0.10)
     refined = enumerate_simplex(2, step=0.05)
@@ -71,9 +143,16 @@ def test_enumerate_simplex_uses_exact_integer_units_for_point_10_and_point_05() 
         ([0.70, 0.30], ["lgb", "xgb"], True),
         ([0.70 + 4e-9, 0.30 - 4e-9], ["lgb", "xgb"], False),
         ([0.60, 0.25, 0.15], ["lgb", "lgb", "xgb"], True),
+        ([0.20, 0.65, 0.15], ["lgb", "lgb", "xgb"], True),
+        ([0.20, 0.650000004, 0.149999996], ["lgb", "lgb", "xgb"], False),
         ([0.60, 0.30, 0.10], ["lgb", "lgb", "xgb"], False),
         ([0.20] * 5, ["a", "b", "c", "d", "e"], True),
         ([1 / 6] * 6, ["a", "b", "c", "d", "e", "f"], False),
+        (
+            [0.20, 0.20, 0.20, 0.20, 0.20 - 1e-12, 1e-12],
+            ["a", "b", "c", "d", "e", "f"],
+            False,
+        ),
         ([0.60, 0.39], ["a", "b"], False),
         ([0.60, 0.400000004], ["a", "b"], True),
         ([-0.01, 0.31, 0.70], ["a", "b", "c"], False),
@@ -120,6 +199,77 @@ def test_evaluate_target_weight_uses_official_fold_scores() -> None:
     )
     assert result["objective"] == result["robust_score"]
     assert result["support"] == 2
+
+
+@pytest.mark.parametrize("boundary", [0.06, 0.08])
+def test_coarse_and_refine_search_call_the_shared_official_metric_at_boundaries(
+    monkeypatch: pytest.MonkeyPatch,
+    boundary: float,
+) -> None:
+    target = "kpx_group_1"
+    capacity = CAPACITY_KWH[target]
+    actual = np.full(6, capacity * 0.50)
+    aligned = synthetic_aligned(
+        {
+            "a": actual + capacity * boundary,
+            "b": actual + capacity * boundary,
+        },
+        actual=actual,
+        targets=[target] * 6,
+        folds=["F1", "F1", "F2", "F2", "F3", "F3"],
+        families={"a": "lgb", "b": "xgb"},
+    )
+    calls: list[tuple[str, np.ndarray, np.ndarray]] = []
+    shared_metric = official_group_metrics
+
+    def spy(target_name: str, actual_values: np.ndarray, forecast: np.ndarray) -> dict:
+        calls.append((target_name, actual_values.copy(), forecast.copy()))
+        return shared_metric(target_name, actual_values, forecast)
+
+    monkeypatch.setattr(optimizer, "official_group_metrics", spy)
+
+    coarse = coarse_target_search(target, aligned, ["a", "b"])
+
+    assert len(calls) == len(coarse) * 3
+    for row in coarse.to_dict(orient="records"):
+        expected = []
+        for fold_id in row["fold_ids"]:
+            mask = aligned["a"]["fold_id"].eq(fold_id)
+            metrics = shared_metric(
+                target,
+                aligned["a"].loc[mask, "actual"].to_numpy(dtype=float),
+                aligned["a"].loc[mask, "prediction"].to_numpy(dtype=float),
+            )
+            assert metrics["official_ficr"] == (1.0 if boundary == 0.06 else 0.75)
+            expected.append(metrics["official_score"])
+        assert row["fold_scores"] == tuple(expected)
+
+    calls.clear()
+    refine_target_search(target, aligned, coarse, ["a", "b"])
+    assert calls
+    assert all(call[0] == target for call in calls)
+
+
+def test_search_rules_reject_non_frozen_grid_or_retention_values() -> None:
+    target = "kpx_group_1"
+    actual = np.full(6, 10_800.0)
+    aligned = synthetic_aligned(
+        {"a": actual + 100.0, "b": actual + 200.0},
+        actual=actual,
+        targets=[target] * 6,
+        folds=["F1", "F1", "F2", "F2", "F3", "F3"],
+        families={"a": "lgb", "b": "xgb"},
+    )
+    coarse = coarse_target_search(target, aligned, ["a", "b"])
+
+    with pytest.raises(ValueError, match="frozen.*0.10"):
+        coarse_target_search(target, aligned, ["a", "b"], step=0.20)
+    with pytest.raises(ValueError, match="frozen.*10"):
+        coarse_target_search(target, aligned, ["a", "b"], top_k=5)
+    with pytest.raises(ValueError, match="frozen.*0.05"):
+        refine_target_search(target, aligned, coarse, ["a", "b"], step=0.10)
+    with pytest.raises(ValueError, match="frozen.*10"):
+        refine_target_search(target, aligned, coarse, ["a", "b"], top_k=5)
 
 
 def test_coarse_target_search_keeps_deterministic_top_10_with_lexicographic_ties() -> (
@@ -183,69 +333,209 @@ def test_refine_target_search_tracks_parent_and_adopts_only_two_fold_improvement
     assert (0.50, 0.50) in refined["weights"].tolist()
 
 
+def test_refine_counts_tiny_strict_positive_deltas_without_tolerance() -> None:
+    target = "kpx_group_1"
+    actual = np.full(6, 10_800.0)
+    tiny_candidate_gap = 4e-7
+    a_residual = np.full(6, 400.0)
+    b_residual = np.asarray(
+        [400.0 + tiny_candidate_gap] * 4 + [400.0, 400.0], dtype=float
+    )
+    aligned = synthetic_aligned(
+        {"a": actual + a_residual, "b": actual + b_residual},
+        actual=actual,
+        targets=[target] * 6,
+        folds=["F1", "F1", "F2", "F2", "F3", "F3"],
+        families={"a": "lgb", "b": "xgb"},
+    )
+    parent = evaluate_target_weight(target, aligned, ["a", "b"], [0.50, 0.50])
+    shifted = evaluate_target_weight(target, aligned, ["a", "b"], [0.55, 0.45])
+    deltas = np.asarray(shifted["fold_scores"]) - np.asarray(parent["fold_scores"])
+    assert 0.0 < deltas[0] < 1e-12
+    assert 0.0 < deltas[1] < 1e-12
+    assert deltas[2] == 0.0
+    reversed_shift = evaluate_target_weight(target, aligned, ["a", "b"], [0.45, 0.55])
+    reversed_deltas = np.asarray(reversed_shift["fold_scores"]) - np.asarray(
+        parent["fold_scores"]
+    )
+    assert -1e-12 < reversed_deltas[0] < 0.0
+    assert -1e-12 < reversed_deltas[1] < 0.0
+    assert reversed_deltas[2] == 0.0
+    coarse = pd.DataFrame([{**parent, "rank": 1, "source": "coarse"}])
+
+    refined = refine_target_search(target, aligned, coarse, ["a", "b"])
+
+    tiny_improvement = refined[
+        refined["weights"].map(lambda value: value == (0.55, 0.45))
+    ].iloc[0]
+    assert tiny_improvement["improved_folds"] == 2
+    assert (0.45, 0.55) not in refined["weights"].tolist()
+
+
+def test_ranking_preserves_a_real_four_e_minus_13_objective_difference() -> None:
+    target = "kpx_group_1"
+    actual = np.full(6, 10_800.0)
+    aligned = synthetic_aligned(
+        {
+            "a": actual + 400.0,
+            "b": actual + 400.0 + 2e-7,
+        },
+        actual=actual,
+        targets=[target] * 6,
+        folds=["F1", "F1", "F2", "F2", "F3", "F3"],
+        families={"a": "lgb", "b": "xgb"},
+    )
+
+    coarse = coarse_target_search(target, aligned, ["a", "b"])
+
+    best = coarse.iloc[0]
+    next_best = coarse.iloc[1]
+    difference = float(best["objective"] - next_best["objective"])
+    assert best["weights"] == (0.70, 0.30)
+    assert 4e-13 < difference < 5e-13
+
+
 def test_choose_global_target_weights_applies_exact_nine_fold_objective_and_worst_penalty() -> (
     None
 ):
-    candidates = ["a", "b"]
-    families = {"a": "lgb", "b": "xgb"}
-    actual: list[float] = []
-    targets: list[str] = []
-    folds: list[str] = []
-    predictions = {"a": [], "b": []}
-    target_results: dict[str, pd.DataFrame] = {}
-    selected_scores = {
-        "kpx_group_1": (0.91, 0.89, 0.90),
-        "kpx_group_2": (0.88, 0.90, 0.89),
-        "kpx_group_3": (0.87, 0.86, 0.88),
-    }
-    for target_index, target in enumerate(TARGET_COLS):
-        target_actual = CAPACITY_KWH[target] * 0.50
-        for fold_index in range(3):
-            actual.append(target_actual)
-            targets.append(target)
-            folds.append(f"F{fold_index + 1}")
-            predictions["a"].append(target_actual)
-            predictions["b"].append(target_actual + 100.0)
-        scores = selected_scores[target]
-        target_results[target] = pd.DataFrame(
-            [
-                {
-                    "rank": 1,
-                    "weights": (0.60, 0.40),
-                    "fold_scores": scores,
-                    "mean_score": float(np.mean(scores)),
-                    "score_std": float(np.std(scores)),
-                    "robust_score": float(np.mean(scores) - 0.3 * np.std(scores)),
-                    "objective": float(np.mean(scores) - 0.3 * np.std(scores)),
-                    "support": 2,
-                    "eligible": True,
-                }
-            ]
-        )
-    aligned = synthetic_aligned(
-        predictions,
-        actual=actual,
-        targets=targets,
-        folds=folds,
-        families=families,
-    )
+    candidates = ("a", "b")
+    aligned = three_target_aligned()
+    target_results = valid_target_results(aligned, candidates)
 
     result = choose_global_target_weights(target_results, aligned, candidates)
 
     nine_scores = np.asarray(
-        [score for target in TARGET_COLS for score in selected_scores[target]]
+        [
+            score
+            for target in TARGET_COLS
+            for score in target_results[target].iloc[0]["fold_scores"]
+        ]
     )
     target_robust = {
-        target: np.mean(scores) - 0.3 * np.std(scores)
-        for target, scores in selected_scores.items()
+        target: float(target_results[target].iloc[0]["robust_score"])
+        for target in TARGET_COLS
     }
-    worst_drop = max(1.0 - value for value in target_robust.values())
+    atomic_best = {
+        target: max(
+            evaluate_target_weight(target, aligned, candidates, weight)["robust_score"]
+            for weight in ((1.0, 0.0), (0.0, 1.0))
+        )
+        for target in TARGET_COLS
+    }
+    worst_drop = max(
+        atomic_best[target] - target_robust[target] for target in TARGET_COLS
+    )
     expected_robust = float(nine_scores.mean() - 0.3 * nine_scores.std())
     assert result["fold_scores"] == tuple(nine_scores)
     assert result["robust_score"] == pytest.approx(expected_robust)
     assert result["worst_target_drop"] == pytest.approx(worst_drop)
     assert result["objective"] == pytest.approx(expected_robust - 0.1 * worst_drop)
     assert result["target_weights"] == {target: (0.60, 0.40) for target in TARGET_COLS}
+
+
+def test_global_selection_infers_result_candidate_order_ignores_non_pool_atomic_and_builds() -> (
+    None
+):
+    base = three_target_aligned(candidate_order=("b", "a"), include_perfect_extra=True)
+    target_results = valid_target_results(base, ("a", "b"))
+
+    selected = choose_global_target_weights(target_results, base)
+    oof, fold_metrics, validation_metrics = build_ensemble_oof(
+        base,
+        selected["target_weights"],
+        selected["candidates"],
+    )
+
+    assert selected["candidates"] == ("a", "b")
+    assert all(value < 1.0 for value in selected["best_atomic_robust_scores"].values())
+    assert len(oof) == len(base["a"])
+    assert len(fold_metrics) == 9
+    assert validation_metrics["target"].tolist() == TARGET_COLS
+
+
+@pytest.mark.parametrize(
+    "fold_ids",
+    [
+        ("F1", "F2"),
+        ("wrong-1", "wrong-2", "wrong-3"),
+        ("F1", "F2", "F3", "F4"),
+    ],
+)
+def test_global_selection_rejects_non_exact_three_aligned_folds(
+    fold_ids: tuple[str, ...],
+) -> None:
+    aligned = three_target_aligned()
+    target_results = valid_target_results(aligned)
+    row = target_results[TARGET_COLS[0]].iloc[0].copy()
+    row["fold_ids"] = fold_ids
+    row["fold_scores"] = tuple([row["fold_scores"][0]] * len(fold_ids))
+    target_results[TARGET_COLS[0]] = pd.DataFrame([row])
+
+    with pytest.raises(ValueError, match="exact aligned fold IDs"):
+        choose_global_target_weights(target_results, aligned)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ("target", "target identity"),
+        ("candidates", "candidate order"),
+        ("weight_length", "weight length"),
+        ("constraints", "constraints"),
+        ("scores", "fold scores"),
+        ("summary", "score summary"),
+        ("non_finite", "finite"),
+    ],
+)
+def test_global_selection_rejects_incompatible_result_rows(
+    mutation: str,
+    message: str,
+) -> None:
+    aligned = three_target_aligned()
+    target_results = valid_target_results(aligned)
+    target = TARGET_COLS[0]
+    row = target_results[target].iloc[0].copy()
+    if mutation == "target":
+        row["target"] = TARGET_COLS[1]
+    elif mutation == "candidates":
+        row["candidates"] = ("b", "a")
+    elif mutation == "weight_length":
+        row["weights"] = (1.0,)
+    elif mutation == "constraints":
+        row["weights"] = (0.80, 0.20)
+    elif mutation == "scores":
+        row["fold_scores"] = tuple(score + 1e-6 for score in row["fold_scores"])
+    elif mutation == "summary":
+        row["robust_score"] += 1e-6
+    else:
+        row["mean_score"] = np.nan
+    target_results[target] = pd.DataFrame([row])
+
+    with pytest.raises(ValueError, match=message):
+        choose_global_target_weights(
+            target_results,
+            aligned,
+            ("a", "b") if mutation == "candidates" else None,
+        )
+
+
+def test_global_and_local_exact_ties_use_the_same_lexicographic_weight_order() -> None:
+    aligned = three_target_aligned(identical=True)
+    target_results: dict[str, pd.DataFrame] = {}
+    for target in TARGET_COLS:
+        rows = []
+        for rank, weights in enumerate(((0.70, 0.30), (0.30, 0.70)), start=1):
+            evaluated = evaluate_target_weight(target, aligned, ("a", "b"), weights)
+            rows.append({**evaluated, "rank": rank, "eligible": True})
+        target_results[target] = pd.DataFrame(rows)
+
+    local = coarse_target_search(TARGET_COLS[0], aligned, ("a", "b"))
+    global_result = choose_global_target_weights(target_results, aligned)
+
+    assert local.iloc[0]["weights"] == (0.30, 0.70)
+    assert global_result["target_weights"] == {
+        target: (0.30, 0.70) for target in TARGET_COLS
+    }
 
 
 def test_build_ensemble_oof_preserves_exact_aligned_keys_and_builds_metric_frames() -> (
@@ -327,7 +617,12 @@ def test_build_submission_preserves_sample_keys_aligns_candidates_and_clips_capa
         "kpx_group_3": {"a": 0.50, "b": 0.50},
     }
 
-    submission = build_submission({"a": a, "b": b}, weights, sample)
+    submission = build_submission(
+        {"a": a, "b": b},
+        weights,
+        sample,
+        {"a": "lgb", "b": "xgb"},
+    )
 
     pd.testing.assert_frame_equal(
         submission.loc[:, ["forecast_id", "forecast_kst_dtm"]],
@@ -344,3 +639,42 @@ def test_build_submission_preserves_sample_keys_aligns_candidates_and_clips_capa
         expected[target] = expected[target].clip(0.0, CAPACITY_KWH[target])
     pd.testing.assert_frame_equal(submission.loc[:, TARGET_COLS], expected)
     assert np.isfinite(submission[TARGET_COLS].to_numpy(dtype=float)).all()
+
+
+def test_build_submission_uses_authoritative_families_for_family_cap() -> None:
+    sample, submissions = minimal_submission_frames()
+    weights = {target: {"a": 0.50, "b": 0.50} for target in TARGET_COLS}
+
+    with pytest.raises(ValueError, match="family.*constraints"):
+        build_submission(
+            submissions,
+            weights,
+            sample,
+            {"a": "lightgbm", "b": "lightgbm"},
+        )
+
+    built = build_submission(
+        submissions,
+        weights,
+        sample,
+        {"a": "lightgbm", "b": "xgboost"},
+    )
+    assert built[TARGET_COLS].iloc[0].tolist() == [1_500.0, 1_500.0, 1_500.0]
+
+
+@pytest.mark.parametrize(
+    "candidate_families",
+    [
+        {"a": "lgb"},
+        {"a": "lgb", "b": "xgb", "extra": "cat"},
+        {"a": "lgb", "b": ""},
+    ],
+)
+def test_build_submission_rejects_non_authoritative_family_mapping(
+    candidate_families: dict[str, str],
+) -> None:
+    sample, submissions = minimal_submission_frames()
+    weights = {target: {"a": 0.50, "b": 0.50} for target in TARGET_COLS}
+
+    with pytest.raises(ValueError, match="candidate_families"):
+        build_submission(submissions, weights, sample, candidate_families)
