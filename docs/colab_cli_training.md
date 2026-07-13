@@ -50,7 +50,7 @@ python scripts/colab_train.py --gpu L4 --merge-results -- \
 
 ```bash
 python scripts/colab_train.py --gpu T4 --keep -- \
-  python train_xgboost_high_wind_features.py
+  python train_gbdt_candidates_v2.py --candidates stage1
 ```
 
 같은 이름의 세션을 새 GPU 타입으로 다시 만들려면 `--force-new`을 사용합니다.
@@ -71,8 +71,8 @@ python scripts/colab_train.py --session seawind-a100 --gpu A100 --force-new -- \
 로컬에서 직접 GPU 설정을 테스트할 때도 같은 환경변수를 사용할 수 있습니다.
 
 ```bash
-SEAWIND_USE_GPU=1 python train_xgboost_wind_features.py
-SEAWIND_USE_GPU=1 python train_catboost_wind_features.py
+SEAWIND_USE_GPU=1 python train_gbdt_backbone_v3.py --skip-integrity-audit
+SEAWIND_USE_GPU=1 python train_gbdt_weight_sweep_v3.py
 ```
 
 ## 기존 산출물이 필요한 명령
@@ -81,7 +81,7 @@ weighted ensemble 학습처럼 기존 `open/*_models/`와 제출 파일을 입�
 
 ```bash
 python scripts/colab_train.py --gpu T4 --include-existing-outputs -- \
-  python train_gbdt_weighted_ensemble.py
+  python train_gbdt_weighted_ensemble_v2.py
 ```
 
 현재 보고서 상태까지 원격으로 가져가야 하면 `--include-reports`도 추가합니다.

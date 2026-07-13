@@ -1,0 +1,48 @@
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ALLOWED_ROOT_PYTHON = {
+    "accelerator_config.py",
+    "analyze_gbdt_clipping_policy_v2.py",
+    "analyze_gbdt_feature_builder_v2.py",
+    "analyze_scada_probability_gate_v2.py",
+    "analyze_scada_regimes.py",
+    "features_gbdt_v2.py",
+    "report_results.py",
+    "serve_dashboard.py",
+    "train_gbdt_backbone_v3.py",
+    "train_gbdt_candidates_v2.py",
+    "train_gbdt_shared_capacity_v2.py",
+    "train_gbdt_weight_sweep_v3.py",
+    "train_gbdt_weighted_ensemble_v2.py",
+    "train_gbdt_weighted_ensemble_v2_insight.py",
+    "validation_gbdt_v2.py",
+    "validation_gbdt_v3.py",
+    "weights_gbdt_v3.py",
+}
+OPERATIONAL_DOCS = [
+    ROOT / "README.md",
+    ROOT / "docs/dashboard_usage.md",
+    ROOT / "docs/colab_cli_training.md",
+    ROOT / "docs/training_backend_switch.md",
+]
+
+
+class V2V3SourceScopeTests(unittest.TestCase):
+    def test_root_python_matches_approved_dependency_closure(self) -> None:
+        actual = {path.name for path in ROOT.glob("*.py")}
+        self.assertEqual(actual, ALLOWED_ROOT_PYTHON)
+
+    def test_documented_python_entrypoints_exist(self) -> None:
+        missing = []
+        for document in OPERATIONAL_DOCS:
+            for match in re.findall(r"(?<![\w/])([\w./-]+\.py)\b", document.read_text()):
+                path = ROOT / match
+                if not path.exists():
+                    missing.append(f"{document.relative_to(ROOT)} -> {match}")
+        self.assertEqual(missing, [])
