@@ -299,12 +299,29 @@ def test_train_stopped_candidate_uses_fold_specific_features_and_strict_cache_si
 
     config = result["config"]
     assert config["probability_cache_signature"] == "stopped-cache-v3"
-    assert set(config["feature_schema_hashes"]) == set(TARGET_COLS)
+    assert set(config["base_feature_schema_hashes"]) == set(TARGET_COLS)
+    assert set(config["augmented_feature_schema_hashes"]) == set(TARGET_COLS)
+    assert all(
+        config["base_feature_schema_hashes"][target]
+        != config["augmented_feature_schema_hashes"][target]
+        for target in TARGET_COLS
+    )
+    expected_fold_keys = {
+        f"{fold.target}|{fold.fold_id}"
+        for fold in group3.rolling_fold_definitions()
+    }
+    assert set(config["fold_feature_schema_hashes"]) == expected_fold_keys
+    assert len(config["fold_feature_schema_hashes"]) == 9
     assert config["feature_counts"] == {target: 3 for target in TARGET_COLS}
     assert all(
         schema[-2:] == ["p_stopped", "p_stopped_prior_fallback"]
         for schema in config["feature_schemas"].values()
     )
+    assert set(config["fold_actual_objectives"]) == expected_fold_keys
+    assert len(config["fold_actual_objectives"]) == 9
+    assert config["final_actual_objectives"] == {
+        target: "regression_l1" for target in TARGET_COLS
+    }
     assert result["oof"]["target"].nunique() == 3
     assert result["test_predictions"][TARGET_COLS].notna().all().all()
 
@@ -316,6 +333,51 @@ def test_train_stopped_candidate_uses_fold_specific_features_and_strict_cache_si
     )
     assert reused["reused"] is True
     assert len(fit_calls) == 12
+
+
+@pytest.mark.parametrize(
+    "tampered_field",
+    [
+        "probability_cache_signature",
+        "augmented_feature_schema_hashes",
+        "training_code_hashes",
+        "fold_schema_version",
+    ],
+)
+def test_stopped_candidate_rebuilds_when_stored_signature_payload_is_tampered(
+    tmp_path,
+    monkeypatch,
+    tampered_field,
+):
+    bundle = tiny_bundle()
+    probability_bundle = tiny_stopped_bundle(bundle)
+    fit_calls = []
+
+    def fake_fit_weighted_model(**kwargs):
+        fit_calls.append(kwargs)
+        return FakeWeightedModel()
+
+    monkeypatch.setattr(group3, "fit_weighted_model", fake_fit_weighted_model)
+    first = train_stopped_candidate(
+        tiny_selected_specs(), bundle, probability_bundle, tmp_path
+    )
+    config_path = Path(first["paths"]["config"])
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    if tampered_field == "augmented_feature_schema_hashes":
+        config[tampered_field]["kpx_group_1"] = "tampered"
+    elif tampered_field == "training_code_hashes":
+        code_path = sorted(config[tampered_field])[0]
+        config[tampered_field][code_path] = "tampered"
+    else:
+        config[tampered_field] = "tampered"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    rebuilt = train_stopped_candidate(
+        tiny_selected_specs(), bundle, probability_bundle, tmp_path
+    )
+
+    assert rebuilt["reused"] is False
+    assert len(fit_calls) == 24
 
 
 def test_phase2_grid_has_only_predeclared_group3_settings():

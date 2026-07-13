@@ -513,11 +513,16 @@ def _power_target_spec(source: TargetCandidateSpec, run_id: str) -> TargetCandid
 def stopped_signature_payload(
     selected_target_specs: dict[str, TargetCandidateSpec],
     probability_cache_signature: str,
+    base_feature_schemas: dict[str, list[str]],
     feature_schemas: dict[str, list[str]],
     full_oof_key_fingerprint: str,
 ) -> dict[str, Any]:
     family = _validate_stopped_target_specs(selected_target_specs)
-    schema_hashes = {
+    base_schema_hashes = {
+        target: canonical_sha256(base_feature_schemas[target])
+        for target in TARGET_COLS
+    }
+    augmented_schema_hashes = {
         target: canonical_sha256(feature_schemas[target])
         for target in TARGET_COLS
     }
@@ -536,14 +541,16 @@ def stopped_signature_payload(
         "full_oof_key_fingerprint": full_oof_key_fingerprint,
         "probability_cache_signature": probability_cache_signature,
         "feature_schemas": feature_schemas,
-        "feature_schema_hashes": schema_hashes,
+        "base_feature_schema_hashes": base_schema_hashes,
+        "augmented_feature_schema_hashes": augmented_schema_hashes,
         "feature_counts": {
             target: len(feature_schemas[target]) for target in TARGET_COLS
         },
         "fold_feature_schema_hashes": {
-            fold.fold_id: {
-                "train": schema_hashes[fold.target],
-                "valid": schema_hashes[fold.target],
+            f"{fold.target}|{fold.fold_id}": {
+                "base": base_schema_hashes[fold.target],
+                "train_augmented": augmented_schema_hashes[fold.target],
+                "valid_augmented": augmented_schema_hashes[fold.target],
             }
             for fold in rolling_fold_definitions()
         },
@@ -553,17 +560,47 @@ def stopped_signature_payload(
     }
 
 
+def strict_stopped_config_matches(
+    path: Path,
+    expected_signature: str,
+    expected_payload: dict[str, Any],
+) -> bool:
+    if not path.exists():
+        return False
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    stored_payload = {
+        field: config.get(field) for field in expected_payload
+    }
+    return bool(
+        config.get("artifact_signature") == expected_signature
+        and stored_payload == expected_payload
+        and canonical_sha256(stored_payload) == expected_signature
+    )
+
+
 def load_stopped_result(
     selected_target_specs: dict[str, TargetCandidateSpec],
     paths: dict[str, Path],
     *,
     expected_signature: str,
+    expected_signature_payload: dict[str, Any],
     expected_oof: pd.DataFrame,
     reused: bool = False,
 ) -> dict[str, Any]:
     config = json.loads(paths["config"].read_text(encoding="utf-8"))
     if config.get("artifact_signature") != expected_signature:
         raise ValueError("stopped candidate artifact signature mismatch")
+    stored_signature_payload = {
+        field: config.get(field) for field in expected_signature_payload
+    }
+    if (
+        stored_signature_payload != expected_signature_payload
+        or canonical_sha256(stored_signature_payload) != expected_signature
+    ):
+        raise ValueError("stopped candidate signature payload mismatch")
     if config.get("selected_target_specs") != {
         target: asdict(selected_target_specs[target]) for target in TARGET_COLS
     }:
@@ -608,6 +645,7 @@ def train_stopped_candidate(
 
     base_train: dict[str, pd.DataFrame] = {}
     base_test: dict[str, pd.DataFrame] = {}
+    base_feature_schemas: dict[str, list[str]] = {}
     feature_schemas: dict[str, list[str]] = {}
     for target in TARGET_COLS:
         source = selected_target_specs[target]
@@ -615,6 +653,7 @@ def train_stopped_candidate(
         target_test = coerce_numeric_frame(bundle.x_test[target].loc[:, target_train.columns])
         base_train[target] = target_train
         base_test[target] = target_test
+        base_feature_schemas[target] = target_train.columns.tolist()
         feature_schemas[target] = [
             *target_train.columns.tolist(),
             "p_stopped",
@@ -624,6 +663,7 @@ def train_stopped_candidate(
     signature_payload = stopped_signature_payload(
         selected_target_specs,
         probability_bundle.cache_signature,
+        base_feature_schemas,
         feature_schemas,
         expected_oof_fingerprint,
     )
@@ -649,11 +689,14 @@ def train_stopped_candidate(
             for target in TARGET_COLS
         ],
     ]
-    if all(path.exists() for path in required) and strict_config_matches(paths["config"], signature):
+    if all(path.exists() for path in required) and strict_stopped_config_matches(
+        paths["config"], signature, signature_payload
+    ):
         return load_stopped_result(
             selected_target_specs,
             paths,
             expected_signature=signature,
+            expected_signature_payload=signature_payload,
             expected_oof=expected_keys,
             reused=True,
         )
@@ -666,7 +709,8 @@ def train_stopped_candidate(
     fold_metric_rows: list[dict[str, Any]] = []
     final_n_estimators: dict[str, int] = {}
     final_weight_normalization: dict[str, float] = {}
-    actual_objectives: dict[str, str] = {}
+    fold_actual_objectives: dict[str, str] = {}
+    final_actual_objectives: dict[str, str] = {}
 
     for target in TARGET_COLS:
         source = selected_target_specs[target]
@@ -710,7 +754,7 @@ def train_stopped_candidate(
                     f"{run_id} {target} {fold.fold_id}: objective mismatch "
                     f"expected={source.objective} actual={actual_objective}"
                 )
-            actual_objectives[target] = actual_objective
+            fold_actual_objectives[f"{target}|{fold.fold_id}"] = actual_objective
             iteration = best_iteration(model, source.max_estimators)
             target_iterations.append(iteration)
             pred_cf_raw = np.asarray(model.predict(x_valid), dtype=float)
@@ -784,6 +828,7 @@ def train_stopped_candidate(
         final_objective = actual_model_objective(final_model, family)
         if not objective_matches(source.objective, final_objective, family):
             raise ValueError(f"{run_id} {target}: final objective mismatch {final_objective}")
+        final_actual_objectives[target] = final_objective
         pred_test_cf = np.asarray(final_model.predict(x_test), dtype=float)
         pred_test_raw = pred_test_cf * CAPACITY_KWH[target]
         test_raw_predictions[target] = pred_test_raw
@@ -823,7 +868,8 @@ def train_stopped_candidate(
         **signature_payload,
         "artifact_signature": signature,
         "git_commit": git_commit(),
-        "actual_model_objectives": actual_objectives,
+        "fold_actual_objectives": fold_actual_objectives,
+        "final_actual_objectives": final_actual_objectives,
         "final_n_estimators": final_n_estimators,
         "final_weight_normalization_mean": final_weight_normalization,
         "weighted_early_stopping": True,
@@ -839,6 +885,7 @@ def train_stopped_candidate(
         selected_target_specs,
         paths,
         expected_signature=signature,
+        expected_signature_payload=signature_payload,
         expected_oof=expected_keys,
     )
 
