@@ -17,6 +17,7 @@ ALLOWED_ROOT_PYTHON = {
     "serve_dashboard.py",
     "train_gbdt_backbone_v3.py",
     "train_gbdt_candidates_v2.py",
+    "train_gbdt_group3_v3.py",
     "train_gbdt_shared_capacity_v2.py",
     "train_gbdt_weight_sweep_v3.py",
     "train_gbdt_weighted_ensemble_v2.py",

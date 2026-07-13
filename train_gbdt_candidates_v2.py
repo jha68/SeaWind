@@ -521,6 +521,8 @@ def fold_masks(labels: pd.DataFrame, target: str, fold: Any) -> tuple[pd.Series,
 
 def target_hyperparams(target: str, family: str, profile: str = "default") -> dict[str, Any]:
     if family == "lightgbm":
+        if profile == "g3_stronger_lambda" and target == "kpx_group_3":
+            return {"num_leaves": 31, "min_child_samples": 120, "reg_lambda": 6.0, "colsample_bytree": 0.70}
         if profile == "g3_stronger" and target == "kpx_group_3":
             return {"num_leaves": 31, "min_child_samples": 120, "reg_lambda": 4.0, "colsample_bytree": 0.70}
         if target == "kpx_group_3":
