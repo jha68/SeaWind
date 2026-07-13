@@ -266,6 +266,7 @@ def _cache_payload(bundle: Any, scada: pd.DataFrame, folds: list[Any]) -> dict[s
         {"forecast_kst_dtm": pd.to_datetime(bundle.base.test_df["forecast_kst_dtm"])}
     )
     feature_hashes = {}
+    target_availability_hashes = {}
     for target in TARGET_COLS:
         train_features = select_feature_frame(bundle.x_train[target], FEATURE_FAMILY)
         test_features = select_feature_frame(bundle.x_test[target], FEATURE_FAMILY)
@@ -274,6 +275,11 @@ def _cache_payload(bundle: Any, scada: pd.DataFrame, folds: list[Any]) -> dict[s
             "train": _frame_hash(train_features),
             "test": _frame_hash(test_features),
         }
+        availability = pd.DataFrame(
+            {"available": bundle.base.train_df[target].notna().astype(np.uint8)},
+            index=bundle.base.train_df.index,
+        )
+        target_availability_hashes[target] = _frame_hash(availability)
     code_path = Path(__file__)
     code_hash = hashlib.sha256(code_path.read_bytes()).hexdigest()
     return {
@@ -285,6 +291,7 @@ def _cache_payload(bundle: Any, scada: pd.DataFrame, folds: list[Any]) -> dict[s
         "test_time_hash": _frame_hash(test_times),
         "scada_label_hash": _frame_hash(scada),
         "feature_hashes": feature_hashes,
+        "target_availability_hashes": target_availability_hashes,
         "training_code_hash": code_hash,
         "random_state": RANDOM_STATE,
     }
@@ -417,10 +424,114 @@ def _rows_from_bundle(result: StoppedProbabilityBundle, bundle: Any) -> pd.DataF
     return pd.concat(rows, ignore_index=True)
 
 
+def _expected_probability_manifest(bundle: Any, folds: list[Any]) -> pd.DataFrame:
+    train = bundle.base.train_df.copy()
+    train["forecast_kst_dtm"] = pd.to_datetime(train["forecast_kst_dtm"])
+    test_times = pd.to_datetime(bundle.base.test_df["forecast_kst_dtm"])
+    rows: list[pd.DataFrame] = []
+
+    def append(
+        scope: str,
+        target: str,
+        fold_id: str,
+        partition: str,
+        index: pd.Index,
+        times: pd.Series,
+    ) -> None:
+        rows.append(
+            pd.DataFrame(
+                {
+                    "scope": scope,
+                    "target": target,
+                    "fold_id": fold_id,
+                    "partition": partition,
+                    "row_index": index.astype(int),
+                    "forecast_kst_dtm": pd.to_datetime(times.loc[index]).to_numpy(),
+                }
+            )
+        )
+
+    for fold in folds:
+        available = train[fold.target].notna()
+        train_mask = (
+            available
+            & train["forecast_kst_dtm"].ge(fold.train_start)
+            & train["forecast_kst_dtm"].lt(fold.train_end)
+        )
+        valid_mask = (
+            available
+            & train["forecast_kst_dtm"].ge(fold.valid_start)
+            & train["forecast_kst_dtm"].lt(fold.valid_end)
+        )
+        append(
+            "fold", fold.target, fold.fold_id, "train",
+            train.index[train_mask], train["forecast_kst_dtm"],
+        )
+        append(
+            "fold", fold.target, fold.fold_id, "valid",
+            train.index[valid_mask], train["forecast_kst_dtm"],
+        )
+    for target in TARGET_COLS:
+        final_index = train.index[train[target].notna()]
+        append(
+            "final", target, "final", "train",
+            final_index, train["forecast_kst_dtm"],
+        )
+        append(
+            "final", target, "final", "test",
+            bundle.base.test_df.index, test_times,
+        )
+    return pd.concat(rows, ignore_index=True)
+
+
+def _cache_rows_are_complete(
+    probabilities: pd.DataFrame,
+    metrics: pd.DataFrame,
+    bundle: Any,
+    folds: list[Any],
+) -> bool:
+    probability_keys = [
+        "scope", "target", "fold_id", "partition", "row_index", "forecast_kst_dtm"
+    ]
+    actual = probabilities.loc[:, probability_keys].copy()
+    expected = _expected_probability_manifest(bundle, folds)
+    if actual.duplicated(probability_keys[:-1]).any():
+        return False
+    try:
+        actual["row_index"] = actual["row_index"].astype(int)
+        actual["forecast_kst_dtm"] = pd.to_datetime(actual["forecast_kst_dtm"])
+    except (TypeError, ValueError):
+        return False
+    for frame in (actual, expected):
+        frame.sort_values(probability_keys, inplace=True)
+        frame.reset_index(drop=True, inplace=True)
+    if not actual.equals(expected):
+        return False
+
+    metric_columns = {
+        "target", "fold_id", "partition", "roc_auc", "average_precision",
+        "brier", "calibration_applied", "raw_brier", "calibrated_brier",
+    }
+    if not metric_columns.issubset(metrics.columns):
+        return False
+    metric_keys = ["target", "fold_id", "partition"]
+    if metrics.duplicated(metric_keys).any():
+        return False
+    actual_metric_keys = {
+        tuple(row)
+        for row in metrics.loc[:, metric_keys].astype(str).itertuples(index=False, name=None)
+    }
+    expected_metric_keys = {
+        (str(fold.target), str(fold.fold_id), "valid") for fold in folds
+    }
+    return actual_metric_keys == expected_metric_keys
+
+
 def _load_cached_bundle(
     cache_dir: Path,
     signature: str,
     bundle: Any,
+    folds: list[Any],
 ) -> StoppedProbabilityBundle | None:
     config_path = cache_dir / "cache_config.json"
     probabilities_path = cache_dir / "probabilities.csv"
@@ -444,6 +555,10 @@ def _load_cached_bundle(
     if not probabilities["p_stopped"].between(0.0, 1.0).all():
         return None
 
+    metrics = pd.read_csv(metrics_path, encoding="utf-8-sig")
+    if not _cache_rows_are_complete(probabilities, metrics, bundle, folds):
+        return None
+
     def dictionaries(scope: str, partition: str, keyed: bool) -> tuple[dict[Any, pd.Series], dict[Any, pd.Series]]:
         part = probabilities[
             probabilities["scope"].eq(scope) & probabilities["partition"].eq(partition)
@@ -461,14 +576,11 @@ def _load_cached_bundle(
     fold_valid, fold_valid_flags = dictionaries("fold", "valid", True)
     final_train, final_train_flags = dictionaries("final", "train", False)
     test, test_flags = dictionaries("final", "test", False)
-    expected_fold_keys = {
-        (fold.target, fold.fold_id) for fold in rolling_fold_definitions()
-    }
+    expected_fold_keys = {(fold.target, fold.fold_id) for fold in folds}
     if set(fold_train) != expected_fold_keys or set(fold_valid) != expected_fold_keys:
         return None
     if set(final_train) != set(TARGET_COLS) or set(test) != set(TARGET_COLS):
         return None
-    metrics = pd.read_csv(metrics_path, encoding="utf-8-sig")
     return StoppedProbabilityBundle(
         fold_train=fold_train,
         fold_valid=fold_valid,
@@ -497,7 +609,7 @@ def build_stopped_probability_bundle(
     folds = list(rolling_fold_definitions())
     payload = _cache_payload(bundle, scada, folds)
     signature = canonical_sha256(payload)
-    cached = _load_cached_bundle(cache_dir, signature, bundle)
+    cached = _load_cached_bundle(cache_dir, signature, bundle, folds)
     if cached is not None:
         return cached
 

@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -202,10 +203,32 @@ def test_truncated_probability_cache_is_rejected(tmp_path, monkeypatch):
     probabilities.iloc[:-1].to_csv(
         cache_dir / "probabilities.csv", index=False, encoding="utf-8-sig"
     )
+    config_path = cache_dir / "cache_config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["probabilities_file_hash"] = stopped._file_hash(
+        cache_dir / "probabilities.csv"
+    )
+    config_path.write_text(json.dumps(config), encoding="utf-8")
 
     rebuilt = build_stopped_probability_bundle(bundle, tmp_path / "train", cache_dir)
 
     assert rebuilt.reused is False
+
+
+def test_target_availability_change_invalidates_cache(tmp_path, monkeypatch):
+    bundle, scada, folds = _tiny_inputs()
+    monkeypatch.setattr(stopped, "load_stopped_hourly", lambda train_dir: scada.copy())
+    monkeypatch.setattr(stopped, "rolling_fold_definitions", lambda: folds)
+    monkeypatch.setattr(stopped, "select_feature_frame", lambda frame, family: frame.copy())
+    monkeypatch.setattr(stopped, "make_classifier", lambda: MeanClassifier())
+    cache_dir = tmp_path / "gbdt_stopped_probability_v3_models"
+
+    first = build_stopped_probability_bundle(bundle, tmp_path / "train", cache_dir)
+    bundle.base.train_df.loc[0, "kpx_group_1"] = np.nan
+    second = build_stopped_probability_bundle(bundle, tmp_path / "train", cache_dir)
+
+    assert first.cache_signature != second.cache_signature
+    assert second.reused is False
 
 
 def test_cache_signature_changes_when_scada_labels_change(tmp_path, monkeypatch):
