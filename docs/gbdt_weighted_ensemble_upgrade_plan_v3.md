@@ -424,6 +424,30 @@ Phase 1 산출물:
 - `reports/gbdt_v3_weight_sweep_report_ko.md`
 - family별 best weighted candidate와 submit 파일
 
+Phase 1 실행 결과: `PASS`
+
+- 모든 후보의 OOF row 수는 `48,265`이며 frozen fold/OOF fingerprint가 일치했다.
+- generation weight의 family별 best alpha는 LightGBM, CatBoost, XGBoost 모두 `2.25`였다.
+- LightGBM generation best `lgb_spatial_l1_genw_a225_v3`는 mean `0.598971`, robust `0.584065`다.
+- LightGBM coarse best가 v2 generation anchor robust `0.584187`보다 `0.000122` 낮아 사전 규칙에 따라 fine sweep은 실행하지 않았다.
+- CatBoost generation best `cat_spatial_mae_genw_a225_v3`는 mean `0.603321`, robust `0.588033`으로 Phase 1 전체 최고다.
+- XGBoost generation best `xgb_spatial_abs_genw_a225_v3`는 mean `0.600184`, robust `0.585354`다.
+- LightGBM official-focus best는 `beta=0.10`이며 mean `0.596404`, robust `0.580879`다. beta가 커질수록 전체 MAE는 낮아졌지만 official robust score는 하락했다.
+- LightGBM mixed best `lgb_spatial_l1_mixed_a225_b025_v3`는 mean `0.602053`, robust `0.586951`이지만 alpha=1.85 anchor 대비 test 총예측량이 `+6.60%` 이동해 distribution warning을 유지한다.
+- 분포 경고가 없는 LightGBM mixed best는 `lgb_spatial_l1_mixed_a225_b050_v3`이며 mean `0.600858`, robust `0.585275`다.
+- 기존 CatBoost alpha=1.85 backbone artifact는 validation eval weight를 실제로 전달하지 않은 것이 확인돼 Phase 1에서는 새 run id로 alpha 네 개를 동일 weighted `Pool` 경로에서 재학습했다.
+- 원격 학습 후보는 config에 Python/library/GPU 환경을 그대로 기록했고, family 내부 alpha 비교는 동일 원격 환경에서 수행했다.
+
+Phase 1 산출물:
+
+- `reports/analysis_runs/gbdt_v3_weight_sweep_summary.csv`
+- `reports/analysis_runs/gbdt_v3_weight_distribution_audit.csv`
+- `reports/analysis_runs/gbdt_v3_weight_sweep_target_robust.csv`
+- `reports/analysis_runs/gbdt_v3_weight_sweep_fold_metrics.csv`
+- `reports/analysis_runs/gbdt_v3_weight_sweep.json`
+- `reports/gbdt_v3_weight_sweep_report_ko.md`
+- 19개 candidate의 OOF/config/submit artifact와 family별 best model artifact
+
 ## Phase 2. Group 3 특화
 
 ### 2.1 Target별 family backbone 조합

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unittest
 
 import numpy as np
@@ -15,7 +16,9 @@ from train_gbdt_weight_sweep_v3 import (
     fit_fold_weights,
     mixed_candidate_specs,
     ordered_winner_families,
+    json_safe_payload,
     robust_score,
+    select_distribution_anchors,
     select_generation_winners,
     fit_weighted_model,
     validate_reference_artifact,
@@ -162,6 +165,26 @@ class WeightSweepCatalogTests(unittest.TestCase):
 
 
 class WeightSweepDecisionTests(unittest.TestCase):
+    def test_partial_summary_falls_back_when_alpha_185_is_absent(self) -> None:
+        summary = pd.DataFrame(
+            [
+                {"candidate": "lgb-a", "family": "lightgbm", "weight_kind": "generation", "alpha": 1.0},
+                {"candidate": "official", "family": "lightgbm", "weight_kind": "official", "alpha": None},
+                {"candidate": "cat-a", "family": "catboost", "weight_kind": "generation", "alpha": 2.25},
+            ]
+        )
+
+        self.assertEqual(
+            select_distribution_anchors(summary),
+            {"lightgbm": "lgb-a", "catboost": "cat-a"},
+        )
+
+    def test_nested_summary_is_json_safe(self) -> None:
+        payload = json_safe_payload({"winner": {"beta": float("nan")}})
+
+        self.assertIsNone(payload["winner"]["beta"])
+        json.dumps(payload, allow_nan=False)
+
     def test_partial_summary_orders_only_available_families(self) -> None:
         self.assertEqual(
             ordered_winner_families({"lightgbm": {"candidate": "lgb-a"}}),

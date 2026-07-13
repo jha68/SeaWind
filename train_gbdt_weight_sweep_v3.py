@@ -12,7 +12,7 @@ import pandas as pd
 from catboost import Pool
 
 from features_gbdt_v2 import CAPACITY_KWH, TARGET_COLS, build_feature_bundle, read_csv
-from report_results import build_dashboard, create_run_report
+from report_results import build_dashboard, create_run_report, json_safe as report_json_safe
 from train_gbdt_backbone_v3 import (
     actual_model_objective,
     file_sha256,
@@ -613,6 +613,21 @@ def ordered_winner_families(winners: dict[str, dict[str, Any]]) -> list[str]:
     return [family for family in ("lightgbm", "catboost", "xgboost") if family in winners]
 
 
+def select_distribution_anchors(summary: pd.DataFrame) -> dict[str, str]:
+    anchors: dict[str, str] = {}
+    for family, part in summary.groupby("family", sort=False):
+        generation = part.loc[part["weight_kind"].eq("generation")]
+        alpha185 = generation.loc[np.isclose(pd.to_numeric(generation["alpha"], errors="coerce"), 1.85)]
+        if not alpha185.empty:
+            anchor = alpha185.iloc[0]
+        elif not generation.empty:
+            anchor = generation.iloc[0]
+        else:
+            anchor = part.iloc[0]
+        anchors[str(family)] = str(anchor["candidate"])
+    return anchors
+
+
 def fine_sweep_allowed(best_robust: float, anchor_robust: float = V2_GENERATION_ANCHOR_ROBUST) -> bool:
     return bool(best_robust >= anchor_robust)
 
@@ -790,6 +805,10 @@ def json_records(frame: pd.DataFrame) -> list[dict[str, Any]]:
     return safe.to_dict(orient="records")
 
 
+def json_safe_payload(value: Any) -> Any:
+    return report_json_safe(value)
+
+
 def write_analysis_run(run: dict[str, Any], report_text: str) -> None:
     ANALYSIS_DIR.mkdir(parents=True, exist_ok=True)
     report_path = REPORT_DIR / f"{run['run_id']}_report_ko.md"
@@ -800,7 +819,8 @@ def write_analysis_run(run: dict[str, Any], report_text: str) -> None:
     run["report_markdown_ko"] = report_text
     run_path = ANALYSIS_DIR / f"{run['run_id']}.json"
     run["run_json_path"] = str(run_path)
-    run_path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    safe_run = json_safe_payload(run)
+    run_path.write_text(json.dumps(safe_run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
 
 
 def create_weight_sweep_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
@@ -813,16 +833,7 @@ def create_weight_sweep_summary(results: list[dict[str, Any]]) -> dict[str, Any]
         ["robust_score", "candidate"], ascending=[False, True]
     )
     winners = select_generation_winners(summary)
-    alpha185 = summary.loc[
-        summary["weight_kind"].eq("generation") & np.isclose(summary["alpha"].astype(float), 1.85)
-    ]
-    family_anchors = {
-        str(row["family"]): str(row["candidate"])
-        for row in alpha185.to_dict(orient="records")
-    }
-    missing_anchors = set(summary["family"]) - set(family_anchors)
-    if missing_anchors:
-        raise ValueError(f"Missing alpha=1.85 distribution anchors: {sorted(missing_anchors)}")
+    family_anchors = select_distribution_anchors(summary)
     distribution = distribution_rows(results)
     distribution_audit = build_distribution_audit(distribution, family_anchors)
     target_df = pd.DataFrame(target_robust_rows(results))

@@ -32,10 +32,10 @@
 - Produces: `fit_weight_policy(actual, target, policy) -> FittedWeightPolicy`
 - Produces: `FittedWeightPolicy.transform(actual, target) -> np.ndarray`
 
-- [ ] **Step 1: Write failing tests** for generation, official-focus, mixed multiplication, fold-train-only normalization, and invalid parameters.
-- [ ] **Step 2: Run red test** with `python -m unittest tests.test_weights_gbdt_v3 -v`; expect import failure because `weights_gbdt_v3` does not exist.
-- [ ] **Step 3: Implement minimal immutable policy objects** and raw/normalized weight calculations using the target capacity and official threshold `0.10 * capacity`.
-- [ ] **Step 4: Run green test** with `python -m unittest tests.test_weights_gbdt_v3 -v`; expect all tests to pass.
+- [x] **Step 1: Write failing tests** for generation, official-focus, mixed multiplication, fold-train-only normalization, and invalid parameters.
+- [x] **Step 2: Run red test** with `python -m unittest tests.test_weights_gbdt_v3 -v`; expect import failure because `weights_gbdt_v3` does not exist.
+- [x] **Step 3: Implement minimal immutable policy objects** and raw/normalized weight calculations using the target capacity and official threshold `0.10 * capacity`.
+- [x] **Step 4: Run green test** with `python -m unittest tests.test_weights_gbdt_v3 -v`; expect all tests to pass.
 
 ### Task 2: Candidate Catalog, Training, and Cache
 
@@ -48,10 +48,10 @@
 - Produces: `WeightSweepSpec`, `coarse_candidate_specs()`, `fine_generation_specs()`, `train_candidate()`.
 - Produces per candidate: submit CSV, OOF, fold metrics, validation metrics, raw test predictions, feature schema, config fingerprint, and dashboard prediction run.
 
-- [ ] **Step 1: Write failing catalog/signature tests** asserting exact family backbones, coarse alpha/beta grids, run-id uniqueness, and reference alpha=1.85 mapping.
-- [ ] **Step 2: Run red test** with `python -m unittest tests.test_train_gbdt_weight_sweep_v3 -v`; expect import failure.
-- [ ] **Step 3: Implement the catalog and trainer** using fitted fold-train normalization for fit/validation weights, unweighted official metrics for selection, strict artifact signatures, and explicit weighted eval MAE storage.
-- [ ] **Step 4: Run green unit tests** and compile the new modules.
+- [x] **Step 1: Write failing catalog/signature tests** asserting exact family backbones, coarse alpha/beta grids, run-id uniqueness, and reference alpha=1.85 mapping.
+- [x] **Step 2: Run red test** with `python -m unittest tests.test_train_gbdt_weight_sweep_v3 -v`; expect import failure.
+- [x] **Step 3: Implement the catalog and trainer** using fitted fold-train normalization for fit/validation weights, unweighted official metrics for selection, strict artifact signatures, and explicit weighted eval MAE storage.
+- [x] **Step 4: Run green unit tests** and compile the new modules.
 
 ### Task 3: Gates, Distribution Audit, and Phase Report
 
@@ -63,10 +63,10 @@
 - Produces: `select_generation_winners()`, `build_distribution_audit()`, `create_weight_sweep_summary()`.
 - Produces: `reports/analysis_runs/gbdt_v3_weight_sweep_summary.csv`, `reports/analysis_runs/gbdt_v3_weight_distribution_audit.csv`, `reports/analysis_runs/gbdt_v3_weight_sweep.json`, and `reports/gbdt_v3_weight_sweep_report_ko.md`.
 
-- [ ] **Step 1: Write failing pure-function tests** for robust score, LightGBM fine-sweep gate, family winner selection, and 5% volume warning.
-- [ ] **Step 2: Run red tests** and confirm failures are caused by missing functions.
-- [ ] **Step 3: Implement gate/report functions and CLI** supporting `--stage coarse`, `--stage fine`, `--stage all`, `--summary-only`, and explicit candidate selection.
-- [ ] **Step 4: Run all unit tests and compilation checks**.
+- [x] **Step 1: Write failing pure-function tests** for robust score, LightGBM fine-sweep gate, family winner selection, and 5% volume warning.
+- [x] **Step 2: Run red tests** and confirm failures are caused by missing functions.
+- [x] **Step 3: Implement gate/report functions and CLI** supporting `--stage coarse`, `--stage fine`, `--stage all`, `--summary-only`, and explicit candidate selection.
+- [x] **Step 4: Run all unit tests and compilation checks**.
 
 ### Task 4: Execute Full Phase 1 and Verify Artifacts
 
@@ -79,10 +79,10 @@
 - Consumes: local competition data and installed GBDT libraries.
 - Produces: family별 best generation alpha, LightGBM official/mixed comparison, OOF-aligned artifacts, prediction-distribution audit, dashboard run.
 
-- [ ] **Step 1: Run coarse sweep**, reusing validated alpha=1.85 artifacts.
-- [ ] **Step 2: Apply the predeclared fine-sweep gate** and run only eligible neighboring alpha candidates.
-- [ ] **Step 3: Rebuild summary/dashboard** and record Phase 1 results in the v3 plan.
-- [ ] **Step 4: Verify OOF fingerprints, duplicate/missing keys, candidate metrics, distribution warnings, dashboard manifest registration, and submission constraints**.
+- [x] **Step 1: Run coarse sweep**, reusing validated alpha=1.85 artifacts.
+- [x] **Step 2: Apply the predeclared fine-sweep gate** and run only eligible neighboring alpha candidates.
+- [x] **Step 3: Rebuild summary/dashboard** and record Phase 1 results in the v3 plan.
+- [x] **Step 4: Verify OOF fingerprints, duplicate/missing keys, candidate metrics, distribution warnings, dashboard manifest registration, and submission constraints**.
 
 ### Task 5: Publish to Main
 
