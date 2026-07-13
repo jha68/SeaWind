@@ -13,12 +13,22 @@ from analyze_gbdt_oof_v3 import (
     FROZEN_OOF_KEY_FINGERPRINT,
     FROZEN_OOF_ROWS,
     CandidateArtifact,
+    build_diagnostics_payload,
     candidate_fold_scores,
     candidate_registry,
+    condition_masks,
+    conditional_expert_gate,
+    ficr_segment_summary,
     load_aligned_oof,
+    official_top_errors,
+    oracle_summary,
+    pair_diagnostics,
+    pair_win_loss,
     robust_score,
+    select_ensemble_pool,
+    spread_diagnostics,
 )
-from validation_gbdt_v3 import FOLD_SCHEMA_VERSION, oof_key_fingerprint
+from validation_gbdt_v3 import CAPACITY_KWH, FOLD_SCHEMA_VERSION, official_group_metrics, oof_key_fingerprint
 
 
 EXPECTED_REGISTRY = [
@@ -102,6 +112,60 @@ def write_artifacts(
     for artifact, frame in zip(registry, frames, strict=True):
         write_candidate(data_dir, artifact, frame)
     return registry
+
+
+def diagnostic_aligned(
+    *,
+    actual: list[float] | np.ndarray,
+    predictions: dict[str, list[float] | np.ndarray],
+    folds: list[str] | np.ndarray | None = None,
+    timestamps: pd.DatetimeIndex | list[pd.Timestamp] | None = None,
+    targets: list[str] | np.ndarray | None = None,
+    families: dict[str, str] | None = None,
+) -> dict[str, pd.DataFrame]:
+    actual_values = np.asarray(actual, dtype=float)
+    row_count = len(actual_values)
+    folds = np.asarray(folds if folds is not None else ["G3-F1"] * row_count, dtype=object)
+    targets = np.asarray(targets if targets is not None else ["kpx_group_3"] * row_count, dtype=object)
+    timestamps = pd.DatetimeIndex(
+        timestamps if timestamps is not None else pd.date_range("2024-01-01", periods=row_count, freq="h")
+    )
+    families = families or {}
+
+    aligned: dict[str, pd.DataFrame] = {}
+    for candidate, prediction in predictions.items():
+        prediction_values = np.asarray(prediction, dtype=float)
+        capacities = pd.Series(targets).map(CAPACITY_KWH).to_numpy(dtype=float)
+        residual = prediction_values - actual_values
+        aligned[candidate] = pd.DataFrame(
+            {
+                "target": targets,
+                "fold_id": folds,
+                "forecast_kst_dtm": timestamps,
+                "actual": actual_values,
+                "prediction": prediction_values,
+                "candidate": candidate,
+                "family": families.get(candidate, candidate.split("_")[0]),
+                "residual": residual,
+                "abs_error": np.abs(residual),
+                "error_rate": np.abs(residual) / capacities,
+                "is_official_eval": actual_values >= capacities * 0.10,
+            }
+        )
+    return aligned
+
+
+def diagnostic_weather(aligned: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    timestamps = next(iter(aligned.values()))["forecast_kst_dtm"].reset_index(drop=True)
+    rows = len(timestamps)
+    return pd.DataFrame(
+        {
+            "forecast_kst_dtm": timestamps,
+            "gfs_ws100_mean": np.linspace(2.0, 20.0, rows),
+            "ldaps_ws50_mean": np.linspace(3.0, 19.0, rows),
+            "forecast_disagreement_index": np.arange(rows, dtype=float),
+        }
+    )
 
 
 def test_candidate_registry_is_deterministic_and_exactly_frozen() -> None:
@@ -286,3 +350,374 @@ def test_candidate_artifact_can_select_full_fingerprint_config_field() -> None:
     assert replace(artifact, config_fingerprint_field="full_oof_key_fingerprint").config_fingerprint_field == (
         "full_oof_key_fingerprint"
     )
+
+
+def test_official_top_errors_separates_scored_and_all_rows() -> None:
+    aligned = diagnostic_aligned(
+        actual=[1_000.0, 5_000.0, 6_000.0],
+        predictions={"a_candidate": [4_000.0, 7_000.0, 6_500.0]},
+    )
+
+    top_errors = official_top_errors(aligned, top_n=2)
+
+    assert set(top_errors["scope"]) == {"official", "all"}
+    official = top_errors[top_errors["scope"].eq("official")].sort_values("rank")
+    all_rows = top_errors[top_errors["scope"].eq("all")].sort_values("rank")
+    assert official["is_official_eval"].all()
+    assert official.iloc[0]["actual"] == 5_000.0
+    assert all_rows.iloc[0]["actual"] == 1_000.0
+    assert list(official["rank"]) == [1, 2]
+    assert list(all_rows["rank"]) == [1, 2]
+
+
+def test_ficr_segment_summary_honors_six_and_eight_percent_boundaries() -> None:
+    capacity = CAPACITY_KWH["kpx_group_3"]
+    aligned = diagnostic_aligned(
+        actual=[2_000.0, 5_000.0, 5_000.0, 5_000.0],
+        predictions={
+            "a_candidate": [2_000.0, 5_000.0 + 0.06 * capacity, 5_000.0 + 0.08 * capacity, 6_680.01]
+        },
+    )
+
+    summary = ficr_segment_summary(aligned)
+
+    counts = summary.set_index("ficr_class")["rows"].to_dict()
+    assert counts == {"failure": 1, "not_scored": 1, "success_3": 1, "success_4": 1}
+    assert summary["rows"].sum() == 4
+
+
+def test_pair_win_loss_reports_signed_deltas_for_every_required_dimension() -> None:
+    timestamps = pd.to_datetime(
+        ["2024-01-01 01:00", "2024-01-01 12:00", "2024-02-01 01:00", "2024-02-01 12:00"]
+    )
+    actual = np.asarray([10_000.0, 10_000.0, 10_000.0, 10_000.0])
+    aligned = diagnostic_aligned(
+        actual=actual,
+        predictions={
+            "a_candidate": actual + np.asarray([100.0, 300.0, 200.0, 400.0]),
+            "b_candidate": actual + np.asarray([200.0, 100.0, 300.0, 200.0]),
+        },
+        timestamps=timestamps,
+    )
+    weather = pd.DataFrame(
+        {
+            "forecast_kst_dtm": timestamps,
+            "gfs_ws100_mean": [2.0, 4.0, 8.0, 20.0],
+            "ldaps_ws50_mean": [2.0, 4.0, 8.0, 20.0],
+            "forecast_disagreement_index": [1.0, 1.0, 4.0, 9.0],
+        }
+    )
+
+    table = pair_win_loss(aligned, weather)
+
+    assert set(table["dimension"]) == {
+        "target",
+        "month",
+        "hour",
+        "actual_cf_bin",
+        "gfs_wind_bin",
+        "disagreement_quintile",
+    }
+    target_row = table[(table["dimension"].eq("target")) & (table["fold_id"].eq("__all__"))].iloc[0]
+    assert target_row["mean_delta_abs_error"] == pytest.approx(50.0)
+    assert target_row["candidate_a_win_rate"] == pytest.approx(0.5)
+    assert target_row["candidate_b_win_rate"] == pytest.approx(0.5)
+    assert table[table["dimension"].eq("disagreement_quintile")]["segment"].nunique() == 4
+
+
+def test_pair_diagnostics_reports_correlations_and_best_point_zero_five_blend_gain() -> None:
+    per_fold = np.asarray([1_000.0, 800.0, 600.0, 400.0])
+    residual_a = np.tile(-per_fold, 3)
+    residual_b = -residual_a
+    actual = np.full(12, 10_000.0)
+    folds = np.repeat(["G3-F1", "G3-F2", "G3-F3"], 4)
+    aligned = diagnostic_aligned(
+        actual=actual,
+        predictions={"a_candidate": actual + residual_a, "b_candidate": actual + residual_b},
+        folds=folds,
+    )
+
+    diagnostics = pair_diagnostics(aligned, grid_step=0.05)
+
+    row = diagnostics[diagnostics["target"].eq("kpx_group_3")].iloc[0]
+    atomic_fold_scores = [
+        official_group_metrics("kpx_group_3", np.full(4, 10_000.0), np.full(4, 10_000.0) - per_fold)[
+            "official_score"
+        ]
+        for _ in range(3)
+    ]
+    assert row["prediction_pearson"] == pytest.approx(-1.0)
+    assert row["residual_pearson"] == pytest.approx(-1.0)
+    assert row["residual_spearman"] == pytest.approx(-1.0)
+    assert row["best_weight_a"] == pytest.approx(0.5)
+    assert row["pair_gain"] == pytest.approx(1.0 - robust_score(atomic_fold_scores))
+
+
+def test_oracle_summary_reports_family_target_month_and_overall_gains() -> None:
+    actual = np.full(6, 10_000.0)
+    aligned = diagnostic_aligned(
+        actual=actual,
+        predictions={
+            "a_candidate": actual + np.asarray([0.0, 1_000.0, 0.0, 1_000.0, 0.0, 1_000.0]),
+            "b_candidate": actual + np.asarray([1_000.0, 0.0, 1_000.0, 0.0, 1_000.0, 0.0]),
+            "c_candidate": actual + 500.0,
+        },
+        timestamps=pd.to_datetime(
+            ["2024-01-01", "2024-01-02", "2024-02-01", "2024-02-02", "2024-03-01", "2024-03-02"]
+        ),
+        families={"a_candidate": "tree_a", "b_candidate": "tree_b", "c_candidate": "tree_a"},
+    )
+
+    summary = oracle_summary(aligned)
+
+    assert {"overall", "target", "month", "family"}.issubset(set(summary["scope"]))
+    overall = summary[summary["scope"].eq("overall")].iloc[0]
+    assert overall["oracle_score"] == pytest.approx(1.0)
+    assert overall["oracle_gain"] > 0.0
+    assert set(summary.loc[summary["scope"].eq("family"), "family"]) == {"tree_a", "tree_b"}
+
+
+def test_spread_diagnostics_reports_spearman_and_top_decile_error_lift() -> None:
+    actual = np.full(30, 10_000.0)
+    magnitude = np.linspace(100.0, 3_000.0, 30)
+    aligned = diagnostic_aligned(
+        actual=actual,
+        predictions={"a_candidate": actual + 2.0 * magnitude, "b_candidate": actual},
+        families={"a_candidate": "tree_a", "b_candidate": "tree_b"},
+    )
+
+    diagnostics = spread_diagnostics(aligned)
+
+    row = diagnostics[
+        diagnostics["target"].eq("__overall__") & diagnostics["spread_metric"].eq("pred_range")
+    ].iloc[0]
+    assert row["abs_error_spearman"] == pytest.approx(1.0)
+    assert row["top_decile_error_lift"] > 1.0
+    assert row["top_decile_rows"] == 3
+
+
+def test_condition_masks_use_only_prediction_and_weather_evidence() -> None:
+    rows = 30
+    actual = np.linspace(3_000.0, 15_000.0, rows)
+    aligned = diagnostic_aligned(
+        actual=actual,
+        predictions={
+            "a_candidate": np.linspace(4_000.0, 16_000.0, rows),
+            "b_candidate": np.linspace(4_100.0, 18_900.0, rows),
+        },
+    )
+    weather = diagnostic_weather(aligned)
+
+    masks = condition_masks(aligned, weather)
+    changed_actual = {
+        candidate: frame.assign(actual=frame["actual"].iloc[::-1].to_numpy()) for candidate, frame in aligned.items()
+    }
+    changed_masks = condition_masks(changed_actual, weather)
+
+    assert list(masks) == [
+        "group3_disagreement_top_decile",
+        "group3_low_wind_5",
+        "high_wind_risk_18",
+        "prediction_spread_top_decile",
+    ]
+    assert int(masks["group3_disagreement_top_decile"].sum()) == 3
+    assert masks["group3_low_wind_5"].equals(
+        weather["gfs_ws100_mean"].le(5.0) & weather["ldaps_ws50_mean"].le(5.0)
+    )
+    assert masks["high_wind_risk_18"].equals(
+        weather["gfs_ws100_mean"].ge(18.0) | weather["ldaps_ws50_mean"].ge(18.0)
+    )
+    for condition in masks:
+        assert masks[condition].equals(changed_masks[condition])
+
+
+def test_conditional_expert_gate_requires_two_independent_200_row_folds() -> None:
+    rows_per_fold = 210
+    folds = np.repeat(["G3-F1", "G3-F2", "G3-F3"], rows_per_fold)
+    actual = np.full(len(folds), 10_000.0)
+    residual_a: list[float] = []
+    residual_b: list[float] = []
+    for fold_index in range(3):
+        a_wins = 126 if fold_index < 2 else 84
+        residual_a.extend([100.0] * a_wins + [300.0] * (rows_per_fold - a_wins))
+        residual_b.extend([200.0] * a_wins + [100.0] * (rows_per_fold - a_wins))
+    aligned = diagnostic_aligned(
+        actual=actual,
+        predictions={"a_candidate": actual + residual_a, "b_candidate": actual + residual_b},
+        folds=folds,
+    )
+    all_rows = pd.Series(True, index=next(iter(aligned.values())).index)
+
+    gate = conditional_expert_gate(aligned, {"high_wind_risk_18": all_rows}, oracle_gain=0.006)
+
+    direction = gate[(gate["winner"].eq("a_candidate")) & (gate["loser"].eq("b_candidate"))].iloc[0]
+    assert bool(direction["eligible"])
+    assert direction["qualifying_folds"] == 2
+    assert direction["min_qualifying_rows"] == rows_per_fold
+    assert direction["fold_win_rates"] == {"G3-F1": 0.6, "G3-F2": 0.6, "G3-F3": 0.4}
+
+    independent_199 = next(iter(aligned.values())).groupby("fold_id").cumcount().lt(199)
+    rejected = conditional_expert_gate(
+        aligned,
+        {"high_wind_risk_18": independent_199},
+        oracle_gain=0.006,
+    )
+    rejected_direction = rejected[
+        rejected["winner"].eq("a_candidate") & rejected["loser"].eq("b_candidate")
+    ].iloc[0]
+    assert not bool(rejected_direction["eligible"])
+    assert "200" in rejected_direction["reason"]
+
+
+def test_select_ensemble_pool_prunes_redundant_base_and_requires_both_diagnostic_gates() -> None:
+    registry = candidate_registry()
+    score_levels = {
+        "cat_group3_target_composed_v3": 0.60,
+        "xgb_group3_target_composed_v3": 0.58,
+        "lgb_group3_target_composed_v3": 0.57,
+        "lgb_spatial_l1_mixed_a225_b025_v3": 0.56,
+        "lgb_highwind_l1_v2": 0.55,
+        "lgb_disagreement_l1_v2": 0.54,
+        "xgb_highwind_abs_v2": 0.53,
+        "xgb_disagreement_abs_v2": 0.52,
+    }
+    fold_scores = pd.DataFrame(
+        [
+            {"candidate": candidate, "official_score": score + offset}
+            for candidate, score in score_levels.items()
+            for offset in (-0.001, 0.0, 0.001)
+        ]
+    )
+    pair_table = pd.DataFrame(
+        [
+            {
+                "target": "__overall__",
+                "candidate_a": "cat_group3_target_composed_v3",
+                "candidate_b": "xgb_group3_target_composed_v3",
+                "residual_pearson": 0.99,
+                "pair_gain": 0.0001,
+            },
+            {
+                "target": "__overall__",
+                "candidate_a": "cat_group3_target_composed_v3",
+                "candidate_b": "lgb_highwind_l1_v2",
+                "residual_pearson": 0.97,
+                "pair_gain": 0.0008,
+            },
+            {
+                "target": "__overall__",
+                "candidate_a": "cat_group3_target_composed_v3",
+                "candidate_b": "lgb_disagreement_l1_v2",
+                "residual_pearson": 0.96,
+                "pair_gain": 0.0006,
+            },
+            {
+                "target": "__overall__",
+                "candidate_a": "cat_group3_target_composed_v3",
+                "candidate_b": "xgb_highwind_abs_v2",
+                "residual_pearson": 0.99,
+                "pair_gain": 0.0020,
+            },
+            {
+                "target": "__overall__",
+                "candidate_a": "cat_group3_target_composed_v3",
+                "candidate_b": "xgb_disagreement_abs_v2",
+                "residual_pearson": 0.90,
+                "pair_gain": 0.0004,
+            },
+        ]
+    )
+
+    decisions = select_ensemble_pool(registry, fold_scores, pair_table)
+
+    selected = decisions.loc[decisions["selected"], "candidate"].tolist()
+    assert selected == [
+        "cat_group3_target_composed_v3",
+        "lgb_group3_target_composed_v3",
+        "lgb_spatial_l1_mixed_a225_b025_v3",
+        "lgb_highwind_l1_v2",
+    ]
+    xgb_base = decisions[decisions["candidate"].eq("xgb_group3_target_composed_v3")].iloc[0]
+    assert "redundant" in xgb_base["reason"]
+    high_gain_high_corr = decisions[decisions["candidate"].eq("xgb_highwind_abs_v2")].iloc[0]
+    low_gain_diverse = decisions[decisions["candidate"].eq("xgb_disagreement_abs_v2")].iloc[0]
+    assert not bool(high_gain_high_corr["selected"])
+    assert not bool(low_gain_diverse["selected"])
+    reasons = " ".join(decisions["reason"])
+    assert "objective diversity unavailable" in reasons
+    assert "stopped" in reasons
+    assert "cutout" in reasons
+
+
+def test_select_ensemble_pool_uses_best_pair_that_passes_both_diagnostic_gates() -> None:
+    registry = (
+        CandidateArtifact("base_a", "tree_a", "base"),
+        CandidateArtifact("base_b", "tree_b", "base"),
+        CandidateArtifact("diagnostic", "tree_c", "diagnostic"),
+    )
+    fold_scores = pd.DataFrame(
+        [
+            {"candidate": candidate, "official_score": score}
+            for candidate, score in (("base_a", 0.60), ("base_b", 0.59), ("diagnostic", 0.58))
+            for _ in range(3)
+        ]
+    )
+    pair_table = pd.DataFrame(
+        [
+            {
+                "target": "__overall__",
+                "candidate_a": "base_a",
+                "candidate_b": "diagnostic",
+                "residual_pearson": 0.99,
+                "pair_gain": 0.0020,
+            },
+            {
+                "target": "__overall__",
+                "candidate_a": "base_b",
+                "candidate_b": "diagnostic",
+                "residual_pearson": 0.90,
+                "pair_gain": 0.0015,
+            },
+        ]
+    )
+
+    decisions = select_ensemble_pool(registry, fold_scores, pair_table)
+
+    diagnostic = decisions[decisions["candidate"].eq("diagnostic")].iloc[0]
+    assert bool(diagnostic["selected"])
+    assert diagnostic["pair_gain"] == pytest.approx(0.0015)
+    assert diagnostic["residual_pearson"] == pytest.approx(0.90)
+
+
+def test_build_diagnostics_payload_is_deterministic_and_strict_json_safe() -> None:
+    actual = np.full(12, 10_000.0)
+    aligned = diagnostic_aligned(
+        actual=actual,
+        predictions={
+            "a_candidate": actual + np.tile([-500.0, -250.0, 250.0, 500.0], 3),
+            "b_candidate": actual + np.tile([500.0, 250.0, -250.0, -500.0], 3),
+        },
+        folds=np.repeat(["G3-F1", "G3-F2", "G3-F3"], 4),
+        families={"a_candidate": "tree_a", "b_candidate": "tree_b"},
+    )
+    weather = diagnostic_weather(aligned)
+    registry = (
+        CandidateArtifact("a_candidate", "tree_a", "base"),
+        CandidateArtifact("b_candidate", "tree_b", "base"),
+    )
+
+    first = build_diagnostics_payload(aligned, weather, registry=registry)
+    second = build_diagnostics_payload(aligned, weather, registry=registry)
+
+    assert first == second
+    assert set(first) == {
+        "top_errors",
+        "ficr_segments",
+        "pair_win_loss",
+        "pair_diagnostics",
+        "oracle_summary",
+        "spread_diagnostics",
+        "condition_gate",
+        "pool_selection",
+    }
+    json.dumps(first, allow_nan=False)
