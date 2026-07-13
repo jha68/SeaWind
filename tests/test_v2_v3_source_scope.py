@@ -15,6 +15,7 @@ ALLOWED_ROOT_PYTHON = {
     "features_gbdt_v2.py",
     "report_results.py",
     "serve_dashboard.py",
+    "stopped_probability_v3.py",
     "train_gbdt_backbone_v3.py",
     "train_gbdt_candidates_v2.py",
     "train_gbdt_group3_v3.py",
