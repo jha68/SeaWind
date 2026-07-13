@@ -1,0 +1,1148 @@
+{
+  "run_id": "lgb_spatial_core_genw_a185_v3",
+  "run_name": "LightGBM Spatial Core Generation-Weighted A1.85 V3 Control",
+  "run_type": "prediction",
+  "model_name": "LightGBM Spatial Core Generation-Weighted A1.85 V3 Control",
+  "model_info": {
+    "model_name": "LightGBM Spatial Core Generation-Weighted A1.85 V3 Control",
+    "model_version": "lgb_spatial_core_genw_a185_v3",
+    "description": "이 run은 GBDT v3 Spatial backbone paired validation 후보입니다.\n\n핵심 설정:\n- family: `lightgbm`\n- objective: `regression_l1`\n- feature backbone: `spatial_core`\n- generation weight: `1 + 1.85 * capacity_factor`, fold-train 평균 1로 정규화\n- validation: `rolling_3fold_v3_frozen` target별 rolling 3-fold\n- target: capacity factor\n- 최종 모델: 사용 가능한 전체 label로 재학습\n- clip: `capacity`\n\n로컬 OOF 요약:\n- 평균 target score: 0.593842\n- 평균 MAE: 2198.55 kWh\n- fold robust score: 0.580737\n\n이 값은 hidden test 점수가 아니며 Spatial full backbone 채택 여부를 판정하기 위한 local rolling OOF 결과입니다.\n"
+  },
+  "created_at_utc": "2026-07-12 23:40:02 UTC",
+  "prediction_path": "open/lgb_spatial_core_genw_a185_v3_submit.csv",
+  "validation_metrics_path": "open/lgb_spatial_core_genw_a185_v3_models/validation_metrics.csv",
+  "validation_predictions_path": "open/lgb_spatial_core_genw_a185_v3_models/validation_predictions.csv",
+  "prediction_summary": {
+    "row_count": 8760,
+    "date_start": "2025-01-01 01:00:00",
+    "date_end": "2026-01-01 00:00:00",
+    "groups": {
+      "kpx_group_1": {
+        "capacity_kwh": 21600,
+        "min": 0.0,
+        "p10": 308.54967202426093,
+        "mean": 7599.2041541772605,
+        "median": 6779.20515051658,
+        "p90": 16036.603158626704,
+        "max": 20931.83713416531,
+        "total_mwh": 66569.0283905928,
+        "mean_capacity_factor": 0.35181500713783614,
+        "zero_hours": 78,
+        "above_capacity_hours": 0
+      },
+      "kpx_group_2": {
+        "capacity_kwh": 21600,
+        "min": 0.0,
+        "p10": 279.9933172113203,
+        "mean": 8196.70071022508,
+        "median": 7508.482428833032,
+        "p90": 17499.01000291944,
+        "max": 20898.619886221008,
+        "total_mwh": 71803.0982215717,
+        "mean_capacity_factor": 0.37947688473264257,
+        "zero_hours": 120,
+        "above_capacity_hours": 0
+      },
+      "kpx_group_3": {
+        "capacity_kwh": 21000,
+        "min": 0.0,
+        "p10": 117.70427050065709,
+        "mean": 6637.171558794652,
+        "median": 5182.771461299706,
+        "p90": 15522.968417751317,
+        "max": 20252.671736935965,
+        "total_mwh": 58141.622855041154,
+        "mean_capacity_factor": 0.31605578851403104,
+        "zero_hours": 37,
+        "above_capacity_hours": 0
+      }
+    },
+    "portfolio": {
+      "total_mwh": 196513.74946720563,
+      "mean_hourly_kwh": 22433.07642319699,
+      "max_hourly_kwh": 59566.67007090401,
+      "peak_time": "2025-02-25 03:00:00",
+      "peak_value_kwh": 59566.67007090401
+    },
+    "quality_checks": {
+      "nan_cells": 0,
+      "negative_values": 0,
+      "above_capacity_values": 0
+    }
+  },
+  "validation": {
+    "available": true,
+    "source": "open/lgb_spatial_core_genw_a185_v3_models/validation_metrics.csv",
+    "targets": [
+      {
+        "target": "kpx_group_1",
+        "train_rows": 17421,
+        "valid_rows": 17535,
+        "official_eval_rows": 10498,
+        "best_iteration": 197,
+        "mae": 2250.832249392369,
+        "rmse": 3273.0353479930395,
+        "normalized_mae": 0.1042051967311281,
+        "official_nmae": 0.1341472836199663,
+        "one_minus_nmae": 0.8658527163800337,
+        "ficr": 0.3098333186759183,
+        "score": 0.587843017527976
+      },
+      {
+        "target": "kpx_group_2",
+        "train_rows": 17422,
+        "valid_rows": 17536,
+        "official_eval_rows": 10450,
+        "best_iteration": 264,
+        "mae": 2243.861300259959,
+        "rmse": 3360.998420082142,
+        "normalized_mae": 0.1038824676046277,
+        "official_nmae": 0.1322851708296969,
+        "one_minus_nmae": 0.8677148291703031,
+        "ficr": 0.3999688466328118,
+        "score": 0.6338418379015575
+      },
+      {
+        "target": "kpx_group_3",
+        "train_rows": 13127,
+        "valid_rows": 13194,
+        "official_eval_rows": 6877,
+        "best_iteration": 166,
+        "mae": 2100.94789557396,
+        "rmse": 3177.6905794712834,
+        "normalized_mae": 0.1000451378844742,
+        "official_nmae": 0.1490329592855456,
+        "one_minus_nmae": 0.8509670407144544,
+        "ficr": 0.2687144670261943,
+        "score": 0.5598407538703243
+      }
+    ],
+    "average_normalized_mae": 0.1384884712450696,
+    "local_validation_one_minus_nmae": 0.8615115287549304,
+    "local_validation_ficr": 0.3261722107783081,
+    "local_validation_score": 0.5938418697666192,
+    "note": "This is a local 2024 holdout summary from the training run. When official_nmae and official_ficr are present, it uses the same formula as DACON. It is still not the hidden DACON test score."
+  },
+  "validation_deviation": {
+    "available": true,
+    "source": "open/lgb_spatial_core_genw_a185_v3_models/validation_predictions.csv",
+    "summary": [
+      {
+        "target": "kpx_group_1",
+        "rows": 17535,
+        "bias_kwh": -159.03551412911426,
+        "mae_kwh": 2250.832249392369,
+        "p50_abs_error_kwh": 1493.1550639381817,
+        "p90_abs_error_kwh": 5410.925541709122,
+        "mean_error_rate": 0.10420519673112814,
+        "p90_error_rate": 0.250505812116163,
+        "over_prediction_hours": 9313,
+        "under_prediction_hours": 8105
+      },
+      {
+        "target": "kpx_group_2",
+        "rows": 17536,
+        "bias_kwh": 469.59552512406776,
+        "mae_kwh": 2243.861300259959,
+        "p50_abs_error_kwh": 1383.1920978334633,
+        "p90_abs_error_kwh": 5536.284697772546,
+        "mean_error_rate": 0.10388246760462769,
+        "p90_error_rate": 0.256309476748729,
+        "over_prediction_hours": 10195,
+        "under_prediction_hours": 7156
+      },
+      {
+        "target": "kpx_group_3",
+        "rows": 13194,
+        "bias_kwh": 33.622317667266046,
+        "mae_kwh": 2100.9478955739596,
+        "p50_abs_error_kwh": 1178.7228062901663,
+        "p90_abs_error_kwh": 5563.326564008139,
+        "mean_error_rate": 0.10004513788447422,
+        "p90_error_rate": 0.2649203125718161,
+        "over_prediction_hours": 7960,
+        "under_prediction_hours": 5172
+      }
+    ],
+    "monthly": [
+      {
+        "month": "2023-01",
+        "kpx_group_1_mae_kwh": 3001.058393201442,
+        "kpx_group_2_mae_kwh": 2898.324972907366,
+        "kpx_group_3_mae_kwh": null,
+        "kpx_group_1_bias_kwh": -1170.8425380008355,
+        "kpx_group_2_bias_kwh": 186.13213519704885,
+        "kpx_group_3_bias_kwh": null,
+        "kpx_group_1_mean_error_rate": 0.1389378885741408,
+        "kpx_group_2_mean_error_rate": 0.13418171170867432,
+        "kpx_group_3_mean_error_rate": null
+      },
+      {
+        "month": "2023-02",
+        "kpx_group_1_mae_kwh": 2615.3049232467574,
+        "kpx_group_2_mae_kwh": 2543.210760864645,
+        "kpx_group_3_mae_kwh": null,
+        "kpx_group_1_bias_kwh": -321.7988044528495,
+        "kpx_group_2_bias_kwh": 546.2575600921516,
+        "kpx_group_3_bias_kwh": null,
+        "kpx_group_1_mean_error_rate": 0.12107893163179428,
+        "kpx_group_2_mean_error_rate": 0.11774123892891872,
+        "kpx_group_3_mean_error_rate": null
+      },
+      {
+        "month": "2023-03",
+        "kpx_group_1_mae_kwh": 2217.3880908416913,
+        "kpx_group_2_mae_kwh": 2149.480621527996,
+        "kpx_group_3_mae_kwh": null,
+        "kpx_group_1_bias_kwh": -77.60317000233513,
+        "kpx_group_2_bias_kwh": 993.2668234882208,
+        "kpx_group_3_bias_kwh": null,
+        "kpx_group_1_mean_error_rate": 0.10265685605748567,
+        "kpx_group_2_mean_error_rate": 0.09951299173740717,
+        "kpx_group_3_mean_error_rate": null
+      },
+      {
+        "month": "2023-04",
+        "kpx_group_1_mae_kwh": 2529.239603279932,
+        "kpx_group_2_mae_kwh": 2417.4517219411787,
+        "kpx_group_3_mae_kwh": null,
+        "kpx_group_1_bias_kwh": -526.0063751624137,
+        "kpx_group_2_bias_kwh": 204.2569886313141,
+        "kpx_group_3_bias_kwh": null,
+        "kpx_group_1_mean_error_rate": 0.1170944260777746,
+        "kpx_group_2_mean_error_rate": 0.11191906120098045,
+        "kpx_group_3_mean_error_rate": null
+      },
+      {
+        "month": "2023-05",
+        "kpx_group_1_mae_kwh": 2429.4832303142134,
+        "kpx_group_2_mae_kwh": 2359.795426032924,
+        "kpx_group_3_mae_kwh": null,
+        "kpx_group_1_bias_kwh": -377.63018673569377,
+        "kpx_group_2_bias_kwh": 159.5640635414194,
+        "kpx_group_3_bias_kwh": null,
+        "kpx_group_1_mean_error_rate": 0.11247607547750985,
+        "kpx_group_2_mean_error_rate": 0.10924978824226496,
+        "kpx_group_3_mean_error_rate": null
+      },
+      {
+        "month": "2023-06",
+        "kpx_group_1_mae_kwh": 2085.7265411154754,
+        "kpx_group_2_mae_kwh": 2057.618260438004,
+        "kpx_group_3_mae_kwh": null,
+        "kpx_group_1_bias_kwh": -3.910350359633534,
+        "kpx_group_2_bias_kwh": 418.35683415261735,
+        "kpx_group_3_bias_kwh": null,
+        "kpx_group_1_mean_error_rate": 0.09656141394053122,
+        "kpx_group_2_mean_error_rate": 0.09526010464990756,
+        "kpx_group_3_mean_error_rate": null
+      },
+      {
+        "month": "2023-07",
+        "kpx_group_1_mae_kwh": 2530.13693843285,
+        "kpx_group_2_mae_kwh": 2493.959282128653,
+        "kpx_group_3_mae_kwh": 2613.7108858392003,
+        "kpx_group_1_bias_kwh": -393.3166370438965,
+        "kpx_group_2_bias_kwh": 345.92684883157045,
+        "kpx_group_3_bias_kwh": -85.35349196001701,
+        "kpx_group_1_mean_error_rate": 0.11713596937189118,
+        "kpx_group_2_mean_error_rate": 0.11546107787632647,
+        "kpx_group_3_mean_error_rate": 0.12446242313519995
+      },
+      {
+        "month": "2023-08",
+        "kpx_group_1_mae_kwh": 1503.41993295288,
+        "kpx_group_2_mae_kwh": 1656.7920894005322,
+        "kpx_group_3_mae_kwh": 1418.1975434819985,
+        "kpx_group_1_bias_kwh": 104.87386074561529,
+        "kpx_group_2_bias_kwh": 738.5679127004818,
+        "kpx_group_3_bias_kwh": 514.4528683042527,
+        "kpx_group_1_mean_error_rate": 0.06960277467374439,
+        "kpx_group_2_mean_error_rate": 0.07670333747224682,
+        "kpx_group_3_mean_error_rate": 0.06753321635628559
+      },
+      {
+        "month": "2023-09",
+        "kpx_group_1_mae_kwh": 1483.581757776731,
+        "kpx_group_2_mae_kwh": 1695.2573849425917,
+        "kpx_group_3_mae_kwh": 1175.4681571047486,
+        "kpx_group_1_bias_kwh": -185.4149255872885,
+        "kpx_group_2_bias_kwh": 93.61080069186411,
+        "kpx_group_3_bias_kwh": -30.79171782619827,
+        "kpx_group_1_mean_error_rate": 0.06868434063781156,
+        "kpx_group_2_mean_error_rate": 0.07848413819178661,
+        "kpx_group_3_mean_error_rate": 0.05597467414784512
+      },
+      {
+        "month": "2023-10",
+        "kpx_group_1_mae_kwh": 2208.8135427760317,
+        "kpx_group_2_mae_kwh": 2269.3485467010946,
+        "kpx_group_3_mae_kwh": 2118.6828504639143,
+        "kpx_group_1_bias_kwh": -369.9209270902559,
+        "kpx_group_2_bias_kwh": -147.9630644529416,
+        "kpx_group_3_bias_kwh": 910.3861765829281,
+        "kpx_group_1_mean_error_rate": 0.10225988623963106,
+        "kpx_group_2_mean_error_rate": 0.10506243271764325,
+        "kpx_group_3_mean_error_rate": 0.10088965954590062
+      },
+      {
+        "month": "2023-11",
+        "kpx_group_1_mae_kwh": 2669.342990536166,
+        "kpx_group_2_mae_kwh": 2495.3529110521986,
+        "kpx_group_3_mae_kwh": 3405.2952476777427,
+        "kpx_group_1_bias_kwh": -596.1069734811215,
+        "kpx_group_2_bias_kwh": 941.7653745251687,
+        "kpx_group_3_bias_kwh": -497.72001060742184,
+        "kpx_group_1_mean_error_rate": 0.12358069400630393,
+        "kpx_group_2_mean_error_rate": 0.11552559773389805,
+        "kpx_group_3_mean_error_rate": 0.16215691655608297
+      },
+      {
+        "month": "2023-12",
+        "kpx_group_1_mae_kwh": 3429.824109003661,
+        "kpx_group_2_mae_kwh": 3156.6454365909217,
+        "kpx_group_3_mae_kwh": 2942.3532367249713,
+        "kpx_group_1_bias_kwh": -765.6955644361728,
+        "kpx_group_2_bias_kwh": 470.5461402185956,
+        "kpx_group_3_bias_kwh": -499.7871199611107,
+        "kpx_group_1_mean_error_rate": 0.1587881531946139,
+        "kpx_group_2_mean_error_rate": 0.14614099243476486,
+        "kpx_group_3_mean_error_rate": 0.14011205889166525
+      },
+      {
+        "month": "2024-01",
+        "kpx_group_1_mae_kwh": 4084.0415259275946,
+        "kpx_group_2_mae_kwh": 3984.9861839032437,
+        "kpx_group_3_mae_kwh": 3209.5417424579136,
+        "kpx_group_1_bias_kwh": 1487.5551943058738,
+        "kpx_group_2_bias_kwh": 2576.0034917885105,
+        "kpx_group_3_bias_kwh": 212.122945174254,
+        "kpx_group_1_mean_error_rate": 0.1890759965707219,
+        "kpx_group_2_mean_error_rate": 0.18449010110663164,
+        "kpx_group_3_mean_error_rate": 0.1528353210694244
+      },
+      {
+        "month": "2024-02",
+        "kpx_group_1_mae_kwh": 2050.7111259163057,
+        "kpx_group_2_mae_kwh": 2206.1061518593337,
+        "kpx_group_3_mae_kwh": 2273.99628308139,
+        "kpx_group_1_bias_kwh": 833.9481606995272,
+        "kpx_group_2_bias_kwh": 788.3080568456502,
+        "kpx_group_3_bias_kwh": 529.3658338935838,
+        "kpx_group_1_mean_error_rate": 0.09494032990353263,
+        "kpx_group_2_mean_error_rate": 0.10213454406756171,
+        "kpx_group_3_mean_error_rate": 0.10828553728958996
+      },
+      {
+        "month": "2024-03",
+        "kpx_group_1_mae_kwh": 2453.2881834367877,
+        "kpx_group_2_mae_kwh": 2698.3744707722894,
+        "kpx_group_3_mae_kwh": 2678.578335074148,
+        "kpx_group_1_bias_kwh": -4.697051740159723,
+        "kpx_group_2_bias_kwh": 1150.8860469072395,
+        "kpx_group_3_bias_kwh": -225.8568226287651,
+        "kpx_group_1_mean_error_rate": 0.11357815664059198,
+        "kpx_group_2_mean_error_rate": 0.12492474401723558,
+        "kpx_group_3_mean_error_rate": 0.1275513492892451
+      },
+      {
+        "month": "2024-04",
+        "kpx_group_1_mae_kwh": 1884.4853032348756,
+        "kpx_group_2_mae_kwh": 1948.9263546630932,
+        "kpx_group_3_mae_kwh": 1797.8759545077642,
+        "kpx_group_1_bias_kwh": 167.0707425692556,
+        "kpx_group_2_bias_kwh": 630.4619851099284,
+        "kpx_group_3_bias_kwh": -210.6613663494149,
+        "kpx_group_1_mean_error_rate": 0.08724468996457753,
+        "kpx_group_2_mean_error_rate": 0.09022807197514315,
+        "kpx_group_3_mean_error_rate": 0.08561314069084587
+      },
+      {
+        "month": "2024-05",
+        "kpx_group_1_mae_kwh": 2283.8292516306547,
+        "kpx_group_2_mae_kwh": 2191.919109006218,
+        "kpx_group_3_mae_kwh": 2369.9753492442974,
+        "kpx_group_1_bias_kwh": -143.0306716984341,
+        "kpx_group_2_bias_kwh": 410.9942671751038,
+        "kpx_group_3_bias_kwh": 2.586458844586379,
+        "kpx_group_1_mean_error_rate": 0.10573283572364141,
+        "kpx_group_2_mean_error_rate": 0.10147773652806559,
+        "kpx_group_3_mean_error_rate": 0.11285596901163315
+      },
+      {
+        "month": "2024-06",
+        "kpx_group_1_mae_kwh": 1677.6560405835646,
+        "kpx_group_2_mae_kwh": 1772.8628781858301,
+        "kpx_group_3_mae_kwh": 1553.684812144629,
+        "kpx_group_1_bias_kwh": 439.4170026185991,
+        "kpx_group_2_bias_kwh": 723.6449570868642,
+        "kpx_group_3_bias_kwh": 110.65567962958353,
+        "kpx_group_1_mean_error_rate": 0.07766926113812793,
+        "kpx_group_2_mean_error_rate": 0.08207698510119579,
+        "kpx_group_3_mean_error_rate": 0.0739849910545061
+      },
+      {
+        "month": "2024-07",
+        "kpx_group_1_mae_kwh": 2409.66622473866,
+        "kpx_group_2_mae_kwh": 2162.893445185826,
+        "kpx_group_3_mae_kwh": 2668.913488779383,
+        "kpx_group_1_bias_kwh": -344.11483765310504,
+        "kpx_group_2_bias_kwh": 523.793963111415,
+        "kpx_group_3_bias_kwh": -417.76277469857246,
+        "kpx_group_1_mean_error_rate": 0.11155862151567865,
+        "kpx_group_2_mean_error_rate": 0.10013395579564004,
+        "kpx_group_3_mean_error_rate": 0.1270911185133039
+      },
+      {
+        "month": "2024-08",
+        "kpx_group_1_mae_kwh": 1225.453609309784,
+        "kpx_group_2_mae_kwh": 1221.7367253977804,
+        "kpx_group_3_mae_kwh": 1000.7981051612663,
+        "kpx_group_1_bias_kwh": -456.1423242403918,
+        "kpx_group_2_bias_kwh": -166.50024755476636,
+        "kpx_group_3_bias_kwh": -145.44762435321474,
+        "kpx_group_1_mean_error_rate": 0.056733963393971444,
+        "kpx_group_2_mean_error_rate": 0.056561885435082386,
+        "kpx_group_3_mean_error_rate": 0.04765705262672692
+      },
+      {
+        "month": "2024-09",
+        "kpx_group_1_mae_kwh": 1337.6279593020388,
+        "kpx_group_2_mae_kwh": 1355.22806768678,
+        "kpx_group_3_mae_kwh": 995.9076461671771,
+        "kpx_group_1_bias_kwh": -178.68614838844968,
+        "kpx_group_2_bias_kwh": -147.6578203774673,
+        "kpx_group_3_bias_kwh": -294.6504955055924,
+        "kpx_group_1_mean_error_rate": 0.06192722033805731,
+        "kpx_group_2_mean_error_rate": 0.06274204017068422,
+        "kpx_group_3_mean_error_rate": 0.04742417362700838
+      },
+      {
+        "month": "2024-10",
+        "kpx_group_1_mae_kwh": 1503.9882398439822,
+        "kpx_group_2_mae_kwh": 1657.9797815589136,
+        "kpx_group_3_mae_kwh": 1416.3528848173678,
+        "kpx_group_1_bias_kwh": -280.3483259850365,
+        "kpx_group_2_bias_kwh": 88.29437319527672,
+        "kpx_group_3_bias_kwh": -465.4262004452333,
+        "kpx_group_1_mean_error_rate": 0.0696290851779621,
+        "kpx_group_2_mean_error_rate": 0.07675832322032003,
+        "kpx_group_3_mean_error_rate": 0.06744537546749366
+      },
+      {
+        "month": "2024-11",
+        "kpx_group_1_mae_kwh": 1765.4545190601693,
+        "kpx_group_2_mae_kwh": 1924.4317389113783,
+        "kpx_group_3_mae_kwh": 1761.8657249301011,
+        "kpx_group_1_bias_kwh": 288.01885994774204,
+        "kpx_group_2_bias_kwh": 467.1753790097435,
+        "kpx_group_3_bias_kwh": -90.94028084243271,
+        "kpx_group_1_mean_error_rate": 0.08173400551204484,
+        "kpx_group_2_mean_error_rate": 0.08909406198663786,
+        "kpx_group_3_mean_error_rate": 0.0838983678538143
+      },
+      {
+        "month": "2024-12",
+        "kpx_group_1_mae_kwh": 2582.2020803845344,
+        "kpx_group_2_mae_kwh": 2486.871998627791,
+        "kpx_group_3_mae_kwh": 2369.8154321056645,
+        "kpx_group_1_bias_kwh": -874.7674946166263,
+        "kpx_group_2_bias_kwh": -711.0291265290822,
+        "kpx_group_3_bias_kwh": 1279.1521982388026,
+        "kpx_group_1_mean_error_rate": 0.11954639261039507,
+        "kpx_group_2_mean_error_rate": 0.11513296289943473,
+        "kpx_group_3_mean_error_rate": 0.11284835390979349
+      }
+    ],
+    "hourly": [
+      {
+        "hour": 0,
+        "kpx_group_1_mae_kwh": 2672.5369968012133,
+        "kpx_group_2_mae_kwh": 2599.0743096227557,
+        "kpx_group_3_mae_kwh": 2403.565098611697,
+        "kpx_group_1_bias_kwh": -361.4971733535006,
+        "kpx_group_2_bias_kwh": 498.15580865104624,
+        "kpx_group_3_bias_kwh": 0.2647313997190465,
+        "kpx_group_1_mean_error_rate": 0.1237285646667228,
+        "kpx_group_2_mean_error_rate": 0.12032751433438679,
+        "kpx_group_3_mean_error_rate": 0.11445548088627125
+      },
+      {
+        "hour": 1,
+        "kpx_group_1_mae_kwh": 2424.2451005304883,
+        "kpx_group_2_mae_kwh": 2233.8217774937975,
+        "kpx_group_3_mae_kwh": 2250.753356087045,
+        "kpx_group_1_bias_kwh": -303.0671026912347,
+        "kpx_group_2_bias_kwh": 554.0271961652599,
+        "kpx_group_3_bias_kwh": 50.666244987959736,
+        "kpx_group_1_mean_error_rate": 0.11223356946900405,
+        "kpx_group_2_mean_error_rate": 0.10341767488397206,
+        "kpx_group_3_mean_error_rate": 0.10717873124224021
+      },
+      {
+        "hour": 2,
+        "kpx_group_1_mae_kwh": 2443.3043725037205,
+        "kpx_group_2_mae_kwh": 2345.0078693113674,
+        "kpx_group_3_mae_kwh": 2343.1272134651676,
+        "kpx_group_1_bias_kwh": -227.0689075037076,
+        "kpx_group_2_bias_kwh": 640.1408896613156,
+        "kpx_group_3_bias_kwh": 98.43460127052987,
+        "kpx_group_1_mean_error_rate": 0.1131159431714685,
+        "kpx_group_2_mean_error_rate": 0.10856517913478549,
+        "kpx_group_3_mean_error_rate": 0.11157748635548413
+      },
+      {
+        "hour": 3,
+        "kpx_group_1_mae_kwh": 2509.6051346184836,
+        "kpx_group_2_mae_kwh": 2370.2800769054243,
+        "kpx_group_3_mae_kwh": 2375.6739089314833,
+        "kpx_group_1_bias_kwh": -385.63160097466744,
+        "kpx_group_2_bias_kwh": 432.59537773479923,
+        "kpx_group_3_bias_kwh": -63.327328888186976,
+        "kpx_group_1_mean_error_rate": 0.11618542289900381,
+        "kpx_group_2_mean_error_rate": 0.10973518874562146,
+        "kpx_group_3_mean_error_rate": 0.11312732899673728
+      },
+      {
+        "hour": 4,
+        "kpx_group_1_mae_kwh": 2534.51973669477,
+        "kpx_group_2_mae_kwh": 2409.4723750168855,
+        "kpx_group_3_mae_kwh": 2398.8972099413845,
+        "kpx_group_1_bias_kwh": -525.0346443408349,
+        "kpx_group_2_bias_kwh": 330.6879091039315,
+        "kpx_group_3_bias_kwh": -246.1167292024038,
+        "kpx_group_1_mean_error_rate": 0.11733887669883189,
+        "kpx_group_2_mean_error_rate": 0.11154964699152242,
+        "kpx_group_3_mean_error_rate": 0.11423320047339923
+      },
+      {
+        "hour": 5,
+        "kpx_group_1_mae_kwh": 2558.7934838119536,
+        "kpx_group_2_mae_kwh": 2456.3560007708747,
+        "kpx_group_3_mae_kwh": 2404.841175417428,
+        "kpx_group_1_bias_kwh": -483.0488238001194,
+        "kpx_group_2_bias_kwh": 337.9868456970913,
+        "kpx_group_3_bias_kwh": -187.90225307730398,
+        "kpx_group_1_mean_error_rate": 0.1184626612875904,
+        "kpx_group_2_mean_error_rate": 0.11372018522087379,
+        "kpx_group_3_mean_error_rate": 0.1145162464484489
+      },
+      {
+        "hour": 6,
+        "kpx_group_1_mae_kwh": 2534.464406784062,
+        "kpx_group_2_mae_kwh": 2417.6331489210415,
+        "kpx_group_3_mae_kwh": 2334.116930483237,
+        "kpx_group_1_bias_kwh": -363.3377122514875,
+        "kpx_group_2_bias_kwh": 425.3510392652211,
+        "kpx_group_3_bias_kwh": 7.457921458979986,
+        "kpx_group_1_mean_error_rate": 0.11733631512889173,
+        "kpx_group_2_mean_error_rate": 0.11192746059819633,
+        "kpx_group_3_mean_error_rate": 0.11114842526110649
+      },
+      {
+        "hour": 7,
+        "kpx_group_1_mae_kwh": 2573.1543563960554,
+        "kpx_group_2_mae_kwh": 2430.974373042265,
+        "kpx_group_3_mae_kwh": 2334.548491015481,
+        "kpx_group_1_bias_kwh": -347.1693444406919,
+        "kpx_group_2_bias_kwh": 450.2176007238319,
+        "kpx_group_3_bias_kwh": 97.80869746847944,
+        "kpx_group_1_mean_error_rate": 0.11912751649981733,
+        "kpx_group_2_mean_error_rate": 0.11254510986306779,
+        "kpx_group_3_mean_error_rate": 0.1111689757626419
+      },
+      {
+        "hour": 8,
+        "kpx_group_1_mae_kwh": 2396.5670539201615,
+        "kpx_group_2_mae_kwh": 2256.29205305688,
+        "kpx_group_3_mae_kwh": 2258.2695842213984,
+        "kpx_group_1_bias_kwh": -242.60072360353783,
+        "kpx_group_2_bias_kwh": 446.97521301504537,
+        "kpx_group_3_bias_kwh": -48.25063839781478,
+        "kpx_group_1_mean_error_rate": 0.11095217842222965,
+        "kpx_group_2_mean_error_rate": 0.10445796541929997,
+        "kpx_group_3_mean_error_rate": 0.10753664686768559
+      },
+      {
+        "hour": 9,
+        "kpx_group_1_mae_kwh": 2143.575986019312,
+        "kpx_group_2_mae_kwh": 2125.3592994887676,
+        "kpx_group_3_mae_kwh": 1897.1927597103204,
+        "kpx_group_1_bias_kwh": -143.86571540487373,
+        "kpx_group_2_bias_kwh": 466.49342169971163,
+        "kpx_group_3_bias_kwh": -45.253951925198116,
+        "kpx_group_1_mean_error_rate": 0.09923962898237554,
+        "kpx_group_2_mean_error_rate": 0.09839626386522068,
+        "kpx_group_3_mean_error_rate": 0.09034251236715808
+      },
+      {
+        "hour": 10,
+        "kpx_group_1_mae_kwh": 1983.0928062693408,
+        "kpx_group_2_mae_kwh": 1948.9671222329746,
+        "kpx_group_3_mae_kwh": 1823.9590057510788,
+        "kpx_group_1_bias_kwh": -204.34938506581804,
+        "kpx_group_2_bias_kwh": 138.20917569646542,
+        "kpx_group_3_bias_kwh": -67.3253862854965,
+        "kpx_group_1_mean_error_rate": 0.09180985214209907,
+        "kpx_group_2_mean_error_rate": 0.09022995936263767,
+        "kpx_group_3_mean_error_rate": 0.08685519075005133
+      },
+      {
+        "hour": 11,
+        "kpx_group_1_mae_kwh": 1757.176137924619,
+        "kpx_group_2_mae_kwh": 1855.177873310332,
+        "kpx_group_3_mae_kwh": 1717.9902005440588,
+        "kpx_group_1_bias_kwh": -56.17381761579815,
+        "kpx_group_2_bias_kwh": 242.602160799354,
+        "kpx_group_3_bias_kwh": 102.95518806272385,
+        "kpx_group_1_mean_error_rate": 0.08135074712613974,
+        "kpx_group_2_mean_error_rate": 0.08588786450510791,
+        "kpx_group_3_mean_error_rate": 0.08180905716876466
+      },
+      {
+        "hour": 12,
+        "kpx_group_1_mae_kwh": 1750.075209500229,
+        "kpx_group_2_mae_kwh": 1800.2470008149432,
+        "kpx_group_3_mae_kwh": 1556.6936499097524,
+        "kpx_group_1_bias_kwh": -39.33253646427144,
+        "kpx_group_2_bias_kwh": 243.21848090585988,
+        "kpx_group_3_bias_kwh": 47.7177575682662,
+        "kpx_group_1_mean_error_rate": 0.08102200043982538,
+        "kpx_group_2_mean_error_rate": 0.08334476855624733,
+        "kpx_group_3_mean_error_rate": 0.07412826904332151
+      },
+      {
+        "hour": 13,
+        "kpx_group_1_mae_kwh": 1686.3828891145954,
+        "kpx_group_2_mae_kwh": 1773.0115340979207,
+        "kpx_group_3_mae_kwh": 1618.934333190826,
+        "kpx_group_1_bias_kwh": 43.49786631828314,
+        "kpx_group_2_bias_kwh": 376.18329923711815,
+        "kpx_group_3_bias_kwh": 153.79701267441504,
+        "kpx_group_1_mean_error_rate": 0.07807328190345343,
+        "kpx_group_2_mean_error_rate": 0.08208386731934814,
+        "kpx_group_3_mean_error_rate": 0.07709211110432501
+      },
+      {
+        "hour": 14,
+        "kpx_group_1_mae_kwh": 1691.1777224248583,
+        "kpx_group_2_mae_kwh": 1818.7274744426802,
+        "kpx_group_3_mae_kwh": 1607.3707393717061,
+        "kpx_group_1_bias_kwh": 85.42196007549155,
+        "kpx_group_2_bias_kwh": 379.6581622911655,
+        "kpx_group_3_bias_kwh": 203.85720471541845,
+        "kpx_group_1_mean_error_rate": 0.07829526492707672,
+        "kpx_group_2_mean_error_rate": 0.08420034603901293,
+        "kpx_group_3_mean_error_rate": 0.07654146377960501
+      },
+      {
+        "hour": 15,
+        "kpx_group_1_mae_kwh": 1684.2180491870788,
+        "kpx_group_2_mae_kwh": 1838.5452940348728,
+        "kpx_group_3_mae_kwh": 1607.6133774735774,
+        "kpx_group_1_bias_kwh": 82.73579015891886,
+        "kpx_group_2_bias_kwh": 408.4132226883117,
+        "kpx_group_3_bias_kwh": 176.95716728684675,
+        "kpx_group_1_mean_error_rate": 0.07797305783273507,
+        "kpx_group_2_mean_error_rate": 0.08511783768679963,
+        "kpx_group_3_mean_error_rate": 0.07655301797493222
+      },
+      {
+        "hour": 16,
+        "kpx_group_1_mae_kwh": 1839.6114469810757,
+        "kpx_group_2_mae_kwh": 1917.2972912709545,
+        "kpx_group_3_mae_kwh": 1677.4136958461013,
+        "kpx_group_1_bias_kwh": 72.72154926378938,
+        "kpx_group_2_bias_kwh": 593.6373996001818,
+        "kpx_group_3_bias_kwh": 256.0656385791197,
+        "kpx_group_1_mean_error_rate": 0.08516719661949419,
+        "kpx_group_2_mean_error_rate": 0.08876376348476638,
+        "kpx_group_3_mean_error_rate": 0.0798768426593381
+      },
+      {
+        "hour": 17,
+        "kpx_group_1_mae_kwh": 1957.430428354907,
+        "kpx_group_2_mae_kwh": 2133.109410032441,
+        "kpx_group_3_mae_kwh": 1850.5246680172334,
+        "kpx_group_1_bias_kwh": 154.74604761325816,
+        "kpx_group_2_bias_kwh": 676.0563484802254,
+        "kpx_group_3_bias_kwh": 203.46428872230317,
+        "kpx_group_1_mean_error_rate": 0.09062177909050492,
+        "kpx_group_2_mean_error_rate": 0.09875506527927962,
+        "kpx_group_3_mean_error_rate": 0.08812022228653488
+      },
+      {
+        "hour": 18,
+        "kpx_group_1_mae_kwh": 2075.938447424945,
+        "kpx_group_2_mae_kwh": 2202.3039868125466,
+        "kpx_group_3_mae_kwh": 1920.5704359714023,
+        "kpx_group_1_bias_kwh": 104.07227168624811,
+        "kpx_group_2_bias_kwh": 690.2868790331611,
+        "kpx_group_3_bias_kwh": 185.7831017838692,
+        "kpx_group_1_mean_error_rate": 0.09610826145485853,
+        "kpx_group_2_mean_error_rate": 0.10195851790798822,
+        "kpx_group_3_mean_error_rate": 0.09145573504625722
+      },
+      {
+        "hour": 19,
+        "kpx_group_1_mae_kwh": 2166.7490669597164,
+        "kpx_group_2_mae_kwh": 2271.355291910996,
+        "kpx_group_3_mae_kwh": 2159.153548900046,
+        "kpx_group_1_bias_kwh": -89.8556838358131,
+        "kpx_group_2_bias_kwh": 515.115159306156,
+        "kpx_group_3_bias_kwh": 53.000091906868754,
+        "kpx_group_1_mean_error_rate": 0.10031245680369053,
+        "kpx_group_2_mean_error_rate": 0.105155337588472,
+        "kpx_group_3_mean_error_rate": 0.10281683566190693
+      },
+      {
+        "hour": 20,
+        "kpx_group_1_mae_kwh": 2462.6335689363045,
+        "kpx_group_2_mae_kwh": 2644.848361551984,
+        "kpx_group_3_mae_kwh": 2399.7240877538197,
+        "kpx_group_1_bias_kwh": 76.66765772588272,
+        "kpx_group_2_bias_kwh": 816.9432797897741,
+        "kpx_group_3_bias_kwh": 64.7036421856132,
+        "kpx_group_1_mean_error_rate": 0.11401081337668072,
+        "kpx_group_2_mean_error_rate": 0.1224466834051844,
+        "kpx_group_3_mean_error_rate": 0.11427257560732469
+      },
+      {
+        "hour": 21,
+        "kpx_group_1_mae_kwh": 2606.7900179992985,
+        "kpx_group_2_mae_kwh": 2689.7532534449074,
+        "kpx_group_3_mae_kwh": 2451.3726290575983,
+        "kpx_group_1_bias_kwh": -92.86165786600432,
+        "kpx_group_2_bias_kwh": 624.5804278994947,
+        "kpx_group_3_bias_kwh": -26.248962285467336,
+        "kpx_group_1_mean_error_rate": 0.12068472305552302,
+        "kpx_group_2_mean_error_rate": 0.12452561358541234,
+        "kpx_group_3_mean_error_rate": 0.11673202995512368
+      },
+      {
+        "hour": 22,
+        "kpx_group_1_mae_kwh": 2745.738443572698,
+        "kpx_group_2_mae_kwh": 2653.254970073353,
+        "kpx_group_3_mae_kwh": 2521.940394335611,
+        "kpx_group_1_bias_kwh": -253.96383314348253,
+        "kpx_group_2_bias_kwh": 547.8782881386458,
+        "kpx_group_3_bias_kwh": -54.54924886680308,
+        "kpx_group_1_mean_error_rate": 0.12711752053577302,
+        "kpx_group_2_mean_error_rate": 0.12283587824413668,
+        "kpx_group_3_mean_error_rate": 0.12009239973026715
+      },
+      {
+        "hour": 23,
+        "kpx_group_1_mae_kwh": 2815.615031899129,
+        "kpx_group_2_mae_kwh": 2656.997373886881,
+        "kpx_group_3_mae_kwh": 2502.9762908066637,
+        "kpx_group_1_bias_kwh": -315.72482817675626,
+        "kpx_group_2_bias_kwh": 433.1378085375233,
+        "kpx_group_3_bias_kwh": -155.91587613912125,
+        "kpx_group_1_mean_error_rate": 0.13035254777310776,
+        "kpx_group_2_mean_error_rate": 0.12300913767994814,
+        "kpx_group_3_mean_error_rate": 0.11918934718126965
+      }
+    ],
+    "worst_rows": [
+      {
+        "forecast_kst_dtm": "2024-01-22 11:00:00",
+        "target": "kpx_group_2",
+        "actual": 43.389,
+        "prediction": 19487.368320803933,
+        "residual": 19443.979320803934,
+        "abs_error": 19443.979320803934,
+        "error_rate": 0.900184227814997
+      },
+      {
+        "forecast_kst_dtm": "2024-01-23 05:00:00",
+        "target": "kpx_group_2",
+        "actual": 332.653,
+        "prediction": 19558.939963058478,
+        "residual": 19226.28696305848,
+        "abs_error": 19226.28696305848,
+        "error_rate": 0.8901058779193739
+      },
+      {
+        "forecast_kst_dtm": "2024-01-22 12:00:00",
+        "target": "kpx_group_2",
+        "actual": 0.0,
+        "prediction": 18869.29079864037,
+        "residual": 18869.29079864037,
+        "abs_error": 18869.29079864037,
+        "error_rate": 0.873578277714832
+      },
+      {
+        "forecast_kst_dtm": "2024-01-23 06:00:00",
+        "target": "kpx_group_2",
+        "actual": 332.653,
+        "prediction": 19189.83343892485,
+        "residual": 18857.18043892485,
+        "abs_error": 18857.18043892485,
+        "error_rate": 0.8730176129131875
+      },
+      {
+        "forecast_kst_dtm": "2024-01-22 13:00:00",
+        "target": "kpx_group_2",
+        "actual": 0.0,
+        "prediction": 18836.923331587062,
+        "residual": 18836.923331587062,
+        "abs_error": 18836.923331587062,
+        "error_rate": 0.8720797838697714
+      },
+      {
+        "forecast_kst_dtm": "2023-12-16 08:00:00",
+        "target": "kpx_group_2",
+        "actual": 752.084,
+        "prediction": 19546.842350106504,
+        "residual": 18794.758350106506,
+        "abs_error": 18794.758350106506,
+        "error_rate": 0.8701277013938197
+      },
+      {
+        "forecast_kst_dtm": "2024-01-22 07:00:00",
+        "target": "kpx_group_2",
+        "actual": 28.926,
+        "prediction": 18806.475065668365,
+        "residual": 18777.549065668365,
+        "abs_error": 18777.549065668365,
+        "error_rate": 0.8693309752624243
+      },
+      {
+        "forecast_kst_dtm": "2024-01-22 08:00:00",
+        "target": "kpx_group_2",
+        "actual": 101.242,
+        "prediction": 18785.70452005757,
+        "residual": 18684.46252005757,
+        "abs_error": 18684.46252005757,
+        "error_rate": 0.8650214129656283
+      },
+      {
+        "forecast_kst_dtm": "2024-01-22 10:00:00",
+        "target": "kpx_group_2",
+        "actual": 57.853,
+        "prediction": 18715.95912320742,
+        "residual": 18658.10612320742,
+        "abs_error": 18658.10612320742,
+        "error_rate": 0.863801209407751
+      },
+      {
+        "forecast_kst_dtm": "2024-01-24 08:00:00",
+        "target": "kpx_group_1",
+        "actual": 0.0,
+        "prediction": 18552.93983034042,
+        "residual": 18552.93983034042,
+        "abs_error": 18552.93983034042,
+        "error_rate": 0.8589323995527972
+      },
+      {
+        "forecast_kst_dtm": "2024-01-22 09:00:00",
+        "target": "kpx_group_2",
+        "actual": 173.558,
+        "prediction": 18646.099850586677,
+        "residual": 18472.541850586676,
+        "abs_error": 18472.541850586676,
+        "error_rate": 0.8552102708604941
+      },
+      {
+        "forecast_kst_dtm": "2023-12-16 09:00:00",
+        "target": "kpx_group_2",
+        "actual": 506.211,
+        "prediction": 18894.00186229749,
+        "residual": 18387.79086229749,
+        "abs_error": 18387.79086229749,
+        "error_rate": 0.8512866139952542
+      }
+    ],
+    "note": "Residuals are prediction - actual on the local 2024 validation holdout."
+  },
+  "actual_metrics": {
+    "available": false,
+    "source": null,
+    "mean_nmae": null,
+    "one_minus_nmae": null,
+    "ficr": null,
+    "score": null,
+    "groups": [],
+    "note": "No actual labels were provided. Hidden test labels are not available locally."
+  },
+  "official": {
+    "one_minus_nmae": null,
+    "ficr": null,
+    "score": null,
+    "updated_at_utc": null,
+    "source": null,
+    "note": "Official values can be entered after DACON submission."
+  },
+  "monthly": [
+    {
+      "month": "2025-01",
+      "kpx_group_1": 10553.129721464878,
+      "kpx_group_2": 11223.651196541903,
+      "kpx_group_3": 9312.363079761937,
+      "total": 31089.14399776872
+    },
+    {
+      "month": "2025-02",
+      "kpx_group_1": 12005.336966711828,
+      "kpx_group_2": 12537.154756051868,
+      "kpx_group_3": 10798.257973796624,
+      "total": 35340.74969656032
+    },
+    {
+      "month": "2025-03",
+      "kpx_group_1": 7623.724096472359,
+      "kpx_group_2": 8293.582241136355,
+      "kpx_group_3": 6896.287280777542,
+      "total": 22813.593618386254
+    },
+    {
+      "month": "2025-04",
+      "kpx_group_1": 8330.573438463449,
+      "kpx_group_2": 9182.361591390982,
+      "kpx_group_3": 7580.215509570923,
+      "total": 25093.15053942535
+    },
+    {
+      "month": "2025-05",
+      "kpx_group_1": 6938.675883159109,
+      "kpx_group_2": 7387.410014977736,
+      "kpx_group_3": 6156.080618593206,
+      "total": 20482.166516730053
+    },
+    {
+      "month": "2025-06",
+      "kpx_group_1": 6619.073958386959,
+      "kpx_group_2": 7147.828129242484,
+      "kpx_group_3": 5912.7981862302795,
+      "total": 19679.700273859722
+    },
+    {
+      "month": "2025-07",
+      "kpx_group_1": 5335.970293582819,
+      "kpx_group_2": 5949.725588907164,
+      "kpx_group_3": 4790.388692382955,
+      "total": 16076.084574872939
+    },
+    {
+      "month": "2025-08",
+      "kpx_group_1": 5295.4525267256595,
+      "kpx_group_2": 5909.964228387593,
+      "kpx_group_3": 4939.948019280825,
+      "total": 16145.364774394076
+    },
+    {
+      "month": "2025-09",
+      "kpx_group_1": 3908.034189257296,
+      "kpx_group_2": 4465.756054881141,
+      "kpx_group_3": 3132.6941130692326,
+      "total": 11506.48435720767
+    },
+    {
+      "month": "2025-10",
+      "kpx_group_1": 3197.902768569679,
+      "kpx_group_2": 3446.2765562475256,
+      "kpx_group_3": 2086.8935992673582,
+      "total": 8731.072924084563
+    },
+    {
+      "month": "2025-11",
+      "kpx_group_1": 9991.250602457214,
+      "kpx_group_2": 10372.225457879505,
+      "kpx_group_3": 8359.033537182673,
+      "total": 28722.50959751939
+    },
+    {
+      "month": "2025-12",
+      "kpx_group_1": 11763.19968752381,
+      "kpx_group_2": 12806.779357439373,
+      "kpx_group_3": 10028.737538488687,
+      "total": 34598.716583451875
+    },
+    {
+      "month": "2026-01",
+      "kpx_group_1": 13970.999658425017,
+      "kpx_group_2": 15333.036031213796,
+      "kpx_group_3": 12732.162128276788,
+      "total": 42036.1978179156
+    }
+  ],
+  "hourly": [
+    {
+      "hour": 0,
+      "kpx_group_1": 8999.94554998203,
+      "kpx_group_2": 9701.461969428294,
+      "kpx_group_3": 7953.442832108906,
+      "total": 26654.850351519228
+    },
+    {
+      "hour": 1,
+      "kpx_group_1": 9046.090116637175,
+      "kpx_group_2": 9796.655677013656,
+      "kpx_group_3": 7954.945713015934,
+      "total": 26797.691506666768
+    },
+    {
+      "hour": 2,
+      "kpx_group_1": 9146.767044162432,
+      "kpx_group_2": 9835.839207301851,
+      "kpx_group_3": 7986.507187792657,
+      "total": 26969.113439256937
+    },
+    {
+      "hour": 3,
+      "kpx_group_1": 9130.697883981342,
+      "kpx_group_2": 9809.318366670706,
+      "kpx_group_3": 7896.71885153776,
+      "total": 26836.73510218981
+    },
+    {
+      "hour": 4,
+      "kpx_group_1": 9133.993312441244,
+      "kpx_group_2": 9799.600534313458,
+      "kpx_group_3": 7816.623587602673,
+      "total": 26750.21743435738
+    },
+    {
+      "hour": 5,
+      "kpx_group_1": 8947.969919343137,
+      "kpx_group_2": 9582.223277441131,
+      "kpx_group_3": 7585.842263971978,
+      "total": 26116.03546075625
+    },
+    {
+      "hour": 6,
+      "kpx_group_1": 8685.83783679022,
+      "kpx_group_2": 9382.345932137296,
+      "kpx_group_3": 7296.178055017585,
+      "total": 25364.3618239451
+    },
+    {
+      "hour": 7,
+      "kpx_group_1": 8345.174287296399,
+      "kpx_group_2": 9071.791387276562,
+      "kpx_group_3": 7007.475793315418,
+      "total": 24424.441467888377
+    },
+    {
+      "hour": 8,
+      "kpx_group_1": 7805.7808203834265,
+      "kpx_group_2": 8534.745562629974,
+      "kpx_group_3": 6520.954711284235,
+      "total": 22861.481094297633
+    },
+    {
+      "hour": 9,
+      "kpx_group_1": 7170.2396438790565,
+      "kpx_group_2": 7928.21636981792,
+      "kpx_group_3": 5979.496216425425,
+      "total": 21077.952230122402
+    },
+    {
+      "hour": 10,
+      "kpx_group_1": 6432.453546220968,
+      "kpx_group_2": 7096.63544475915,
+      "kpx_group_3": 5642.266006934428,
+      "total": 19171.354997914546
+    },
+    {
+      "hour": 11,
+      "kpx_group_1": 6018.2996161022975,
+      "kpx_group_2": 6700.361237921645,
+      "kpx_group_3": 5431.561310221108,
+      "total": 18150.222164245053
+    },
+    {
+      "hour": 12,
+      "kpx_group_1": 5831.2728851050415,
+      "kpx_group_2": 6377.981274531092,
+      "kpx_group_3": 5231.142324816354,
+      "total": 17440.39648445249
+    },
+    {
+      "hour": 13,
+      "kpx_group_1": 5838.703866092711,
+      "kpx_group_2": 6270.492706808944,
+      "kpx_group_3": 5143.924177996552,
+      "total": 17253.120750898208
+    },
+    {
+      "hour": 14,
+      "kpx_group_1": 5978.827718117243,
+      "kpx_group_2": 6363.309793585687,
+      "kpx_group_3": 5215.895887350069,
+      "total": 17558.033399052998
+    },
+    {
+      "hour": 15,
+      "kpx_group_1": 6078.682913064069,
+      "kpx_group_2": 6386.22542239014,
+      "kpx_group_3": 5352.221294567337,
+      "total": 17817.129630021544
+    },
+    {
+      "hour": 16,
+      "kpx_group_1": 6141.365964382305,
+      "kpx_group_2": 6421.931681365998,
+      "kpx_group_3": 5362.348884065846,
+      "total": 17925.64652981415
+    },
+    {
+      "hour": 17,
+      "kpx_group_1": 6422.118428820062,
+      "kpx_group_2": 6744.354912072698,
+      "kpx_group_3": 5678.288854414213,
+      "total": 18844.762195306972
+    },
+    {
+      "hour": 18,
+      "kpx_group_1": 6736.761072536316,
+      "kpx_group_2": 7123.595042340595,
+      "kpx_group_3": 6006.764307624794,
+      "total": 19867.120422501703
+    },
+    {
+      "hour": 19,
+      "kpx_group_1": 7185.40704885235,
+      "kpx_group_2": 7632.978813420098,
+      "kpx_group_3": 6494.78722900233,
+      "total": 21313.173091274777
+    },
+    {
+      "hour": 20,
+      "kpx_group_1": 7882.057898004985,
+      "kpx_group_2": 8517.755585414368,
+      "kpx_group_3": 6978.0069319523645,
+      "total": 23377.820415371716
+    },
+    {
+      "hour": 21,
+      "kpx_group_1": 8208.808640074809,
+      "kpx_group_2": 8943.103607602447,
+      "kpx_group_3": 7359.683709160297,
+      "total": 24511.595956837555
+    },
+    {
+      "hour": 22,
+      "kpx_group_1": 8481.458559212177,
+      "kpx_group_2": 9261.257545621742,
+      "kpx_group_3": 7612.075440805306,
+      "total": 25354.791545639222
+    },
+    {
+      "hour": 23,
+      "kpx_group_1": 8732.185128772438,
+      "kpx_group_2": 9438.635693536462,
+      "kpx_group_3": 7784.965840088079,
+      "total": 25955.786662396982
+    }
+  ],
+  "run_json_path": "reports/runs/lgb_spatial_core_genw_a185_v3.json",
+  "report_path": "reports/lgb_spatial_core_genw_a185_v3_report_ko.md",
+  "daily_csv_path": "reports/runs/lgb_spatial_core_genw_a185_v3_daily.csv",
+  "monthly_csv_path": "reports/runs/lgb_spatial_core_genw_a185_v3_monthly.csv",
+  "hourly_csv_path": "reports/runs/lgb_spatial_core_genw_a185_v3_hourly.csv",
+  "report_ko_path": "reports/lgb_spatial_core_genw_a185_v3_report_ko.md",
+  "report_markdown_ko": "# LightGBM Spatial Core Generation-Weighted A1.85 V3 Control 결과 보고서\n\n생성 시각: 2026-07-12 23:40:02 UTC\n\n## 모델 Run 설명\n\n- 모델명: `LightGBM Spatial Core Generation-Weighted A1.85 V3 Control`\n- 모델 버전: `lgb_spatial_core_genw_a185_v3`\n- Run ID: `lgb_spatial_core_genw_a185_v3`\n- 생성 시각: 2026-07-12 23:40:02 UTC\n\n이 run은 SeaWind 풍력발전량 예측을 위한 초기 LightGBM tabular baseline입니다. `kpx_group_1`, `kpx_group_2`, `kpx_group_3`별로 독립적인 LightGBM 회귀 모델을 하나씩 학습하고, hidden test 기간에 대한 제출 형식의 시간별 예측 파일을 생성합니다.\n\n타깃 그룹 의미:\n- `kpx_group_1`, `kpx_group_2`, `kpx_group_3`는 KPX 평가용 발전기 그룹이며, 반드시 서로 다른 풍력단지명과 1:1로 대응된다는 뜻은 아닙니다.\n- `open/info.xlsx` 기준 group 1은 태백가덕산 1단계의 VESTAS V126 터빈 6기로 구성되며 총 설비용량은 21.6 MW입니다.\n- group 2는 태백가덕산 1단계의 나머지 VESTAS V126 터빈 6기로 구성되며 총 설비용량은 21.6 MW입니다.\n- group 3은 태백가덕산/태백원동 2단계의 UNISON U136 터빈 5기로 구성되며 총 설비용량은 21.0 MW입니다.\n\n주요 학습 파이프라인:\n- 라벨은 `open/train/train_labels.csv`, 예보 입력은 LDAPS/GFS train/test weather 파일을 사용합니다.\n- LDAPS와 GFS 예보는 `forecast_kst_dtm` 기준으로 grid 평균을 낸 뒤 라벨 또는 sample submission 시간과 병합합니다.\n- month, day, hour, day of week, weekend flag, hour/month sine/cosine 등의 시간 feature를 추가합니다.\n- 결측 feature는 training feature에 맞춘 median `SimpleImputer`로 처리합니다.\n- validation은 random split이 아니라 `2024-01-01 01:00:00` 이후를 holdout으로 두는 시간 기준 split입니다.\n- local validation 점수는 공개 DACON 산식과 맞춰 실제 발전량이 설비용량의 10% 이상인 시간만 평가하고, 1-nMAE와 FiCR을 계산합니다.\n- 최종 제출 모델은 각 target의 best validation iteration을 사용해 가능한 모든 labeled row로 다시 학습한 뒤, 예측값을 그룹별 설비용량 범위로 clip합니다.\n\n주요 LightGBM 설정:\n- Objective: regression, metric: MAE, boosting: GBDT.\n- Validation 학습은 최대 3000 estimators와 early stopping 100 rounds를 사용합니다.\n- Learning rate: 0.03, num_leaves: 63, max_depth: -1, min_child_samples: 40.\n- Subsample: 0.9, colsample_bytree: 0.85.\n- Regularization: reg_alpha 0.1, reg_lambda 0.5.\n- Random state: 42, force_col_wise enabled, n_jobs: -1.\n\n생성 산출물:\n- 제출 파일: `open/lightgbm_submit.csv`\n- 모델 파일: `open/lightgbm_models/kpx_group_1.txt`, `kpx_group_2.txt`, `kpx_group_3.txt`\n- 전처리 산출물: `open/lightgbm_models/imputer.joblib`, `features.csv`\n- validation 산출물: `validation_metrics.csv`, `validation_predictions.csv`\n\n\n\n## 요약\n\n- 예측 파일: `open/lgb_spatial_core_genw_a185_v3_submit.csv`\n- 행 수: 8760\n- 기간: 2025-01-01 01:00:00 ~ 2026-01-01 00:00:00\n- 전체 예측 발전량 합계: 196513.75 MWh\n- 최대 전체 발전량 시간: 2025-02-25 03:00:00 (59566.67 kWh)\n\n## 공식 점수 상태\n\nhidden test 정답은 로컬에 공개되어 있지 않으므로 DACON 채점 전에는 test 기준 실제 `1-nMAE`와 `FiCR`을 계산할 수 없습니다.\n\n공식 평가 산식 참고: https://dacon.io/competitions/official/236727/overview/evaluation\n\n| 지표 | 값 |\n|---|---:|\n| Official 1-nMAE | N/A |\n| Official FiCR | N/A |\n| Official Score | N/A |\n| Local validation 1-nMAE | 0.86151 |\n| Local validation FiCR | 0.32617 |\n| Local validation Score | 0.59384 |\n\n## 예측 분포\n\n| 그룹 | 평균 kWh | 최대 kWh | 총 MWh | 평균 설비 이용률 |\n|---|---:|---:|---:|---:|\n| kpx_group_1 | 7599.20 | 20931.84 | 66569.03 | 35.18% |\n| kpx_group_2 | 8196.70 | 20898.62 | 71803.10 | 37.95% |\n| kpx_group_3 | 6637.17 | 20252.67 | 58141.62 | 31.61% |\n\n## Local Validation\n\n| 그룹 | 평가 row | MAE | RMSE | nMAE | 1-nMAE | FiCR |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | 10498 | 2250.832 | 3273.035 | 0.13415 | 0.86585 | 0.30983 |\n| kpx_group_2 | 10450 | 2243.861 | 3360.998 | 0.13229 | 0.86771 | 0.39997 |\n| kpx_group_3 | 6877 | 2100.948 | 3177.691 | 0.14903 | 0.85097 | 0.26871 |\n\n## Local Validation 편차\n\n잔차는 validation holdout 기준 `예측값 - 실제값`입니다.\n\n| 그룹 | Bias kWh | MAE kWh | P90 절대오차 kWh | 평균 Error Rate | 과대예측 시간 | 과소예측 시간 |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | -159.036 | 2250.832 | 5410.926 | 0.10421 | 9313 | 8105 |\n| kpx_group_2 | 469.596 | 2243.861 | 5536.285 | 0.10388 | 10195 | 7156 |\n| kpx_group_3 | 33.622 | 2100.948 | 5563.327 | 0.10005 | 7960 | 5172 |\n\n## Validation 오차가 큰 구간\n\n| 시간 | 그룹 | 실제값 | 예측값 | 잔차 | 절대오차 |\n|---|---|---:|---:|---:|---:|\n| 2024-01-22 11:00:00 | kpx_group_2 | 43.39 | 19487.37 | 19443.98 | 19443.98 |\n| 2024-01-23 05:00:00 | kpx_group_2 | 332.65 | 19558.94 | 19226.29 | 19226.29 |\n| 2024-01-22 12:00:00 | kpx_group_2 | 0.00 | 18869.29 | 18869.29 | 18869.29 |\n| 2024-01-23 06:00:00 | kpx_group_2 | 332.65 | 19189.83 | 18857.18 | 18857.18 |\n| 2024-01-22 13:00:00 | kpx_group_2 | 0.00 | 18836.92 | 18836.92 | 18836.92 |\n| 2023-12-16 08:00:00 | kpx_group_2 | 752.08 | 19546.84 | 18794.76 | 18794.76 |\n| 2024-01-22 07:00:00 | kpx_group_2 | 28.93 | 18806.48 | 18777.55 | 18777.55 |\n| 2024-01-22 08:00:00 | kpx_group_2 | 101.24 | 18785.70 | 18684.46 | 18684.46 |\n",
+  "report_markdown": "# LightGBM Spatial Core Generation-Weighted A1.85 V3 Control 결과 보고서\n\n생성 시각: 2026-07-12 23:40:02 UTC\n\n## 모델 Run 설명\n\n- 모델명: `LightGBM Spatial Core Generation-Weighted A1.85 V3 Control`\n- 모델 버전: `lgb_spatial_core_genw_a185_v3`\n- Run ID: `lgb_spatial_core_genw_a185_v3`\n- 생성 시각: 2026-07-12 23:40:02 UTC\n\n이 run은 SeaWind 풍력발전량 예측을 위한 초기 LightGBM tabular baseline입니다. `kpx_group_1`, `kpx_group_2`, `kpx_group_3`별로 독립적인 LightGBM 회귀 모델을 하나씩 학습하고, hidden test 기간에 대한 제출 형식의 시간별 예측 파일을 생성합니다.\n\n타깃 그룹 의미:\n- `kpx_group_1`, `kpx_group_2`, `kpx_group_3`는 KPX 평가용 발전기 그룹이며, 반드시 서로 다른 풍력단지명과 1:1로 대응된다는 뜻은 아닙니다.\n- `open/info.xlsx` 기준 group 1은 태백가덕산 1단계의 VESTAS V126 터빈 6기로 구성되며 총 설비용량은 21.6 MW입니다.\n- group 2는 태백가덕산 1단계의 나머지 VESTAS V126 터빈 6기로 구성되며 총 설비용량은 21.6 MW입니다.\n- group 3은 태백가덕산/태백원동 2단계의 UNISON U136 터빈 5기로 구성되며 총 설비용량은 21.0 MW입니다.\n\n주요 학습 파이프라인:\n- 라벨은 `open/train/train_labels.csv`, 예보 입력은 LDAPS/GFS train/test weather 파일을 사용합니다.\n- LDAPS와 GFS 예보는 `forecast_kst_dtm` 기준으로 grid 평균을 낸 뒤 라벨 또는 sample submission 시간과 병합합니다.\n- month, day, hour, day of week, weekend flag, hour/month sine/cosine 등의 시간 feature를 추가합니다.\n- 결측 feature는 training feature에 맞춘 median `SimpleImputer`로 처리합니다.\n- validation은 random split이 아니라 `2024-01-01 01:00:00` 이후를 holdout으로 두는 시간 기준 split입니다.\n- local validation 점수는 공개 DACON 산식과 맞춰 실제 발전량이 설비용량의 10% 이상인 시간만 평가하고, 1-nMAE와 FiCR을 계산합니다.\n- 최종 제출 모델은 각 target의 best validation iteration을 사용해 가능한 모든 labeled row로 다시 학습한 뒤, 예측값을 그룹별 설비용량 범위로 clip합니다.\n\n주요 LightGBM 설정:\n- Objective: regression, metric: MAE, boosting: GBDT.\n- Validation 학습은 최대 3000 estimators와 early stopping 100 rounds를 사용합니다.\n- Learning rate: 0.03, num_leaves: 63, max_depth: -1, min_child_samples: 40.\n- Subsample: 0.9, colsample_bytree: 0.85.\n- Regularization: reg_alpha 0.1, reg_lambda 0.5.\n- Random state: 42, force_col_wise enabled, n_jobs: -1.\n\n생성 산출물:\n- 제출 파일: `open/lightgbm_submit.csv`\n- 모델 파일: `open/lightgbm_models/kpx_group_1.txt`, `kpx_group_2.txt`, `kpx_group_3.txt`\n- 전처리 산출물: `open/lightgbm_models/imputer.joblib`, `features.csv`\n- validation 산출물: `validation_metrics.csv`, `validation_predictions.csv`\n\n\n\n## 요약\n\n- 예측 파일: `open/lgb_spatial_core_genw_a185_v3_submit.csv`\n- 행 수: 8760\n- 기간: 2025-01-01 01:00:00 ~ 2026-01-01 00:00:00\n- 전체 예측 발전량 합계: 196513.75 MWh\n- 최대 전체 발전량 시간: 2025-02-25 03:00:00 (59566.67 kWh)\n\n## 공식 점수 상태\n\nhidden test 정답은 로컬에 공개되어 있지 않으므로 DACON 채점 전에는 test 기준 실제 `1-nMAE`와 `FiCR`을 계산할 수 없습니다.\n\n공식 평가 산식 참고: https://dacon.io/competitions/official/236727/overview/evaluation\n\n| 지표 | 값 |\n|---|---:|\n| Official 1-nMAE | N/A |\n| Official FiCR | N/A |\n| Official Score | N/A |\n| Local validation 1-nMAE | 0.86151 |\n| Local validation FiCR | 0.32617 |\n| Local validation Score | 0.59384 |\n\n## 예측 분포\n\n| 그룹 | 평균 kWh | 최대 kWh | 총 MWh | 평균 설비 이용률 |\n|---|---:|---:|---:|---:|\n| kpx_group_1 | 7599.20 | 20931.84 | 66569.03 | 35.18% |\n| kpx_group_2 | 8196.70 | 20898.62 | 71803.10 | 37.95% |\n| kpx_group_3 | 6637.17 | 20252.67 | 58141.62 | 31.61% |\n\n## Local Validation\n\n| 그룹 | 평가 row | MAE | RMSE | nMAE | 1-nMAE | FiCR |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | 10498 | 2250.832 | 3273.035 | 0.13415 | 0.86585 | 0.30983 |\n| kpx_group_2 | 10450 | 2243.861 | 3360.998 | 0.13229 | 0.86771 | 0.39997 |\n| kpx_group_3 | 6877 | 2100.948 | 3177.691 | 0.14903 | 0.85097 | 0.26871 |\n\n## Local Validation 편차\n\n잔차는 validation holdout 기준 `예측값 - 실제값`입니다.\n\n| 그룹 | Bias kWh | MAE kWh | P90 절대오차 kWh | 평균 Error Rate | 과대예측 시간 | 과소예측 시간 |\n|---|---:|---:|---:|---:|---:|---:|\n| kpx_group_1 | -159.036 | 2250.832 | 5410.926 | 0.10421 | 9313 | 8105 |\n| kpx_group_2 | 469.596 | 2243.861 | 5536.285 | 0.10388 | 10195 | 7156 |\n| kpx_group_3 | 33.622 | 2100.948 | 5563.327 | 0.10005 | 7960 | 5172 |\n\n## Validation 오차가 큰 구간\n\n| 시간 | 그룹 | 실제값 | 예측값 | 잔차 | 절대오차 |\n|---|---|---:|---:|---:|---:|\n| 2024-01-22 11:00:00 | kpx_group_2 | 43.39 | 19487.37 | 19443.98 | 19443.98 |\n| 2024-01-23 05:00:00 | kpx_group_2 | 332.65 | 19558.94 | 19226.29 | 19226.29 |\n| 2024-01-22 12:00:00 | kpx_group_2 | 0.00 | 18869.29 | 18869.29 | 18869.29 |\n| 2024-01-23 06:00:00 | kpx_group_2 | 332.65 | 19189.83 | 18857.18 | 18857.18 |\n| 2024-01-22 13:00:00 | kpx_group_2 | 0.00 | 18836.92 | 18836.92 | 18836.92 |\n| 2023-12-16 08:00:00 | kpx_group_2 | 752.08 | 19546.84 | 18794.76 | 18794.76 |\n| 2024-01-22 07:00:00 | kpx_group_2 | 28.93 | 18806.48 | 18777.55 | 18777.55 |\n| 2024-01-22 08:00:00 | kpx_group_2 | 101.24 | 18785.70 | 18684.46 | 18684.46 |\n"
+}

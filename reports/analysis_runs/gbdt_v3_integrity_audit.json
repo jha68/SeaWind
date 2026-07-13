@@ -1,0 +1,126 @@
+{
+  "run_id": "gbdt_v3_integrity_audit",
+  "run_name": "GBDT V3 Phase 0 무결성 감사",
+  "run_type": "analysis",
+  "analysis_type": "gbdt_candidates_v2_audit",
+  "created_at_utc": "2026-07-12 08:24:56 UTC",
+  "description": "V3 학습 전 fold, OOF key, feature hardening, objective 전달 경로를 검증했습니다.",
+  "summary": {
+    "best_candidate": "lgb_spatial_l2_audit_v3",
+    "passed": true,
+    "fold_schema_version": "rolling_3fold_v3_frozen",
+    "fold_schema_fingerprint": "62acf769342a531958e093fe9aa7a734e1b5d29e61827a1f10eca3f1ddfbe61d",
+    "expected_oof_rows": 48265,
+    "expected_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+    "legacy_protocol_passed": true,
+    "feature_hardening_passed": true,
+    "objective_audit_passed": true,
+    "l2_default_huber_max_abs_prediction_diff": 0.0,
+    "l2_corrected_huber_max_abs_prediction_diff": 0.12351475113675886
+  },
+  "summary_cards": [
+    {
+      "label": "Gate",
+      "value": "PASS",
+      "note": "Phase 0",
+      "format": "text"
+    },
+    {
+      "label": "OOF Rows",
+      "value": 48265,
+      "note": "rolling_3fold_v3_frozen",
+      "format": "number"
+    },
+    {
+      "label": "Protocol",
+      "value": "PASS",
+      "note": "legacy key audit",
+      "format": "text"
+    },
+    {
+      "label": "L2/Huber",
+      "value": "DISTINCT",
+      "note": "forced retrain",
+      "format": "text"
+    }
+  ],
+  "candidate_summary": [
+    {
+      "candidate": "lgb_spatial_l2_audit_v3",
+      "family": "lightgbm",
+      "feature_family": "spatial_full_hardened",
+      "objective": "regression",
+      "objective_parameters": "default",
+      "actual_objective": "regression",
+      "objective_match": true,
+      "prediction_sha256": "2fcfe1c81f74e61b93a8a7fcb8def7af29275eae9dd9e2fc824289aa1daf8ba8",
+      "tree_sha256": "c29f90ed716e34a672bd824092b1caa54c26ec96f869b9ae5cc32aad97a768ad",
+      "best_iteration": 201,
+      "mean_score": 0.5539554331953287,
+      "fold_robust_score": 0.5539554331953287,
+      "mean_mae": 2506.6726052287345,
+      "fold_score_std": 0.0,
+      "clip_policy": "capacity"
+    },
+    {
+      "candidate": "lgb_spatial_huber_default_audit_v3",
+      "family": "lightgbm",
+      "feature_family": "spatial_full_hardened",
+      "objective": "huber",
+      "objective_parameters": "default",
+      "actual_objective": "huber",
+      "objective_match": true,
+      "prediction_sha256": "2fcfe1c81f74e61b93a8a7fcb8def7af29275eae9dd9e2fc824289aa1daf8ba8",
+      "tree_sha256": "6a8cd8465c83f9327e0594f3af69a92ab790b86070a29f1e6b03e78595fa4a9f",
+      "best_iteration": 201,
+      "mean_score": 0.5539554331953287,
+      "fold_robust_score": 0.5539554331953287,
+      "mean_mae": 2506.6726052287345,
+      "fold_score_std": 0.0,
+      "clip_policy": "capacity"
+    },
+    {
+      "candidate": "lgb_spatial_huber_a020_audit_v3",
+      "family": "lightgbm",
+      "feature_family": "spatial_full_hardened",
+      "objective": "huber",
+      "objective_parameters": "alpha=0.20",
+      "actual_objective": "huber",
+      "objective_match": true,
+      "prediction_sha256": "4e8cd22c8669c1e196e19746ceda19884a221f38ca611e91b51e63c45fc2c8ff",
+      "tree_sha256": "724d77354f0c86acb5f3289bd85bb3303640a513b52b2739eab1fbacc336a6a0",
+      "best_iteration": 266,
+      "mean_score": 0.5544575950101911,
+      "fold_robust_score": 0.5544575950101911,
+      "mean_mae": 2480.7498168765233,
+      "fold_score_std": 0.0,
+      "clip_policy": "capacity"
+    }
+  ],
+  "fold_metrics": [],
+  "integrity_summary": {
+    "passed": true,
+    "fold_schema_version": "rolling_3fold_v3_frozen",
+    "fold_schema_fingerprint": "62acf769342a531958e093fe9aa7a734e1b5d29e61827a1f10eca3f1ddfbe61d",
+    "expected_oof_rows": 48265,
+    "expected_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+    "legacy_protocol_passed": true,
+    "feature_hardening_passed": true,
+    "objective_audit_passed": true,
+    "l2_default_huber_max_abs_prediction_diff": 0.0,
+    "l2_corrected_huber_max_abs_prediction_diff": 0.12351475113675886
+  },
+  "artifacts": {
+    "fold_plan_csv_path": "reports/analysis_runs/gbdt_v3_integrity_fold_plan.csv",
+    "legacy_protocol_csv_path": "reports/analysis_runs/gbdt_v3_integrity_legacy_protocol.csv",
+    "objective_audit_csv_path": "reports/analysis_runs/gbdt_v3_integrity_objective_audit.csv",
+    "feature_audit_json_path": "reports/analysis_artifacts/gbdt_v3_integrity_feature_audit.json",
+    "report_path": "reports/gbdt_v3_integrity_audit_report_ko.md",
+    "report_ko_path": "reports/gbdt_v3_integrity_audit_report_ko.md"
+  },
+  "report_path": "reports/gbdt_v3_integrity_audit_report_ko.md",
+  "report_ko_path": "reports/gbdt_v3_integrity_audit_report_ko.md",
+  "report_markdown": "# GBDT V3 Phase 0 무결성 감사\n\n## 결론\n- 전체 gate: `PASS`\n- fold schema: `rolling_3fold_v3_frozen`\n- expected OOF rows: `48265`\n- legacy 6개 후보 OOF key 일치: `PASS`\n- feature hardening checks: `PASS`\n- LightGBM objective 경로와 corrected Huber 분리: `PASS`\n- L2/default Huber 최대 prediction 차이: `0.0000000000`\n- L2/Huber alpha=0.20 최대 prediction 차이: `0.1235147511`\n\n## Objective 감사\n| candidate | expected | parameters | actual | match | prediction hash | tree hash | best iteration |\n|---|---|---|---|---|---|---|---:|\n| lgb_spatial_l2_audit_v3 | regression | default | regression | True | 2fcfe1c81f74 | c29f90ed716e | 201 |\n| lgb_spatial_huber_default_audit_v3 | huber | default | huber | True | 2fcfe1c81f74 | 6a8cd8465c83 | 201 |\n| lgb_spatial_huber_a020_audit_v3 | huber | alpha=0.20 | huber | True | 4e8cd22c8669 | 724d77354f0c | 266 |\n\n## 해석\n- 기존 v2 L2/default Huber가 동일한 원인은 capacity-factor residual 범위에서 기본 Huber alpha=0.9가 L2처럼 동작했기 때문입니다.\n- alpha=0.20 Huber가 L2와 다른 prediction을 생성하는지 확인해 objective 전달 경로를 검증했습니다.\n- 기존 default Huber artifact는 diversity 후보로 재사용하지 않습니다.\n- 모든 신규 후보는 동일 OOF key fingerprint와 strict artifact signature를 만족해야 재사용됩니다.\n- 보고서의 검증 설명은 candidate config에서 생성하며 단일 2024 holdout 고정 문구를 사용하지 않습니다.\n",
+  "report_markdown_ko": "# GBDT V3 Phase 0 무결성 감사\n\n## 결론\n- 전체 gate: `PASS`\n- fold schema: `rolling_3fold_v3_frozen`\n- expected OOF rows: `48265`\n- legacy 6개 후보 OOF key 일치: `PASS`\n- feature hardening checks: `PASS`\n- LightGBM objective 경로와 corrected Huber 분리: `PASS`\n- L2/default Huber 최대 prediction 차이: `0.0000000000`\n- L2/Huber alpha=0.20 최대 prediction 차이: `0.1235147511`\n\n## Objective 감사\n| candidate | expected | parameters | actual | match | prediction hash | tree hash | best iteration |\n|---|---|---|---|---|---|---|---:|\n| lgb_spatial_l2_audit_v3 | regression | default | regression | True | 2fcfe1c81f74 | c29f90ed716e | 201 |\n| lgb_spatial_huber_default_audit_v3 | huber | default | huber | True | 2fcfe1c81f74 | 6a8cd8465c83 | 201 |\n| lgb_spatial_huber_a020_audit_v3 | huber | alpha=0.20 | huber | True | 4e8cd22c8669 | 724d77354f0c | 266 |\n\n## 해석\n- 기존 v2 L2/default Huber가 동일한 원인은 capacity-factor residual 범위에서 기본 Huber alpha=0.9가 L2처럼 동작했기 때문입니다.\n- alpha=0.20 Huber가 L2와 다른 prediction을 생성하는지 확인해 objective 전달 경로를 검증했습니다.\n- 기존 default Huber artifact는 diversity 후보로 재사용하지 않습니다.\n- 모든 신규 후보는 동일 OOF key fingerprint와 strict artifact signature를 만족해야 재사용됩니다.\n- 보고서의 검증 설명은 candidate config에서 생성하며 단일 2024 holdout 고정 문구를 사용하지 않습니다.\n",
+  "run_json_path": "reports/analysis_runs/gbdt_v3_integrity_audit.json"
+}

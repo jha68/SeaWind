@@ -1,0 +1,58 @@
+{
+  "candidate": {
+    "run_id": "lgb_spatial_full_hardened_genw_a185_v3",
+    "run_name": "LightGBM Spatial Full Hardened Generation-Weighted A1.85 V3",
+    "family": "lightgbm",
+    "objective": "regression_l1",
+    "feature_family": "spatial_full_hardened",
+    "max_estimators": 1400,
+    "learning_rate": 0.035,
+    "generation_alpha": 1.85,
+    "regularization_profile": "default",
+    "clip_policy": "capacity"
+  },
+  "fold_schema_version": "rolling_3fold_v3_frozen",
+  "fold_schema_fingerprint": "62acf769342a531958e093fe9aa7a734e1b5d29e61827a1f10eca3f1ddfbe61d",
+  "feature_schema_hashes": {
+    "kpx_group_1": "e1cac4ff41042c86573c368343390611ef2627ca6be696abcf7528afa4207856",
+    "kpx_group_2": "79df64c9cbb932a927f58060b092dfa2f1ce943c7e70ceb34ce6a5812bcbbe3a",
+    "kpx_group_3": "89861904c14e9eafdae27a14e856cddcd46bd9de7be3ec591c976aa79f769373"
+  },
+  "feature_counts": {
+    "kpx_group_1": 1310,
+    "kpx_group_2": 1310,
+    "kpx_group_3": 1311
+  },
+  "random_state": 42,
+  "software_versions": {
+    "python": "3.11.15",
+    "numpy": "2.4.6",
+    "pandas": "3.0.3",
+    "scikit_learn": "1.9.0",
+    "lightgbm": "4.6.0",
+    "catboost": "1.2.10",
+    "xgboost": "3.2.0"
+  },
+  "training_code_hashes": {
+    "/config/workspace/SeaWind/train_gbdt_backbone_v3.py": "4f7fa7b95f0ea81083a86f9db40470b3b0bbb5c956060424fca1627e48881ce5",
+    "features_gbdt_v2.py": "f95e15912c62e12516796504e7a34e2cfbe3f2bc0a92acc1e3e931926bbd3bbb",
+    "train_gbdt_candidates_v2.py": "72bea6c443a9bb3f3d826f0d35417adea1c74ae194d5f9a7b92c54f543018e84",
+    "validation_gbdt_v3.py": "187ffef511efa05d5d2059a8ddb68b069302d0b432a218163b77f7171b8c50fb",
+    "accelerator_config.py": "9bbfd4e774220952d03e58057495614c876df1727f5fbdd2ad50d4f38775d401"
+  },
+  "artifact_signature": "8296c6cd709c1c57529cb24275974f688ef6f1e28de098ca65b570d09b0ee12d",
+  "run_id": "lgb_spatial_full_hardened_genw_a185_v3",
+  "git_commit": "9593f57de78d082d667152ffb833b4fea56f2df6",
+  "oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+  "actual_model_objectives": {
+    "kpx_group_1": "regression_l1",
+    "kpx_group_2": "regression_l1",
+    "kpx_group_3": "regression_l1"
+  },
+  "final_n_estimators": {
+    "kpx_group_1": 230,
+    "kpx_group_2": 296,
+    "kpx_group_3": 170
+  },
+  "created_at_utc": "2026-07-12 13:42:59 UTC"
+}

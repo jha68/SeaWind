@@ -1,5 +1,7 @@
 # Colab CLI Training Guide
 
+로컬 CPU와 Colab CPU/GPU 사이를 자주 전환할 때는 직접 이 스크립트를 호출하는 대신 `scripts/run_training.py`를 사용한다. 공통 명령은 `docs/training_backend_switch.md`에 정리되어 있다.
+
 이 문서는 SeaWind 학습을 Google Colab CLI 런타임으로 보내는 방법을 정리합니다.
 
 ## 전제

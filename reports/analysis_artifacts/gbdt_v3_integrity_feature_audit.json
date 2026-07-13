@@ -1,0 +1,665 @@
+{
+  "target_feature_summary": [
+    {
+      "target": "kpx_group_1",
+      "train_rows": 26304,
+      "test_rows": 8760,
+      "feature_count": 1323,
+      "train_all_na_rows": 0,
+      "test_all_na_rows": 0,
+      "train_missing_cells": 1123390,
+      "test_missing_cells": 375522,
+      "spatial_feature_count": 355,
+      "global_feature_count": 968,
+      "constant_feature_count": 3,
+      "exact_duplicate_dropped_count": 129
+    },
+    {
+      "target": "kpx_group_2",
+      "train_rows": 26304,
+      "test_rows": 8760,
+      "feature_count": 1323,
+      "train_all_na_rows": 0,
+      "test_all_na_rows": 0,
+      "train_missing_cells": 1123390,
+      "test_missing_cells": 375522,
+      "spatial_feature_count": 355,
+      "global_feature_count": 968,
+      "constant_feature_count": 3,
+      "exact_duplicate_dropped_count": 129
+    },
+    {
+      "target": "kpx_group_3",
+      "train_rows": 26304,
+      "test_rows": 8760,
+      "feature_count": 1324,
+      "train_all_na_rows": 0,
+      "test_all_na_rows": 0,
+      "train_missing_cells": 1123390,
+      "test_missing_cells": 375525,
+      "spatial_feature_count": 355,
+      "global_feature_count": 969,
+      "constant_feature_count": 3,
+      "exact_duplicate_dropped_count": 129
+    }
+  ],
+  "forbidden_feature_checks": [
+    {
+      "check": "surface_0_lsm",
+      "matched_count": 0,
+      "matched_columns": []
+    },
+    {
+      "check": "latitude",
+      "matched_count": 0,
+      "matched_columns": []
+    },
+    {
+      "check": "longitude",
+      "matched_count": 0,
+      "matched_columns": []
+    },
+    {
+      "check": "grid_id",
+      "matched_count": 0,
+      "matched_columns": []
+    },
+    {
+      "check": "data_available_kst_dtm",
+      "matched_count": 0,
+      "matched_columns": []
+    },
+    {
+      "check": "direction_degrees",
+      "matched_count": 0,
+      "matched_columns": []
+    },
+    {
+      "check": "speed_check",
+      "matched_count": 0,
+      "matched_columns": []
+    },
+    {
+      "check": "forecast_horizon_h_mean",
+      "matched_count": 0,
+      "matched_columns": []
+    },
+    {
+      "check": "forecast_horizon_h_std",
+      "matched_count": 0,
+      "matched_columns": []
+    },
+    {
+      "check": "forecast_horizon_h_min",
+      "matched_count": 0,
+      "matched_columns": []
+    },
+    {
+      "check": "forecast_horizon_h_max",
+      "matched_count": 0,
+      "matched_columns": []
+    },
+    {
+      "check": "forecast_horizon_h_p10",
+      "matched_count": 0,
+      "matched_columns": []
+    },
+    {
+      "check": "forecast_horizon_h_p90",
+      "matched_count": 0,
+      "matched_columns": []
+    }
+  ],
+  "feature_family_counts": [
+    {
+      "family": "calendar",
+      "feature_count": 15
+    },
+    {
+      "family": "ldaps_global",
+      "feature_count": 357
+    },
+    {
+      "family": "gfs_global",
+      "feature_count": 513
+    },
+    {
+      "family": "ldaps_local",
+      "feature_count": 146
+    },
+    {
+      "family": "gfs_local",
+      "feature_count": 224
+    },
+    {
+      "family": "high_wind",
+      "feature_count": 156
+    },
+    {
+      "family": "disagreement",
+      "feature_count": 22
+    }
+  ],
+  "spatial_metadata": [
+    {
+      "target": "kpx_group_1",
+      "source": "ldaps",
+      "nearest_grids": "5,6,10,11",
+      "nearest_distances_km": "0.778,0.816,1.519,1.539",
+      "local_feature_count": 173
+    },
+    {
+      "target": "kpx_group_1",
+      "source": "gfs",
+      "nearest_grids": "5,4,2,6",
+      "nearest_distances_km": "5.922,18.347,24.047,26.689",
+      "local_feature_count": 294
+    },
+    {
+      "target": "kpx_group_2",
+      "source": "ldaps",
+      "nearest_grids": "6,11,7,12",
+      "nearest_distances_km": "0.815,0.909,1.351,1.413",
+      "local_feature_count": 173
+    },
+    {
+      "target": "kpx_group_2",
+      "source": "gfs",
+      "nearest_grids": "5,4,2,6",
+      "nearest_distances_km": "4.730,19.374,24.407,25.461",
+      "local_feature_count": 294
+    },
+    {
+      "target": "kpx_group_3",
+      "source": "ldaps",
+      "nearest_grids": "12,11,7,16",
+      "nearest_distances_km": "0.568,0.977,1.581,1.688",
+      "local_feature_count": 173
+    },
+    {
+      "target": "kpx_group_3",
+      "source": "gfs",
+      "nearest_grids": "5,4,6,2",
+      "nearest_distances_km": "3.773,19.796,24.810,25.124",
+      "local_feature_count": 294
+    }
+  ],
+  "schema_checks": [
+    {
+      "target": "kpx_group_1",
+      "train_test_schema_match": true,
+      "duplicate_column_names": 0,
+      "dtype_mismatch_count": 22,
+      "feature_count": 1323
+    },
+    {
+      "target": "kpx_group_2",
+      "train_test_schema_match": true,
+      "duplicate_column_names": 0,
+      "dtype_mismatch_count": 22,
+      "feature_count": 1323
+    },
+    {
+      "target": "kpx_group_3",
+      "train_test_schema_match": true,
+      "duplicate_column_names": 0,
+      "dtype_mismatch_count": 23,
+      "feature_count": 1324
+    }
+  ],
+  "duplicate_feature_checks": [
+    {
+      "target": "kpx_group_1",
+      "duplicate_column_names": 0,
+      "exact_duplicate_dropped_count": 129,
+      "remaining_exact_duplicate_count": 0,
+      "examples": [
+        {
+          "dropped": "ldaps_ws10_high_wind_any_20",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_excess_max_20",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_cutout_risk_score_20",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_ratio_21",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_any_21",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_excess_max_21",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_conditional_excess_mean_21",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_ws10_cutout_risk_score_21",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_ratio_22",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_any_22",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_excess_max_22",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_conditional_excess_mean_22",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_ws10_cutout_risk_score_22",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "gfs_forecast_horizon_h",
+          "kept": "ldaps_forecast_horizon_h"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws10_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws10_min",
+          "kept": "ldaps_local_nearest1_ws10_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws10_max",
+          "kept": "ldaps_local_nearest1_ws10_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_min",
+          "kept": "ldaps_local_nearest1_ws50_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_max",
+          "kept": "ldaps_local_nearest1_ws50_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_pow3_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_pow3_min",
+          "kept": "ldaps_local_nearest1_ws50_pow3_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_pow3_max",
+          "kept": "ldaps_local_nearest1_ws50_pow3_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_sin_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_sin_min",
+          "kept": "ldaps_local_nearest1_wd50_sin_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_sin_max",
+          "kept": "ldaps_local_nearest1_wd50_sin_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_cos_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_cos_min",
+          "kept": "ldaps_local_nearest1_wd50_cos_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_cos_max",
+          "kept": "ldaps_local_nearest1_wd50_cos_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_shear_50_10_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        }
+      ]
+    },
+    {
+      "target": "kpx_group_2",
+      "duplicate_column_names": 0,
+      "exact_duplicate_dropped_count": 129,
+      "remaining_exact_duplicate_count": 0,
+      "examples": [
+        {
+          "dropped": "ldaps_ws10_high_wind_any_20",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_excess_max_20",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_cutout_risk_score_20",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_ratio_21",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_any_21",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_excess_max_21",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_conditional_excess_mean_21",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_ws10_cutout_risk_score_21",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_ratio_22",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_any_22",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_excess_max_22",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_conditional_excess_mean_22",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_ws10_cutout_risk_score_22",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "gfs_forecast_horizon_h",
+          "kept": "ldaps_forecast_horizon_h"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws10_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws10_min",
+          "kept": "ldaps_local_nearest1_ws10_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws10_max",
+          "kept": "ldaps_local_nearest1_ws10_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_min",
+          "kept": "ldaps_local_nearest1_ws50_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_max",
+          "kept": "ldaps_local_nearest1_ws50_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_pow3_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_pow3_min",
+          "kept": "ldaps_local_nearest1_ws50_pow3_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_pow3_max",
+          "kept": "ldaps_local_nearest1_ws50_pow3_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_sin_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_sin_min",
+          "kept": "ldaps_local_nearest1_wd50_sin_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_sin_max",
+          "kept": "ldaps_local_nearest1_wd50_sin_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_cos_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_cos_min",
+          "kept": "ldaps_local_nearest1_wd50_cos_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_cos_max",
+          "kept": "ldaps_local_nearest1_wd50_cos_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_shear_50_10_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        }
+      ]
+    },
+    {
+      "target": "kpx_group_3",
+      "duplicate_column_names": 0,
+      "exact_duplicate_dropped_count": 129,
+      "remaining_exact_duplicate_count": 0,
+      "examples": [
+        {
+          "dropped": "ldaps_ws10_high_wind_any_20",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_excess_max_20",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_cutout_risk_score_20",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_ratio_21",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_any_21",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_excess_max_21",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_conditional_excess_mean_21",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_ws10_cutout_risk_score_21",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_ratio_22",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_any_22",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_excess_max_22",
+          "kept": "ldaps_ws10_high_wind_ratio_20"
+        },
+        {
+          "dropped": "ldaps_ws10_high_wind_conditional_excess_mean_22",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_ws10_cutout_risk_score_22",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "gfs_forecast_horizon_h",
+          "kept": "ldaps_forecast_horizon_h"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws10_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws10_min",
+          "kept": "ldaps_local_nearest1_ws10_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws10_max",
+          "kept": "ldaps_local_nearest1_ws10_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_min",
+          "kept": "ldaps_local_nearest1_ws50_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_max",
+          "kept": "ldaps_local_nearest1_ws50_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_pow3_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_pow3_min",
+          "kept": "ldaps_local_nearest1_ws50_pow3_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_ws50_pow3_max",
+          "kept": "ldaps_local_nearest1_ws50_pow3_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_sin_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_sin_min",
+          "kept": "ldaps_local_nearest1_wd50_sin_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_sin_max",
+          "kept": "ldaps_local_nearest1_wd50_sin_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_cos_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_cos_min",
+          "kept": "ldaps_local_nearest1_wd50_cos_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_wd50_cos_max",
+          "kept": "ldaps_local_nearest1_wd50_cos_mean"
+        },
+        {
+          "dropped": "ldaps_local_nearest1_shear_50_10_std",
+          "kept": "ldaps_ws10_high_wind_conditional_excess_mean_20"
+        }
+      ]
+    }
+  ],
+  "constant_feature_checks": [
+    {
+      "target": "kpx_group_1",
+      "constant_feature_count": 3
+    },
+    {
+      "target": "kpx_group_2",
+      "constant_feature_count": 3
+    },
+    {
+      "target": "kpx_group_3",
+      "constant_feature_count": 3
+    }
+  ],
+  "inf_checks": [
+    {
+      "target": "kpx_group_1",
+      "inf_cell_count": 0
+    },
+    {
+      "target": "kpx_group_2",
+      "inf_cell_count": 0
+    },
+    {
+      "target": "kpx_group_3",
+      "inf_cell_count": 0
+    }
+  ],
+  "dtype_checks": [
+    {
+      "target": "kpx_group_1",
+      "dtype_mismatch_count": 22
+    },
+    {
+      "target": "kpx_group_2",
+      "dtype_mismatch_count": 22
+    },
+    {
+      "target": "kpx_group_3",
+      "dtype_mismatch_count": 23
+    }
+  ],
+  "hardening_checks": [
+    {
+      "check": "forbidden_features",
+      "passed": true,
+      "count": 0
+    },
+    {
+      "check": "schema_match",
+      "passed": true,
+      "count": 0
+    },
+    {
+      "check": "duplicate_column_names",
+      "passed": true,
+      "count": 0
+    },
+    {
+      "check": "remaining_exact_duplicates",
+      "passed": true,
+      "count": 0
+    },
+    {
+      "check": "inf_cells",
+      "passed": true,
+      "count": 0
+    }
+  ]
+}
