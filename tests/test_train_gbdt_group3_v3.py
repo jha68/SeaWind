@@ -928,6 +928,7 @@ def test_composition_rejects_self_consistent_wrong_signed_anchor_candidate(
     [
         ("missing_oof_column", "canonical OOF columns"),
         ("nan_oof_prediction", "non-finite OOF"),
+        ("clipped_out_of_bounds", "clipped OOF prediction outside capacity"),
         ("duplicate_fold_metric", "fold metric identity"),
         ("wrong_fold_candidate", "fold metric candidate mismatch"),
         ("skewed_official_score", "fold metric recomputation mismatch"),
@@ -949,6 +950,17 @@ def test_composition_rejects_untrusted_anchor_prediction_and_metric_evidence(
         anchor["oof"] = anchor["oof"].drop(columns="prediction_raw")
     elif tamper == "nan_oof_prediction":
         anchor["oof"].loc[0, "prediction"] = np.nan
+    elif tamper == "clipped_out_of_bounds":
+        target = anchor["oof"].loc[0, "target"]
+        capacity = CAPACITY_KWH[target]
+        prediction = capacity + 1.0
+        actual = anchor["oof"].loc[0, "actual"]
+        anchor["oof"].loc[0, "prediction"] = prediction
+        anchor["oof"].loc[0, "prediction_raw"] = prediction
+        anchor["oof"].loc[0, "prediction_cf_raw"] = prediction / capacity
+        anchor["oof"].loc[0, "residual"] = prediction - actual
+        anchor["oof"].loc[0, "abs_error"] = abs(prediction - actual)
+        anchor["oof"].loc[0, "error_rate"] = abs(prediction - actual) / capacity
     elif tamper == "duplicate_fold_metric":
         anchor["fold_metrics"] = pd.concat(
             [anchor["fold_metrics"], anchor["fold_metrics"].iloc[[0]]],
@@ -961,6 +973,27 @@ def test_composition_rejects_untrusted_anchor_prediction_and_metric_evidence(
 
     with pytest.raises(ValueError, match=error):
         compose_family_candidate(anchor, [], tmp_path)
+
+
+def test_composition_allows_unbounded_raw_oof_when_clipped_prediction_is_bounded(
+    tmp_path,
+    monkeypatch,
+):
+    anchor = anchor_fixture()
+    monkeypatch.setattr(
+        group3,
+        "FROZEN_FULL_OOF_KEY_FINGERPRINT",
+        anchor["config"]["oof_key_fingerprint"],
+    )
+    target = anchor["oof"].loc[0, "target"]
+    capacity = CAPACITY_KWH[target]
+    anchor["oof"].loc[0, "prediction_raw"] = capacity * 1.2
+    anchor["oof"].loc[0, "prediction_cf_raw"] = 1.2
+
+    result = compose_family_candidate(anchor, [], tmp_path)
+
+    assert result["oof"].loc[0, "prediction_raw"] > capacity
+    assert result["oof"].loc[0, "prediction"] <= capacity
 
 
 @pytest.mark.parametrize(
@@ -1083,10 +1116,22 @@ def family_result_fixtures() -> list[dict]:
             }
             for target, source in selected_sources.items()
         }
+        oof = composition_oof()
+        folds = composition_fold_metrics(run_id, oof)
+        folds["source_run_id"] = folds["target"].map(selected_sources)
+        composed_robust = group3.robust_score(folds["official_score"])
+        anchor_robust = composed_robust - 0.01
+        target_robust = {
+            target: group3.robust_score(
+                folds.loc[folds["target"].eq(target), "official_score"]
+            )
+            for target in TARGET_COLS
+        }
         config_payload = {
             "run_id": run_id,
             "family": family,
             "anchor_run_id": anchor_id,
+            "anchor_robust_score": anchor_robust,
             "fold_schema_version": FOLD_SCHEMA_VERSION,
             "fold_schema_fingerprint": fold_schema_fingerprint(),
             "full_oof_key_fingerprint": FROZEN_FULL_OOF_KEY_FINGERPRINT,
@@ -1103,17 +1148,6 @@ def family_result_fixtures() -> list[dict]:
             **config_payload,
             "artifact_signature": canonical_sha256(config_payload),
             "created_at_utc": "2026-07-13 00:00:00 UTC",
-        }
-        oof = composition_oof()
-        folds = composition_fold_metrics(run_id, oof)
-        folds["source_run_id"] = folds["target"].map(selected_sources)
-        composed_robust = group3.robust_score(folds["official_score"])
-        anchor_robust = composed_robust - 0.01
-        target_robust = {
-            target: group3.robust_score(
-                folds.loc[folds["target"].eq(target), "official_score"]
-            )
-            for target in TARGET_COLS
         }
         results.append(
             {
@@ -1171,6 +1205,7 @@ def resign_composed_config(result: dict) -> None:
         "run_id",
         "family",
         "anchor_run_id",
+        "anchor_robust_score",
         "fold_schema_version",
         "fold_schema_fingerprint",
         "full_oof_key_fingerprint",
@@ -1195,6 +1230,7 @@ def resign_composed_config(result: dict) -> None:
         ("duplicate_fold", "composed fold metric identity"),
         ("wrong_fold_source", "composed fold source mismatch"),
         ("skewed_robust", "composed metric mismatch"),
+        ("tampered_anchor_score_and_delta", "signed anchor robust mismatch"),
     ],
 )
 def test_group3_summary_rejects_untrusted_composed_family_evidence(
@@ -1224,6 +1260,9 @@ def test_group3_summary_rejects_untrusted_composed_family_evidence(
         result["robust_score"] += 0.1
     elif tamper == "wrong_fold_source":
         result["fold_metrics"].loc[0, "source_run_id"] = "wrong_source_v3"
+    elif tamper == "tampered_anchor_score_and_delta":
+        result["anchor_robust_score"] += 0.1
+        result["robust_delta"] -= 0.1
     else:
         result["fold_metrics"] = pd.concat(
             [result["fold_metrics"], result["fold_metrics"].iloc[[0]]],
@@ -1244,6 +1283,7 @@ def test_group3_summary_rejects_untrusted_composed_family_evidence(
         ("pass_status_mismatch", "stopped pass/status mismatch"),
         ("conditional_skip_mismatch", "conditional stopped status mismatch"),
         ("nan_classifier_metric", "finite stopped classifier evidence"),
+        ("wrong_reason", "stopped gate reason mismatch"),
     ],
 )
 def test_group3_summary_rejects_invalid_stopped_gate_evidence(
@@ -1265,10 +1305,61 @@ def test_group3_summary_rejects_invalid_stopped_gate_evidence(
     elif tamper == "conditional_skip_mismatch":
         stopped[1]["status"] = "SKIP"
         stopped[1]["pass"] = False
+        stopped[1]["reason"] = "lightgbm_gate_not_passed"
     else:
-        stopped[0]["classifier_average_precision"] = np.nan
+        if tamper == "nan_classifier_metric":
+            stopped[0]["classifier_average_precision"] = np.nan
+        else:
+            stopped[0]["reason"] = "group3_gain"
 
     with pytest.raises(ValueError, match=error):
+        create_group3_summary(family_result_fixtures(), stopped, tmp_path)
+
+
+def stopped_failed_result_fixture() -> list[dict]:
+    rows = copy.deepcopy(stopped_result_fixture())
+    rows[0].update(
+        {
+            "status": "FAIL",
+            "pass": False,
+            "reason": "insufficient_overall_and_group3_gain",
+            "overall_gain": 0.0001,
+            "group3_gain": 0.0002,
+        }
+    )
+    for row in rows[1:]:
+        row.update(
+            {
+                "status": "SKIP",
+                "pass": False,
+                "reason": "lightgbm_gate_not_passed",
+                "overall_gain": 0.0,
+                "group3_gain": 0.0,
+            }
+        )
+    return rows
+
+
+def test_group3_summary_preserves_failed_lightgbm_stopped_decision(tmp_path):
+    run = create_group3_summary(
+        family_result_fixtures(),
+        stopped_failed_result_fixture(),
+        tmp_path,
+    )
+
+    assert run["summary"]["stopped_gate_decision"] == "FAIL"
+    stopped_card = next(
+        card for card in run["summary_cards"] if card["label"] == "Stopped Gate"
+    )
+    assert stopped_card["value"] == "FAIL"
+    assert "stopped probability gate: `FAIL`" in run["report_markdown_ko"]
+
+
+def test_group3_summary_rejects_wrong_conditional_skip_reason(tmp_path):
+    stopped = stopped_failed_result_fixture()
+    stopped[1]["reason"] = "insufficient_overall_and_group3_gain"
+
+    with pytest.raises(ValueError, match="conditional stopped reason mismatch"):
         create_group3_summary(family_result_fixtures(), stopped, tmp_path)
 
 

@@ -108,6 +108,7 @@ COMPOSED_SIGNATURE_FIELDS = (
     "run_id",
     "family",
     "anchor_run_id",
+    "anchor_robust_score",
     "fold_schema_version",
     "fold_schema_fingerprint",
     "full_oof_key_fingerprint",
@@ -145,6 +146,7 @@ STOPPED_OVERALL_GAIN_THRESHOLD = 0.0005
 STOPPED_GROUP3_GAIN_THRESHOLD = 0.001
 STOPPED_OTHER_TARGET_DROP_LIMIT = 0.001
 STOPPED_GATE_EPS = 1e-12
+STOPPED_CONDITIONAL_SKIP_REASON = "lightgbm_gate_not_passed"
 STOPPED_CANDIDATE_IDS = {
     "lightgbm": "lgb_spatial_l1_genw_stopped_v3",
     "catboost": "cat_spatial_mae_genw_stopped_v3",
@@ -1313,6 +1315,8 @@ def _validate_oof_prediction_evidence(
     prediction_raw = numeric["prediction_raw"].to_numpy(dtype=float)
     prediction_cf_raw = numeric["prediction_cf_raw"].to_numpy(dtype=float)
     residual = prediction - actual
+    if ((prediction < 0.0) | (prediction > capacities)).any():
+        raise ValueError(f"{run_id}: clipped OOF prediction outside capacity")
     derived = {
         "prediction_cf_raw": (prediction_raw / capacities, prediction_cf_raw),
         "residual": (residual, numeric["residual"].to_numpy(dtype=float)),
@@ -1692,6 +1696,7 @@ def compose_family_candidate(
         "run_id": run_id,
         "family": anchor["family"],
         "anchor_run_id": anchor["run_id"],
+        "anchor_robust_score": anchor_robust,
         "fold_schema_version": FOLD_SCHEMA_VERSION,
         "fold_schema_fingerprint": fold_schema_fingerprint(),
         "full_oof_key_fingerprint": FROZEN_FULL_OOF_KEY_FINGERPRINT,
@@ -1791,12 +1796,28 @@ def _normalize_stopped_rows(stopped_results: Any) -> list[dict[str, Any]]:
         guard = row.get("other_target_guard_pass")
         if not isinstance(guard, (bool, np.bool_)):
             raise ValueError(f"{family}: stopped gate guard evidence missing")
-        gain_pass = bool(
+        overall_pass = bool(
             gain_values[0] + STOPPED_GATE_EPS >= STOPPED_OVERALL_GAIN_THRESHOLD
-            or gain_values[1] + STOPPED_GATE_EPS >= STOPPED_GROUP3_GAIN_THRESHOLD
         )
+        group3_pass = bool(
+            gain_values[1] + STOPPED_GATE_EPS >= STOPPED_GROUP3_GAIN_THRESHOLD
+        )
+        gain_pass = bool(overall_pass or group3_pass)
         if status != "SKIP" and passed != bool(gain_pass and guard):
             raise ValueError(f"{family}: stopped gate decision mismatch")
+        reason = str(row.get("reason", ""))
+        if status == "SKIP":
+            if reason != STOPPED_CONDITIONAL_SKIP_REASON:
+                raise ValueError(f"{family}: conditional stopped reason mismatch")
+        else:
+            if not guard:
+                expected_reason = "other_target_drop_exceeds_0.001"
+            elif not gain_pass:
+                expected_reason = "insufficient_overall_and_group3_gain"
+            else:
+                expected_reason = "overall_gain" if overall_pass else "group3_gain"
+            if reason != expected_reason:
+                raise ValueError(f"{family}: stopped gate reason mismatch")
         normalized.append(
             {
                 **row,
@@ -1965,13 +1986,24 @@ def _validate_composed_summary_result(result: dict[str, Any], family: str) -> No
         )
         if not np.isclose(float(target_robust[target]), expected, rtol=1e-9, atol=1e-8):
             raise ValueError(f"{run_id}: composed target robust mismatch for {target}")
+    signed_anchor_robust = float(config.get("anchor_robust_score"))
     anchor_robust = float(result.get("anchor_robust_score"))
     robust_delta = float(result.get("robust_delta"))
+    if (
+        not np.isfinite([signed_anchor_robust, anchor_robust]).all()
+        or not np.isclose(
+            anchor_robust,
+            signed_anchor_robust,
+            rtol=1e-9,
+            atol=1e-8,
+        )
+    ):
+        raise ValueError(f"{run_id}: signed anchor robust mismatch")
     if (
         not np.isfinite([anchor_robust, robust_delta]).all()
         or not np.isclose(
             robust_delta,
-            expected_metrics["robust_score"] - anchor_robust,
+            expected_metrics["robust_score"] - signed_anchor_robust,
             rtol=1e-9,
             atol=1e-8,
         )
@@ -2079,7 +2111,7 @@ def create_group3_summary(
         (row for row in stopped_rows if row["family"] == "lightgbm"),
         None,
     )
-    stopped_decision = "PASS" if lgb_gate and lgb_gate["pass"] else "SKIP"
+    stopped_decision = str(lgb_gate["status"])
     classifier_evidence = stopped_rows[0]
     lines = [
         "# GBDT V3 Phase 2 Group 3 최적화",
