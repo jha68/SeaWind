@@ -78,6 +78,10 @@ class V2V3DashboardScopeTests(unittest.TestCase):
             "num(row.fold_robust_score ?? row.robust_score, 5)",
             html,
         )
+        self.assertIn(
+            "esc(row.clip_policy ?? row.weight_kind ?? 'N/A')",
+            html,
+        )
 
     def test_dashboard_does_not_reference_retired_training_script(self) -> None:
         source = (ROOT / "report_results.py").read_text()

@@ -2535,13 +2535,13 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
 
       document.getElementById('analysisGroupRelationSummary').innerHTML = table(
-        ['Candidate', 'Family', 'Feature Set', 'Objective', 'Clip', 'Mean Score', 'Robust', 'Mean MAE', 'Fold Std'],
+        ['Candidate', 'Family', 'Feature Set', 'Objective', 'Clip / Weight', 'Mean Score', 'Robust', 'Mean MAE', 'Fold Std'],
         candidates.map(row => [
           esc(row.candidate),
           esc(row.family),
           esc(row.feature_family),
           esc(row.objective),
-          esc(row.clip_policy),
+          esc(row.clip_policy ?? row.weight_kind ?? 'N/A'),
           num(row.mean_score, 5),
           num(row.fold_robust_score ?? row.robust_score, 5),
           num(row.mean_mae, 1),
