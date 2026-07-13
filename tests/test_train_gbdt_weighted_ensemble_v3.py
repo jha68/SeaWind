@@ -121,6 +121,36 @@ def minimal_submission_frames() -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
     return sample, submissions
 
 
+def boundary_aligned(boundary: float) -> tuple[dict[str, pd.DataFrame], np.ndarray]:
+    actual: list[float] = []
+    expected: list[float] = []
+    targets: list[str] = []
+    folds: list[str] = []
+    predictions: dict[str, list[float]] = {"a": [], "b": []}
+    for target in TARGET_COLS:
+        capacity = CAPACITY_KWH[target]
+        target_actual = capacity * 0.50
+        target_prediction = target_actual + capacity * boundary
+        delta = 3e-5 if capacity == 21_600.0 else 3e-11
+        for fold_index in range(3):
+            actual.append(target_actual)
+            expected.append(target_prediction)
+            targets.append(target)
+            folds.append(f"F{fold_index + 1}")
+            predictions["a"].append(target_prediction - delta)
+            predictions["b"].append(target_prediction + 1.5 * delta)
+    return (
+        synthetic_aligned(
+            predictions,
+            actual=actual,
+            targets=targets,
+            folds=folds,
+            families={"a": "lgb", "b": "xgb"},
+        ),
+        np.asarray(expected, dtype=float),
+    )
+
+
 def test_enumerate_simplex_uses_exact_integer_units_for_point_10_and_point_05() -> None:
     coarse = enumerate_simplex(2, step=0.10)
     refined = enumerate_simplex(2, step=0.05)
@@ -580,6 +610,79 @@ def test_build_ensemble_oof_preserves_exact_aligned_keys_and_builds_metric_frame
     assert set(["fold_score_mean", "fold_score_std", "fold_score_robust"]).issubset(
         validation_metrics.columns
     )
+
+
+@pytest.mark.parametrize("boundary", [0.06, 0.08])
+def test_boundary_evaluation_global_selection_and_oof_use_identical_blending(
+    boundary: float,
+) -> None:
+    aligned, expected_prediction = boundary_aligned(boundary)
+    target_results: dict[str, pd.DataFrame] = {}
+    evaluated_by_target: dict[str, dict] = {}
+    for target in TARGET_COLS:
+        evaluated = evaluate_target_weight(target, aligned, ("a", "b"), (0.60, 0.40))
+        evaluated_by_target[target] = evaluated
+        expected_ficr = 1.0 if boundary == 0.06 else 0.75
+        for fold_score in evaluated["fold_scores"]:
+            expected_score = 0.5 * (1.0 - boundary) + 0.5 * expected_ficr
+            assert fold_score == expected_score
+        target_results[target] = pd.DataFrame(
+            [{**evaluated, "rank": 1, "eligible": True}]
+        )
+
+    selected = choose_global_target_weights(target_results, aligned)
+    oof, fold_metrics, _ = build_ensemble_oof(
+        aligned,
+        selected["target_weights"],
+        selected["candidates"],
+    )
+
+    np.testing.assert_array_equal(oof["prediction"], expected_prediction)
+    for target in TARGET_COLS:
+        selected_scores = selected["target_rows"][target]["fold_scores"]
+        assert selected_scores == evaluated_by_target[target]["fold_scores"]
+        built_scores = tuple(
+            fold_metrics.loc[
+                fold_metrics["target"].eq(target), "official_score"
+            ].to_numpy(dtype=float)
+        )
+        assert built_scores == evaluated_by_target[target]["fold_scores"]
+
+
+@pytest.mark.parametrize("boundary", [0.06, 0.08])
+def test_submission_uses_the_same_exact_boundary_blend(
+    boundary: float,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sample, submissions = minimal_submission_frames()
+    shared_blend = optimizer._blend_single_weight
+    blend_calls: list[tuple[np.ndarray, np.ndarray]] = []
+
+    def spy(predictions: np.ndarray, weight: np.ndarray) -> np.ndarray:
+        blend_calls.append((predictions.copy(), weight.copy()))
+        return shared_blend(predictions, weight)
+
+    monkeypatch.setattr(optimizer, "_blend_single_weight", spy)
+    delta = 5_404.720967743412
+    expected: dict[str, float] = {}
+    for target in TARGET_COLS:
+        capacity = CAPACITY_KWH[target]
+        wanted = capacity * 0.50 + capacity * boundary
+        expected[target] = wanted
+        submissions["a"][target] = wanted - delta
+        submissions["b"][target] = wanted + 1.5 * delta
+    weights = {target: {"a": 0.60, "b": 0.40} for target in TARGET_COLS}
+
+    built = build_submission(
+        submissions,
+        weights,
+        sample,
+        {"a": "lgb", "b": "xgb"},
+    )
+
+    assert len(blend_calls) == len(TARGET_COLS)
+    for target in TARGET_COLS:
+        assert built.loc[0, target] == expected[target]
 
 
 def test_build_submission_preserves_sample_keys_aligns_candidates_and_clips_capacities(
