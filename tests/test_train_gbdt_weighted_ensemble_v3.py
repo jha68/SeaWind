@@ -151,6 +151,29 @@ def boundary_aligned(boundary: float) -> tuple[dict[str, pd.DataFrame], np.ndarr
     )
 
 
+def capacity_edge_aligned() -> dict[str, pd.DataFrame]:
+    actual: list[float] = []
+    targets: list[str] = []
+    folds: list[str] = []
+    predictions: dict[str, list[float]] = {"a": [], "b": [], "c": []}
+    for target in TARGET_COLS:
+        capacity = CAPACITY_KWH[target]
+        for fold_index in range(3):
+            actual.append(capacity * 0.94)
+            targets.append(target)
+            folds.append(f"F{fold_index + 1}")
+            predictions["a"].append(0.0)
+            predictions["b"].append(capacity)
+            predictions["c"].append(capacity)
+    return synthetic_aligned(
+        predictions,
+        actual=actual,
+        targets=targets,
+        folds=folds,
+        families={"a": "lgb", "b": "xgb", "c": "cat"},
+    )
+
+
 def test_enumerate_simplex_uses_exact_integer_units_for_point_10_and_point_05() -> None:
     coarse = enumerate_simplex(2, step=0.10)
     refined = enumerate_simplex(2, step=0.05)
@@ -647,6 +670,66 @@ def test_boundary_evaluation_global_selection_and_oof_use_identical_blending(
             ].to_numpy(dtype=float)
         )
         assert built_scores == evaluated_by_target[target]["fold_scores"]
+
+
+def test_capacity_edge_clips_after_blending_in_evaluation_batch_global_and_builders() -> (
+    None
+):
+    aligned = capacity_edge_aligned()
+    candidates = ("a", "b", "c")
+    weights = (0.0, 0.55, 0.45)
+    expected_score = official_group_metrics(
+        "kpx_group_1",
+        np.asarray([CAPACITY_KWH["kpx_group_1"] * 0.94]),
+        np.asarray([CAPACITY_KWH["kpx_group_1"]]),
+    )["official_score"]
+
+    evaluated = evaluate_target_weight("kpx_group_1", aligned, candidates, weights)
+    batch_row = optimizer._evaluate_target_weights(
+        "kpx_group_1",
+        aligned,
+        candidates,
+        np.asarray([weights]),
+    )[0]
+
+    assert evaluated["fold_scores"] == (expected_score,) * 3
+    assert batch_row["fold_scores"] == evaluated["fold_scores"]
+
+    target_results: dict[str, pd.DataFrame] = {}
+    for target in TARGET_COLS:
+        row = evaluate_target_weight(target, aligned, candidates, weights)
+        target_results[target] = pd.DataFrame([{**row, "rank": 1, "eligible": True}])
+    selected = choose_global_target_weights(target_results, aligned)
+    oof, fold_metrics, _ = build_ensemble_oof(
+        aligned,
+        selected["target_weights"],
+        selected["candidates"],
+    )
+
+    for target in TARGET_COLS:
+        target_oof = oof[oof["target"].eq(target)]
+        assert target_oof["prediction"].eq(CAPACITY_KWH[target]).all()
+        built_scores = tuple(
+            fold_metrics.loc[
+                fold_metrics["target"].eq(target), "official_score"
+            ].to_numpy(dtype=float)
+        )
+        assert built_scores == target_results[target].iloc[0]["fold_scores"]
+
+    sample, submissions = minimal_submission_frames()
+    submissions["c"] = sample.copy()
+    for target in TARGET_COLS:
+        submissions["a"][target] = 0.0
+        submissions["b"][target] = CAPACITY_KWH[target]
+        submissions["c"][target] = CAPACITY_KWH[target]
+    submission = build_submission(
+        submissions,
+        {target: dict(zip(candidates, weights, strict=True)) for target in TARGET_COLS},
+        sample,
+        {"a": "lgb", "b": "xgb", "c": "cat"},
+    )
+    for target in TARGET_COLS:
+        assert submission.loc[0, target] == CAPACITY_KWH[target]
 
 
 @pytest.mark.parametrize("boundary", [0.06, 0.08])

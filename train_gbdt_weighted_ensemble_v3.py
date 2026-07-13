@@ -95,6 +95,15 @@ def _blend_single_weight(
     return anchor + (prediction_matrix - anchor[:, None]) @ values
 
 
+def _blend_and_clip(
+    target: str,
+    predictions: np.ndarray,
+    weight: Sequence[float] | np.ndarray,
+) -> np.ndarray:
+    blended = _blend_single_weight(predictions, weight)
+    return np.clip(blended, 0.0, CAPACITY_KWH[target])
+
+
 def _candidate_order(
     aligned: Mapping[str, pd.DataFrame],
     candidates: Sequence[str] | None,
@@ -206,7 +215,7 @@ def evaluate_target_weight(
     actual, prediction_matrix, fold_values, fold_ids = _target_arrays(
         target, aligned, ordered
     )
-    blended = _blend_single_weight(prediction_matrix, values)
+    blended = _blend_and_clip(target, prediction_matrix, values)
     fold_scores: list[float] = []
     for fold_id in fold_ids:
         mask = fold_values == fold_id
@@ -253,7 +262,7 @@ def _evaluate_target_weights(
     for start in range(0, len(weight_matrix), batch_size):
         batch = weight_matrix[start : start + batch_size]
         blended = np.vstack(
-            [_blend_single_weight(prediction_matrix, values) for values in batch]
+            [_blend_and_clip(target, prediction_matrix, values) for values in batch]
         )
         fold_scores = np.empty((len(batch), len(fold_ids)), dtype=float)
         for row_index, prediction in enumerate(blended):
@@ -718,8 +727,7 @@ def build_ensemble_oof(
         if not weight_passes_constraints(values, families):
             raise ValueError(f"{target}: ensemble weights violate constraints")
         mask = target_values.eq(target).to_numpy()
-        predictions[mask] = _blend_single_weight(prediction_matrix[mask], values)
-        predictions[mask] = np.clip(predictions[mask], 0.0, CAPACITY_KWH[target])
+        predictions[mask] = _blend_and_clip(target, prediction_matrix[mask], values)
     if not np.isfinite(predictions).all():
         raise ValueError("Ensemble OOF predictions must be finite")
 
@@ -855,8 +863,7 @@ def build_submission(
         prediction_matrix = np.column_stack(
             [aligned_predictions[candidate][:, target_index] for candidate in ordered]
         )
-        blended = _blend_single_weight(prediction_matrix, values)
-        output[target] = np.clip(blended, 0.0, CAPACITY_KWH[target])
+        output[target] = _blend_and_clip(target, prediction_matrix, values)
     return output
 
 
