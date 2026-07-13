@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from itertools import product
@@ -46,6 +47,9 @@ FINAL_DIAGNOSTIC_TABLE_NAMES = frozenset(
         "condition_gate",
         "pool_selection",
     }
+)
+DEPLOYED_ENSEMBLE_ARTIFACT_DIR = Path(
+    "reports/artifacts/gbdt_weighted_ensemble_v3"
 )
 
 
@@ -953,7 +957,11 @@ def evaluate_conditional_shifts(
     candidate_submissions: Mapping[str, pd.DataFrame] | None = None,
     sample_submission: pd.DataFrame | None = None,
     test_condition_masks: Mapping[
-        str, pd.Series | Sequence[bool] | np.ndarray
+        str,
+        pd.Series
+        | Sequence[bool]
+        | np.ndarray
+        | Mapping[str, pd.Series | Sequence[bool] | np.ndarray],
     ]
     | None = None,
 ) -> dict[str, Any]:
@@ -1032,22 +1040,39 @@ def evaluate_conditional_shifts(
             for target in TARGET_COLS
             if (mask & target_values.eq(target).to_numpy(dtype=bool)).any()
         )
-        test_mask: np.ndarray | None = None
+        test_masks_by_target: dict[str, np.ndarray] | None = None
         if test_condition_masks is not None and sample_submission is not None:
             if condition not in test_condition_masks:
                 raise ValueError(f"Eligible condition {condition} has no test mask")
             raw_test_mask = test_condition_masks[condition]
-            if len(raw_test_mask) != len(sample_submission):
-                raise ValueError(f"Test condition {condition} does not align to rows")
-            if isinstance(raw_test_mask, pd.Series) and not raw_test_mask.index.equals(
-                sample_submission.index
-            ):
-                raise ValueError(f"Test condition {condition} does not align to rows")
-            test_mask = (
-                pd.Series(np.asarray(raw_test_mask), index=sample_submission.index)
-                .fillna(False)
-                .to_numpy(dtype=bool)
+            raw_masks = (
+                raw_test_mask
+                if isinstance(raw_test_mask, Mapping)
+                else {target: raw_test_mask for target in TARGET_COLS}
             )
+            if set(raw_masks) != set(TARGET_COLS):
+                raise ValueError(
+                    f"Test condition {condition} requires exact target masks"
+                )
+            test_masks_by_target = {}
+            for target, target_raw_mask in raw_masks.items():
+                if len(target_raw_mask) != len(sample_submission):
+                    raise ValueError(
+                        f"Test condition {condition}/{target} does not align to rows"
+                    )
+                if isinstance(
+                    target_raw_mask, pd.Series
+                ) and not target_raw_mask.index.equals(sample_submission.index):
+                    raise ValueError(
+                        f"Test condition {condition}/{target} does not align to rows"
+                    )
+                test_masks_by_target[target] = (
+                    pd.Series(
+                        np.asarray(target_raw_mask), index=sample_submission.index
+                    )
+                    .fillna(False)
+                    .to_numpy(dtype=bool)
+                )
         for shift in CONDITIONAL_SHIFTS:
             shifted_oof = base_oof.copy(deep=True)
             rejection_reasons: list[str] = []
@@ -1119,7 +1144,7 @@ def evaluate_conditional_shifts(
                 base_submission is not None
                 and candidate_submissions is not None
                 and sample_submission is not None
-                and test_mask is not None
+                and test_masks_by_target is not None
                 and not any(
                     "shifted weights violate constraints" in reason
                     for reason in rejection_reasons
@@ -1143,8 +1168,9 @@ def evaluate_conditional_shifts(
                 )
                 shifted_submission = base_submission.copy(deep=True)
                 for target in affected_targets:
-                    shifted_submission.loc[test_mask, target] = full_shifted.loc[
-                        test_mask, target
+                    target_test_mask = test_masks_by_target[target]
+                    shifted_submission.loc[target_test_mask, target] = full_shifted.loc[
+                        target_test_mask, target
                     ]
                 base_values = base_submission[TARGET_COLS].to_numpy(dtype=float)
                 shifted_values = shifted_submission[TARGET_COLS].to_numpy(dtype=float)
@@ -1520,12 +1546,35 @@ def _model_description(
     fingerprint = manifest.get(
         "oof_key_fingerprint", manifest.get("full_oof_key_fingerprint")
     )
+    policy_lines: list[str] = []
+    candidate_policies = manifest.get("candidate_policies")
+    if isinstance(candidate_policies, Mapping):
+        for candidate, policy in candidate_policies.items():
+            if not isinstance(policy, Mapping):
+                continue
+            objectives = sorted(set(policy.get("objectives", {}).values()))
+            features = sorted(set(policy.get("feature_families", {}).values()))
+            weights = sorted(
+                {
+                    json.dumps(value, ensure_ascii=False, sort_keys=True)
+                    for value in policy.get("weight_policies", {}).values()
+                }
+            )
+            sources = policy.get("target_source_runs", {})
+            policy_lines.append(
+                f"- candidate policy {candidate}: family={policy.get('family')}; "
+                f"objectives={','.join(objectives)}; "
+                f"features={','.join(features)}; weights={' | '.join(weights)}; "
+                f"sources={json.dumps(sources, ensure_ascii=False, sort_keys=True)}"
+            )
     return "\n".join(
         [
             "Target별 weight:",
             *weight_lines,
             f"- family policy: {family_policy}",
-            f"- objective policy: {final_metrics.get('objective')}",
+            *policy_lines,
+            f"- objective policy: {final_metrics.get('objective_policy')}",
+            f"- ensemble objective: {final_metrics.get('objective')}",
             f"- feature policy: {final_metrics.get('feature_policy')}",
             f"- weight policy: {final_metrics.get('weight_policy')}",
             f"- fold schema: {fold_schema}",
@@ -1561,8 +1610,10 @@ def write_final_outputs(
     model_dir = root / "open" / "gbdt_weighted_ensemble_v3_models"
     report_dir = root / "reports"
     run_dir = report_dir / "runs"
+    deployed_dir = root / DEPLOYED_ENSEMBLE_ARTIFACT_DIR
     model_dir.mkdir(parents=True, exist_ok=True)
     run_dir.mkdir(parents=True, exist_ok=True)
+    deployed_dir.mkdir(parents=True, exist_ok=True)
 
     submission_path = root / "open" / "gbdt_weighted_ensemble_v3_submit.csv"
     submission_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1611,36 +1662,44 @@ def write_final_outputs(
         "final_metrics": dict(final_metrics),
     }
     _write_strict_json(model_dir / "candidate_manifest.json", manifest_payload)
+    for filename in (
+        "ensemble_weights.csv",
+        "oof_predictions.csv",
+        "fold_metrics.csv",
+        "candidate_manifest.json",
+    ):
+        shutil.copyfile(model_dir / filename, deployed_dir / filename)
 
     model_description = _model_description(
         target_weights, candidate_families, candidate_manifest, final_metrics
     )
     validation_targets: list[dict[str, Any]] = []
     for target in TARGET_COLS:
-        part = fold_metrics[fold_metrics["target"].astype(str).eq(target)]
-        scores = pd.to_numeric(part.get("official_score"), errors="coerce").to_numpy(
-            dtype=float
+        part = oof_predictions[oof_predictions["target"].astype(str).eq(target)]
+        metrics = official_group_metrics(
+            target,
+            part["actual"].to_numpy(dtype=float),
+            part["prediction"].to_numpy(dtype=float),
         )
         validation_targets.append(
             {
                 "target": target,
                 "train_rows": 0,
-                "valid_rows": int(
-                    oof_predictions["target"].astype(str).eq(target).sum()
-                ),
-                "official_eval_rows": int(
-                    oof_predictions["target"].astype(str).eq(target).sum()
-                ),
+                "valid_rows": metrics["rows"],
+                "official_eval_rows": metrics["official_eval_rows"],
                 "best_iteration": 0,
-                "mae": None,
-                "rmse": None,
-                "normalized_mae": None,
-                "official_nmae": None,
-                "one_minus_nmae": None,
-                "ficr": None,
-                "score": float(scores.mean()) if len(scores) else None,
+                **metrics,
+                "one_minus_nmae": metrics["official_one_minus_nmae"],
+                "ficr": metrics["official_ficr"],
+                "score": metrics["official_score"],
             }
         )
+    validation_one_minus = float(
+        np.mean([row["official_one_minus_nmae"] for row in validation_targets])
+    )
+    validation_ficr = float(
+        np.mean([row["official_ficr"] for row in validation_targets])
+    )
     run = {
         "run_id": "gbdt_weighted_ensemble_v3",
         "run_name": "GBDT Weighted Ensemble V3 Final",
@@ -1654,18 +1713,20 @@ def write_final_outputs(
         "created_at_utc": _created_at_utc(),
         "prediction_path": submission_path.relative_to(root).as_posix(),
         "validation_metrics_path": (
-            model_dir / "fold_metrics.csv"
+            deployed_dir / "fold_metrics.csv"
         ).relative_to(root).as_posix(),
         "validation_predictions_path": (
-            model_dir / "oof_predictions.csv"
+            deployed_dir / "oof_predictions.csv"
         ).relative_to(root).as_posix(),
         "prediction_summary": _prediction_summary(submission),
         "validation": {
             "available": True,
             "targets": validation_targets,
-            "local_validation_one_minus_nmae": None,
-            "local_validation_ficr": None,
-            "local_validation_score": final_metrics.get("robust_score"),
+            "local_validation_one_minus_nmae": validation_one_minus,
+            "local_validation_ficr": validation_ficr,
+            "local_validation_score": float(
+                0.5 * validation_one_minus + 0.5 * validation_ficr
+            ),
         },
         "validation_deviation": {
             "available": False,
@@ -1687,17 +1748,19 @@ def write_final_outputs(
                 **dict(final_metrics),
                 "candidates": list(candidates),
                 "candidate_families": dict(candidate_families),
+                "candidate_policies": manifest_payload.get("candidate_policies"),
                 "target_weights": manifest_payload["target_weights"],
             }
         ),
         "run_json_path": "reports/runs/gbdt_weighted_ensemble_v3.json",
         "report_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
         "report_ko_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
+        "candidate_policies": manifest_payload.get("candidate_policies"),
         "artifacts": {
-            "ensemble_weights": "open/gbdt_weighted_ensemble_v3_models/ensemble_weights.csv",
-            "oof_predictions": "open/gbdt_weighted_ensemble_v3_models/oof_predictions.csv",
-            "fold_metrics": "open/gbdt_weighted_ensemble_v3_models/fold_metrics.csv",
-            "candidate_manifest": "open/gbdt_weighted_ensemble_v3_models/candidate_manifest.json",
+            "ensemble_weights": f"{DEPLOYED_ENSEMBLE_ARTIFACT_DIR}/ensemble_weights.csv",
+            "oof_predictions": f"{DEPLOYED_ENSEMBLE_ARTIFACT_DIR}/oof_predictions.csv",
+            "fold_metrics": f"{DEPLOYED_ENSEMBLE_ARTIFACT_DIR}/fold_metrics.csv",
+            "candidate_manifest": f"{DEPLOYED_ENSEMBLE_ARTIFACT_DIR}/candidate_manifest.json",
             "report_ko_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
         },
     }
@@ -1845,6 +1908,18 @@ def validate_final_artifacts(
         / "open"
         / "gbdt_weighted_ensemble_v3_models"
         / "candidate_manifest.json",
+        "deployed_weights": root
+        / DEPLOYED_ENSEMBLE_ARTIFACT_DIR
+        / "ensemble_weights.csv",
+        "deployed_oof": root
+        / DEPLOYED_ENSEMBLE_ARTIFACT_DIR
+        / "oof_predictions.csv",
+        "deployed_folds": root
+        / DEPLOYED_ENSEMBLE_ARTIFACT_DIR
+        / "fold_metrics.csv",
+        "deployed_manifest": root
+        / DEPLOYED_ENSEMBLE_ARTIFACT_DIR
+        / "candidate_manifest.json",
         "report": root / "reports" / "gbdt_weighted_ensemble_v3_report_ko.md",
         "diagnostics_run": root
         / "reports"
@@ -1870,6 +1945,16 @@ def validate_final_artifacts(
     )
     if english_reports:
         raise ValueError("English final report must not be generated")
+    for local_name, deployed_name in (
+        ("weights", "deployed_weights"),
+        ("oof", "deployed_oof"),
+        ("folds", "deployed_folds"),
+        ("manifest", "deployed_manifest"),
+    ):
+        if required[local_name].read_bytes() != required[deployed_name].read_bytes():
+            raise ValueError(
+                f"deployed {deployed_name} differs from local {local_name}"
+            )
 
     submission = pd.read_csv(required["submission"], encoding="utf-8-sig")
     submission_checks = validate_submission(submission, sample_submission)
@@ -1958,8 +2043,8 @@ def validate_final_artifacts(
     prediction_run = json_payloads["prediction_run"]
     expected_paths = {
         "prediction_path": "open/gbdt_weighted_ensemble_v3_submit.csv",
-        "validation_metrics_path": "open/gbdt_weighted_ensemble_v3_models/fold_metrics.csv",
-        "validation_predictions_path": "open/gbdt_weighted_ensemble_v3_models/oof_predictions.csv",
+        "validation_metrics_path": "reports/artifacts/gbdt_weighted_ensemble_v3/fold_metrics.csv",
+        "validation_predictions_path": "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv",
         "run_json_path": "reports/runs/gbdt_weighted_ensemble_v3.json",
         "report_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
         "report_ko_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
@@ -1968,10 +2053,10 @@ def validate_final_artifacts(
         if prediction_run.get(key) != expected_path:
             raise ValueError(f"prediction run {key} differs across artifacts")
     expected_artifacts = {
-        "ensemble_weights": "open/gbdt_weighted_ensemble_v3_models/ensemble_weights.csv",
-        "oof_predictions": "open/gbdt_weighted_ensemble_v3_models/oof_predictions.csv",
-        "fold_metrics": "open/gbdt_weighted_ensemble_v3_models/fold_metrics.csv",
-        "candidate_manifest": "open/gbdt_weighted_ensemble_v3_models/candidate_manifest.json",
+        "ensemble_weights": "reports/artifacts/gbdt_weighted_ensemble_v3/ensemble_weights.csv",
+        "oof_predictions": "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv",
+        "fold_metrics": "reports/artifacts/gbdt_weighted_ensemble_v3/fold_metrics.csv",
+        "candidate_manifest": "reports/artifacts/gbdt_weighted_ensemble_v3/candidate_manifest.json",
         "report_ko_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
     }
     if prediction_run.get("artifacts") != expected_artifacts:
@@ -1985,6 +2070,32 @@ def validate_final_artifacts(
         raise ValueError("prediction run candidate families differ across artifacts")
     if ensemble.get("target_weights") != manifest_weights:
         raise ValueError("prediction run target weights differ across artifacts")
+    if prediction_run.get("candidate_policies") != manifest.get(
+        "candidate_policies"
+    ) or ensemble.get("candidate_policies") != manifest.get("candidate_policies"):
+        raise ValueError("candidate policies differ across artifacts")
+    report_references: set[str] = set()
+
+    def collect_report_references(value: Any) -> None:
+        if isinstance(value, Mapping):
+            for item in value.values():
+                collect_report_references(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect_report_references(item)
+        elif isinstance(value, str) and value.startswith("reports/"):
+            report_references.add(value)
+
+    collect_report_references(prediction_run)
+    missing_report_references = sorted(
+        reference
+        for reference in report_references
+        if not (root / reference).is_file()
+    )
+    if missing_report_references:
+        raise ValueError(
+            f"prediction run has missing reports references: {missing_report_references}"
+        )
 
     diagnostics_run = json_payloads["diagnostics_run"]
     diagnostics_artifacts = diagnostics_run.get("artifacts")
@@ -2099,11 +2210,131 @@ def _load_candidate_submissions(
     return submissions
 
 
+def _policy_value(
+    config: Mapping[str, Any],
+    target: str,
+    field: str,
+) -> Any:
+    per_target = config.get(field)
+    if isinstance(per_target, Mapping) and target in per_target:
+        return per_target[target]
+    candidate = config.get("candidate")
+    if isinstance(candidate, Mapping):
+        return candidate.get(field.removesuffix("s"))
+    return None
+
+
+def _weight_policy_from_config(config: Mapping[str, Any]) -> dict[str, Any]:
+    candidate = config.get("candidate")
+    candidate = candidate if isinstance(candidate, Mapping) else {}
+    policy = candidate.get("policy")
+    if isinstance(policy, Mapping):
+        return {str(key): value for key, value in policy.items() if value is not None}
+    alpha = candidate.get("alpha")
+    beta = candidate.get("beta")
+    if alpha is not None and beta is not None:
+        return {"kind": "mixed", "alpha": alpha, "beta": beta}
+    if alpha is not None:
+        return {"kind": "generation", "alpha": alpha}
+    return {"kind": "unweighted"}
+
+
+def _candidate_policies_from_configs(
+    data_dir: str | Path,
+    candidates: Sequence[str],
+) -> dict[str, dict[str, Any]]:
+    root = Path(data_dir)
+    policies: dict[str, dict[str, Any]] = {}
+    for candidate_name in candidates:
+        config = _read_strict_json(
+            root / f"{candidate_name}_models" / "candidate_config.json"
+        )
+        if config.get("run_id") != candidate_name:
+            raise ValueError(f"{candidate_name}: candidate policy run identity mismatch")
+        selected_sources = config.get("selected_source_runs")
+        source_artifacts = config.get("source_artifacts")
+        if selected_sources is not None and (
+            not isinstance(selected_sources, Mapping)
+            or set(selected_sources) != set(TARGET_COLS)
+        ):
+            raise ValueError(
+                f"{candidate_name}: composed policy requires exact target sources"
+            )
+        family = config.get("family")
+        objectives: dict[str, str] = {}
+        feature_families: dict[str, str] = {}
+        feature_schema_hashes: dict[str, str] = {}
+        weight_policies: dict[str, dict[str, Any]] = {}
+        target_source_runs: dict[str, str] = {}
+        for target in TARGET_COLS:
+            source_run = (
+                str(selected_sources[target])
+                if isinstance(selected_sources, Mapping)
+                else candidate_name
+            )
+            source_config = (
+                config
+                if source_run == candidate_name
+                else _read_strict_json(
+                    root / f"{source_run}_models" / "candidate_config.json"
+                )
+            )
+            if source_config.get("run_id") != source_run:
+                raise ValueError(
+                    f"{candidate_name}/{target}: source policy run identity mismatch"
+                )
+            source_candidate = source_config.get("candidate")
+            source_candidate = (
+                source_candidate if isinstance(source_candidate, Mapping) else {}
+            )
+            source_family = source_config.get("family", source_candidate.get("family"))
+            if family is None:
+                family = source_family
+            if source_family is not None and source_family != family:
+                raise ValueError(
+                    f"{candidate_name}/{target}: source policy family mismatch"
+                )
+            objective = _policy_value(
+                source_config, target, "actual_model_objectives"
+            ) or source_candidate.get("objective")
+            feature_family = source_candidate.get("feature_family")
+            schema_hash = _policy_value(
+                source_config, target, "feature_schema_hashes"
+            )
+            if isinstance(source_artifacts, Mapping):
+                artifact = source_artifacts.get(target)
+                if isinstance(artifact, Mapping):
+                    schema_hash = artifact.get("feature_schema_hash", schema_hash)
+            if not all(
+                isinstance(value, str) and value
+                for value in (objective, feature_family, schema_hash)
+            ):
+                raise ValueError(
+                    f"{candidate_name}/{target}: incomplete config-derived policy"
+                )
+            objectives[target] = str(objective)
+            feature_families[target] = str(feature_family)
+            feature_schema_hashes[target] = str(schema_hash)
+            weight_policies[target] = _weight_policy_from_config(source_config)
+            target_source_runs[target] = source_run
+        if not isinstance(family, str) or not family:
+            raise ValueError(f"{candidate_name}: policy family is unavailable")
+        policies[candidate_name] = {
+            "family": family,
+            "objectives": objectives,
+            "feature_families": feature_families,
+            "feature_schema_hashes": feature_schema_hashes,
+            "weight_policies": weight_policies,
+            "target_source_runs": target_source_runs,
+        }
+    return policies
+
+
 def _test_condition_masks(
     sample_submission: pd.DataFrame,
     test_weather: pd.DataFrame,
     submissions: Mapping[str, pd.DataFrame],
-) -> dict[str, pd.Series]:
+) -> dict[str, pd.Series | dict[str, pd.Series]]:
     required_weather = [
         "forecast_kst_dtm",
         "gfs_ws100_mean",
@@ -2157,7 +2388,7 @@ def _test_condition_masks(
     disagreement = aligned_weather["forecast_disagreement_index"]
     disagreement_top = disagreement.rank(method="first", pct=True).gt(0.90)
 
-    spread_top = pd.Series(False, index=sample_submission.index)
+    spread_top: dict[str, pd.Series] = {}
     ordered = tuple(submissions)
     for target in TARGET_COLS:
         target_predictions: list[np.ndarray] = []
@@ -2177,7 +2408,7 @@ def _test_condition_masks(
             target_predictions.append(aligned[target].to_numpy(dtype=float))
         matrix = np.column_stack(target_predictions) / CAPACITY_KWH[target]
         spread = pd.Series(matrix.max(axis=1) - matrix.min(axis=1))
-        spread_top |= spread.rank(method="first", pct=True).gt(0.90)
+        spread_top[target] = spread.rank(method="first", pct=True).gt(0.90)
     return {
         "group3_disagreement_top_decile": disagreement_top.reset_index(drop=True),
         "group3_low_wind_5": (
@@ -2188,7 +2419,10 @@ def _test_condition_masks(
             aligned_weather["gfs_ws100_mean"].ge(18.0)
             | aligned_weather["ldaps_ws50_mean"].ge(18.0)
         ).reset_index(drop=True),
-        "prediction_spread_top_decile": spread_top.reset_index(drop=True),
+        "prediction_spread_top_decile": {
+            target: mask.reset_index(drop=True)
+            for target, mask in spread_top.items()
+        },
     }
 
 
@@ -2390,6 +2624,14 @@ def _run_pipeline(mode: str, data_dir: Path) -> dict[str, Any]:
         candidate: str(selected_aligned[candidate]["family"].iloc[0])
         for candidate in selected_candidates
     }
+    candidate_policies = _candidate_policies_from_configs(
+        data_dir, selected_candidates
+    )
+    if {
+        candidate: policy["family"]
+        for candidate, policy in candidate_policies.items()
+    } != candidate_families:
+        raise ValueError("config-derived candidate policy families do not match OOF")
     sample_submission = raw.sample_submission.copy()
     candidate_submissions = _load_candidate_submissions(
         data_dir, selected_candidates
@@ -2433,10 +2675,32 @@ def _run_pipeline(mode: str, data_dir: Path) -> dict[str, Any]:
         final_submission,
         sample_submission,
     )
+    conditional_evaluations = conditional["evaluations"]
+    passing_conditional = sum(
+        bool(evaluation["passed"]) for evaluation in conditional_evaluations
+    )
+    best_conditional_gain = max(
+        (
+            float(evaluation["robust_gain"])
+            for evaluation in conditional_evaluations
+        ),
+        default=0.0,
+    )
+    objective_names = sorted(
+        {
+            objective
+            for policy in candidate_policies.values()
+            for objective in policy["objectives"].values()
+        }
+    )
     final_metrics = {
         **comparison,
         "objective": selected["objective"],
-        "feature_policy": "frozen V3 candidate feature schemas",
+        "objective_policy": (
+            f"candidate objectives={','.join(objective_names)}; ensemble objective="
+            "mean(9 fold official scores)-0.3*std-0.1*max(0,worst target drop)"
+        ),
+        "feature_policy": "config-derived frozen feature families/schema hashes",
         "weight_policy": "target-wise constrained 0.10 coarse / 0.05 refinement",
         "stopped_reason": "Phase 2 power gate failed",
         "cutout_reason": "zero valid audit folds",
@@ -2445,7 +2709,11 @@ def _run_pipeline(mode: str, data_dir: Path) -> dict[str, Any]:
             f"{conditional['selected_condition']} {conditional['selected_winner']}"
             f">{conditional['selected_loser']} @ {conditional['selected_shift']:.2f}"
             if conditional["decision"] == "APPLIED"
-            else "; ".join(conditional["rejection_reasons"])
+            else (
+                f"{len(conditional_evaluations)} shifts evaluated; "
+                f"{passing_conditional} passed; best robust gain "
+                f"{best_conditional_gain:+.10f} vs required +0.0005000000"
+            )
         ),
         "conditional_robust_gain": conditional["robust_gain"],
         "conditional_improved_folds": conditional["improved_folds"],
@@ -2459,6 +2727,7 @@ def _run_pipeline(mode: str, data_dir: Path) -> dict[str, Any]:
         "oof_key_fingerprint": FROZEN_OOF_KEY_FINGERPRINT,
         "conditional_decision": conditional["decision"],
         "conditional_evaluations": conditional["evaluations"],
+        "candidate_policies": candidate_policies,
     }
     final_run = write_final_outputs(
         final_submission,

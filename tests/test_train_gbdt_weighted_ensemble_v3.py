@@ -1138,6 +1138,84 @@ def test_test_condition_masks_allow_optional_nan_weather_values() -> None:
     assert masks["high_wind_risk_18"].tolist() == [False, True, False]
 
 
+def test_prediction_spread_masks_are_target_specific_disjoint_top_deciles() -> None:
+    rows = 100
+    sample = pd.DataFrame(
+        {
+            "forecast_id": np.arange(rows),
+            "forecast_kst_dtm": pd.date_range("2025-01-01", periods=rows, freq="h"),
+            **{target: np.zeros(rows) for target in TARGET_COLS},
+        }
+    )
+    weather = pd.DataFrame(
+        {
+            "forecast_kst_dtm": sample["forecast_kst_dtm"],
+            "gfs_ws100_mean": np.full(rows, 10.0),
+            "ldaps_ws50_mean": np.full(rows, 10.0),
+            "forecast_disagreement_index": np.linspace(0.0, 1.0, rows),
+        }
+    )
+    a = sample.copy()
+    b = sample.copy()
+    for target_index, target in enumerate(TARGET_COLS):
+        a[target] = 1_000.0
+        b[target] = 1_000.0
+        start = target_index * 10
+        b.loc[start : start + 9, target] = 5_000.0
+
+    masks = optimizer._test_condition_masks(sample, weather, {"a": a, "b": b})
+    spread = masks["prediction_spread_top_decile"]
+
+    assert set(spread) == set(TARGET_COLS)
+    assert all(int(mask.sum()) == 10 for mask in spread.values())
+    assert int(pd.concat(spread, axis=1).any(axis=1).sum()) == 30
+    assert not pd.concat(spread, axis=1).sum(axis=1).gt(1).any()
+
+
+def test_conditional_target_masks_do_not_bleed_across_submission_columns() -> None:
+    aligned = conditional_aligned()
+    oof_masks = {"expert_zone": pd.Series(True, index=aligned["a"].index)}
+    sample = pd.DataFrame(
+        {
+            "forecast_id": [1, 2, 3],
+            "forecast_kst_dtm": pd.date_range("2025-01-01", periods=3, freq="h"),
+            **{target: [0.0, 0.0, 0.0] for target in TARGET_COLS},
+        }
+    )
+    submissions = {
+        "a": sample.assign(**{target: 1_000.0 for target in TARGET_COLS}),
+        "b": sample.assign(**{target: 1_010.0 for target in TARGET_COLS}),
+    }
+    target_masks = {
+        target: pd.Series([index == target_index for index in range(3)])
+        for target_index, target in enumerate(TARGET_COLS)
+    }
+    base = build_submission(
+        submissions,
+        base_conditional_weights(),
+        sample,
+        {"a": "lgb", "b": "xgb"},
+        ("a", "b"),
+    )
+
+    result = evaluate_conditional_shifts(
+        aligned,
+        base_conditional_weights(),
+        eligible_direction(),
+        oof_masks,
+        candidate_submissions=submissions,
+        sample_submission=sample,
+        test_condition_masks={"expert_zone": target_masks},
+    )
+    changed = result["submission"][TARGET_COLS].ne(base[TARGET_COLS])
+
+    assert result["decision"] == "APPLIED"
+    for target_index, target in enumerate(TARGET_COLS):
+        assert changed[target].tolist() == [
+            index == target_index for index in range(3)
+        ]
+
+
 def test_strict_json_rejects_nested_nonfinite_with_value_path(tmp_path: Path) -> None:
     payload = {"kept": None, "outer": [{"ok": 1.0}, {"bad": np.float64(np.nan)}]}
 
@@ -1145,6 +1223,64 @@ def test_strict_json_rejects_nested_nonfinite_with_value_path(tmp_path: Path) ->
         optimizer._write_strict_json(tmp_path / "strict.json", payload)
 
     assert payload["kept"] is None
+
+
+def test_candidate_policies_are_derived_from_composed_source_configs(
+    tmp_path: Path,
+) -> None:
+    composed_dir = tmp_path / "composed_models"
+    source_dir = tmp_path / "source_g1_models"
+    composed_dir.mkdir()
+    source_dir.mkdir()
+    (composed_dir / "candidate_config.json").write_text(
+        json.dumps(
+            {
+                "run_id": "composed",
+                "family": "catboost",
+                "selected_source_runs": {target: "source_g1" for target in TARGET_COLS},
+                "source_artifacts": {
+                    target: {"feature_schema_hash": f"schema-{target}"}
+                    for target in TARGET_COLS
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (source_dir / "candidate_config.json").write_text(
+        json.dumps(
+            {
+                "run_id": "source_g1",
+                "candidate": {
+                    "run_id": "source_g1",
+                    "family": "catboost",
+                    "objective": "MAE",
+                    "feature_family": "spatial_full_hardened",
+                    "policy": {"kind": "generation", "alpha": 2.25},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    policies = optimizer._candidate_policies_from_configs(
+        tmp_path,
+        ("composed",),
+    )
+
+    assert policies["composed"]["family"] == "catboost"
+    assert policies["composed"]["objectives"] == {
+        target: "MAE" for target in TARGET_COLS
+    }
+    assert policies["composed"]["feature_families"] == {
+        target: "spatial_full_hardened" for target in TARGET_COLS
+    }
+    assert policies["composed"]["weight_policies"] == {
+        target: {"kind": "generation", "alpha": 2.25}
+        for target in TARGET_COLS
+    }
+    assert policies["composed"]["target_source_runs"] == {
+        target: "source_g1" for target in TARGET_COLS
+    }
 
 
 def test_diagnostics_run_encodes_unavailable_table_cells_as_null(tmp_path: Path) -> None:
@@ -1336,9 +1472,28 @@ def publish_valid_artifacts(tmp_path: Path) -> pd.DataFrame:
             "candidates": ["a", "b"],
             "fold_schema": "rolling_3fold_v3_frozen",
             "oof_key_fingerprint": FROZEN_FINGERPRINT,
+            "candidate_policies": {
+                "a": {
+                    "family": "lgb",
+                    "objectives": {target: "regression_l1" for target in TARGET_COLS},
+                    "feature_families": {target: "spatial_full" for target in TARGET_COLS},
+                    "feature_schema_hashes": {target: f"hash-{target}" for target in TARGET_COLS},
+                    "weight_policies": {target: {"kind": "generation", "alpha": 2.25} for target in TARGET_COLS},
+                    "target_source_runs": {target: "a" for target in TARGET_COLS},
+                },
+                "b": {
+                    "family": "xgb",
+                    "objectives": {target: "reg:absoluteerror" for target in TARGET_COLS},
+                    "feature_families": {target: "spatial_full" for target in TARGET_COLS},
+                    "feature_schema_hashes": {target: f"hash-{target}" for target in TARGET_COLS},
+                    "weight_policies": {target: {"kind": "generation", "alpha": 2.25} for target in TARGET_COLS},
+                    "target_source_runs": {target: "b" for target in TARGET_COLS},
+                },
+            },
         },
         {
             "objective": 0.91,
+            "objective_policy": "mean(fold official score) - 0.3*std - 0.1*worst-target penalty",
             "robust_score": 0.92,
             "v2_score_delta": 0.0012,
             "v2_test_total_delta": 0.02,
@@ -1372,6 +1527,10 @@ def test_publish_writes_strict_required_artifacts_and_korean_only_report(
         "open/gbdt_weighted_ensemble_v3_models/oof_predictions.csv",
         "open/gbdt_weighted_ensemble_v3_models/fold_metrics.csv",
         "open/gbdt_weighted_ensemble_v3_models/candidate_manifest.json",
+        "reports/artifacts/gbdt_weighted_ensemble_v3/ensemble_weights.csv",
+        "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv",
+        "reports/artifacts/gbdt_weighted_ensemble_v3/fold_metrics.csv",
+        "reports/artifacts/gbdt_weighted_ensemble_v3/candidate_manifest.json",
         "reports/gbdt_weighted_ensemble_v3_report_ko.md",
         "reports/analysis_runs/gbdt_v3_ensemble_diagnostics.json",
         "reports/runs/gbdt_weighted_ensemble_v3.json",
@@ -1390,6 +1549,8 @@ def test_publish_writes_strict_required_artifacts_and_korean_only_report(
     for phrase in (
         "family policy",
         "objective policy",
+        "ensemble objective",
+        "candidate policy a",
         "feature policy",
         "weight policy",
         "rolling_3fold_v3_frozen",
@@ -1404,6 +1565,38 @@ def test_publish_writes_strict_required_artifacts_and_korean_only_report(
     checks = validate_final_artifacts(tmp_path, sample)
     assert checks["submission"]["shape"] == [8760, 5]
     assert checks["json_files"] >= 3
+    assert final_run["validation_metrics_path"].startswith("reports/artifacts/")
+    assert final_run["validation_predictions_path"].startswith("reports/artifacts/")
+
+    oof, _ = frozen_oof_and_fold_metrics()
+    validation = {row["target"]: row for row in final_run["validation"]["targets"]}
+    for target in TARGET_COLS:
+        part = oof[oof["target"].astype(str).eq(target)]
+        expected = official_group_metrics(
+            target,
+            part["actual"].to_numpy(dtype=float),
+            part["prediction"].to_numpy(dtype=float),
+        )
+        observed = validation[target]
+        assert observed["valid_rows"] == expected["rows"]
+        for key in (
+            "official_eval_rows", "mae", "rmse", "normalized_mae",
+            "official_nmae", "official_one_minus_nmae", "official_ficr",
+            "official_score",
+        ):
+            assert observed[key] == expected[key]
+
+
+def test_validate_final_artifacts_rejects_deployed_artifact_drift(tmp_path: Path) -> None:
+    sample = publish_valid_artifacts(tmp_path)
+    deployed = (
+        tmp_path
+        / "reports/artifacts/gbdt_weighted_ensemble_v3/ensemble_weights.csv"
+    )
+    deployed.write_bytes(deployed.read_bytes() + b"\n")
+
+    with pytest.raises(ValueError, match="deployed.*local"):
+        validate_final_artifacts(tmp_path, sample)
 
 
 def test_validate_final_artifacts_rejects_truncated_oof(tmp_path: Path) -> None:
@@ -1412,6 +1605,8 @@ def test_validate_final_artifacts_rejects_truncated_oof(tmp_path: Path) -> None:
     pd.read_csv(path, encoding="utf-8-sig").iloc[:-1].to_csv(
         path, index=False, encoding="utf-8-sig"
     )
+    deployed = tmp_path / "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv"
+    deployed.write_bytes(path.read_bytes())
 
     with pytest.raises(ValueError, match="48,265"):
         validate_final_artifacts(tmp_path, sample)
@@ -1423,6 +1618,8 @@ def test_validate_final_artifacts_rejects_oof_key_corruption(tmp_path: Path) -> 
     oof = pd.read_csv(path, encoding="utf-8-sig")
     oof.loc[0, "forecast_kst_dtm"] = "2022-01-01 00:00:00"
     oof.to_csv(path, index=False, encoding="utf-8-sig")
+    deployed = tmp_path / "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv"
+    deployed.write_bytes(path.read_bytes())
 
     with pytest.raises(ValueError, match="fingerprint"):
         validate_final_artifacts(tmp_path, sample)
@@ -1434,6 +1631,8 @@ def test_validate_final_artifacts_rejects_fold_metric_corruption(tmp_path: Path)
     folds = pd.read_csv(path, encoding="utf-8-sig")
     folds.loc[0, "official_score"] += 0.01
     folds.to_csv(path, index=False, encoding="utf-8-sig")
+    deployed = tmp_path / "reports/artifacts/gbdt_weighted_ensemble_v3/fold_metrics.csv"
+    deployed.write_bytes(path.read_bytes())
 
     with pytest.raises(ValueError, match="official_score.*recomputed"):
         validate_final_artifacts(tmp_path, sample)
@@ -1447,6 +1646,8 @@ def test_validate_final_artifacts_rejects_cross_artifact_candidate_drift(
     manifest = json.loads(path.read_text())
     manifest["candidate_families"]["a"] = "cat"
     path.write_text(json.dumps(manifest), encoding="utf-8")
+    deployed = tmp_path / "reports/artifacts/gbdt_weighted_ensemble_v3/candidate_manifest.json"
+    deployed.write_bytes(path.read_bytes())
 
     with pytest.raises(ValueError, match="candidate families.*artifacts"):
         validate_final_artifacts(tmp_path, sample)

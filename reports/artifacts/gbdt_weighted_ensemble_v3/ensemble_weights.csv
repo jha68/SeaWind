@@ -1,0 +1,13 @@
+﻿target,candidate,family,weight
+kpx_group_1,cat_group3_target_composed_v3,catboost,0.7
+kpx_group_1,xgb_group3_target_composed_v3,xgboost,0.1
+kpx_group_1,lgb_group3_target_composed_v3,lightgbm,0.0
+kpx_group_1,lgb_spatial_l1_mixed_a225_b025_v3,lightgbm,0.2
+kpx_group_2,cat_group3_target_composed_v3,catboost,0.25
+kpx_group_2,xgb_group3_target_composed_v3,xgboost,0.25
+kpx_group_2,lgb_group3_target_composed_v3,lightgbm,0.0
+kpx_group_2,lgb_spatial_l1_mixed_a225_b025_v3,lightgbm,0.5
+kpx_group_3,cat_group3_target_composed_v3,catboost,0.6
+kpx_group_3,xgb_group3_target_composed_v3,xgboost,0.35
+kpx_group_3,lgb_group3_target_composed_v3,lightgbm,0.0
+kpx_group_3,lgb_spatial_l1_mixed_a225_b025_v3,lightgbm,0.05

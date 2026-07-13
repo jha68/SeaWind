@@ -1,0 +1,595 @@
+{
+  "candidates": [
+    "cat_group3_target_composed_v3",
+    "xgb_group3_target_composed_v3",
+    "lgb_group3_target_composed_v3",
+    "lgb_spatial_l1_mixed_a225_b025_v3"
+  ],
+  "pool_selection": [
+    {
+      "candidate": "cat_group3_target_composed_v3",
+      "family": "catboost",
+      "role": "base",
+      "selected": true,
+      "reason": "fixed base retained",
+      "robust_score": 0.5908723806986316,
+      "residual_pearson": null,
+      "pair_gain": null
+    },
+    {
+      "candidate": "xgb_group3_target_composed_v3",
+      "family": "xgboost",
+      "role": "base",
+      "selected": true,
+      "reason": "fixed base retained",
+      "robust_score": 0.5865215895795478,
+      "residual_pearson": null,
+      "pair_gain": null
+    },
+    {
+      "candidate": "lgb_group3_target_composed_v3",
+      "family": "lightgbm",
+      "role": "base",
+      "selected": true,
+      "reason": "fixed base retained",
+      "robust_score": 0.5840649001076086,
+      "residual_pearson": null,
+      "pair_gain": null
+    },
+    {
+      "candidate": "lgb_spatial_l1_mixed_a225_b025_v3",
+      "family": "lightgbm",
+      "role": "base",
+      "selected": true,
+      "reason": "fixed base retained",
+      "robust_score": 0.5869507094169454,
+      "residual_pearson": null,
+      "pair_gain": null
+    },
+    {
+      "candidate": "lgb_highwind_l1_v2",
+      "family": "lightgbm",
+      "role": "diagnostic",
+      "selected": false,
+      "reason": "diagnostic excluded: pair gain is below 0.0005",
+      "robust_score": 0.5685277071157253,
+      "residual_pearson": 0.9370578349225027,
+      "pair_gain": 0.0
+    },
+    {
+      "candidate": "lgb_disagreement_l1_v2",
+      "family": "lightgbm",
+      "role": "diagnostic",
+      "selected": false,
+      "reason": "diagnostic excluded: pair gain is below 0.0005",
+      "robust_score": 0.5693786268528924,
+      "residual_pearson": 0.9381158274395681,
+      "pair_gain": 0.0
+    },
+    {
+      "candidate": "xgb_highwind_abs_v2",
+      "family": "xgboost",
+      "role": "diagnostic",
+      "selected": false,
+      "reason": "diagnostic excluded: pair gain is below 0.0005",
+      "robust_score": 0.5670228634286745,
+      "residual_pearson": 0.9346793708064611,
+      "pair_gain": 0.0
+    },
+    {
+      "candidate": "xgb_disagreement_abs_v2",
+      "family": "xgboost",
+      "role": "diagnostic",
+      "selected": false,
+      "reason": "diagnostic excluded: pair gain is below 0.0005",
+      "robust_score": 0.568161763480322,
+      "residual_pearson": 0.9342472929280183,
+      "pair_gain": 0.0
+    },
+    {
+      "candidate": "objective_diversity",
+      "family": "objective_diversity",
+      "role": "unavailable",
+      "selected": false,
+      "reason": "objective diversity unavailable: no trusted full-OOF Huber/L2/RMSE artifact",
+      "robust_score": null,
+      "residual_pearson": null,
+      "pair_gain": null
+    },
+    {
+      "candidate": "p_stopped",
+      "family": "stopped_probability",
+      "role": "excluded",
+      "selected": false,
+      "reason": "stopped excluded: Phase 2 power gate failed",
+      "robust_score": null,
+      "residual_pearson": null,
+      "pair_gain": null
+    },
+    {
+      "candidate": "p_cutout",
+      "family": "cutout_probability",
+      "role": "excluded",
+      "selected": false,
+      "reason": "cutout excluded: zero valid audit folds",
+      "robust_score": null,
+      "residual_pearson": null,
+      "pair_gain": null
+    }
+  ],
+  "fold_schema": "rolling_3fold_v3_frozen",
+  "oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+  "conditional_decision": "NOT_APPLIED",
+  "conditional_evaluations": [
+    {
+      "condition": "group3_disagreement_top_decile",
+      "winner": "cat_group3_target_composed_v3",
+      "loser": "lgb_group3_target_composed_v3",
+      "shift": 0.05,
+      "affected_oof_rows": 0,
+      "robust_score": 0.5926545179418051,
+      "robust_gain": 0.0,
+      "improved_folds": 0,
+      "worst_target_drop": 0.0,
+      "test_total_movement": 0.0,
+      "passed": false,
+      "rejection_reasons": [
+        "kpx_group_3: shifted weights violate constraints",
+        "condition has no applicable OOF rows",
+        "robust gain below 0.0005",
+        "fewer than two folds improved"
+      ]
+    },
+    {
+      "condition": "group3_disagreement_top_decile",
+      "winner": "cat_group3_target_composed_v3",
+      "loser": "lgb_group3_target_composed_v3",
+      "shift": 0.1,
+      "affected_oof_rows": 0,
+      "robust_score": 0.5926545179418051,
+      "robust_gain": 0.0,
+      "improved_folds": 0,
+      "worst_target_drop": 0.0,
+      "test_total_movement": 0.0,
+      "passed": false,
+      "rejection_reasons": [
+        "kpx_group_3: shifted weights violate constraints",
+        "condition has no applicable OOF rows",
+        "robust gain below 0.0005",
+        "fewer than two folds improved"
+      ]
+    },
+    {
+      "condition": "group3_disagreement_top_decile",
+      "winner": "cat_group3_target_composed_v3",
+      "loser": "lgb_group3_target_composed_v3",
+      "shift": 0.15,
+      "affected_oof_rows": 0,
+      "robust_score": 0.5926545179418051,
+      "robust_gain": 0.0,
+      "improved_folds": 0,
+      "worst_target_drop": 0.0,
+      "test_total_movement": 0.0,
+      "passed": false,
+      "rejection_reasons": [
+        "kpx_group_3: shifted weights violate constraints",
+        "condition has no applicable OOF rows",
+        "robust gain below 0.0005",
+        "fewer than two folds improved"
+      ]
+    },
+    {
+      "condition": "group3_disagreement_top_decile",
+      "winner": "cat_group3_target_composed_v3",
+      "loser": "lgb_spatial_l1_mixed_a225_b025_v3",
+      "shift": 0.05,
+      "affected_oof_rows": 1320,
+      "robust_score": 0.5925557551552593,
+      "robust_gain": -9.876278654585846e-05,
+      "improved_folds": 1,
+      "worst_target_drop": 0.0001856135737322573,
+      "test_total_movement": 0.00016626717475444944,
+      "passed": false,
+      "rejection_reasons": [
+        "robust gain below 0.0005",
+        "fewer than two folds improved"
+      ]
+    },
+    {
+      "condition": "group3_disagreement_top_decile",
+      "winner": "cat_group3_target_composed_v3",
+      "loser": "lgb_spatial_l1_mixed_a225_b025_v3",
+      "shift": 0.1,
+      "affected_oof_rows": 0,
+      "robust_score": 0.5926545179418051,
+      "robust_gain": 0.0,
+      "improved_folds": 0,
+      "worst_target_drop": 0.0,
+      "test_total_movement": 0.0,
+      "passed": false,
+      "rejection_reasons": [
+        "kpx_group_3: shifted weights violate constraints",
+        "condition has no applicable OOF rows",
+        "robust gain below 0.0005",
+        "fewer than two folds improved"
+      ]
+    },
+    {
+      "condition": "group3_disagreement_top_decile",
+      "winner": "cat_group3_target_composed_v3",
+      "loser": "lgb_spatial_l1_mixed_a225_b025_v3",
+      "shift": 0.15,
+      "affected_oof_rows": 0,
+      "robust_score": 0.5926545179418051,
+      "robust_gain": 0.0,
+      "improved_folds": 0,
+      "worst_target_drop": 0.0,
+      "test_total_movement": 0.0,
+      "passed": false,
+      "rejection_reasons": [
+        "kpx_group_3: shifted weights violate constraints",
+        "condition has no applicable OOF rows",
+        "robust gain below 0.0005",
+        "fewer than two folds improved"
+      ]
+    },
+    {
+      "condition": "prediction_spread_top_decile",
+      "winner": "cat_group3_target_composed_v3",
+      "loser": "lgb_spatial_l1_mixed_a225_b025_v3",
+      "shift": 0.05,
+      "affected_oof_rows": 3074,
+      "robust_score": 0.5926634608242854,
+      "robust_gain": 8.942882480322822e-06,
+      "improved_folds": 3,
+      "worst_target_drop": 0.00010182249970136503,
+      "test_total_movement": 0.0,
+      "passed": false,
+      "rejection_reasons": [
+        "kpx_group_1: shifted weights violate constraints",
+        "robust gain below 0.0005"
+      ]
+    },
+    {
+      "condition": "prediction_spread_top_decile",
+      "winner": "cat_group3_target_composed_v3",
+      "loser": "lgb_spatial_l1_mixed_a225_b025_v3",
+      "shift": 0.1,
+      "affected_oof_rows": 1754,
+      "robust_score": 0.5926419750762315,
+      "robust_gain": -1.2542865573617057e-05,
+      "improved_folds": 1,
+      "worst_target_drop": 9.207630614227469e-05,
+      "test_total_movement": 0.0,
+      "passed": false,
+      "rejection_reasons": [
+        "kpx_group_1: shifted weights violate constraints",
+        "kpx_group_3: shifted weights violate constraints",
+        "robust gain below 0.0005",
+        "fewer than two folds improved"
+      ]
+    },
+    {
+      "condition": "prediction_spread_top_decile",
+      "winner": "cat_group3_target_composed_v3",
+      "loser": "lgb_spatial_l1_mixed_a225_b025_v3",
+      "shift": 0.15,
+      "affected_oof_rows": 1754,
+      "robust_score": 0.5926435081183795,
+      "robust_gain": -1.1009823425611742e-05,
+      "improved_folds": 1,
+      "worst_target_drop": 0.00012231427020548136,
+      "test_total_movement": 0.0,
+      "passed": false,
+      "rejection_reasons": [
+        "kpx_group_1: shifted weights violate constraints",
+        "kpx_group_3: shifted weights violate constraints",
+        "robust gain below 0.0005",
+        "fewer than two folds improved"
+      ]
+    },
+    {
+      "condition": "prediction_spread_top_decile",
+      "winner": "lgb_group3_target_composed_v3",
+      "loser": "lgb_spatial_l1_mixed_a225_b025_v3",
+      "shift": 0.05,
+      "affected_oof_rows": 4828,
+      "robust_score": 0.5925233707942701,
+      "robust_gain": -0.00013114714753503787,
+      "improved_folds": 3,
+      "worst_target_drop": 0.00023660646479040093,
+      "test_total_movement": 0.0006441845373389834,
+      "passed": false,
+      "rejection_reasons": [
+        "robust gain below 0.0005"
+      ]
+    },
+    {
+      "condition": "prediction_spread_top_decile",
+      "winner": "lgb_group3_target_composed_v3",
+      "loser": "lgb_spatial_l1_mixed_a225_b025_v3",
+      "shift": 0.1,
+      "affected_oof_rows": 3508,
+      "robust_score": 0.5926614642241115,
+      "robust_gain": 6.946282306352636e-06,
+      "improved_folds": 3,
+      "worst_target_drop": 0.00010555093523401116,
+      "test_total_movement": 0.0,
+      "passed": false,
+      "rejection_reasons": [
+        "kpx_group_3: shifted weights violate constraints",
+        "robust gain below 0.0005"
+      ]
+    },
+    {
+      "condition": "prediction_spread_top_decile",
+      "winner": "lgb_group3_target_composed_v3",
+      "loser": "lgb_spatial_l1_mixed_a225_b025_v3",
+      "shift": 0.15,
+      "affected_oof_rows": 3508,
+      "robust_score": 0.5925694822621854,
+      "robust_gain": -8.503567961970493e-05,
+      "improved_folds": 3,
+      "worst_target_drop": 0.0003009321692012401,
+      "test_total_movement": 0.0,
+      "passed": false,
+      "rejection_reasons": [
+        "kpx_group_3: shifted weights violate constraints",
+        "robust gain below 0.0005"
+      ]
+    },
+    {
+      "condition": "prediction_spread_top_decile",
+      "winner": "xgb_group3_target_composed_v3",
+      "loser": "lgb_spatial_l1_mixed_a225_b025_v3",
+      "shift": 0.05,
+      "affected_oof_rows": 4828,
+      "robust_score": 0.5926713695407323,
+      "robust_gain": 1.685159892717003e-05,
+      "improved_folds": 6,
+      "worst_target_drop": 0.00013392472633799724,
+      "test_total_movement": 0.0006480718027805116,
+      "passed": false,
+      "rejection_reasons": [
+        "robust gain below 0.0005"
+      ]
+    },
+    {
+      "condition": "prediction_spread_top_decile",
+      "winner": "xgb_group3_target_composed_v3",
+      "loser": "lgb_spatial_l1_mixed_a225_b025_v3",
+      "shift": 0.1,
+      "affected_oof_rows": 3508,
+      "robust_score": 0.5924830508685562,
+      "robust_gain": -0.00017146707324888766,
+      "improved_folds": 2,
+      "worst_target_drop": 0.0005261812596679682,
+      "test_total_movement": 0.0,
+      "passed": false,
+      "rejection_reasons": [
+        "kpx_group_3: shifted weights violate constraints",
+        "robust gain below 0.0005"
+      ]
+    },
+    {
+      "condition": "prediction_spread_top_decile",
+      "winner": "xgb_group3_target_composed_v3",
+      "loser": "lgb_spatial_l1_mixed_a225_b025_v3",
+      "shift": 0.15,
+      "affected_oof_rows": 3508,
+      "robust_score": 0.5924983795032917,
+      "robust_gain": -0.00015613843851347564,
+      "improved_folds": 2,
+      "worst_target_drop": 0.00043732532451346007,
+      "test_total_movement": 0.0,
+      "passed": false,
+      "rejection_reasons": [
+        "kpx_group_3: shifted weights violate constraints",
+        "robust gain below 0.0005"
+      ]
+    }
+  ],
+  "candidate_policies": {
+    "cat_group3_target_composed_v3": {
+      "family": "catboost",
+      "objectives": {
+        "kpx_group_1": "MAE",
+        "kpx_group_2": "MAE",
+        "kpx_group_3": "MAE"
+      },
+      "feature_families": {
+        "kpx_group_1": "spatial_full_hardened",
+        "kpx_group_2": "spatial_full",
+        "kpx_group_3": "spatial_full"
+      },
+      "feature_schema_hashes": {
+        "kpx_group_1": "e1cac4ff41042c86573c368343390611ef2627ca6be696abcf7528afa4207856",
+        "kpx_group_2": "6b05c9d803f475e7c873dd7e9cbe5d8694d50252ecf0fcc0f13cc6f7afa7ef5a",
+        "kpx_group_3": "12380874d41a4d6453b584c54e83a425e1219c0bf042dbecf55d1bb2b475c805"
+      },
+      "weight_policies": {
+        "kpx_group_1": {
+          "kind": "generation",
+          "alpha": 2.25
+        },
+        "kpx_group_2": {
+          "kind": "generation",
+          "alpha": 2.25
+        },
+        "kpx_group_3": {
+          "kind": "generation",
+          "alpha": 2.75
+        }
+      },
+      "target_source_runs": {
+        "kpx_group_1": "cat_g1_hardened_genw_a225_v3",
+        "kpx_group_2": "cat_spatial_mae_genw_a225_v3",
+        "kpx_group_3": "cat_g3_genw_a275_v3"
+      }
+    },
+    "xgb_group3_target_composed_v3": {
+      "family": "xgboost",
+      "objectives": {
+        "kpx_group_1": "reg:absoluteerror",
+        "kpx_group_2": "reg:absoluteerror",
+        "kpx_group_3": "reg:absoluteerror"
+      },
+      "feature_families": {
+        "kpx_group_1": "spatial_full",
+        "kpx_group_2": "spatial_full",
+        "kpx_group_3": "spatial_full"
+      },
+      "feature_schema_hashes": {
+        "kpx_group_1": "b3106c18ce9286f6fcafa10072b2cb7d92ff77c2fb6898a3b3a45c264023be0f",
+        "kpx_group_2": "6b05c9d803f475e7c873dd7e9cbe5d8694d50252ecf0fcc0f13cc6f7afa7ef5a",
+        "kpx_group_3": "12380874d41a4d6453b584c54e83a425e1219c0bf042dbecf55d1bb2b475c805"
+      },
+      "weight_policies": {
+        "kpx_group_1": {
+          "kind": "generation",
+          "alpha": 2.25
+        },
+        "kpx_group_2": {
+          "kind": "generation",
+          "alpha": 2.25
+        },
+        "kpx_group_3": {
+          "kind": "generation",
+          "alpha": 2.75
+        }
+      },
+      "target_source_runs": {
+        "kpx_group_1": "xgb_spatial_abs_genw_a225_v3",
+        "kpx_group_2": "xgb_spatial_abs_genw_a225_v3",
+        "kpx_group_3": "xgb_g3_genw_a275_v3"
+      }
+    },
+    "lgb_group3_target_composed_v3": {
+      "family": "lightgbm",
+      "objectives": {
+        "kpx_group_1": "regression_l1",
+        "kpx_group_2": "regression_l1",
+        "kpx_group_3": "regression_l1"
+      },
+      "feature_families": {
+        "kpx_group_1": "spatial_full_hardened",
+        "kpx_group_2": "spatial_full_hardened",
+        "kpx_group_3": "spatial_full_hardened"
+      },
+      "feature_schema_hashes": {
+        "kpx_group_1": "e1cac4ff41042c86573c368343390611ef2627ca6be696abcf7528afa4207856",
+        "kpx_group_2": "79df64c9cbb932a927f58060b092dfa2f1ce943c7e70ceb34ce6a5812bcbbe3a",
+        "kpx_group_3": "89861904c14e9eafdae27a14e856cddcd46bd9de7be3ec591c976aa79f769373"
+      },
+      "weight_policies": {
+        "kpx_group_1": {
+          "kind": "generation",
+          "alpha": 2.25
+        },
+        "kpx_group_2": {
+          "kind": "generation",
+          "alpha": 2.25
+        },
+        "kpx_group_3": {
+          "kind": "generation",
+          "alpha": 2.25
+        }
+      },
+      "target_source_runs": {
+        "kpx_group_1": "lgb_spatial_l1_genw_a225_v3",
+        "kpx_group_2": "lgb_spatial_l1_genw_a225_v3",
+        "kpx_group_3": "lgb_spatial_l1_genw_a225_v3"
+      }
+    },
+    "lgb_spatial_l1_mixed_a225_b025_v3": {
+      "family": "lightgbm",
+      "objectives": {
+        "kpx_group_1": "regression_l1",
+        "kpx_group_2": "regression_l1",
+        "kpx_group_3": "regression_l1"
+      },
+      "feature_families": {
+        "kpx_group_1": "spatial_full_hardened",
+        "kpx_group_2": "spatial_full_hardened",
+        "kpx_group_3": "spatial_full_hardened"
+      },
+      "feature_schema_hashes": {
+        "kpx_group_1": "e1cac4ff41042c86573c368343390611ef2627ca6be696abcf7528afa4207856",
+        "kpx_group_2": "79df64c9cbb932a927f58060b092dfa2f1ce943c7e70ceb34ce6a5812bcbbe3a",
+        "kpx_group_3": "89861904c14e9eafdae27a14e856cddcd46bd9de7be3ec591c976aa79f769373"
+      },
+      "weight_policies": {
+        "kpx_group_1": {
+          "kind": "mixed",
+          "alpha": 2.25,
+          "beta": 0.25
+        },
+        "kpx_group_2": {
+          "kind": "mixed",
+          "alpha": 2.25,
+          "beta": 0.25
+        },
+        "kpx_group_3": {
+          "kind": "mixed",
+          "alpha": 2.25,
+          "beta": 0.25
+        }
+      },
+      "target_source_runs": {
+        "kpx_group_1": "lgb_spatial_l1_mixed_a225_b025_v3",
+        "kpx_group_2": "lgb_spatial_l1_mixed_a225_b025_v3",
+        "kpx_group_3": "lgb_spatial_l1_mixed_a225_b025_v3"
+      }
+    }
+  },
+  "run_id": "gbdt_weighted_ensemble_v3",
+  "candidate_families": {
+    "cat_group3_target_composed_v3": "catboost",
+    "xgb_group3_target_composed_v3": "xgboost",
+    "lgb_group3_target_composed_v3": "lightgbm",
+    "lgb_spatial_l1_mixed_a225_b025_v3": "lightgbm"
+  },
+  "target_weights": {
+    "kpx_group_1": {
+      "cat_group3_target_composed_v3": 0.7,
+      "xgb_group3_target_composed_v3": 0.1,
+      "lgb_group3_target_composed_v3": 0.0,
+      "lgb_spatial_l1_mixed_a225_b025_v3": 0.2
+    },
+    "kpx_group_2": {
+      "cat_group3_target_composed_v3": 0.25,
+      "xgb_group3_target_composed_v3": 0.25,
+      "lgb_group3_target_composed_v3": 0.0,
+      "lgb_spatial_l1_mixed_a225_b025_v3": 0.5
+    },
+    "kpx_group_3": {
+      "cat_group3_target_composed_v3": 0.6,
+      "xgb_group3_target_composed_v3": 0.35,
+      "lgb_group3_target_composed_v3": 0.0,
+      "lgb_spatial_l1_mixed_a225_b025_v3": 0.05
+    }
+  },
+  "final_metrics": {
+    "robust_score": 0.5926545179418051,
+    "mean_score": 0.6040732141003202,
+    "v2_robust_score": 0.5840399620904204,
+    "v2_mean_score": 0.5957546419087221,
+    "v2_score_delta": 0.008614555851384709,
+    "v2_mean_score_delta": 0.00831857219159815,
+    "v2_test_total_delta": 0.04818045205217429,
+    "v2_worst_target_drop": -0.005973835456582588,
+    "promotion_decision": "PROMOTE_V3",
+    "objective": 0.5926545179418051,
+    "objective_policy": "candidate objectives=MAE,reg:absoluteerror,regression_l1; ensemble objective=mean(9 fold official scores)-0.3*std-0.1*max(0,worst target drop)",
+    "feature_policy": "config-derived frozen feature families/schema hashes",
+    "weight_policy": "target-wise constrained 0.10 coarse / 0.05 refinement",
+    "stopped_reason": "Phase 2 power gate failed",
+    "cutout_reason": "zero valid audit folds",
+    "conditional_status": "VERIFIED_NOT_APPLIED",
+    "conditional_reason": "15 shifts evaluated; 0 passed; best robust gain +0.0000168516 vs required +0.0005000000",
+    "conditional_robust_gain": 0.0,
+    "conditional_improved_folds": 0,
+    "conditional_worst_target_drop": 0.0,
+    "conditional_test_total_movement": 0.0
+  }
+}
