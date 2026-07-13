@@ -14,13 +14,19 @@ from train_gbdt_group3_v3 import (
     assert_target_oof_keys,
     build_target_arg_parser,
     expected_target_oof_keys,
+    load_target_result,
     phase2_target_specs,
     select_target_specs,
     target_artifact_paths,
     target_signature_payload,
     train_target_candidate,
 )
-from validation_gbdt_v3 import FOLD_SCHEMA_VERSION, canonical_sha256, fold_schema_fingerprint
+from validation_gbdt_v3 import (
+    FOLD_SCHEMA_VERSION,
+    canonical_sha256,
+    fold_schema_fingerprint,
+    oof_key_fingerprint,
+)
 
 
 def fake_spec(alpha=2.25, profile="default"):
@@ -260,6 +266,84 @@ def test_train_target_candidate_writes_strict_target_only_artifacts_and_reuses_c
     assert len(fit_calls) == 4
 
 
+def test_load_target_result_requires_external_artifact_expectations(tmp_path):
+    spec = fake_spec()
+
+    with pytest.raises(TypeError):
+        load_target_result(spec, target_artifact_paths(spec, tmp_path))
+
+
+def test_load_target_result_rejects_self_consistent_truncated_oof(tmp_path, monkeypatch):
+    spec = replace(fake_spec(), feature_family="spatial_full", max_estimators=20)
+    monkeypatch.setattr(group3, "fit_weighted_model", lambda **kwargs: FakeWeightedModel())
+    result = train_target_candidate(spec, tiny_bundle(), tmp_path)
+    paths = target_artifact_paths(spec, tmp_path)
+    expected_keys = expected_target_oof_keys(training_labels_fixture(), spec.target)
+    expected_signature = result["config"]["artifact_signature"]
+    expected_full_fingerprint = result["config"]["full_oof_key_fingerprint"]
+
+    truncated = result["oof"].iloc[:-1].copy()
+    truncated.to_csv(paths["oof"], index=False, encoding="utf-8-sig")
+    config = json.loads(paths["config"].read_text(encoding="utf-8"))
+    config["target_oof_key_fingerprint"] = oof_key_fingerprint(truncated)
+    mutated_payload = target_signature_payload(
+        spec,
+        config["feature_hash"],
+        feature_count=config["feature_count"],
+        full_oof_fingerprint=config["full_oof_key_fingerprint"],
+        target_oof_fingerprint=config["target_oof_key_fingerprint"],
+    )
+    config["artifact_signature"] = canonical_sha256(mutated_payload)
+    paths["config"].write_text(json.dumps(config), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="artifact signature mismatch|target OOF key mismatch"):
+        load_target_result(
+            spec,
+            paths,
+            expected_keys=expected_keys,
+            expected_signature=expected_signature,
+            expected_full_oof_fingerprint=expected_full_fingerprint,
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_value", "error"),
+    [
+        ("candidate", {"run_id": "wrong"}, "candidate config mismatch"),
+        ("artifact_signature", "wrong", "artifact signature mismatch"),
+        ("fold_schema_version", "wrong", "fold schema version mismatch"),
+        ("fold_schema_fingerprint", "wrong", "fold schema fingerprint mismatch"),
+        ("full_oof_key_fingerprint", "wrong", "full OOF fingerprint mismatch"),
+        ("target_oof_key_fingerprint", "wrong", "target OOF fingerprint mismatch"),
+    ],
+)
+def test_load_target_result_rejects_wrong_strict_config_identity(
+    tmp_path,
+    monkeypatch,
+    field,
+    bad_value,
+    error,
+):
+    spec = replace(fake_spec(), feature_family="spatial_full", max_estimators=20)
+    monkeypatch.setattr(group3, "fit_weighted_model", lambda **kwargs: FakeWeightedModel())
+    result = train_target_candidate(spec, tiny_bundle(), tmp_path)
+    paths = target_artifact_paths(spec, tmp_path)
+    config = json.loads(paths["config"].read_text(encoding="utf-8"))
+    expected_signature = config["artifact_signature"]
+    expected_full_fingerprint = config["full_oof_key_fingerprint"]
+    config[field] = bad_value
+    paths["config"].write_text(json.dumps(config), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=error):
+        load_target_result(
+            spec,
+            paths,
+            expected_keys=expected_target_oof_keys(training_labels_fixture(), spec.target),
+            expected_signature=expected_signature,
+            expected_full_oof_fingerprint=expected_full_fingerprint,
+        )
+
+
 def test_target_cli_selects_declared_candidates_and_rejects_unknown_ids(tmp_path):
     parser = build_target_arg_parser()
     args = parser.parse_args(
@@ -282,3 +366,41 @@ def test_target_cli_selects_declared_candidates_and_rejects_unknown_ids(tmp_path
     ]
     with pytest.raises(ValueError, match="Unknown target candidates"):
         select_target_specs("not-a-candidate")
+
+
+def test_target_cli_selects_families_and_intersects_explicit_candidates():
+    parser = build_target_arg_parser()
+    args = parser.parse_args(
+        [
+            "--mode",
+            "train",
+            "--candidates",
+            "xgb_g3_genw_a175_v3,cat_g3_genw_a175_v3,lgb_g3_genw_a175_v3",
+            "--families",
+            "lightgbm,xgboost",
+        ]
+    )
+
+    selected = select_target_specs(args.candidates, args.families)
+    assert [spec.run_id for spec in selected] == [
+        "xgb_g3_genw_a175_v3",
+        "lgb_g3_genw_a175_v3",
+    ]
+    assert all(spec.family in {"lightgbm", "xgboost"} for spec in selected)
+
+
+def test_target_cli_family_selection_rejects_unknown_and_empty_intersections():
+    with pytest.raises(ValueError, match="Unknown target families"):
+        select_target_specs(families="random-forest")
+    with pytest.raises(ValueError, match="No target candidates selected"):
+        select_target_specs("cat_g3_genw_a175_v3", "lightgbm")
+
+
+def test_target_cli_family_only_selection_uses_catalog_order():
+    selected = select_target_specs(families="xgboost")
+
+    assert [spec.run_id for spec in selected] == [
+        "xgb_g1_hardened_genw_a225_v3",
+        "xgb_g3_genw_a175_v3",
+        "xgb_g3_genw_a275_v3",
+    ]

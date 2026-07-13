@@ -42,6 +42,20 @@ from weights_gbdt_v3 import WeightPolicy, fit_weight_policy
 
 
 RANDOM_STATE = 42
+TARGET_SIGNATURE_FIELDS = (
+    "candidate",
+    "fold_schema_version",
+    "fold_schema_fingerprint",
+    "full_oof_key_fingerprint",
+    "target_oof_key_fingerprint",
+    "feature_hash",
+    "feature_count",
+    "alpha",
+    "regularization_profile",
+    "random_state",
+    "software_versions",
+    "training_code_hashes",
+)
 
 
 @dataclass(frozen=True)
@@ -299,22 +313,43 @@ def utc_now_string() -> str:
 def load_target_result(
     spec: TargetCandidateSpec,
     paths: dict[str, Path],
-    expected_keys: pd.DataFrame | None = None,
     *,
+    expected_keys: pd.DataFrame,
+    expected_signature: str,
+    expected_full_oof_fingerprint: str,
     reused: bool = False,
 ) -> dict[str, Any]:
+    config = json.loads(paths["config"].read_text(encoding="utf-8"))
+    if config.get("candidate") != asdict(spec):
+        raise ValueError(f"{spec.run_id}: candidate config mismatch")
+    if config.get("artifact_signature") != expected_signature:
+        raise ValueError(f"{spec.run_id}: artifact signature mismatch")
+    if config.get("fold_schema_version") != FOLD_SCHEMA_VERSION:
+        raise ValueError(f"{spec.run_id}: fold schema version mismatch")
+    if config.get("fold_schema_fingerprint") != fold_schema_fingerprint():
+        raise ValueError(f"{spec.run_id}: fold schema fingerprint mismatch")
+    if config.get("full_oof_key_fingerprint") != expected_full_oof_fingerprint:
+        raise ValueError(f"{spec.run_id}: full OOF fingerprint mismatch")
+    expected_target_fingerprint = oof_key_fingerprint(expected_keys)
+    if config.get("target_oof_key_fingerprint") != expected_target_fingerprint:
+        raise ValueError(f"{spec.run_id}: target OOF fingerprint mismatch")
+    missing_signature_fields = [field for field in TARGET_SIGNATURE_FIELDS if field not in config]
+    if missing_signature_fields:
+        raise ValueError(
+            f"{spec.run_id}: artifact signature payload missing fields {missing_signature_fields}"
+        )
+    stored_signature_payload = {field: config[field] for field in TARGET_SIGNATURE_FIELDS}
+    if canonical_sha256(stored_signature_payload) != expected_signature:
+        raise ValueError(f"{spec.run_id}: artifact signature payload mismatch")
+
     oof = pd.read_csv(paths["oof"], encoding="utf-8-sig")
     fold_metrics = pd.read_csv(paths["fold_metrics"], encoding="utf-8-sig")
     test_predictions = pd.read_csv(paths["test_predictions"], encoding="utf-8-sig")
-    config = json.loads(paths["config"].read_text(encoding="utf-8"))
-    if expected_keys is not None:
-        assert_target_oof_keys(oof, expected_keys)
-    elif oof.duplicated(["target", "fold_id", "forecast_kst_dtm"]).any():
-        raise ValueError("target OOF key mismatch: duplicate target/fold/timestamp keys")
+    assert_target_oof_keys(oof, expected_keys)
     if set(oof["target"].astype(str)) != {spec.target}:
         raise ValueError("target OOF key mismatch: unexpected target")
     actual_fingerprint = oof_key_fingerprint(oof)
-    if config.get("target_oof_key_fingerprint") != actual_fingerprint:
+    if actual_fingerprint != expected_target_fingerprint:
         raise ValueError(f"{spec.run_id}: target OOF fingerprint mismatch")
     return {
         "spec": spec,
@@ -363,7 +398,14 @@ def train_target_candidate(
     ]
     if all(path.exists() for path in required) and strict_config_matches(paths["config"], signature):
         print(f"{spec.run_id}: reusing strict target-signature artifact", flush=True)
-        return load_target_result(spec, paths, target_expected_keys, reused=True)
+        return load_target_result(
+            spec,
+            paths,
+            expected_keys=target_expected_keys,
+            expected_signature=signature,
+            expected_full_oof_fingerprint=full_oof_fingerprint,
+            reused=True,
+        )
 
     paths["model_dir"].mkdir(parents=True, exist_ok=True)
     oof_rows: list[pd.DataFrame] = []
@@ -513,32 +555,59 @@ def train_target_candidate(
         json.dumps(config, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-    return load_target_result(spec, paths, target_expected_keys)
+    return load_target_result(
+        spec,
+        paths,
+        expected_keys=target_expected_keys,
+        expected_signature=signature,
+        expected_full_oof_fingerprint=full_oof_fingerprint,
+    )
 
 
 def build_target_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Train GBDT v3 target-only Phase 2 candidates.")
     parser.add_argument("--mode", choices=["train"], default="train")
     parser.add_argument("--candidates", help="Comma-separated Phase 2 target candidate ids")
+    parser.add_argument(
+        "--families",
+        help="Comma-separated target families: lightgbm, catboost, xgboost",
+    )
     parser.add_argument("--output-root", default=str(DATA_DIR))
     return parser
 
 
-def select_target_specs(candidate_ids: str | None = None) -> list[TargetCandidateSpec]:
+def select_target_specs(
+    candidate_ids: str | None = None,
+    families: str | None = None,
+) -> list[TargetCandidateSpec]:
     specs = phase2_target_specs()
-    if not candidate_ids:
-        return specs
     catalog = {spec.run_id: spec for spec in specs}
-    selected_ids = [item.strip() for item in candidate_ids.split(",") if item.strip()]
-    unknown = [run_id for run_id in selected_ids if run_id not in catalog]
-    if unknown:
-        raise ValueError(f"Unknown target candidates: {unknown}")
-    return [catalog[run_id] for run_id in selected_ids]
+    if candidate_ids:
+        selected_ids = [item.strip() for item in candidate_ids.split(",") if item.strip()]
+        unknown_candidates = [run_id for run_id in selected_ids if run_id not in catalog]
+        if unknown_candidates:
+            raise ValueError(f"Unknown target candidates: {unknown_candidates}")
+        selected = [catalog[run_id] for run_id in selected_ids]
+    else:
+        selected = specs
+
+    if families:
+        selected_families = [item.strip() for item in families.split(",") if item.strip()]
+        known_families = {spec.family for spec in specs}
+        unknown_families = [family for family in selected_families if family not in known_families]
+        if unknown_families:
+            raise ValueError(f"Unknown target families: {unknown_families}")
+        family_filter = set(selected_families)
+        selected = [spec for spec in selected if spec.family in family_filter]
+
+    if not selected:
+        raise ValueError("No target candidates selected by candidates/families intersection")
+    return selected
 
 
 def main() -> None:
     args = build_target_arg_parser().parse_args()
-    selected = select_target_specs(args.candidates)
+    selected = select_target_specs(args.candidates, args.families)
     output_root = Path(args.output_root)
     print("Building shared Spatial full feature bundle for Phase 2...", flush=True)
     bundle = build_feature_bundle(DATA_DIR, interpolate=False)
