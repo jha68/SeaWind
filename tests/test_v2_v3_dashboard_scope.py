@@ -67,3 +67,20 @@ class V2V3DashboardScopeTests(unittest.TestCase):
         html = (REPORTS / "dashboard.html").read_text()
         self.assertIn("GBDT V3 Phase 1 Sample Weighting 최적화", html)
         self.assertNotIn('"run_id": "lightgbm_initial"', html)
+
+    def test_dashboard_renders_phase1_robust_score_schema(self) -> None:
+        html = (REPORTS / "dashboard.html").read_text()
+        self.assertIn(
+            "row => row.fold_robust_score ?? row.robust_score",
+            html,
+        )
+        self.assertIn(
+            "num(row.fold_robust_score ?? row.robust_score, 5)",
+            html,
+        )
+
+    def test_dashboard_does_not_reference_retired_training_script(self) -> None:
+        source = (ROOT / "report_results.py").read_text()
+        html = (REPORTS / "dashboard.html").read_text()
+        self.assertNotIn("train_lightgbm.py", source)
+        self.assertNotIn("train_lightgbm.py", html)

@@ -1709,7 +1709,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
     }}
     function renderValidationDeviation(run) {{
       const deviation = run.validation_deviation || {{}};
-      const noData = '<div class="empty">Validation residual 파일이 아직 없습니다. train_lightgbm.py를 다시 실행하면 생성됩니다.</div>';
+      const noData = '<div class="empty">Validation residual 파일이 아직 없습니다. 해당 V2/V3 학습 run을 다시 실행하면 생성됩니다.</div>';
       if (!deviation.available) {{
         document.getElementById('validationDeviationSummary').innerHTML = noData;
         document.getElementById('validationWorstRows').innerHTML = noData;
@@ -2491,7 +2491,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         document.getElementById('analysisRegimeDistributionChart'),
         candidates,
         row => row.candidate,
-        row => row.fold_robust_score,
+        row => row.fold_robust_score ?? row.robust_score,
         row => row.candidate === summary.best_candidate ? '#0f766e' : '#2563eb',
         value => num(value, 5),
         'candidate robust score'
@@ -2543,7 +2543,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
           esc(row.objective),
           esc(row.clip_policy),
           num(row.mean_score, 5),
-          num(row.fold_robust_score, 5),
+          num(row.fold_robust_score ?? row.robust_score, 5),
           num(row.mean_mae, 1),
           num(row.fold_score_std, 5)
         ])
