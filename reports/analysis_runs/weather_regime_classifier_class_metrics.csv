@@ -1,7 +1,0 @@
-﻿regime,regime_ko,precision,recall,f1,support,predicted_count
-low_wind,저풍속,0.615869,0.78626,0.690711,4847,6188
-normal_ramp_up,정상 증가 구간,0.88282,0.775056,0.825436,17351,15233
-rated_or_saturated,정격/포화 구간,0.592371,0.789684,0.676942,2753,3670
-curtailment_suspected,출력제한 의심,0.5,0.014085,0.027397,71,2
-stopped_or_fault,정지/고장 의심,0.647574,0.616667,0.631742,1320,1257
-unstable_or_sensor_abnormal,불안정/센서 이상,0.0,0.0,0.0,10,2

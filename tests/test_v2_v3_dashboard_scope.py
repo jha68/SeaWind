@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+import csv
+import json
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+REPORTS = ROOT / "reports"
+
+
+def is_v2_v3_run_id(run_id: str) -> bool:
+    return "_v2" in run_id or "_v3" in run_id
+
+
+def walk_report_paths(value):
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from walk_report_paths(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from walk_report_paths(item)
+    elif isinstance(value, str) and value.startswith("reports/"):
+        yield value
+
+
+class V2V3DashboardScopeTests(unittest.TestCase):
+    def test_source_json_contains_only_v2_v3_runs(self) -> None:
+        for folder in (REPORTS / "runs", REPORTS / "analysis_runs"):
+            for path in folder.glob("*.json"):
+                run = json.loads(path.read_text())
+                self.assertTrue(is_v2_v3_run_id(run["run_id"]), path.as_posix())
+
+    def test_retained_report_references_exist(self) -> None:
+        missing = []
+        for folder in (REPORTS / "runs", REPORTS / "analysis_runs"):
+            for path in folder.glob("*.json"):
+                run = json.loads(path.read_text())
+                for report_path in walk_report_paths(run):
+                    if not (ROOT / report_path).exists():
+                        missing.append(report_path)
+        self.assertEqual(missing, [])
+
+    def test_manifest_contains_phase1_analysis_and_candidates(self) -> None:
+        manifest = json.loads((REPORTS / "results_manifest.json").read_text())
+        runs = {run["run_id"]: run for run in manifest["runs"]}
+        self.assertTrue(all(is_v2_v3_run_id(run_id) for run_id in runs))
+        self.assertEqual(
+            runs["gbdt_v3_weight_sweep"]["run_name"],
+            "GBDT V3 Phase 1 Sample Weighting 최적화",
+        )
+        with (REPORTS / "analysis_runs/gbdt_v3_weight_sweep_summary.csv").open(
+            encoding="utf-8-sig",
+            newline="",
+        ) as handle:
+            candidates = {row["candidate"] for row in csv.DictReader(handle)}
+        self.assertEqual(len(candidates), 19)
+        self.assertTrue(candidates.issubset(runs))
+
+    def test_only_v2_v3_submissions_remain(self) -> None:
+        submissions = ROOT.glob("open/*_submit.csv")
+        offenders = [path.name for path in submissions if "_v2" not in path.name and "_v3" not in path.name]
+        self.assertEqual(offenders, [])
+
+    def test_dashboard_embeds_current_manifest(self) -> None:
+        html = (REPORTS / "dashboard.html").read_text()
+        self.assertIn("GBDT V3 Phase 1 Sample Weighting 최적화", html)
+        self.assertNotIn('"run_id": "lightgbm_initial"', html)
