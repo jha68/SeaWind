@@ -2904,7 +2904,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
 """
 
 
-def analysis_report_path(run: dict[str, Any]) -> Path:
+def analysis_report_path(run: dict[str, Any]) -> Path | None:
     """Return an explicitly declared Korean analysis report path when present."""
     declared = run.get("report_ko_path") or run.get("report_path")
     if not declared and isinstance(run.get("artifacts"), dict):
@@ -2915,6 +2915,8 @@ def analysis_report_path(run: dict[str, Any]) -> Path:
         path = Path(str(declared))
         if path.suffix == ".md":
             return path
+    if run.get("run_id") == FINAL_V3_DIAGNOSTICS_RUN_ID:
+        return None
     return REPORT_DIR / f"{run['run_id']}_report_ko.md"
 
 
@@ -2945,14 +2947,21 @@ def build_dashboard() -> None:
         legacy_report_path = REPORT_DIR / f"{run['run_id']}_report.md"
         if legacy_report_path.exists():
             legacy_report_path.unlink()
-        run["report_path"] = str(ko_path)
-        run["report_ko_path"] = str(ko_path)
-        if isinstance(run.get("artifacts"), dict):
-            run["artifacts"]["report_path"] = str(ko_path)
-            run["artifacts"]["report_ko_path"] = str(ko_path)
         report_text = run.get("report_markdown_ko") or run.get("report_markdown")
-        if report_text and not ko_path.exists():
-            ko_path.write_text(report_text, encoding="utf-8")
+        if ko_path is None:
+            run.pop("report_path", None)
+            run.pop("report_ko_path", None)
+            if isinstance(run.get("artifacts"), dict):
+                run["artifacts"].pop("report_path", None)
+                run["artifacts"].pop("report_ko_path", None)
+        else:
+            run["report_path"] = str(ko_path)
+            run["report_ko_path"] = str(ko_path)
+            if isinstance(run.get("artifacts"), dict):
+                run["artifacts"]["report_path"] = str(ko_path)
+                run["artifacts"]["report_ko_path"] = str(ko_path)
+            if report_text and not ko_path.exists():
+                ko_path.write_text(report_text, encoding="utf-8")
         run.pop("report_markdown_en", None)
         run.pop("report_en_path", None)
         if isinstance(run.get("artifacts"), dict):

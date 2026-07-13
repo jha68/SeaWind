@@ -35,6 +35,9 @@ OPERATIONAL_DOCS = [
     ROOT / "docs/colab_cli_training.md",
     ROOT / "docs/training_backend_switch.md",
 ]
+FINAL_ENSEMBLE_PLAN = (
+    ROOT / "docs/superpowers/plans/2026-07-13-gbdt-v3-final-ensemble.md"
+)
 
 
 class V2V3SourceScopeTests(unittest.TestCase):
@@ -50,3 +53,11 @@ class V2V3SourceScopeTests(unittest.TestCase):
                 if not path.exists():
                     missing.append(f"{document.relative_to(ROOT)} -> {match}")
         self.assertEqual(missing, [])
+
+    def test_final_ensemble_real_pipeline_command_includes_openpyxl(self) -> None:
+        task5 = FINAL_ENSEMBLE_PLAN.read_text().split(
+            "### Task 5: Execute real analysis", 1
+        )[1]
+        step1 = task5.split("- [ ] **Step 2:", 1)[0]
+
+        self.assertIn("--with openpyxl", step1)

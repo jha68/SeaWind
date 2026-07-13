@@ -114,6 +114,11 @@ class V2V3DashboardScopeTests(unittest.TestCase):
             Path("reports/gbdt_v3_group3_report_ko.md"),
         )
 
+    def test_diagnostics_run_without_report_does_not_invent_missing_path(self) -> None:
+        self.assertIsNone(
+            analysis_report_path({"run_id": "gbdt_v3_ensemble_diagnostics"})
+        )
+
     def test_dashboard_does_not_reference_retired_training_script(self) -> None:
         source = (ROOT / "report_results.py").read_text()
         html = (REPORTS / "dashboard.html").read_text()

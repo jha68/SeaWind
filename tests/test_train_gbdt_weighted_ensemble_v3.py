@@ -26,6 +26,9 @@ from train_gbdt_weighted_ensemble_v3 import (
 from validation_gbdt_v3 import CAPACITY_KWH, TARGET_COLS, official_group_metrics
 
 
+ROOT = Path(__file__).resolve().parents[1]
+FROZEN_FINGERPRINT = "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100"
+
 def synthetic_aligned(
     predictions: dict[str, list[float] | np.ndarray],
     *,
@@ -922,6 +925,18 @@ def base_conditional_weights() -> dict[str, dict[str, float]]:
     return {target: {"a": 0.60, "b": 0.40} for target in TARGET_COLS}
 
 
+def conditional_test_inputs() -> dict[str, object]:
+    sample, submissions = minimal_submission_frames()
+    for target in TARGET_COLS:
+        submissions["a"][target] = 1_000.0
+        submissions["b"][target] = 1_010.0
+    return {
+        "candidate_submissions": submissions,
+        "sample_submission": sample,
+        "test_condition_masks": {"expert_zone": pd.Series([True])},
+    }
+
+
 def test_conditional_gate_failure_is_verified_not_applied_and_byte_exact() -> None:
     aligned = conditional_aligned()
     masks = {"expert_zone": pd.Series(True, index=aligned["a"].index)}
@@ -953,6 +968,7 @@ def test_conditional_evaluates_only_frozen_shifts_and_adopts_robust_direction() 
         base_conditional_weights(),
         eligible_direction(),
         masks,
+        **conditional_test_inputs(),
     )
 
     assert {row["shift"] for row in result["evaluations"]} == {0.05, 0.10, 0.15}
@@ -978,6 +994,7 @@ def test_conditional_rejects_non_robust_shift() -> None:
         base_conditional_weights(),
         eligible_direction(),
         masks,
+        **conditional_test_inputs(),
     )
 
     assert result["status"] == "VERIFIED_NOT_APPLIED"
@@ -997,6 +1014,7 @@ def test_conditional_rejects_shift_that_improves_only_one_fold() -> None:
         base_conditional_weights(),
         eligible_direction(),
         masks,
+        **conditional_test_inputs(),
     )
 
     assert result["status"] == "VERIFIED_NOT_APPLIED"
@@ -1039,6 +1057,7 @@ def test_conditional_rejects_worst_target_drop_above_point_001() -> None:
         base_conditional_weights(),
         eligible_direction(),
         masks,
+        **conditional_test_inputs(),
     )
 
     assert result["status"] == "VERIFIED_NOT_APPLIED"
@@ -1075,6 +1094,92 @@ def test_conditional_rejects_test_distribution_movement_above_five_percent() -> 
     )
 
 
+def test_conditional_eligible_direction_cannot_bypass_measured_test_movement() -> None:
+    aligned = conditional_aligned()
+    masks = {"expert_zone": pd.Series(True, index=aligned["a"].index)}
+
+    with pytest.raises(ValueError, match="eligible.*measured test movement"):
+        evaluate_conditional_shifts(
+            aligned,
+            base_conditional_weights(),
+            eligible_direction(),
+            masks,
+        )
+
+
+def test_test_condition_masks_allow_optional_nan_weather_values() -> None:
+    sample = pd.DataFrame(
+        {
+            "forecast_id": [1, 2, 3],
+            "forecast_kst_dtm": pd.date_range("2025-01-01 01:00:00", periods=3, freq="h"),
+            **{target: [0.0, 0.0, 0.0] for target in TARGET_COLS},
+        }
+    )
+    weather = pd.DataFrame(
+        {
+            "forecast_kst_dtm": sample["forecast_kst_dtm"],
+            "gfs_ws100_mean": [4.0, 20.0, 7.0],
+            "ldaps_ws50_mean": [np.nan, 19.0, np.nan],
+            "forecast_disagreement_index": [np.nan, 0.2, 0.9],
+        }
+    )
+    submissions = {
+        candidate: sample.assign(
+            **{target: [1_000.0, 1_000.0, 1_000.0] for target in TARGET_COLS}
+        )
+        for candidate in ("a", "b")
+    }
+
+    masks = optimizer._test_condition_masks(sample, weather, submissions)
+
+    assert masks["group3_disagreement_top_decile"].tolist() == [False, False, True]
+    assert masks["group3_low_wind_5"].tolist() == [False, False, False]
+    assert masks["high_wind_risk_18"].tolist() == [False, True, False]
+
+
+def test_strict_json_rejects_nested_nonfinite_with_value_path(tmp_path: Path) -> None:
+    payload = {"kept": None, "outer": [{"ok": 1.0}, {"bad": np.float64(np.nan)}]}
+
+    with pytest.raises(ValueError, match=r"\$\.outer\[1\]\.bad"):
+        optimizer._write_strict_json(tmp_path / "strict.json", payload)
+
+    assert payload["kept"] is None
+
+
+def test_diagnostics_run_encodes_unavailable_table_cells_as_null(tmp_path: Path) -> None:
+    run = write_diagnostics_run(
+        {"residuals": pd.DataFrame([{"residual_pearson": np.nan}])},
+        output_root=tmp_path,
+    )
+
+    assert run["diagnostics"]["residuals"] == [{"residual_pearson": None}]
+    saved = json.loads(
+        (tmp_path / "reports/analysis_runs/gbdt_v3_ensemble_diagnostics.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert saved["diagnostics"]["residuals"] == [{"residual_pearson": None}]
+
+
+def test_diagnostics_only_run_references_only_existing_artifacts(tmp_path: Path) -> None:
+    run = write_diagnostics_run(
+        {"condition_gate": eligible_direction()},
+        output_root=tmp_path,
+    )
+
+    def report_paths(value: object):
+        if isinstance(value, dict):
+            for item in value.values():
+                yield from report_paths(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from report_paths(item)
+        elif isinstance(value, str) and value.startswith("reports/"):
+            yield value
+
+    assert all((tmp_path / path).exists() for path in report_paths(run))
+
+
 def strict_sample_submission() -> pd.DataFrame:
     timestamps = pd.date_range("2025-01-01 01:00:00", periods=8760, freq="h")
     return pd.DataFrame(
@@ -1108,43 +1213,56 @@ def test_validate_submission_enforces_exact_shape_keys_dates_finite_and_caps() -
             validate_submission(invalid, sample)
 
 
-def publication_frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def frozen_oof_and_fold_metrics() -> tuple[pd.DataFrame, pd.DataFrame]:
+    oof = pd.read_csv(
+        ROOT / "open/gbdt_weighted_ensemble_v2_insight_models/oof_predictions.csv",
+        encoding="utf-8-sig",
+    )
+    fold_rows = []
+    for (target, fold_id), part in oof.groupby(["target", "fold_id"], sort=True):
+        fold_rows.append(
+            {
+                "target": target,
+                "fold_id": fold_id,
+                **official_group_metrics(
+                    target,
+                    part["actual"].to_numpy(dtype=float),
+                    part["prediction"].to_numpy(dtype=float),
+                ),
+            }
+        )
+    return oof, pd.DataFrame(fold_rows)
+
+
+def publication_frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     sample = strict_sample_submission()
     submission = sample.copy()
     for target in TARGET_COLS:
         submission[target] = CAPACITY_KWH[target] * 0.50
-    aligned = conditional_aligned()
-    oof, folds, _ = build_ensemble_oof(aligned, base_conditional_weights(), ("a", "b"))
-    return sample, submission, oof.merge(
-        folds[["target", "fold_id", "official_score"]],
-        on=["target", "fold_id"],
-        how="left",
-    )
+    oof, folds = frozen_oof_and_fold_metrics()
+    return sample, submission, oof, folds
 
 
-def test_publish_writes_strict_required_artifacts_and_korean_only_report(
-    tmp_path: Path,
-) -> None:
-    sample, submission, combined = publication_frames()
-    fold_metrics = combined[["target", "fold_id", "official_score"]].drop_duplicates()
+def publish_valid_artifacts(tmp_path: Path) -> pd.DataFrame:
+    sample, submission, oof, fold_metrics = publication_frames()
     diagnostics = {
         "condition_gate": eligible_direction(),
         "pool_selection": pd.DataFrame(
             [{"candidate": "p_stopped", "selected": False, "reason": "power gate failed"}]
         ),
     }
-    diagnostics_run = write_diagnostics_run(diagnostics, output_root=tmp_path)
-    final_run = write_final_outputs(
+    write_diagnostics_run(diagnostics, output_root=tmp_path)
+    write_final_outputs(
         submission,
         sample,
         base_conditional_weights(),
         {"a": "lgb", "b": "xgb"},
-        combined.drop(columns="official_score"),
+        oof,
         fold_metrics,
         {
             "candidates": ["a", "b"],
             "fold_schema": "rolling_3fold_v3_frozen",
-            "oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+            "oof_key_fingerprint": FROZEN_FINGERPRINT,
         },
         {
             "objective": 0.91,
@@ -1158,6 +1276,19 @@ def test_publish_writes_strict_required_artifacts_and_korean_only_report(
             "conditional_reason": "robust gain below 0.0005",
         },
         output_root=tmp_path,
+    )
+    return sample
+
+
+def test_publish_writes_strict_required_artifacts_and_korean_only_report(
+    tmp_path: Path,
+) -> None:
+    sample = publish_valid_artifacts(tmp_path)
+    diagnostics_run = json.loads(
+        (tmp_path / "reports/analysis_runs/gbdt_v3_ensemble_diagnostics.json").read_text()
+    )
+    final_run = json.loads(
+        (tmp_path / "reports/runs/gbdt_weighted_ensemble_v3.json").read_text()
     )
 
     assert diagnostics_run["run_id"] == "gbdt_v3_ensemble_diagnostics"
@@ -1200,6 +1331,135 @@ def test_publish_writes_strict_required_artifacts_and_korean_only_report(
     checks = validate_final_artifacts(tmp_path, sample)
     assert checks["submission"]["shape"] == [8760, 5]
     assert checks["json_files"] >= 3
+
+
+def test_validate_final_artifacts_rejects_truncated_oof(tmp_path: Path) -> None:
+    sample = publish_valid_artifacts(tmp_path)
+    path = tmp_path / "open/gbdt_weighted_ensemble_v3_models/oof_predictions.csv"
+    pd.read_csv(path, encoding="utf-8-sig").iloc[:-1].to_csv(
+        path, index=False, encoding="utf-8-sig"
+    )
+
+    with pytest.raises(ValueError, match="48,265"):
+        validate_final_artifacts(tmp_path, sample)
+
+
+def test_validate_final_artifacts_rejects_oof_key_corruption(tmp_path: Path) -> None:
+    sample = publish_valid_artifacts(tmp_path)
+    path = tmp_path / "open/gbdt_weighted_ensemble_v3_models/oof_predictions.csv"
+    oof = pd.read_csv(path, encoding="utf-8-sig")
+    oof.loc[0, "forecast_kst_dtm"] = "2022-01-01 00:00:00"
+    oof.to_csv(path, index=False, encoding="utf-8-sig")
+
+    with pytest.raises(ValueError, match="fingerprint"):
+        validate_final_artifacts(tmp_path, sample)
+
+
+def test_validate_final_artifacts_rejects_fold_metric_corruption(tmp_path: Path) -> None:
+    sample = publish_valid_artifacts(tmp_path)
+    path = tmp_path / "open/gbdt_weighted_ensemble_v3_models/fold_metrics.csv"
+    folds = pd.read_csv(path, encoding="utf-8-sig")
+    folds.loc[0, "official_score"] += 0.01
+    folds.to_csv(path, index=False, encoding="utf-8-sig")
+
+    with pytest.raises(ValueError, match="official_score.*recomputed"):
+        validate_final_artifacts(tmp_path, sample)
+
+
+def test_validate_final_artifacts_rejects_cross_artifact_candidate_drift(
+    tmp_path: Path,
+) -> None:
+    sample = publish_valid_artifacts(tmp_path)
+    path = tmp_path / "open/gbdt_weighted_ensemble_v3_models/candidate_manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["candidate_families"]["a"] = "cat"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="candidate families.*artifacts"):
+        validate_final_artifacts(tmp_path, sample)
+
+
+def v2_comparison_fixture(
+    tmp_path: Path,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    oof, folds = frozen_oof_and_fold_metrics()
+    model_dir = tmp_path / "gbdt_weighted_ensemble_v2_insight_models"
+    model_dir.mkdir(parents=True)
+    oof.to_csv(model_dir / "oof_predictions.csv", index=False, encoding="utf-8-sig")
+    folds.to_csv(model_dir / "fold_metrics.csv", index=False, encoding="utf-8-sig")
+    sample = strict_sample_submission()
+    submission = sample.copy()
+    for target in TARGET_COLS:
+        submission[target] = CAPACITY_KWH[target] * 0.50
+    submission.to_csv(
+        tmp_path / "gbdt_weighted_ensemble_v2_insight_submit.csv",
+        index=False,
+        encoding="utf-8-sig",
+    )
+    return oof, folds, submission, sample
+
+
+def test_v2_comparison_revalidates_frozen_oof_folds_and_submission(
+    tmp_path: Path,
+) -> None:
+    oof, folds, submission, sample = v2_comparison_fixture(tmp_path)
+
+    result = optimizer._v2_comparison(
+        tmp_path,
+        oof,
+        folds,
+        submission,
+        sample,
+    )
+
+    assert result["v2_score_delta"] == pytest.approx(0.0)
+    assert result["v2_mean_score_delta"] == pytest.approx(0.0)
+    assert result["v2_test_total_delta"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize(
+    ("corruption", "message"),
+    [
+        ("truncate_oof", "48,265"),
+        ("actual_mismatch", "actual values"),
+        ("fold_score", "official_score.*recomputed"),
+        ("submission_capacity", "capacity"),
+    ],
+)
+def test_v2_comparison_rejects_corrupt_benchmark_artifacts(
+    tmp_path: Path,
+    corruption: str,
+    message: str,
+) -> None:
+    final_oof, final_folds, final_submission, sample = v2_comparison_fixture(tmp_path)
+    model_dir = tmp_path / "gbdt_weighted_ensemble_v2_insight_models"
+    if corruption in {"truncate_oof", "actual_mismatch"}:
+        path = model_dir / "oof_predictions.csv"
+        v2_oof = pd.read_csv(path, encoding="utf-8-sig")
+        if corruption == "truncate_oof":
+            v2_oof = v2_oof.iloc[:-1]
+        else:
+            v2_oof.loc[0, "actual"] += 1.0
+        v2_oof.to_csv(path, index=False, encoding="utf-8-sig")
+    elif corruption == "fold_score":
+        path = model_dir / "fold_metrics.csv"
+        folds = pd.read_csv(path, encoding="utf-8-sig")
+        folds.loc[0, "official_score"] += 0.01
+        folds.to_csv(path, index=False, encoding="utf-8-sig")
+    else:
+        path = tmp_path / "gbdt_weighted_ensemble_v2_insight_submit.csv"
+        submission = pd.read_csv(path, encoding="utf-8-sig")
+        submission.loc[0, "kpx_group_1"] = CAPACITY_KWH["kpx_group_1"] + 1.0
+        submission.to_csv(path, index=False, encoding="utf-8-sig")
+
+    with pytest.raises(ValueError, match=message):
+        optimizer._v2_comparison(
+            tmp_path,
+            final_oof,
+            final_folds,
+            final_submission,
+            sample,
+        )
 
 
 def test_cli_accepts_only_diagnostics_ensemble_and_all() -> None:

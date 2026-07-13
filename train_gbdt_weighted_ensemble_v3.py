@@ -992,6 +992,10 @@ def evaluate_conditional_shifts(
     evaluations: list[dict[str, Any]] = []
     gate_rejections: list[str] = []
     eligible_rows = expert_gate[expert_gate["eligible"].astype(bool)]
+    if not eligible_rows.empty and base_submission is None:
+        raise ValueError(
+            "eligible conditional directions require measured test movement inputs"
+        )
     for row in expert_gate[~expert_gate["eligible"].astype(bool)].to_dict(
         orient="records"
     ):
@@ -1307,23 +1311,31 @@ def validate_submission(
     }
 
 
-def _json_ready(value: Any) -> Any:
+def _json_ready(value: Any, path: str = "$") -> Any:
     if isinstance(value, pd.DataFrame):
-        return [_json_ready(row) for row in value.to_dict(orient="records")]
+        return _json_ready(value.to_dict(orient="records"), path)
     if isinstance(value, pd.Series):
-        return [_json_ready(item) for item in value.tolist()]
+        return _json_ready(value.tolist(), path)
     if isinstance(value, Mapping):
-        return {str(key): _json_ready(item) for key, item in value.items()}
+        return {
+            str(key): _json_ready(item, f"{path}.{key}")
+            for key, item in value.items()
+        }
     if isinstance(value, (list, tuple)):
-        return [_json_ready(item) for item in value]
+        return [
+            _json_ready(item, f"{path}[{index}]")
+            for index, item in enumerate(value)
+        ]
     if isinstance(value, (pd.Timestamp, np.datetime64)):
         return pd.Timestamp(value).isoformat()
     if isinstance(value, np.generic):
         value = value.item()
+    if value is None:
+        return None
     if value is pd.NA:
         return None
     if isinstance(value, float) and not np.isfinite(value):
-        return None
+        raise ValueError(f"non-finite JSON value at {path}")
     return value
 
 
@@ -1372,7 +1384,8 @@ def write_diagnostics_run(
         table.to_csv(path, index=False, encoding="utf-8-sig")
         relative = path.relative_to(root).as_posix()
         artifact_paths[table_name] = relative
-        normalized[str(name)] = _json_ready(table)
+        json_table = table.astype(object).where(pd.notna(table), None)
+        normalized[str(name)] = _json_ready(json_table)
 
     run = {
         "run_id": "gbdt_v3_ensemble_diagnostics",
@@ -1393,11 +1406,7 @@ def write_diagnostics_run(
             }
         ],
         "diagnostics": normalized,
-        "artifacts": {
-            **artifact_paths,
-            "report_ko_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
-        },
-        "report_ko_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
+        "artifacts": artifact_paths,
     }
     path = analysis_dir / "gbdt_v3_ensemble_diagnostics.json"
     written = _write_strict_json(path, run)
@@ -1632,7 +1641,14 @@ def write_final_outputs(
         "monthly": [],
         "hourly": [],
         "submission_checks": checks,
-        "ensemble": _json_ready(final_metrics),
+        "ensemble": _json_ready(
+            {
+                **dict(final_metrics),
+                "candidates": list(candidates),
+                "candidate_families": dict(candidate_families),
+                "target_weights": manifest_payload["target_weights"],
+            }
+        ),
         "run_json_path": "reports/runs/gbdt_weighted_ensemble_v3.json",
         "report_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
         "report_ko_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
@@ -1668,6 +1684,100 @@ def _read_strict_json(path: Path) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError(f"JSON artifact must contain an object: {path}")
     return payload
+
+
+def _expected_target_fold_pairs() -> set[tuple[str, str]]:
+    from validation_gbdt_v3 import rolling_fold_definitions
+
+    return {(fold.target, fold.fold_id) for fold in rolling_fold_definitions()}
+
+
+def _validate_fold_metrics_against_oof(
+    folds: pd.DataFrame,
+    oof: pd.DataFrame,
+    *,
+    label: str,
+) -> None:
+    metric_columns = (
+        "rows",
+        "official_eval_rows",
+        "mae",
+        "rmse",
+        "normalized_mae",
+        "official_nmae",
+        "official_one_minus_nmae",
+        "official_ficr",
+        "official_score",
+    )
+    required = ("target", "fold_id", *metric_columns)
+    missing = [column for column in required if column not in folds]
+    if missing:
+        raise ValueError(f"{label} fold metrics schema is missing {missing}")
+    if len(folds) != 9 or folds.duplicated(["target", "fold_id"]).any():
+        raise ValueError(f"{label} fold metrics require exact 9 target/fold rows")
+    actual_pairs = set(
+        folds[["target", "fold_id"]].astype(str).itertuples(index=False, name=None)
+    )
+    if actual_pairs != _expected_target_fold_pairs():
+        raise ValueError(f"{label} fold metrics target/fold identities are invalid")
+    indexed = folds.assign(
+        target=folds["target"].astype(str),
+        fold_id=folds["fold_id"].astype(str),
+    ).set_index(["target", "fold_id"])
+    for (target, fold_id), part in oof.groupby(["target", "fold_id"], sort=True):
+        recomputed = official_group_metrics(
+            str(target),
+            part["actual"].to_numpy(dtype=float),
+            part["prediction"].to_numpy(dtype=float),
+        )
+        stored = indexed.loc[(str(target), str(fold_id))]
+        for column in metric_columns:
+            expected = recomputed[column]
+            observed = stored[column]
+            if column in {"rows", "official_eval_rows"}:
+                matches = int(observed) == int(expected)
+            else:
+                matches = bool(
+                    np.isclose(
+                        float(observed),
+                        float(expected),
+                        rtol=1e-12,
+                        atol=1e-12,
+                    )
+                )
+            if not matches:
+                raise ValueError(
+                    f"{label} {column} does not match recomputed OOF metric "
+                    f"for {target}/{fold_id}"
+                )
+
+
+def _target_weight_payload(
+    weights: pd.DataFrame,
+) -> tuple[tuple[str, ...], dict[str, str], dict[str, dict[str, float]]]:
+    first_target = TARGET_COLS[0]
+    candidates = tuple(
+        weights.loc[weights["target"].astype(str).eq(first_target), "candidate"]
+        .astype(str)
+        .tolist()
+    )
+    if not candidates or len(candidates) != len(set(candidates)):
+        raise ValueError("ensemble weights candidate identities are invalid")
+    families: dict[str, str] = {}
+    target_weights: dict[str, dict[str, float]] = {}
+    for target in TARGET_COLS:
+        part = weights[weights["target"].astype(str).eq(target)].reset_index(drop=True)
+        if tuple(part["candidate"].astype(str)) != candidates:
+            raise ValueError("ensemble weights candidates differ across targets")
+        family_values = tuple(part["family"].astype(str))
+        for candidate, family in zip(candidates, family_values, strict=True):
+            if candidate in families and families[candidate] != family:
+                raise ValueError("ensemble weights candidate families are inconsistent")
+            families[candidate] = family
+        target_weights[target] = dict(
+            zip(candidates, part["weight"].astype(float), strict=True)
+        )
+    return candidates, families, target_weights
 
 
 def validate_final_artifacts(
@@ -1742,6 +1852,8 @@ def validate_final_artifacts(
         raise ValueError("OOF predictions schema is invalid")
     if oof.duplicated(list(OOF_KEY_COLUMNS)).any():
         raise ValueError("OOF predictions contain duplicate keys")
+    if len(oof) != 48_265:
+        raise ValueError(f"OOF predictions require exactly 48,265 rows, found {len(oof)}")
     if not np.isfinite(oof[["actual", "prediction"]].to_numpy(dtype=float)).all():
         raise ValueError("OOF predictions must be finite")
     oof_capacities = oof["target"].map(CAPACITY_KWH).to_numpy(dtype=float)
@@ -1750,14 +1862,19 @@ def validate_final_artifacts(
         (oof_values < 0.0) | (oof_values > oof_capacities)
     ).any():
         raise ValueError("OOF predictions must remain within target capacities")
+    from analyze_gbdt_oof_v3 import FROZEN_OOF_KEY_FINGERPRINT
+    from validation_gbdt_v3 import oof_key_fingerprint
+
+    if oof_key_fingerprint(oof) != FROZEN_OOF_KEY_FINGERPRINT:
+        raise ValueError("OOF key fingerprint does not match the frozen value")
+    oof_pairs = set(
+        oof[["target", "fold_id"]].astype(str).itertuples(index=False, name=None)
+    )
+    if oof_pairs != _expected_target_fold_pairs():
+        raise ValueError("OOF target/fold identities are invalid")
 
     folds = pd.read_csv(required["folds"], encoding="utf-8-sig")
-    if any(column not in folds for column in ("target", "fold_id", "official_score")):
-        raise ValueError("fold metrics schema is invalid")
-    if folds.duplicated(["target", "fold_id"]).any():
-        raise ValueError("fold metrics contain duplicate target/fold rows")
-    if not np.isfinite(folds["official_score"].to_numpy(dtype=float)).all():
-        raise ValueError("fold official scores must be finite")
+    _validate_fold_metrics_against_oof(folds, oof, label="final")
 
     json_payloads = {
         name: _read_strict_json(path)
@@ -1775,6 +1892,63 @@ def validate_final_artifacts(
         "oof_key_fingerprint", manifest.get("full_oof_key_fingerprint")
     ) != "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100":
         raise ValueError("candidate manifest OOF fingerprint is invalid")
+    candidates, families, target_weights = _target_weight_payload(weights)
+    if manifest.get("candidates") != list(candidates):
+        raise ValueError("candidate identities differ across artifacts")
+    if manifest.get("candidate_families") != families:
+        raise ValueError("candidate families differ across artifacts")
+    manifest_weights = manifest.get("target_weights")
+    if not isinstance(manifest_weights, dict) or set(manifest_weights) != set(
+        TARGET_COLS
+    ):
+        raise ValueError("target weights differ across artifacts")
+    for target in TARGET_COLS:
+        if set(manifest_weights[target]) != set(candidates):
+            raise ValueError("target weight candidates differ across artifacts")
+        for candidate in candidates:
+            if not np.isclose(
+                float(manifest_weights[target][candidate]),
+                target_weights[target][candidate],
+                rtol=0.0,
+                atol=1e-12,
+            ):
+                raise ValueError("target weights differ across artifacts")
+
+    prediction_run = json_payloads["prediction_run"]
+    expected_paths = {
+        "prediction_path": "open/gbdt_weighted_ensemble_v3_submit.csv",
+        "validation_metrics_path": "open/gbdt_weighted_ensemble_v3_models/fold_metrics.csv",
+        "validation_predictions_path": "open/gbdt_weighted_ensemble_v3_models/oof_predictions.csv",
+        "run_json_path": "reports/runs/gbdt_weighted_ensemble_v3.json",
+        "report_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
+        "report_ko_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
+    }
+    for key, expected_path in expected_paths.items():
+        if prediction_run.get(key) != expected_path:
+            raise ValueError(f"prediction run {key} differs across artifacts")
+    expected_artifacts = {
+        "ensemble_weights": "open/gbdt_weighted_ensemble_v3_models/ensemble_weights.csv",
+        "oof_predictions": "open/gbdt_weighted_ensemble_v3_models/oof_predictions.csv",
+        "fold_metrics": "open/gbdt_weighted_ensemble_v3_models/fold_metrics.csv",
+        "candidate_manifest": "open/gbdt_weighted_ensemble_v3_models/candidate_manifest.json",
+        "report_ko_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
+    }
+    if prediction_run.get("artifacts") != expected_artifacts:
+        raise ValueError("prediction run artifact paths differ across artifacts")
+    ensemble = prediction_run.get("ensemble")
+    if not isinstance(ensemble, dict):
+        raise ValueError("prediction run ensemble metadata is missing")
+    if ensemble.get("candidates") != list(candidates):
+        raise ValueError("prediction run candidates differ across artifacts")
+    if ensemble.get("candidate_families") != families:
+        raise ValueError("prediction run candidate families differ across artifacts")
+    if ensemble.get("target_weights") != manifest_weights:
+        raise ValueError("prediction run target weights differ across artifacts")
+
+    diagnostics_run = json_payloads["diagnostics_run"]
+    for artifact_path in diagnostics_run.get("artifacts", {}).values():
+        if not isinstance(artifact_path, str) or not (root / artifact_path).is_file():
+            raise ValueError("diagnostics run artifact paths are invalid")
     report = required["report"].read_text(encoding="utf-8")
     if "## 모델 Run 설명" not in report or "## 요약" not in report:
         raise ValueError("Korean final report structure is invalid")
@@ -1844,6 +2018,19 @@ def _test_condition_masks(
     keys["forecast_kst_dtm"] = pd.to_datetime(
         keys["forecast_kst_dtm"], errors="raise"
     )
+    if keys["forecast_kst_dtm"].duplicated().any():
+        raise ValueError("Sample submission timestamps must be unique")
+    timestamp_check = keys[["forecast_kst_dtm"]].merge(
+        weather[["forecast_kst_dtm"]],
+        on="forecast_kst_dtm",
+        how="outer",
+        indicator=True,
+        validate="one_to_one",
+    )
+    if len(timestamp_check) != len(keys) or not timestamp_check["_merge"].eq(
+        "both"
+    ).all():
+        raise ValueError("Test weather timestamps do not exactly match submission keys")
     aligned_weather = keys[["forecast_kst_dtm"]].merge(
         weather,
         on="forecast_kst_dtm",
@@ -1851,9 +2038,17 @@ def _test_condition_masks(
         sort=False,
         validate="one_to_one",
     )
-    weather_values = aligned_weather[required_weather[1:]].to_numpy(dtype=float)
-    if not np.isfinite(weather_values).all():
-        raise ValueError("Test weather does not align with every submission row")
+    for column in required_weather[1:]:
+        aligned_weather[column] = pd.to_numeric(
+            aligned_weather[column], errors="coerce"
+        )
+    if not np.isfinite(
+        aligned_weather["gfs_ws100_mean"].to_numpy(dtype=float)
+    ).all():
+        raise ValueError("Test weather requires finite GFS wind for every row")
+    for column in ("ldaps_ws50_mean", "forecast_disagreement_index"):
+        values = aligned_weather[column].to_numpy(dtype=float)
+        aligned_weather[column] = np.where(np.isfinite(values), values, np.nan)
     disagreement = aligned_weather["forecast_disagreement_index"]
     disagreement_top = disagreement.rank(method="first", pct=True).gt(0.90)
 
@@ -1894,16 +2089,74 @@ def _test_condition_masks(
 
 def _v2_comparison(
     data_dir: Path,
+    final_oof: pd.DataFrame,
     final_folds: pd.DataFrame,
     final_submission: pd.DataFrame,
+    sample_submission: pd.DataFrame,
 ) -> dict[str, Any]:
+    from analyze_gbdt_oof_v3 import FROZEN_OOF_KEY_FINGERPRINT
+    from validation_gbdt_v3 import oof_key_fingerprint
+
+    v2_oof_path = (
+        data_dir
+        / "gbdt_weighted_ensemble_v2_insight_models"
+        / "oof_predictions.csv"
+    )
     v2_fold_path = (
         data_dir / "gbdt_weighted_ensemble_v2_insight_models" / "fold_metrics.csv"
     )
     v2_submission_path = data_dir / "gbdt_weighted_ensemble_v2_insight_submit.csv"
+    v2_oof = pd.read_csv(v2_oof_path, encoding="utf-8-sig")
+    required_oof = [*OOF_KEY_COLUMNS, "actual", "prediction"]
+    for label, frame in (("V2", v2_oof), ("V3", final_oof)):
+        missing = [column for column in required_oof if column not in frame]
+        if missing:
+            raise ValueError(f"{label} OOF schema is missing {missing}")
+        if len(frame) != 48_265:
+            raise ValueError(f"{label} OOF requires exactly 48,265 rows")
+        if frame.duplicated(list(OOF_KEY_COLUMNS)).any():
+            raise ValueError(f"{label} OOF contains duplicate keys")
+        if not np.isfinite(
+            frame[["actual", "prediction"]].to_numpy(dtype=float)
+        ).all():
+            raise ValueError(f"{label} OOF values must be finite")
+        if oof_key_fingerprint(frame) != FROZEN_OOF_KEY_FINGERPRINT:
+            raise ValueError(f"{label} OOF fingerprint does not match frozen keys")
+        pairs = set(
+            frame[["target", "fold_id"]]
+            .astype(str)
+            .itertuples(index=False, name=None)
+        )
+        if pairs != _expected_target_fold_pairs():
+            raise ValueError(f"{label} OOF target/fold identities are invalid")
+
+    v2_reference = v2_oof.loc[:, [*OOF_KEY_COLUMNS, "actual"]].copy()
+    final_reference = final_oof.loc[:, [*OOF_KEY_COLUMNS, "actual"]].copy()
+    for frame in (v2_reference, final_reference):
+        frame["forecast_kst_dtm"] = pd.to_datetime(
+            frame["forecast_kst_dtm"], errors="raise"
+        )
+        frame.sort_values(list(OOF_KEY_COLUMNS), inplace=True)
+        frame.reset_index(drop=True, inplace=True)
+    if not v2_reference.loc[:, list(OOF_KEY_COLUMNS)].equals(
+        final_reference.loc[:, list(OOF_KEY_COLUMNS)]
+    ):
+        raise ValueError("V2 OOF keys do not exactly match final OOF reference")
+    if not np.array_equal(
+        v2_reference["actual"].to_numpy(dtype=float),
+        final_reference["actual"].to_numpy(dtype=float),
+    ):
+        raise ValueError("V2 OOF actual values do not match final OOF reference")
+
     v2_folds = pd.read_csv(v2_fold_path, encoding="utf-8-sig")
-    if "official_score" not in v2_folds:
-        raise ValueError("V2 benchmark fold metrics are missing official_score")
+    _validate_fold_metrics_against_oof(v2_folds, v2_oof, label="V2")
+    _validate_fold_metrics_against_oof(final_folds, final_oof, label="V3")
+    v2_folds = v2_folds.sort_values(["target", "fold_id"], kind="mergesort").reset_index(
+        drop=True
+    )
+    final_folds = final_folds.sort_values(
+        ["target", "fold_id"], kind="mergesort"
+    ).reset_index(drop=True)
     v2_scores = v2_folds["official_score"].to_numpy(dtype=float)
     final_scores = final_folds["official_score"].to_numpy(dtype=float)
     if len(v2_scores) != len(final_scores):
@@ -1950,8 +2203,12 @@ def _v2_comparison(
     )
 
     v2_submission = pd.read_csv(v2_submission_path, encoding="utf-8-sig")
+    validate_submission(v2_submission, sample_submission)
+    validate_submission(final_submission, sample_submission)
     final_total = float(final_submission[TARGET_COLS].to_numpy(dtype=float).sum())
     v2_total = float(v2_submission[TARGET_COLS].to_numpy(dtype=float).sum())
+    if v2_total <= 0.0:
+        raise ValueError("V2 submission total must be positive")
     return {
         "robust_score": final_robust,
         "mean_score": float(final_scores.mean()),
@@ -2066,8 +2323,10 @@ def _run_pipeline(mode: str, data_dir: Path) -> dict[str, Any]:
         )
     comparison = _v2_comparison(
         data_dir,
+        conditional["oof_predictions"],
         conditional["fold_metrics"],
         final_submission,
+        sample_submission,
     )
     final_metrics = {
         **comparison,

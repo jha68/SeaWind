@@ -224,7 +224,7 @@ git commit -m "publish V3 final ensemble pipeline"
 
 ```bash
 LD_LIBRARY_PATH=/tmp/seawind-libgomp/pkg/usr/lib/aarch64-linux-gnu \
-uv run --no-project --with numpy --with pandas --with scikit-learn \
+uv run --no-project --with numpy --with pandas --with scikit-learn --with openpyxl \
   python train_gbdt_weighted_ensemble_v3.py --mode all
 ```
 
