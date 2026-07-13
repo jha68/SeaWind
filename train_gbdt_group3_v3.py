@@ -2512,31 +2512,77 @@ def load_or_train_stopped_candidate(
     )
 
 
+def select_stopped_families(families: str | None) -> tuple[str, ...] | None:
+    """Return an explicit deterministic subset; None means auto-orchestrate all."""
+    if families is None:
+        return None
+    requested = {item.strip() for item in families.split(",") if item.strip()}
+    known = tuple(STOPPED_CANDIDATE_IDS)
+    unknown = sorted(requested - set(known))
+    if unknown:
+        raise ValueError(f"Unknown target families: {unknown}")
+    if not requested:
+        raise ValueError("No stopped families selected")
+    return tuple(family for family in known if family in requested)
+
+
 def orchestrate_stopped_candidates(
     family_results: list[dict[str, Any]],
     bundle: Any,
     probability_bundle: Any,
     output_root: Path = DATA_DIR,
+    requested_families: tuple[str, ...] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     by_family = {_result_family(result): result for result in family_results}
     if set(by_family) != set(PHASE1_ANCHOR_IDS):
         raise ValueError("stopped orchestration requires three composed families")
+    requested = (
+        tuple(STOPPED_CANDIDATE_IDS)
+        if requested_families is None
+        else tuple(requested_families)
+    )
+    unknown = sorted(set(requested) - set(STOPPED_CANDIDATE_IDS))
+    if unknown or not requested:
+        raise ValueError(f"invalid requested stopped families: {unknown}")
+    requested_set = set(requested)
     evidence = stopped_classifier_evidence(probability_bundle.classifier_metrics)
     stopped_results: dict[str, dict[str, Any]] = {}
     rows: list[dict[str, Any]] = []
 
     family = "lightgbm"
     selected = selected_target_specs_for_composed(by_family[family])
-    stopped_results[family] = load_or_train_stopped_candidate(
-        family, selected, by_family[family], bundle, probability_bundle, Path(output_root)
-    )
+    if family in requested_set:
+        lightgbm_stopped = load_or_train_stopped_candidate(
+            family,
+            selected,
+            by_family[family],
+            bundle,
+            probability_bundle,
+            Path(output_root),
+        )
+        stopped_results[family] = lightgbm_stopped
+    else:
+        lightgbm_stopped = load_existing_stopped_candidate(
+            family,
+            selected,
+            by_family[family],
+            Path(output_root),
+            probability_bundle.cache_signature,
+        )
+        if lightgbm_stopped is None:
+            raise FileNotFoundError(
+                "CatBoost/XGBoost stopped requests require an existing LightGBM gate artifact"
+            )
     lightgbm_row = stopped_gate_row(
-        family, by_family[family], stopped_results[family], evidence
+        family, by_family[family], lightgbm_stopped, evidence
     )
-    rows.append(lightgbm_row)
+    if family in requested_set:
+        rows.append(lightgbm_row)
 
-    if lightgbm_row["pass"]:
-        for family in ("catboost", "xgboost"):
+    for family in ("catboost", "xgboost"):
+        if family not in requested_set:
+            continue
+        if lightgbm_row["pass"]:
             selected = selected_target_specs_for_composed(by_family[family])
             stopped_results[family] = load_or_train_stopped_candidate(
                 family,
@@ -2551,12 +2597,12 @@ def orchestrate_stopped_candidates(
                     family, by_family[family], stopped_results[family], evidence
                 )
             )
-    else:
-        rows.extend(
-            skipped_stopped_gate_row(family, evidence)
-            for family in ("catboost", "xgboost")
-        )
-    return _normalize_stopped_rows(rows), stopped_results
+        else:
+            rows.append(skipped_stopped_gate_row(family, evidence))
+
+    if set(requested) == set(STOPPED_CANDIDATE_IDS):
+        rows = _normalize_stopped_rows(rows)
+    return rows, stopped_results
 
 
 def validate_stopped_cache_files(cache_dir: Path) -> tuple[dict[str, Any], pd.DataFrame]:
@@ -2690,7 +2736,11 @@ def build_target_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--candidates", help="Comma-separated Phase 2 target candidate ids")
     parser.add_argument(
         "--families",
-        help="Comma-separated target families: lightgbm, catboost, xgboost",
+        help=(
+            "Comma-separated families. Train mode filters target candidates; stopped mode "
+            "runs only the requested subset in LightGBM-first dependency order. Omit in "
+            "stopped mode to auto-orchestrate all families."
+        ),
     )
     parser.add_argument("--output-root", default=str(DATA_DIR))
     return parser
@@ -2747,6 +2797,7 @@ def run_stopped_mode(args: argparse.Namespace) -> None:
     if args.candidates:
         raise ValueError("--candidates is only valid in train mode")
     output_root = Path(args.output_root)
+    requested_families = select_stopped_families(args.families)
     family_results = load_phase2_family_results(output_root)
     print("Building shared Spatial full feature bundle for stopped gate...", flush=True)
     bundle = build_feature_bundle(DATA_DIR, interpolate=False)
@@ -2756,6 +2807,7 @@ def run_stopped_mode(args: argparse.Namespace) -> None:
         bundle,
         probability_bundle,
         output_root,
+        requested_families=requested_families,
     )
     cache_dir = output_root / "gbdt_stopped_probability_v3_models"
     cache_dir.mkdir(parents=True, exist_ok=True)

@@ -744,6 +744,149 @@ def test_stopped_orchestration_runs_all_families_only_after_lgb_gate_passes(
     assert [row["status"] for row in rows] == ["PASS", "PASS", "PASS"]
 
 
+def test_explicit_lightgbm_stopped_subset_does_not_run_catboost_or_xgboost(
+    monkeypatch,
+    tmp_path,
+):
+    family_results = family_result_fixtures()
+    probability_bundle = SimpleNamespace(
+        classifier_metrics=pd.DataFrame(
+            {"roc_auc": [0.8], "average_precision": [0.2], "brier": [0.03]}
+        ),
+        cache_signature="cache-v3",
+    )
+    calls = []
+
+    def runner(family, selected_specs, base_result, bundle, probabilities, output_root):
+        calls.append(family)
+        folds = base_result["fold_metrics"].copy()
+        folds["official_score"] += 0.001
+        return {"family": family, "fold_metrics": folds}
+
+    monkeypatch.setattr(group3, "load_or_train_stopped_candidate", runner)
+    rows, _ = group3.orchestrate_stopped_candidates(
+        family_results,
+        bundle=object(),
+        probability_bundle=probability_bundle,
+        output_root=tmp_path,
+        requested_families=("lightgbm",),
+    )
+
+    assert calls == ["lightgbm"]
+    assert [(row["family"], row["status"]) for row in rows] == [
+        ("lightgbm", "PASS")
+    ]
+
+
+def test_explicit_catboost_subset_strict_loads_lgb_then_skips_without_training(
+    monkeypatch,
+    tmp_path,
+):
+    family_results = family_result_fixtures()
+    probability_bundle = SimpleNamespace(
+        classifier_metrics=pd.DataFrame(
+            {"roc_auc": [0.8], "average_precision": [0.2], "brier": [0.03]}
+        ),
+        cache_signature="cache-v3",
+    )
+    loaded = []
+    trained = []
+
+    def existing(family, selected_specs, base_result, output_root, cache_signature):
+        loaded.append((family, cache_signature))
+        return {"family": family, "fold_metrics": base_result["fold_metrics"].copy()}
+
+    monkeypatch.setattr(group3, "load_existing_stopped_candidate", existing)
+    monkeypatch.setattr(
+        group3,
+        "load_or_train_stopped_candidate",
+        lambda family, *args: trained.append(family),
+    )
+    rows, _ = group3.orchestrate_stopped_candidates(
+        family_results,
+        bundle=object(),
+        probability_bundle=probability_bundle,
+        output_root=tmp_path,
+        requested_families=("catboost",),
+    )
+
+    assert loaded == [("lightgbm", "cache-v3")]
+    assert trained == []
+    assert [(row["family"], row["status"]) for row in rows] == [
+        ("catboost", "SKIP")
+    ]
+
+
+def test_stopped_family_filter_is_validated_and_ordered():
+    assert group3.select_stopped_families(None) is None
+    assert group3.select_stopped_families("xgboost,lightgbm,xgboost") == (
+        "lightgbm",
+        "xgboost",
+    )
+    with pytest.raises(ValueError, match="Unknown target families"):
+        group3.select_stopped_families("random-forest")
+
+
+def test_multiple_stopped_family_subset_runs_in_lgb_first_deterministic_order(
+    monkeypatch,
+    tmp_path,
+):
+    family_results = family_result_fixtures()
+    probability_bundle = SimpleNamespace(
+        classifier_metrics=pd.DataFrame(
+            {"roc_auc": [0.8], "average_precision": [0.2], "brier": [0.03]}
+        ),
+        cache_signature="cache-v3",
+    )
+    calls = []
+
+    def runner(family, selected_specs, base_result, bundle, probabilities, output_root):
+        calls.append(family)
+        folds = base_result["fold_metrics"].copy()
+        folds["official_score"] += 0.001
+        return {"family": family, "fold_metrics": folds}
+
+    monkeypatch.setattr(group3, "load_or_train_stopped_candidate", runner)
+    rows, _ = group3.orchestrate_stopped_candidates(
+        family_results,
+        bundle=object(),
+        probability_bundle=probability_bundle,
+        output_root=tmp_path,
+        requested_families=("xgboost", "lightgbm"),
+    )
+
+    assert calls == ["lightgbm", "xgboost"]
+    assert [row["family"] for row in rows] == ["lightgbm", "xgboost"]
+
+
+def test_run_stopped_mode_propagates_explicit_family_subset(monkeypatch, tmp_path):
+    captured = []
+    args = SimpleNamespace(
+        mode="stopped",
+        candidates=None,
+        families="xgboost,lightgbm",
+        output_root=str(tmp_path),
+    )
+    probability_bundle = SimpleNamespace(cache_signature="cache-v3")
+    monkeypatch.setattr(group3, "load_phase2_family_results", lambda root: ["families"])
+    monkeypatch.setattr(group3, "build_feature_bundle", lambda *args, **kwargs: object())
+    monkeypatch.setattr(
+        group3, "load_or_build_probability_bundle", lambda bundle, root: probability_bundle
+    )
+    monkeypatch.setattr(
+        group3,
+        "orchestrate_stopped_candidates",
+        lambda family_results, bundle, probability_bundle, output_root, requested_families: (
+            captured.append(requested_families) or [],
+            {},
+        ),
+    )
+
+    group3.run_stopped_mode(args)
+
+    assert captured == [("lightgbm", "xgboost")]
+
+
 def test_target_cli_selects_families_and_intersects_explicit_candidates():
     parser = build_target_arg_parser()
     args = parser.parse_args(
