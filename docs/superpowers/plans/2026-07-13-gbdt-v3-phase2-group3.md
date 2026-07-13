@@ -227,7 +227,7 @@ For each target and outer fold:
 - Never pass outer-valid or test pseudo-labels into classifier fitting, threshold selection, normalization, or calibration.
 - Leave calibration disabled unless an inner validation comparison demonstrates lower Brier score; record `calibration_applied` and both Brier values.
 
-Cache the probability rows and config under `open/gbdt_v3_stopped_probability_models/`, with train/predict interval metadata for every classifier fit.
+Cache the probability rows and config under `open/gbdt_stopped_probability_v3_models/`, with train/predict interval metadata for every classifier fit.
 
 - [ ] **Step 4: Add schema, range, and cache tests**
 
@@ -328,10 +328,16 @@ def test_composition_rejects_fingerprint_mismatch(tmp_path):
         compose_family_candidate(anchor_fixture(), target_fixture(oof_fingerprint="wrong"), tmp_path)
 
 
-def test_group3_dashboard_run_is_registered():
-    manifest = json.loads((ROOT / "reports/results_manifest.json").read_text())
-    runs = {run["run_id"]: run for run in manifest["runs"]}
-    assert runs["gbdt_v3_group3_analysis"]["run_name"] == "GBDT V3 Phase 2 Group 3 최적화"
+def test_group3_analysis_payload_has_dashboard_contract(tmp_path):
+    run = create_group3_summary(
+        family_results=family_result_fixtures(),
+        stopped_results=stopped_result_fixture(),
+        report_dir=tmp_path,
+    )
+    assert run["run_id"] == "gbdt_v3_group3_analysis"
+    assert run["run_name"] == "GBDT V3 Phase 2 Group 3 최적화"
+    assert run["analysis_type"] == "gbdt_candidates_v2_audit"
+    assert len(run["candidate_summary"]) == 3
 ```
 
 - [ ] **Step 2: Run focused tests and verify RED**
@@ -360,9 +366,9 @@ Write:
 - `reports/gbdt_v3_group3_report_ko.md`
 - family-composed submission/model metadata artifacts under ignored model directories
 
-- [ ] **Step 4: Add the dedicated dashboard labels**
+- [ ] **Step 4: Add the dashboard-compatible analysis contract**
 
-Use `analysis_type="gbdt_candidates_v2_audit"` with the already compatible `robust_score` fallback. Ensure summary cards show family count, best composed candidate, best robust score, and stopped gate decision.
+Use `analysis_type="gbdt_candidates_v2_audit"` with the already compatible `robust_score` fallback. Ensure summary cards show family count, best composed candidate, best robust score, and stopped gate decision. Actual manifest registration is verified after real summary generation in Task 6.
 
 - [ ] **Step 5: Run summary and dashboard tests**
 
@@ -446,6 +452,7 @@ Check:
 - Cutout is recorded as excluded unless its predeclared positive/fold gates pass.
 - Submission shape is `(8760, 5)`, timestamps/IDs match sample submission, NaN and negatives are zero, and capacity limits hold.
 - JSON loads with `parse_constant` rejection and dashboard contains the Phase 2 title.
+- `tests/test_v2_v3_dashboard_scope.py` asserts that `gbdt_v3_group3_analysis` is registered with the expected title after the real summary is generated.
 
 - [ ] **Step 6: Update the V3 plan with measured results**
 
