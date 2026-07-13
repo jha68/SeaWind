@@ -60,6 +60,16 @@ class V2V3DashboardScopeTests(unittest.TestCase):
         self.assertEqual(len(candidates), 19)
         self.assertTrue(candidates.issubset(runs))
 
+    def test_manifest_contains_real_phase2_group3_analysis(self) -> None:
+        manifest = json.loads((REPORTS / "results_manifest.json").read_text())
+        runs = {run["run_id"]: run for run in manifest["runs"]}
+        phase2 = runs["gbdt_v3_group3_analysis"]
+
+        self.assertEqual(phase2["run_name"], "GBDT V3 Phase 2 Group 3 최적화")
+        self.assertEqual(phase2["summary"]["stopped_gate_decision"], "FAIL")
+        self.assertEqual(phase2["summary"]["cutout_decision"], "EXCLUDED")
+        self.assertEqual(len(phase2["candidate_summary"]), 3)
+
     def test_only_v2_v3_submissions_remain(self) -> None:
         submissions = ROOT.glob("open/*_submit.csv")
         offenders = [path.name for path in submissions if "_v2" not in path.name and "_v3" not in path.name]

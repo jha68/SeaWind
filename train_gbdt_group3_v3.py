@@ -147,6 +147,15 @@ STOPPED_GROUP3_GAIN_THRESHOLD = 0.001
 STOPPED_OTHER_TARGET_DROP_LIMIT = 0.001
 STOPPED_GATE_EPS = 1e-12
 STOPPED_CONDITIONAL_SKIP_REASON = "lightgbm_gate_not_passed"
+CUTOUT_DECISION = {
+    "status": "EXCLUDED",
+    "reason": "v2_cutout_gate_no_valid_folds",
+    "source_run_id": "scada_cutout_classifier_v2_audit",
+    "valid_fold_count": 0,
+    "minimum_positive_rows_per_fold": 50,
+    "minimum_valid_folds": 2,
+    "minimum_ap_lift": 2.0,
+}
 STOPPED_CANDIDATE_IDS = {
     "lightgbm": "lgb_spatial_l1_genw_stopped_v3",
     "catboost": "cat_spatial_mae_genw_stopped_v3",
@@ -2124,6 +2133,7 @@ def create_group3_summary(
         f"- stopped classifier ROC-AUC: `{classifier_evidence['classifier_roc_auc']:.6f}`",
         f"- stopped classifier Average Precision(AP): `{classifier_evidence['classifier_average_precision']:.6f}`",
         f"- stopped classifier Brier: `{classifier_evidence['classifier_brier']:.6f}`",
+        "- cutout probability: `EXCLUDED` (v2 gate 유효 fold 0개; 사전 선언 조건 미충족)",
         "- Group 2는 Phase 1 alpha=2.25 anchor를 그대로 사용했고 재학습하지 않았습니다.",
         "",
         "## 타깃별 선택 source",
@@ -2161,16 +2171,19 @@ def create_group3_summary(
             "best_candidate": str(best["candidate"]),
             "best_robust_score": float(best["robust_score"]),
             "stopped_gate_decision": stopped_decision,
+            "cutout_decision": CUTOUT_DECISION["status"],
         },
         "summary_cards": [
             {"label": "Families", "value": int(len(summary)), "note": "target composed", "format": "number"},
             {"label": "Best", "value": str(best["candidate"]), "note": "robust score", "format": "text"},
             {"label": "Best Robust", "value": float(best["robust_score"]), "note": "mean - 0.3*std", "format": "number"},
             {"label": "Stopped Gate", "value": stopped_decision, "note": "LightGBM first", "format": "text"},
+            {"label": "Cutout", "value": CUTOUT_DECISION["status"], "note": "v2 gate: 0 valid folds", "format": "text"},
         ],
         "candidate_summary": _json_records(summary),
         "target_robust": _json_records(target_df),
         "stopped_power_gate": _json_records(stopped_df),
+        "cutout_decision": dict(CUTOUT_DECISION),
         "fold_metrics": _json_records(fold_df),
         "report_path": str(report_path),
         "report_ko_path": str(report_path),

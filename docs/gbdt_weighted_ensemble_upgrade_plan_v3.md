@@ -531,6 +531,26 @@ Phase 2 산출물:
 - `reports/gbdt_v3_group3_report_ko.md`
 - target별 best candidate artifact
 
+### Phase 2 실행 결과: COMPLETE — stopped gate SKIP
+
+2026-07-13에 사전 선언한 11개 target-only 후보를 모두 학습했다. 모든 artifact는 `rolling_3fold_v3_frozen`, 전체 OOF fingerprint `25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100`, target별 3개 fold, 중복 없는 key, finite prediction과 strict self-signature를 통과했다. 세 family를 target별로 조합한 OOF는 각각 `48,265`행이다.
+
+| family | Group 1 source | Group 2 source | Group 3 source | composed robust | anchor 대비 |
+|---|---|---|---|---:|---:|
+| CatBoost | `cat_g1_hardened_genw_a225_v3` | `cat_spatial_mae_genw_a225_v3` | `cat_g3_genw_a275_v3` | 0.590872 | +0.002839 |
+| XGBoost | `xgb_spatial_abs_genw_a225_v3` | `xgb_spatial_abs_genw_a225_v3` | `xgb_g3_genw_a275_v3` | 0.586522 | +0.001168 |
+| LightGBM | `lgb_spatial_l1_genw_a225_v3` | `lgb_spatial_l1_genw_a225_v3` | `lgb_spatial_l1_genw_a225_v3` | 0.584065 | +0.000000 |
+
+- CatBoost는 Group 1 hardened를 선택했고 Group 3에서 alpha `2.75`를 선택했다.
+- XGBoost는 Group 1/2 anchor를 유지하고 Group 3에서 alpha `2.75`를 선택했다.
+- LightGBM의 최고 신규 Group 3 후보는 `lgb_g3_stronger_lambda_genw_a225_v3`(robust `0.558857`)였지만 anchor Group 3 `0.559139`보다 낮아 전 target anchor를 유지했다.
+
+`p_stopped`는 9개 outer-valid metric row와 36개 classifier fit interval로 생성했다. 모든 interval에서 `train_end < predict_start`를 확인했고, 248,900개 probability row는 `[0, 1]` 범위이며 NaN이 없다. 평균 ROC-AUC는 `0.803186`, Average Precision은 `0.268816`, Brier score는 `0.028717`이다. 시간순 inner 검증에서 Brier 개선 근거가 없어 calibration은 적용하지 않았다.
+
+LightGBM stopped power 후보의 전체 robust는 `0.584065 -> 0.584193`(Δ `+0.000128`)이고 Group 3 robust는 `0.559139 -> 0.556140`(Δ `-0.003000`)이다. 다른 target은 Group 1 `+0.001283`, Group 2 `+0.002619`로 guard를 통과했지만, 전체 `+0.0005` 또는 Group 3 `+0.001` 승격 gate를 넘지 못했다. 따라서 LightGBM stopped는 `FAIL`, CatBoost/XGBoost stopped는 사전 규칙대로 `SKIP`이다.
+
+cutout은 v2 audit에서 유효 fold가 0개였고 각 outer fold positive 50개, 유효 fold 2개, AP lift 2 조건을 만족하지 못했다. `p_cutout`은 Phase 2 모델에서 `EXCLUDED`로 기록했다. Phase 3~4는 아직 실행하지 않았다.
+
 ## Phase 3. Official-score 진단과 최종 ensemble
 
 ### 3.1 Official-scored Top Error

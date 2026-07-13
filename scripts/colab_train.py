@@ -15,6 +15,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 COLAB_DIR = ROOT / ".colab"
 REMOTE_ROOT = "/content"
 REMOTE_ARCHIVE = f"{REMOTE_ROOT}/seawind_payload.tar.gz"

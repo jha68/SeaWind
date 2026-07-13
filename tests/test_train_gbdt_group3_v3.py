@@ -1373,6 +1373,9 @@ def test_group3_analysis_payload_has_dashboard_contract_and_strict_outputs(tmp_p
     assert run["run_id"] == "gbdt_v3_group3_analysis"
     assert run["run_name"] == "GBDT V3 Phase 2 Group 3 최적화"
     assert run["analysis_type"] == "gbdt_candidates_v2_audit"
+    assert run["summary"]["cutout_decision"] == "EXCLUDED"
+    assert run["cutout_decision"]["valid_fold_count"] == 0
+    assert "cutout probability: `EXCLUDED`" in run["report_markdown_ko"]
     assert len(run["candidate_summary"]) == 3
     assert run["summary"]["family_count"] == 3
     assert {card["label"] for card in run["summary_cards"]} == {
@@ -1380,6 +1383,7 @@ def test_group3_analysis_payload_has_dashboard_contract_and_strict_outputs(tmp_p
         "Best",
         "Best Robust",
         "Stopped Gate",
+        "Cutout",
     }
     expected_paths = [
         tmp_path / "analysis_runs/gbdt_v3_group3_summary.csv",
