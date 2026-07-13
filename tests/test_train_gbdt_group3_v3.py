@@ -12,13 +12,17 @@ from features_gbdt_v2 import CAPACITY_KWH, TARGET_COLS
 from train_gbdt_candidates_v2 import target_hyperparams
 from train_gbdt_group3_v3 import (
     assert_target_oof_keys,
+    append_stopped_features,
     build_target_arg_parser,
+    conditional_stopped_candidates,
     expected_target_oof_keys,
     load_target_result,
     phase2_target_specs,
     select_target_specs,
+    stopped_power_gate,
     target_artifact_paths,
     target_signature_payload,
+    train_stopped_candidate,
     train_target_candidate,
 )
 from validation_gbdt_v3 import (
@@ -35,6 +39,108 @@ def fake_spec(alpha=2.25, profile="default"):
         alpha=alpha,
         regularization_profile=profile,
     )
+
+
+def stopped_metrics(robust, g1=.590, g2=.580, g3=.570):
+    return {
+        "robust_score": robust,
+        "target_robust": {
+            "kpx_group_1": g1,
+            "kpx_group_2": g2,
+            "kpx_group_3": g3,
+        },
+    }
+
+
+def test_stopped_gate_passes_on_overall_gain():
+    decision = stopped_power_gate(
+        base=stopped_metrics(robust=.580, g3=.570),
+        stopped=stopped_metrics(robust=.5806, g3=.5702),
+    )
+
+    assert decision["pass"] is True
+    assert decision["overall_gain"] == pytest.approx(.0006)
+    assert decision["overall_gate_pass"] is True
+    assert decision["other_target_guard_pass"] is True
+
+
+def test_stopped_gate_passes_on_group3_gain_with_other_target_guard():
+    decision = stopped_power_gate(
+        base=stopped_metrics(robust=.580, g1=.590, g2=.580, g3=.570),
+        stopped=stopped_metrics(robust=.5801, g1=.5892, g2=.5795, g3=.5711),
+    )
+
+    assert decision["pass"] is True
+    assert decision["group3_gain"] == pytest.approx(.0011)
+    assert decision["group3_gate_pass"] is True
+    assert decision["other_target_deltas"]["kpx_group_1"] == pytest.approx(-.0008)
+
+
+def test_stopped_gate_rejects_other_target_drop():
+    decision = stopped_power_gate(
+        base=stopped_metrics(robust=.580, g1=.590, g2=.580, g3=.570),
+        stopped=stopped_metrics(robust=.581, g1=.5888, g2=.580, g3=.571),
+    )
+
+    assert decision["pass"] is False
+    assert decision["other_target_guard_pass"] is False
+    assert decision["reason"] == "other_target_drop_exceeds_0.001"
+
+
+def test_stopped_gate_thresholds_are_inclusive_at_decimal_boundaries():
+    decision = stopped_power_gate(
+        base=stopped_metrics(robust=.5800, g1=.5900, g2=.5800, g3=.5700),
+        stopped=stopped_metrics(robust=.5805, g1=.5890, g2=.5790, g3=.5700),
+    )
+
+    assert decision["pass"] is True
+    assert decision["overall_gate_pass"] is True
+    assert decision["other_target_guard_pass"] is True
+
+
+def test_stopped_features_append_exact_columns_and_preserve_index():
+    base = pd.DataFrame({"wind": [4.0, 8.0]}, index=[2, 7])
+    probability = pd.Series([.25, .75], index=[2, 7])
+    fallback = pd.Series([False, True], index=[2, 7])
+
+    joined = append_stopped_features(base, probability, fallback)
+
+    assert list(joined.columns) == [
+        "wind",
+        "p_stopped",
+        "p_stopped_prior_fallback",
+    ]
+    assert joined.index.equals(base.index)
+    assert joined["p_stopped"].tolist() == [.25, .75]
+    assert joined["p_stopped_prior_fallback"].tolist() == [0.0, 1.0]
+
+
+def test_stopped_features_reject_index_or_schema_mismatch():
+    base = pd.DataFrame({"wind": [4.0, 8.0]}, index=[2, 7])
+
+    with pytest.raises(ValueError, match="index mismatch"):
+        append_stopped_features(
+            base,
+            pd.Series([.25, .75], index=[7, 2]),
+            pd.Series([False, True], index=[2, 7]),
+        )
+    with pytest.raises(ValueError, match="already contains"):
+        append_stopped_features(
+            base.assign(p_stopped=0.0),
+            pd.Series([.25, .75], index=[2, 7]),
+            pd.Series([False, True], index=[2, 7]),
+        )
+
+
+def test_conditional_stopped_candidates_run_lightgbm_first_and_gate_other_families():
+    assert conditional_stopped_candidates(lightgbm_gate_pass=False) == [
+        ("lightgbm", "lgb_spatial_l1_genw_stopped_v3")
+    ]
+    assert conditional_stopped_candidates(lightgbm_gate_pass=True) == [
+        ("lightgbm", "lgb_spatial_l1_genw_stopped_v3"),
+        ("catboost", "cat_spatial_mae_genw_stopped_v3"),
+        ("xgboost", "xgb_spatial_abs_genw_stopped_v3"),
+    ]
 
 
 def labels_fixture():
@@ -66,7 +172,6 @@ def training_labels_fixture():
 
 def tiny_bundle():
     labels = training_labels_fixture()
-    target = "kpx_group_3"
     return SimpleNamespace(
         base=SimpleNamespace(
             train_df=labels,
@@ -79,9 +184,67 @@ def tiny_bundle():
                 }
             ),
         ),
-        x_train={target: pd.DataFrame({"wind": np.arange(len(labels), dtype=float)})},
-        x_test={target: pd.DataFrame({"wind": [5.0, 6.0]})},
+        x_train={
+            target: pd.DataFrame({"wind": np.arange(len(labels), dtype=float)})
+            for target in TARGET_COLS
+        },
+        x_test={
+            target: pd.DataFrame({"wind": [5.0, 6.0]})
+            for target in TARGET_COLS
+        },
     )
+
+
+def tiny_stopped_bundle(bundle):
+    labels = bundle.base.train_df
+    fold_train = {}
+    fold_valid = {}
+    fold_train_flags = {}
+    fold_valid_flags = {}
+    for fold in group3.rolling_fold_definitions():
+        train_mask, valid_mask = group3.fold_masks(labels, fold)
+        key = (fold.target, fold.fold_id)
+        fold_train[key] = pd.Series(.2, index=labels.index[train_mask])
+        fold_valid[key] = pd.Series(.8, index=labels.index[valid_mask])
+        fold_train_flags[key] = pd.Series(False, index=labels.index[train_mask])
+        fold_valid_flags[key] = pd.Series(True, index=labels.index[valid_mask])
+    return SimpleNamespace(
+        fold_train=fold_train,
+        fold_valid=fold_valid,
+        final_train={
+            target: pd.Series(.4, index=labels.index[labels[target].notna()])
+            for target in TARGET_COLS
+        },
+        test={
+            target: pd.Series(.6, index=bundle.base.test_df.index)
+            for target in TARGET_COLS
+        },
+        fold_train_prior_fallback=fold_train_flags,
+        fold_valid_prior_fallback=fold_valid_flags,
+        final_train_prior_fallback={
+            target: pd.Series(False, index=labels.index[labels[target].notna()])
+            for target in TARGET_COLS
+        },
+        test_prior_fallback={
+            target: pd.Series(True, index=bundle.base.test_df.index)
+            for target in TARGET_COLS
+        },
+        cache_signature="stopped-cache-v3",
+    )
+
+
+def tiny_selected_specs():
+    anchor = phase2_target_specs()[0]
+    return {
+        target: replace(
+            anchor,
+            run_id=f"source-{target}",
+            target=target,
+            feature_family="spatial_full",
+            max_estimators=20,
+        )
+        for target in TARGET_COLS
+    }
 
 
 class FakeBooster:
@@ -97,6 +260,62 @@ class FakeWeightedModel:
 
     def predict(self, frame):
         return np.full(len(frame), 0.5, dtype=float)
+
+
+def test_train_stopped_candidate_uses_fold_specific_features_and_strict_cache_signature(
+    tmp_path,
+    monkeypatch,
+):
+    bundle = tiny_bundle()
+    probability_bundle = tiny_stopped_bundle(bundle)
+    fit_calls = []
+
+    def fake_fit_weighted_model(**kwargs):
+        fit_calls.append(kwargs)
+        return FakeWeightedModel()
+
+    monkeypatch.setattr(group3, "fit_weighted_model", fake_fit_weighted_model)
+
+    result = train_stopped_candidate(
+        tiny_selected_specs(),
+        bundle,
+        probability_bundle,
+        tmp_path,
+    )
+
+    assert len(fit_calls) == 12
+    assert {call["target"] for call in fit_calls} == set(TARGET_COLS)
+    for call in fit_calls:
+        assert list(call["x_fit"].columns) == [
+            "wind",
+            "p_stopped",
+            "p_stopped_prior_fallback",
+        ]
+        expected_probability = .2 if call["early_stopping"] else .4
+        assert call["x_fit"]["p_stopped"].eq(expected_probability).all()
+        if call["early_stopping"]:
+            assert call["x_valid"]["p_stopped"].eq(.8).all()
+            assert call["x_valid"]["p_stopped_prior_fallback"].eq(1.0).all()
+
+    config = result["config"]
+    assert config["probability_cache_signature"] == "stopped-cache-v3"
+    assert set(config["feature_schema_hashes"]) == set(TARGET_COLS)
+    assert config["feature_counts"] == {target: 3 for target in TARGET_COLS}
+    assert all(
+        schema[-2:] == ["p_stopped", "p_stopped_prior_fallback"]
+        for schema in config["feature_schemas"].values()
+    )
+    assert result["oof"]["target"].nunique() == 3
+    assert result["test_predictions"][TARGET_COLS].notna().all().all()
+
+    reused = train_stopped_candidate(
+        tiny_selected_specs(),
+        bundle,
+        probability_bundle,
+        tmp_path,
+    )
+    assert reused["reused"] is True
+    assert len(fit_calls) == 12
 
 
 def test_phase2_grid_has_only_predeclared_group3_settings():
