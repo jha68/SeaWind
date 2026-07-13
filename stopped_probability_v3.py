@@ -19,6 +19,17 @@ from validation_gbdt_v3 import FOLD_SCHEMA_VERSION, canonical_sha256, rolling_fo
 RANDOM_STATE = 42
 FEATURE_FAMILY = "spatial_core"
 CACHE_SCHEMA_VERSION = "stopped_probability_v3_chronological_1"
+METRIC_COLUMNS = (
+    "target",
+    "fold_id",
+    "partition",
+    "roc_auc",
+    "average_precision",
+    "brier",
+    "calibration_applied",
+    "raw_brier",
+    "calibrated_brier",
+)
 
 
 def select_feature_frame(frame: pd.DataFrame, family: str) -> pd.DataFrame:
@@ -508,11 +519,7 @@ def _cache_rows_are_complete(
     if not actual.equals(expected):
         return False
 
-    metric_columns = {
-        "target", "fold_id", "partition", "roc_auc", "average_precision",
-        "brier", "calibration_applied", "raw_brier", "calibrated_brier",
-    }
-    if not metric_columns.issubset(metrics.columns):
+    if tuple(metrics.columns) != METRIC_COLUMNS:
         return False
     metric_keys = ["target", "fold_id", "partition"]
     if metrics.duplicated(metric_keys).any():

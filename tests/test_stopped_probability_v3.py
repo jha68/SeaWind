@@ -231,6 +231,29 @@ def test_target_availability_change_invalidates_cache(tmp_path, monkeypatch):
     assert second.reused is False
 
 
+def test_unexpected_metric_schema_is_rejected_with_recomputed_hash(tmp_path, monkeypatch):
+    bundle, scada, folds = _tiny_inputs()
+    monkeypatch.setattr(stopped, "load_stopped_hourly", lambda train_dir: scada.copy())
+    monkeypatch.setattr(stopped, "rolling_fold_definitions", lambda: folds)
+    monkeypatch.setattr(stopped, "select_feature_frame", lambda frame, family: frame.copy())
+    monkeypatch.setattr(stopped, "make_classifier", lambda: MeanClassifier())
+    cache_dir = tmp_path / "gbdt_stopped_probability_v3_models"
+
+    build_stopped_probability_bundle(bundle, tmp_path / "train", cache_dir)
+    metrics_path = cache_dir / "stopped_classifier_metrics.csv"
+    metrics = pd.read_csv(metrics_path, encoding="utf-8-sig")
+    metrics["unexpected"] = "tampered"
+    metrics.to_csv(metrics_path, index=False, encoding="utf-8-sig")
+    config_path = cache_dir / "cache_config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["metrics_file_hash"] = stopped._file_hash(metrics_path)
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    rebuilt = build_stopped_probability_bundle(bundle, tmp_path / "train", cache_dir)
+
+    assert rebuilt.reused is False
+
+
 def test_cache_signature_changes_when_scada_labels_change(tmp_path, monkeypatch):
     bundle, scada, folds = _tiny_inputs()
     state = {"scada": scada.copy()}
