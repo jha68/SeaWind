@@ -107,7 +107,7 @@ Use `official_group_metrics` for every score. Define actual-CF bins `[0, .1, .2,
 
 - [ ] **Step 4: Implement deterministic pool selection**
 
-Always retain the four fixed base candidates unless pair pruning removes a redundant lower-robust candidate. Evaluate diagnostic-only candidates against retained base candidates; retain at most the diagnostic candidate with the highest pair gain that satisfies residual correlation `< 0.98` or pair gain `>= 0.0005`. Record all include/exclude reasons, including unavailable objective diversity and stopped/cutout exclusions.
+Always retain the four fixed base candidates unless pair pruning removes a redundant lower-robust candidate. Evaluate diagnostic-only candidates against retained base candidates; retain at most the diagnostic candidate with the highest pair gain only when it satisfies both residual correlation `< 0.98` and pair gain `>= 0.0005`. Record all include/exclude reasons, including unavailable objective diversity and stopped/cutout exclusions.
 
 - [ ] **Step 5: Run focused and full diagnostic tests, then commit**
 
@@ -257,4 +257,3 @@ Stage explicit code, tests, plan, report, analysis/prediction JSON+CSV, dashboar
 ```bash
 git commit -m "complete GBDT v3 final ensemble"
 ```
-
