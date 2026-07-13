@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
-from dataclasses import FrozenInstanceError, replace
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
+import analyze_gbdt_oof_v3 as oof_analysis
 from analyze_gbdt_oof_v3 import (
     FROZEN_FOLD_SCHEMA_FINGERPRINT,
     FROZEN_OOF_KEY_FINGERPRINT,
@@ -344,12 +345,31 @@ def test_candidate_fold_scores_use_official_metrics_and_robust_score(tmp_path: P
         robust_score([0.5, np.nan])
 
 
-def test_candidate_artifact_can_select_full_fingerprint_config_field() -> None:
-    artifact = CandidateArtifact("candidate", "catboost", "base")
-
-    assert replace(artifact, config_fingerprint_field="full_oof_key_fingerprint").config_fingerprint_field == (
-        "full_oof_key_fingerprint"
+def test_load_aligned_oof_accepts_and_validates_only_full_fingerprint_config(tmp_path: Path) -> None:
+    base = frozen_oof()
+    fingerprint = oof_key_fingerprint(base)
+    artifact = CandidateArtifact(
+        "candidate",
+        "catboost",
+        "base",
+        expected_oof_rows=len(base),
+        expected_oof_key_fingerprint=fingerprint,
+        config_fingerprint_field="full_oof_key_fingerprint",
     )
+    write_candidate(tmp_path, artifact, base)
+    config_path = tmp_path / artifact.model_dir / artifact.config_file
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config.pop("oof_key_fingerprint")
+    config["full_oof_key_fingerprint"] = fingerprint
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    aligned = load_aligned_oof((artifact,), tmp_path)
+
+    assert list(aligned) == ["candidate"]
+    config["full_oof_key_fingerprint"] = "wrong"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(ValueError, match="configured OOF fingerprint mismatch"):
+        load_aligned_oof((artifact,), tmp_path)
 
 
 def test_official_top_errors_separates_scored_and_all_rows() -> None:
@@ -423,6 +443,53 @@ def test_pair_win_loss_reports_signed_deltas_for_every_required_dimension() -> N
     assert target_row["candidate_a_win_rate"] == pytest.approx(0.5)
     assert target_row["candidate_b_win_rate"] == pytest.approx(0.5)
     assert table[table["dimension"].eq("disagreement_quintile")]["segment"].nunique() == 4
+
+
+def test_pair_win_loss_disambiguates_shared_fold_ids_by_target() -> None:
+    actual = np.full(4, 10_000.0)
+    aligned = diagnostic_aligned(
+        actual=actual,
+        predictions={
+            "a_candidate": actual + np.asarray([100.0, 200.0, 300.0, 400.0]),
+            "b_candidate": actual + np.asarray([200.0, 100.0, 400.0, 300.0]),
+        },
+        folds=["G12-F1"] * 4,
+        targets=["kpx_group_1", "kpx_group_1", "kpx_group_2", "kpx_group_2"],
+    )
+    weather = diagnostic_weather(aligned)
+
+    table = pair_win_loss(aligned, weather)
+
+    fold_rows = table[(table["dimension"].eq("target")) & table["fold_id"].ne("__all__")]
+    assert set(fold_rows["fold_id"]) == {"kpx_group_1/G12-F1", "kpx_group_2/G12-F1"}
+    assert fold_rows.set_index("fold_id")["rows"].to_dict() == {
+        "kpx_group_1/G12-F1": 2,
+        "kpx_group_2/G12-F1": 2,
+    }
+
+
+def test_pair_evidence_bins_use_left_closed_exact_boundaries() -> None:
+    actual_cf = np.asarray([0.0, 0.1, 0.2, 0.4, 0.6, 0.8, 1.01])
+    actual = actual_cf * CAPACITY_KWH["kpx_group_3"]
+    aligned = diagnostic_aligned(
+        actual=actual,
+        predictions={"a_candidate": np.zeros(len(actual)), "b_candidate": np.ones(len(actual))},
+    )
+    weather = diagnostic_weather(aligned)
+    weather["gfs_ws100_mean"] = [2.0, 3.0, 5.0, 10.0, 18.0, 20.0, 21.0]
+
+    evidence = oof_analysis._pair_evidence_frame(aligned, weather)
+
+    assert evidence["actual_cf_bin"].tolist()[:6] == [
+        "<0.1",
+        "0.1-0.2",
+        "0.2-0.4",
+        "0.4-0.6",
+        "0.6-0.8",
+        "0.8-1.01",
+    ]
+    assert pd.isna(evidence["actual_cf_bin"].iloc[-1])
+    assert evidence["gfs_wind_bin"].tolist()[:5] == ["<3", "3-5", "5-10", "10-18", ">=18"]
 
 
 def test_pair_diagnostics_reports_correlations_and_best_point_zero_five_blend_gain() -> None:
@@ -567,6 +634,26 @@ def test_conditional_expert_gate_requires_two_independent_200_row_folds() -> Non
     ].iloc[0]
     assert not bool(rejected_direction["eligible"])
     assert "200" in rejected_direction["reason"]
+    assert rejected_direction["min_qualifying_rows"] == 0
+
+
+@pytest.mark.parametrize(
+    "mask",
+    [
+        pd.Series([True, True, True], index=pd.RangeIndex(3)),
+        pd.Series([True, True, True, True], index=pd.RangeIndex(1, 5)),
+    ],
+    ids=["wrong_length", "wrong_index"],
+)
+def test_conditional_expert_gate_rejects_misaligned_condition_masks(mask: pd.Series) -> None:
+    actual = np.full(4, 10_000.0)
+    aligned = diagnostic_aligned(
+        actual=actual,
+        predictions={"a_candidate": actual + 100.0, "b_candidate": actual + 200.0},
+    )
+
+    with pytest.raises(ValueError, match="does not align"):
+        conditional_expert_gate(aligned, {"bad_condition": mask}, oracle_gain=0.006)
 
 
 def test_select_ensemble_pool_prunes_redundant_base_and_requires_both_diagnostic_gates() -> None:
@@ -721,3 +808,30 @@ def test_build_diagnostics_payload_is_deterministic_and_strict_json_safe() -> No
         "pool_selection",
     }
     json.dumps(first, allow_nan=False)
+
+
+def test_build_diagnostics_payload_default_registry_preserves_canonical_roles() -> None:
+    registry = candidate_registry()
+    rows = 12
+    actual = np.full(rows, 10_000.0)
+    residual_pattern = np.tile([-400.0, -200.0, 200.0, 400.0], 3)
+    aligned = diagnostic_aligned(
+        actual=actual,
+        predictions={
+            artifact.candidate: actual + residual_pattern * (1.0 + index * 0.05)
+            for index, artifact in enumerate(registry)
+        },
+        folds=np.repeat(["G3-F1", "G3-F2", "G3-F3"], 4),
+        families={artifact.candidate: artifact.family for artifact in registry},
+    )
+
+    payload = build_diagnostics_payload(aligned, diagnostic_weather(aligned))
+
+    pool_by_candidate = {row["candidate"]: row for row in payload["pool_selection"]}
+    for artifact in registry:
+        assert pool_by_candidate[artifact.candidate]["role"] == artifact.role
+    assert all(
+        not pool_by_candidate[artifact.candidate]["reason"].startswith("fixed base")
+        for artifact in registry
+        if artifact.role == "diagnostic"
+    )

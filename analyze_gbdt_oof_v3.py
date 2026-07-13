@@ -527,6 +527,7 @@ def _pair_evidence_frame(aligned: Mapping[str, pd.DataFrame], weather: pd.DataFr
         bins=ACTUAL_CF_BINS,
         labels=ACTUAL_CF_LABELS,
         include_lowest=True,
+        right=False,
     ).astype(str)
     weather_values = _weather_aligned(reference, weather)
     evidence["gfs_wind_bin"] = pd.cut(
@@ -534,6 +535,7 @@ def _pair_evidence_frame(aligned: Mapping[str, pd.DataFrame], weather: pd.DataFr
         bins=GFS_WIND_BINS,
         labels=GFS_WIND_LABELS,
         include_lowest=True,
+        right=False,
     ).astype(str)
     evidence["disagreement_quintile"] = _duplicate_safe_quantiles(
         weather_values["forecast_disagreement_index"], 5
@@ -558,8 +560,9 @@ def pair_win_loss(aligned: Mapping[str, pd.DataFrame], weather: pd.DataFrame) ->
         pair = evidence.copy()
         pair["delta_abs_error"] = abs_error_a - abs_error_b
         pair = pair[pair["is_official_eval"]].copy()
+        pair["_fold_label"] = _fold_labels(pair)
         for dimension in dimensions:
-            for fold_scope, fold_part in [("__all__", pair), *list(pair.groupby("fold_id", sort=True))]:
+            for fold_scope, fold_part in [("__all__", pair), *list(pair.groupby("_fold_label", sort=True))]:
                 for segment, part in fold_part.groupby(dimension, sort=True, observed=True):
                     delta = part["delta_abs_error"].to_numpy(dtype=float)
                     rows.append(
@@ -875,9 +878,11 @@ def conditional_expert_gate(
     fold_labels = _fold_labels(reference)
     rows: list[dict[str, Any]] = []
     for condition, raw_mask in masks.items():
-        condition_mask = pd.Series(raw_mask, index=reference.index).fillna(False).to_numpy(dtype=bool)
-        if len(condition_mask) != len(reference):
+        if len(raw_mask) != len(reference):
             raise ValueError(f"Condition {condition} does not align to OOF rows")
+        if isinstance(raw_mask, pd.Series) and not raw_mask.index.equals(reference.index):
+            raise ValueError(f"Condition {condition} does not align to OOF rows")
+        condition_mask = pd.Series(np.asarray(raw_mask), index=reference.index).fillna(False).to_numpy(dtype=bool)
         eligible_rows = condition_mask & official
         for candidate_a, candidate_b in combinations(candidates, 2):
             for winner, loser in ((candidate_a, candidate_b), (candidate_b, candidate_a)):
@@ -893,7 +898,6 @@ def conditional_expert_gate(
                 support_labels = [
                     label for label, rate in fold_rates.items() if rate >= min_win_rate and fold_rows[label] >= min_rows
                 ]
-                winning_rate_labels = [label for label, rate in fold_rates.items() if rate >= min_win_rate]
                 all_rows_sufficient = bool(fold_rows) and all(count >= min_rows for count in fold_rows.values())
                 eligible = bool(
                     oracle_gain >= 0.005
@@ -908,7 +912,7 @@ def conditional_expert_gate(
                     reason = f"win rate requires at least {min_folds} independent folds at {min_win_rate:.0%}"
                 else:
                     reason = "eligible conditional expert direction"
-                qualifying_counts = [fold_rows[label] for label in winning_rate_labels]
+                qualifying_counts = [fold_rows[label] for label in support_labels]
                 rows.append(
                     {
                         "condition": str(condition),
@@ -1121,12 +1125,40 @@ def _json_records(frame: pd.DataFrame) -> list[dict[str, Any]]:
     ]
 
 
+def _resolve_diagnostics_registry(
+    aligned: Mapping[str, pd.DataFrame],
+    supplied: Sequence[CandidateArtifact] | None,
+) -> tuple[CandidateArtifact, ...]:
+    aligned_names = set(aligned)
+    if supplied is None:
+        canonical = candidate_registry()
+        canonical_names = {artifact.candidate for artifact in canonical}
+        unknown = sorted(aligned_names.difference(canonical_names))
+        if unknown:
+            raise ValueError(f"Explicit candidate registry required for non-canonical candidates {unknown}")
+        artifacts = tuple(artifact for artifact in canonical if artifact.candidate in aligned_names)
+    else:
+        artifacts = tuple(supplied)
+
+    artifact_names = [artifact.candidate for artifact in artifacts]
+    if len(artifact_names) != len(set(artifact_names)):
+        raise ValueError("Diagnostics registry contains duplicate candidate identities")
+    if set(artifact_names) != aligned_names:
+        raise ValueError("Diagnostics registry candidates must exactly match aligned OOF candidates")
+    for artifact in artifacts:
+        families = _aligned_frame(aligned, artifact.candidate)["family"].astype(str).unique()
+        if len(families) != 1 or families[0] != artifact.family:
+            raise ValueError(f"{artifact.candidate}: diagnostics registry family mismatch")
+    return artifacts
+
+
 def build_diagnostics_payload(
     aligned: Mapping[str, pd.DataFrame],
     weather: pd.DataFrame,
     *,
     registry: Sequence[CandidateArtifact] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
+    artifacts = _resolve_diagnostics_registry(aligned, registry)
     top_errors = official_top_errors(aligned)
     ficr_segments = ficr_segment_summary(aligned, weather)
     win_loss = pair_win_loss(aligned, weather)
@@ -1137,15 +1169,6 @@ def build_diagnostics_payload(
     overall_oracle = oracle[oracle["scope"].eq("overall")]
     oracle_gain = float(overall_oracle.iloc[0]["oracle_gain"]) if not overall_oracle.empty else 0.0
     condition_gate = conditional_expert_gate(aligned, masks, oracle_gain=oracle_gain)
-    artifacts = tuple(registry) if registry is not None else tuple(
-        CandidateArtifact(
-            candidate,
-            str(_aligned_frame(aligned, candidate)["family"].iloc[0]),
-            "base",
-            require_frozen_config=False,
-        )
-        for candidate in aligned
-    )
     pool = select_ensemble_pool(artifacts, candidate_fold_scores(aligned), pairs)
     return {
         "top_errors": _json_records(top_errors),
