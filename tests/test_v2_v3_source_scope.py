@@ -18,6 +18,7 @@ ALLOWED_ROOT_PYTHON = {
     "compose_gbdt_submission_v4.py",
     "evaluate_gbdt_v4_phase3.py",
     "meta_validate_gbdt_v4.py",
+    "prepare_gbdt_v4_phase4.py",
     "record_gbdt_submission_v4.py",
     "report_results.py",
     "serve_dashboard.py",
