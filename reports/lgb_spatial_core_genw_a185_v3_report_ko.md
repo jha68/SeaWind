@@ -1,13 +1,13 @@
 # LightGBM Spatial Core Generation-Weighted A1.85 V3 Control 결과 보고서
 
-생성 시각: 2026-07-12 23:40:02 UTC
+생성 시각: 2026-07-14 15:11:49 UTC
 
 ## 모델 Run 설명
 
 - 모델명: `LightGBM Spatial Core Generation-Weighted A1.85 V3 Control`
 - 모델 버전: `lgb_spatial_core_genw_a185_v3`
 - Run ID: `lgb_spatial_core_genw_a185_v3`
-- 생성 시각: 2026-07-12 23:40:02 UTC
+- 생성 시각: 2026-07-14 15:11:49 UTC
 
 이 run은 SeaWind 풍력발전량 예측을 위한 초기 LightGBM tabular baseline입니다. `kpx_group_1`, `kpx_group_2`, `kpx_group_3`별로 독립적인 LightGBM 회귀 모델을 하나씩 학습하고, hidden test 기간에 대한 제출 형식의 시간별 예측 파일을 생성합니다.
 

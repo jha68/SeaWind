@@ -3,7 +3,7 @@
   "run_name": "GBDT V3 Phase 0 무결성 감사",
   "run_type": "analysis",
   "analysis_type": "gbdt_candidates_v2_audit",
-  "created_at_utc": "2026-07-12 08:24:56 UTC",
+  "created_at_utc": "2026-07-14 14:38:39 UTC",
   "description": "V3 학습 전 fold, OOF key, feature hardening, objective 전달 경로를 검증했습니다.",
   "summary": {
     "best_candidate": "lgb_spatial_l2_audit_v3",

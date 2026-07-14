@@ -1,13 +1,13 @@
 # CatBoost Spatial Full Generation-Weighted A1.85 V3 결과 보고서
 
-생성 시각: 2026-07-12 23:40:05 UTC
+생성 시각: 2026-07-14 15:11:52 UTC
 
 ## 모델 Run 설명
 
 - 모델명: `CatBoost Spatial Full Generation-Weighted A1.85 V3`
 - 모델 버전: `cat_spatial_full_genw_a185_v3`
 - Run ID: `cat_spatial_full_genw_a185_v3`
-- 생성 시각: 2026-07-12 23:40:05 UTC
+- 생성 시각: 2026-07-14 15:11:52 UTC
 
 이 run은 GBDT v3 Spatial backbone paired validation 후보입니다.
 

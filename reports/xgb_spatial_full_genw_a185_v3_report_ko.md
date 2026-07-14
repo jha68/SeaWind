@@ -1,13 +1,13 @@
 # XGBoost Spatial Full Generation-Weighted A1.85 V3 결과 보고서
 
-생성 시각: 2026-07-12 23:40:08 UTC
+생성 시각: 2026-07-14 15:11:55 UTC
 
 ## 모델 Run 설명
 
 - 모델명: `XGBoost Spatial Full Generation-Weighted A1.85 V3`
 - 모델 버전: `xgb_spatial_full_genw_a185_v3`
 - Run ID: `xgb_spatial_full_genw_a185_v3`
-- 생성 시각: 2026-07-12 23:40:08 UTC
+- 생성 시각: 2026-07-14 15:11:55 UTC
 
 이 run은 GBDT v3 Spatial backbone paired validation 후보입니다.
 
