@@ -1,7 +1,7 @@
 # GBDT Weighted Ensemble Upgrade Plan v4
 
 작성일: 2026-07-14
-상태: Phase 0~3 실행 완료, Phase 4 대기
+상태: Phase 0~3 실행 완료, Phase 4 confirmatory 1개 제출 대기
 
 > **For agentic workers:** 구현 시 `superpowers:subagent-driven-development` 또는 `superpowers:executing-plans`를 사용해 아래 work package를 순서대로 실행한다. 각 단계는 테스트, 산출물 검증, 독립 커밋까지 끝나야 완료다.
 

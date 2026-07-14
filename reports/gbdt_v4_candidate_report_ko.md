@@ -38,10 +38,12 @@ Phase 3의 Cat G3 A2.50/A3.00은 Phase 2에서 Cat G3 alpha 선택이 불안정�
 
 Cat RMSE는 단독 core 성능은 하락했지만 residual correlation `0.9705`, pair gain `+0.000982`, meta pair positive fold 3/3으로 diversity pool만 통과했다. champion source로 직접 교체하지 않고 ensemble weight 단계의 보조 후보로만 유지한다.
 
-## Phase 4로 넘길 정보형 실제 제출 우선순위
+## Phase 4 조합 수준 재평가 결과
 
-1. V3 ensemble의 G3 XGB source만 A2.75에서 `xgb_g3_a250_v4`로 변경한다. 세 fold 일관성과 실제 G3 alpha 방향을 확인한다.
-2. V3 ensemble의 G2 Cat source만 A2.25에서 기존 A1.85 artifact로 변경한다. Phase 2에서 가장 강한 alpha meta 신호의 실제 재현 여부를 확인한다.
-3. V3 ensemble의 G1 LGB Mixed source만 B0.25에서 `lgb_spatial_l1_mixed_a225_b010_v4`로 변경한다. B0.10의 이득이 G1에서 실제로 유지되는지 분리한다.
+세 후보를 공통 V3 parent에서 한 target·한 factor만 바꾸어 실제 조합한 결과, atomic 후보 순위와 ensemble 내부 한계 기여가 달랐다.
 
-이 세 파일은 Phase 4에서 공통 V3 parent와 한 target·한 factor 원칙으로 새로 조합한다. 현재 생성된 8개 atomic 제출 CSV를 그대로 제출하는 것보다 ensemble 내 한계 기여를 더 잘 식별한다.
+1. `gbdt_v4_confirm_g1_lgb_b010`: meta robust `+0.000445`, 2/3 fold 양수, core/submit gate PASS. 실제 제출 대상으로 승격한다.
+2. `gbdt_v4_confirm_g2_cat_a185`: full robust `+0.000287`이지만 meta robust `-0.000248`로 FAIL. 제출하지 않는다.
+3. `gbdt_v4_confirm_g3_xgb_a250`: full robust `-0.002026`, F3 `-0.003508`로 FAIL. 제출하지 않는다.
+
+따라서 Phase 4 첫 실제 제출은 G1의 LGB Mixed source만 B0.25에서 B0.10으로 바꾼 `gbdt_v4_confirm_g1_lgb_b010_submit.csv` 하나다. 이 결과가 들어오기 전에는 active ensemble weight search를 열지 않는다.
