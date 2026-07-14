@@ -1,8 +1,8 @@
-# SeaWind V2/V3 Dashboard Usage Guide
+# SeaWind V2/V3/V4 Dashboard Usage Guide
 
 ## 범위
 
-대시보드는 V2/V3 prediction run과 analysis run만 표시합니다. V1 standalone 실험은 현재 tree와 selector에서 제거되어 있으며 과거 Git 이력에서만 조회합니다.
+대시보드는 V2/V3/V4 prediction run과 analysis run을 표시합니다. V1 standalone 실험은 현재 tree와 selector에서 제거되어 있으며 과거 Git 이력에서만 조회합니다.
 
 현재 핵심 analysis run은 다음과 같습니다.
 
@@ -10,6 +10,14 @@
 - Run ID: `gbdt_v3_weight_sweep`
 - 후보 수: 19
 - 최고 후보: `cat_spatial_mae_genw_a225_v3`
+
+V4의 최신 의사결정 화면은 다음과 같습니다.
+
+- 제목: `GBDT V4 Phase 4 Confirmatory`
+- Run ID: `gbdt_v4_phase4_confirmatory`
+- 평가 후보: 3개
+- Submit-ready: `gbdt_v4_confirm_g1_lgb_b010` 1개
+- source: `reports/analysis_runs/gbdt_v4_phase4_confirmatory.json`
 
 ## 주요 파일
 

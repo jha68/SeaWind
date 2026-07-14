@@ -2734,9 +2734,110 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       document.getElementById('analysisRegimeSummary').innerHTML = '';
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtV4Phase4Confirmatory(run) {{
+      showRunView('analysis');
+      const candidates = run.candidates || [];
+      const queue = run.submit_queue || [];
+      setAnalysisSectionText({{
+        analysisChart1Title: 'Full OOF Robust Delta',
+        analysisChart1Tip: 'V3 ensemble에서 target 하나의 source만 교체한 뒤 해당 target robust score 변화입니다.',
+        analysisChart2Title: 'LOFO Meta Robust Delta',
+        analysisChart2Tip: '각 held-out temporal fold를 제외한 두 fold에서 source를 선택하고 고정 평가한 selection-bias guard입니다.',
+        analysisChart3Title: '최근 Fold F3 Delta',
+        analysisChart3Tip: '시간상 가장 최근 validation fold의 official-style score 변화입니다.',
+        analysisChart4Title: 'Phase 4 Submit-ready Queue',
+        analysisChart4Tip: 'Core gate, 단일 target/factor, hash 차이와 decision value를 모두 통과한 실제 제출 대기 run입니다.',
+        analysisTable1Title: 'Confirmatory 후보 상세',
+        analysisTable1Tip: 'source 교체, LOFO 안정성, 예측량 이동과 제출 판정을 함께 비교합니다.',
+        analysisTable2Title: 'FiCR 경계 이동',
+        analysisTable2Tip: '공식 평가 row에서 6%·8% 오차 경계 안팎으로 이동한 row 수입니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML = 'Atomic 후보 성능이 아니라 V3 ensemble 내부의 한계 기여를 검증한 Phase 4 정보형 제출 화면입니다.';
+      document.getElementById('analysisCards').innerHTML = [
+        ['Evaluated', num(run.candidate_count, 0), 'single-target confirmations'],
+        ['Submit-ready', num(run.submit_ready_count, 0), 'core/meta/hash gate PASS'],
+        ['Hold', num(Number(run.candidate_count || 0) - Number(run.submit_ready_count || 0), 0), 'do not submit'],
+        ['Next Run', esc(queue[0]?.run_id || 'N/A'), 'actual score pending']
+      ].map(card => `<div class="card"><div class="label">${{card[0]}}</div><div class="value">${{card[1]}}</div><div class="sub">${{card[2]}}</div></div>`).join('');
+
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        candidates,
+        row => String(row.target).replace('kpx_group_', 'g'),
+        row => row.full_target_balanced_robust_delta,
+        row => row.submit_readiness === 'READY' ? '#0f766e' : '#b42318',
+        value => num(value, 6),
+        'full OOF target robust delta'
+      );
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        candidates,
+        row => String(row.target).replace('kpx_group_', 'g'),
+        row => row.meta_target_balanced_robust_delta,
+        row => row.submit_readiness === 'READY' ? '#0f766e' : '#b42318',
+        value => num(value, 6),
+        'LOFO meta robust delta'
+      );
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        candidates,
+        row => String(row.target).replace('kpx_group_', 'g'),
+        row => row.f3_delta,
+        row => Number(row.f3_delta || 0) >= 0 ? '#0f766e' : '#b42318',
+        value => num(value, 6),
+        'latest fold delta'
+      );
+
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Priority', 'Run', 'Target', 'Question', 'Meta Delta', 'Status'],
+        queue.map(row => [
+          num(row.submission_priority, 0),
+          esc(row.run_id),
+          esc(row.target),
+          esc(row.question),
+          num(row.meta_target_balanced_robust_delta, 6),
+          esc(row.submit_readiness)
+        ])
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Run', 'Target', 'Removed', 'Added', 'Full Δ', 'Meta Δ', '+Folds', 'F3 Δ', 'Target Move', 'Core', 'Submit'],
+        candidates.map(row => [
+          esc(row.run_id),
+          esc(row.target),
+          esc(row.removed_source),
+          esc(row.added_source),
+          num(row.full_target_balanced_robust_delta, 6),
+          num(row.meta_target_balanced_robust_delta, 6),
+          num(row.positive_heldout_temporal_folds, 0),
+          num(row.f3_delta, 6),
+          pct(row.test_target_total_movement),
+          esc(row.core_gate),
+          esc(row.submit_readiness)
+        ])
+      );
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Run', 'Official Rows', '→6%', 'Away 6%', '→8%', 'Away 8%', 'Prediction Corr'],
+        candidates.map(row => {{
+          const migration = row.ficr_class_migration || {{}};
+          return [
+            esc(row.run_id),
+            num(migration.official_rows, 0),
+            num(migration.to_within_6, 0),
+            num(migration.away_from_within_6, 0),
+            num(migration.to_within_8, 0),
+            num(migration.away_from_within_8, 0),
+            num(row.prediction_correlation, 6)
+          ];
+        }})
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'gbdt_v3_ensemble_diagnostics') {{
         renderGbdtV3EnsembleDiagnostics(run);
+      }} else if (run.analysis_type === 'gbdt_v4_phase4_confirmatory') {{
+        renderGbdtV4Phase4Confirmatory(run);
       }} else if (run.analysis_type === 'weather_regime_classifier') {{
         renderWeatherRegimeAnalysis(run);
       }} else if (run.analysis_type === 'monthly_error_diagnostics') {{

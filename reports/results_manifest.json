@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-07-14 15:11:59 UTC",
+  "generated_at_utc": "2026-07-14 23:39:53 UTC",
   "dacon_evaluation_url": "https://dacon.io/competitions/official/236727/overview/evaluation",
   "official_scores_path": "reports/official_scores.json",
   "runs": [
@@ -93317,6 +93317,282 @@
       "run_json_path": "reports/analysis_runs/gbdt_feature_builder_v2_audit.json"
     },
     {
+      "run_id": "gbdt_v4_phase4_confirmatory",
+      "run_type": "analysis",
+      "analysis_type": "gbdt_v4_phase4_confirmatory",
+      "candidate_count": 3,
+      "submit_ready_count": 1,
+      "candidates": [
+        {
+          "run_id": "gbdt_v4_confirm_g3_xgb_a250",
+          "hypothesis_id": "v4_h_g3_xgb_alpha_250",
+          "parent_run_id": "gbdt_weighted_ensemble_v3",
+          "contrast_run_id": "xgb_g3_a250_v4",
+          "target": "kpx_group_3",
+          "changed_factor": "xgb_alpha",
+          "information_role": "confirmatory",
+          "source_weights": {
+            "cat_group3_target_composed_v3": 0.6,
+            "xgb_g3_a250_v4": 0.35,
+            "lgb_spatial_l1_mixed_a225_b025_v3": 0.05
+          },
+          "removed_source": "xgb_group3_target_composed_v3",
+          "added_source": "xgb_g3_a250_v4",
+          "question": "G3 XGB alpha를 2.75에서 2.50으로 낮춘 이득이 V3 ensemble 안에서도 유지되는가?",
+          "possible_outcomes": [
+            "positive: A2.50 채택",
+            "neutral: A2.75 유지",
+            "negative: XGB alpha 축 종료"
+          ],
+          "decision_unlocked": "G3 XGB source와 alpha bracket을 확정하고 A3.00 후보를 제거",
+          "next_if_positive": "G3 XGB A2.50을 source anchor로 승격",
+          "next_if_neutral": "G3 XGB A2.75 유지, alpha refinement 종료",
+          "next_if_negative": "G3 XGB A2.75 유지, A2.50/A3.00 폐기",
+          "oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+          "parent_submission_sha256": "c7641f336288953b7ad1ea432368e0feea60a535524500bf556074f74e7e14c9",
+          "submission_sha256": "c4ab806d203c032f0c7ce16e6d0d971d267ce856a05dfc735ae7cead27db46d4",
+          "config_sha256": "d81de496573d317a9ce3a74774ad221f2d21c1567629c14ee83943f98cba9957",
+          "decision_type": "target_source_selection",
+          "meta_target_balanced_robust": 0.5639486879461281,
+          "meta_target_balanced_robust_delta": 0.0,
+          "meta_mean_score": 0.5718342947777674,
+          "meta_mean_score_delta": 0.0,
+          "meta_pooled_robust": 0.5639486879461281,
+          "meta_pooled_robust_delta": 0.0,
+          "worst_target_meta_robust": 0.5639486879461281,
+          "worst_target_meta_robust_delta": 0.0,
+          "positive_heldout_temporal_folds": 0,
+          "mean_anchor_delta": 0.0,
+          "parent_target_robust": 0.5639486879461281,
+          "candidate_target_robust": 0.5619226700251831,
+          "full_target_balanced_robust_delta": -0.0020260179209449225,
+          "mean_fold_delta": -0.0023023192555012098,
+          "f3_delta": -0.0035075603285902313,
+          "fold_deltas": {
+            "G3-F1": -0.001249428554520371,
+            "G3-F2": -0.0021499688833930275,
+            "G3-F3": -0.0035075603285902313
+          },
+          "test_target_total_movement": 0.0013896031698518163,
+          "test_portfolio_total_movement": 0.0004127055801042001,
+          "prediction_correlation": 0.9995556559420055,
+          "ficr_class_migration": {
+            "official_rows": 6877,
+            "to_within_8": 90,
+            "to_within_6": 90,
+            "away_from_within_8": 110,
+            "away_from_within_6": 104
+          },
+          "core_gate": "FAIL",
+          "core_gate_reasons": [
+            "meta_target_balanced_robust_delta",
+            "positive_heldout_temporal_folds",
+            "full_target_balanced_robust_delta",
+            "f3_delta"
+          ],
+          "submit_readiness": "HOLD",
+          "submit_readiness_reasons": [
+            "core_gate"
+          ],
+          "submission_path": "open/gbdt_v4_confirm_g3_xgb_a250_submit.csv",
+          "oof_path": "open/gbdt_v4_confirm_g3_xgb_a250_models/oof_predictions.csv"
+        },
+        {
+          "run_id": "gbdt_v4_confirm_g2_cat_a185",
+          "hypothesis_id": "v4_h_g2_cat_alpha_185",
+          "parent_run_id": "gbdt_weighted_ensemble_v3",
+          "contrast_run_id": "cat_spatial_mae_genw_a185_v3",
+          "target": "kpx_group_2",
+          "changed_factor": "catboost_alpha",
+          "information_role": "confirmatory",
+          "source_weights": {
+            "cat_spatial_mae_genw_a185_v3": 0.25,
+            "xgb_group3_target_composed_v3": 0.25,
+            "lgb_spatial_l1_mixed_a225_b025_v3": 0.5
+          },
+          "removed_source": "cat_group3_target_composed_v3",
+          "added_source": "cat_spatial_mae_genw_a185_v3",
+          "question": "G2 CatBoost alpha A1.85의 LOFO 이득이 V3 ensemble의 25% component에서도 유지되는가?",
+          "possible_outcomes": [
+            "positive: A1.85 채택",
+            "neutral: A2.25 유지",
+            "negative: G2 alpha 축 종료"
+          ],
+          "decision_unlocked": "G2 CatBoost alpha source를 확정하고 추가 fine alpha 후보를 제거",
+          "next_if_positive": "G2 CatBoost A1.85를 source anchor로 승격",
+          "next_if_neutral": "G2 CatBoost A2.25 유지, alpha refinement 종료",
+          "next_if_negative": "G2 CatBoost A2.25 유지, A1.85 폐기",
+          "oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+          "parent_submission_sha256": "c7641f336288953b7ad1ea432368e0feea60a535524500bf556074f74e7e14c9",
+          "submission_sha256": "d2735759e066eab3c9098b84976b6ad02a603324a17715bf6febb929c6b3d620",
+          "config_sha256": "2165097372ff1f22689af267aa8a04b36a444163627dd86d326aa3ec2600340d",
+          "decision_type": "target_source_selection",
+          "meta_target_balanced_robust": 0.6438535525679263,
+          "meta_target_balanced_robust_delta": -0.0002481730949565053,
+          "meta_mean_score": 0.6466820758786395,
+          "meta_mean_score_delta": -0.0002303301864320373,
+          "meta_pooled_robust": 0.6438535525679263,
+          "meta_pooled_robust_delta": -0.0002481730949565053,
+          "worst_target_meta_robust": 0.6438535525679263,
+          "worst_target_meta_robust_delta": -0.0002481730949565053,
+          "positive_heldout_temporal_folds": 0,
+          "mean_anchor_delta": -0.00023033018643196326,
+          "parent_target_robust": 0.6441017256628828,
+          "candidate_target_robust": 0.6443882952130269,
+          "full_target_balanced_robust_delta": 0.0002865695501440557,
+          "mean_fold_delta": 0.00023999001937809647,
+          "f3_delta": -0.0001892548766539992,
+          "fold_deltas": {
+            "G12-F1": -0.0005017356826418906,
+            "G12-F2": 0.0014109606174301792,
+            "G12-F3": -0.0001892548766539992
+          },
+          "test_target_total_movement": 0.000637742290638732,
+          "test_portfolio_total_movement": 0.00023309790614223225,
+          "prediction_correlation": 0.9997097273367829,
+          "ficr_class_migration": {
+            "official_rows": 10450,
+            "to_within_8": 140,
+            "to_within_6": 176,
+            "away_from_within_8": 139,
+            "away_from_within_6": 160
+          },
+          "core_gate": "FAIL",
+          "core_gate_reasons": [
+            "meta_target_balanced_robust_delta",
+            "positive_heldout_temporal_folds"
+          ],
+          "submit_readiness": "HOLD",
+          "submit_readiness_reasons": [
+            "core_gate"
+          ],
+          "submission_path": "open/gbdt_v4_confirm_g2_cat_a185_submit.csv",
+          "oof_path": "open/gbdt_v4_confirm_g2_cat_a185_models/oof_predictions.csv"
+        },
+        {
+          "run_id": "gbdt_v4_confirm_g1_lgb_b010",
+          "hypothesis_id": "v4_h_g1_lgb_beta_010",
+          "parent_run_id": "gbdt_weighted_ensemble_v3",
+          "contrast_run_id": "lgb_spatial_l1_mixed_a225_b010_v4",
+          "target": "kpx_group_1",
+          "changed_factor": "lightgbm_beta",
+          "information_role": "confirmatory",
+          "source_weights": {
+            "cat_group3_target_composed_v3": 0.7,
+            "xgb_group3_target_composed_v3": 0.1,
+            "lgb_spatial_l1_mixed_a225_b010_v4": 0.2
+          },
+          "removed_source": "lgb_spatial_l1_mixed_a225_b025_v3",
+          "added_source": "lgb_spatial_l1_mixed_a225_b010_v4",
+          "question": "LGB Mixed beta B0.10의 G1 이득이 V3 ensemble의 20% component에서도 유지되는가?",
+          "possible_outcomes": [
+            "positive: B0.10 채택",
+            "neutral: B0.25 유지",
+            "negative: beta 축 종료"
+          ],
+          "decision_unlocked": "G1 LGB Mixed beta source를 확정하고 B0.25/B0.10 중 하나를 제거",
+          "next_if_positive": "G1 LGB Mixed B0.10을 source anchor로 승격",
+          "next_if_neutral": "G1 LGB Mixed B0.25 유지, beta refinement 종료",
+          "next_if_negative": "G1 LGB Mixed B0.25 유지, B0.10 폐기",
+          "oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+          "parent_submission_sha256": "c7641f336288953b7ad1ea432368e0feea60a535524500bf556074f74e7e14c9",
+          "submission_sha256": "495ec7cf74bfcf2ca9af0c754fcadb57eb31ac682808d64df940839443458456",
+          "config_sha256": "2e3569d02549de9d55fdb1f5eaf9a21fb44ed6d77e9cf21171d00cde49755223",
+          "decision_type": "target_source_selection",
+          "meta_target_balanced_robust": 0.5866886897814185,
+          "meta_target_balanced_robust_delta": 0.0004445269470970681,
+          "meta_mean_score": 0.5940124507871304,
+          "meta_mean_score_delta": 0.0005395093290085917,
+          "meta_pooled_robust": 0.5866886897814185,
+          "meta_pooled_robust_delta": 0.0004445269470970681,
+          "worst_target_meta_robust": 0.5866886897814185,
+          "worst_target_meta_robust_delta": 0.0004445269470970681,
+          "positive_heldout_temporal_folds": 2,
+          "mean_anchor_delta": 0.0005395093290086287,
+          "parent_target_robust": 0.5862441628343215,
+          "candidate_target_robust": 0.5866886897814185,
+          "full_target_balanced_robust_delta": 0.0004445269470970681,
+          "mean_fold_delta": 0.0005395093290086287,
+          "f3_delta": 0.0010324415240099416,
+          "fold_deltas": {
+            "G12-F1": 0.0008667869877628798,
+            "G12-F2": -0.0002807005247469352,
+            "G12-F3": 0.0010324415240099416
+          },
+          "test_target_total_movement": 0.0061370426139402134,
+          "test_portfolio_total_movement": 0.002071251038627153,
+          "prediction_correlation": 0.999823741236789,
+          "ficr_class_migration": {
+            "official_rows": 10498,
+            "to_within_8": 115,
+            "to_within_6": 135,
+            "away_from_within_8": 94,
+            "away_from_within_6": 86
+          },
+          "core_gate": "PASS",
+          "core_gate_reasons": [],
+          "submit_readiness": "READY",
+          "submit_readiness_reasons": [],
+          "submission_path": "open/gbdt_v4_confirm_g1_lgb_b010_submit.csv",
+          "oof_path": "open/gbdt_v4_confirm_g1_lgb_b010_models/oof_predictions.csv"
+        }
+      ],
+      "submit_queue": [
+        {
+          "submission_priority": 1,
+          "run_id": "gbdt_v4_confirm_g1_lgb_b010",
+          "hypothesis_id": "v4_h_g1_lgb_beta_010",
+          "parent_run_id": "gbdt_weighted_ensemble_v3",
+          "contrast_run_id": "lgb_spatial_l1_mixed_a225_b010_v4",
+          "target": "kpx_group_1",
+          "changed_factor": "lightgbm_beta",
+          "information_role": "confirmatory",
+          "source_weights": "{\"cat_group3_target_composed_v3\": 0.7, \"lgb_spatial_l1_mixed_a225_b010_v4\": 0.2, \"xgb_group3_target_composed_v3\": 0.1}",
+          "removed_source": "lgb_spatial_l1_mixed_a225_b025_v3",
+          "added_source": "lgb_spatial_l1_mixed_a225_b010_v4",
+          "question": "LGB Mixed beta B0.10의 G1 이득이 V3 ensemble의 20% component에서도 유지되는가?",
+          "possible_outcomes": "[\"positive: B0.10 채택\", \"neutral: B0.25 유지\", \"negative: beta 축 종료\"]",
+          "decision_unlocked": "G1 LGB Mixed beta source를 확정하고 B0.25/B0.10 중 하나를 제거",
+          "next_if_positive": "G1 LGB Mixed B0.10을 source anchor로 승격",
+          "next_if_neutral": "G1 LGB Mixed B0.25 유지, beta refinement 종료",
+          "next_if_negative": "G1 LGB Mixed B0.25 유지, B0.10 폐기",
+          "oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+          "parent_submission_sha256": "c7641f336288953b7ad1ea432368e0feea60a535524500bf556074f74e7e14c9",
+          "submission_sha256": "495ec7cf74bfcf2ca9af0c754fcadb57eb31ac682808d64df940839443458456",
+          "config_sha256": "2e3569d02549de9d55fdb1f5eaf9a21fb44ed6d77e9cf21171d00cde49755223",
+          "decision_type": "target_source_selection",
+          "meta_target_balanced_robust": 0.5866886897814185,
+          "meta_target_balanced_robust_delta": 0.0004445269470970681,
+          "meta_mean_score": 0.5940124507871304,
+          "meta_mean_score_delta": 0.0005395093290085917,
+          "meta_pooled_robust": 0.5866886897814185,
+          "meta_pooled_robust_delta": 0.0004445269470970681,
+          "worst_target_meta_robust": 0.5866886897814185,
+          "worst_target_meta_robust_delta": 0.0004445269470970681,
+          "positive_heldout_temporal_folds": 2,
+          "mean_anchor_delta": 0.0005395093290086287,
+          "parent_target_robust": 0.5862441628343215,
+          "candidate_target_robust": 0.5866886897814185,
+          "full_target_balanced_robust_delta": 0.0004445269470970681,
+          "mean_fold_delta": 0.0005395093290086287,
+          "f3_delta": 0.0010324415240099416,
+          "fold_deltas": "{\"G12-F1\": 0.0008667869877628798, \"G12-F2\": -0.0002807005247469352, \"G12-F3\": 0.0010324415240099416}",
+          "test_target_total_movement": 0.0061370426139402134,
+          "test_portfolio_total_movement": 0.002071251038627153,
+          "prediction_correlation": 0.999823741236789,
+          "ficr_class_migration": "{\"away_from_within_6\": 86, \"away_from_within_8\": 94, \"official_rows\": 10498, \"to_within_6\": 135, \"to_within_8\": 115}",
+          "core_gate": "PASS",
+          "core_gate_reasons": "[]",
+          "submit_readiness": "READY",
+          "submit_readiness_reasons": "[]",
+          "submission_path": "open/gbdt_v4_confirm_g1_lgb_b010_submit.csv",
+          "oof_path": "open/gbdt_v4_confirm_g1_lgb_b010_models/oof_predictions.csv"
+        }
+      ],
+      "report_path": "reports/gbdt_v4_phase4_confirmatory_report_ko.md",
+      "report_ko_path": "reports/gbdt_v4_phase4_confirmatory_report_ko.md"
+    },
+    {
       "run_id": "gbdt_v4_candidate_diagnostics",
       "run_type": "analysis",
       "analysis_type": "gbdt_v4_candidate_diagnostics",
@@ -93717,8 +93993,8 @@
           }
         }
       ],
-      "report_path": "reports/gbdt_v4_candidate_diagnostics_report_ko.md",
-      "report_ko_path": "reports/gbdt_v4_candidate_diagnostics_report_ko.md"
+      "report_path": "reports/gbdt_v4_phase2_report_ko.md",
+      "report_ko_path": "reports/gbdt_v4_phase2_report_ko.md"
     }
   ]
 }
