@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from evaluate_gbdt_v4_phase3 import objective_pool_decision
+from evaluate_gbdt_v4_phase3 import objective_pool_decision, submit_run_id
 
 
 def test_objective_candidate_enters_pool_with_diverse_positive_pair() -> None:
@@ -37,3 +37,8 @@ def test_objective_candidate_rejected_when_meta_pair_is_not_temporally_positive(
 
     assert decision == "FAIL"
     assert "positive_meta_pair_folds" in reasons
+
+
+def test_target_only_anchor_uses_composed_submission_alias() -> None:
+    assert submit_run_id("cat_g3_genw_a275_v3") == "cat_group3_target_composed_v3"
+    assert submit_run_id("xgb_g3_genw_a275_v3") == "xgb_group3_target_composed_v3"

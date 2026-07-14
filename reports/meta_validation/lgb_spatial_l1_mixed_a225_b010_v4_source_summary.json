@@ -1,0 +1,13 @@
+{
+  "decision_type": "target_source_selection",
+  "meta_target_balanced_robust": 0.5946529473273405,
+  "meta_target_balanced_robust_delta": 0.001943900843077162,
+  "meta_mean_score": 0.6008127749249553,
+  "meta_mean_score_delta": 0.0020918883831589907,
+  "meta_pooled_robust": 0.5893293958944131,
+  "meta_pooled_robust_delta": 0.0023786864774677507,
+  "worst_target_meta_robust": 0.5611495365604038,
+  "worst_target_meta_robust_delta": -3.748493976329925e-06,
+  "positive_heldout_temporal_folds": 3,
+  "mean_anchor_delta": 0.0020918883831591017
+}

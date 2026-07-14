@@ -1,0 +1,4 @@
+﻿heldout_slot,selection_slots,selection_rows,heldout_rows,heldout_rows_in_selection,selection_key_sha256,heldout_key_sha256,selected_candidate,selected_weights
+F1,"F2,F3",8778,4416,0,0e3d2d53bd1e8345e041480dbd68f960f247c86114b5230c1602aba6f526f41f,b3f935625eb1c694105b89d671703b8cf6b95b0db1f2d5733ee4c69a55190af5,__ensemble__,"{'xgb_g3_a300_v4': 0.25, 'xgb_g3_genw_a275_v3': 0.75}"
+F2,"F1,F3",8826,4368,0,90e7c6f4f0d87f753d68abdf2b665ffd30e5cece76a31a6c40b223c79412ef44,c98999fe876e11a13aa22e3252f1be47f30a98f2a0f6d0127ecd576548c6a168,__ensemble__,"{'xgb_g3_a300_v4': 0.25, 'xgb_g3_genw_a275_v3': 0.75}"
+F3,"F1,F2",8784,4410,0,273cac72e47f0aec08fcb240830cc170a63de0abc2a96a2752d6e647cd56a65f,1a4f24090848efaafa6f5838c4a0cc3e3a6b9e18ca4563fb57d2c3c894261e74,__ensemble__,"{'xgb_g3_a300_v4': 0.25, 'xgb_g3_genw_a275_v3': 0.75}"

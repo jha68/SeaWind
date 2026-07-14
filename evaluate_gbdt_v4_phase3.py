@@ -30,6 +30,10 @@ ANCHORS = {
     "cat_spatial_mae_power15_a225_b025_v4": "cat_spatial_mae_mixed_a225_b025_v4",
     "cat_spatial_mae_power20_a225_b025_v4": "cat_spatial_mae_mixed_a225_b025_v4",
 }
+SUBMISSION_ALIASES = {
+    "cat_g3_genw_a275_v3": "cat_group3_target_composed_v3",
+    "xgb_g3_genw_a275_v3": "xgb_group3_target_composed_v3",
+}
 
 
 def objective_pool_decision(
@@ -55,8 +59,12 @@ def _read_oof(run_id: str) -> pd.DataFrame:
     return pd.read_csv(path, encoding="utf-8-sig")
 
 
+def submit_run_id(run_id: str) -> str:
+    return SUBMISSION_ALIASES.get(run_id, run_id)
+
+
 def _read_submit(run_id: str) -> pd.DataFrame:
-    path = OPEN_DIR / f"{run_id}_submit.csv"
+    path = OPEN_DIR / f"{submit_run_id(run_id)}_submit.csv"
     if not path.exists():
         raise FileNotFoundError(path)
     return pd.read_csv(path, encoding="utf-8-sig")
