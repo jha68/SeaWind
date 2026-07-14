@@ -1,8 +1,57 @@
 {
-  "generated_at_utc": "2026-07-14 23:39:53 UTC",
+  "generated_at_utc": "2026-07-14 23:50:16 UTC",
   "dacon_evaluation_url": "https://dacon.io/competitions/official/236727/overview/evaluation",
   "official_scores_path": "reports/official_scores.json",
   "runs": [
+    {
+      "run_id": "gbdt_v4_phase5_gate",
+      "run_type": "analysis",
+      "analysis_type": "gbdt_v4_phase5_gate",
+      "created_at_utc": "2026-07-14 23:46:05 UTC",
+      "description": "실제 제출 점수와 Phase 4 core/meta gate가 함께 확인된 경우에만 active ensemble weight search를 여는 Phase 5 승격 게이트입니다.",
+      "phase5_status": "WAITING_ACTUAL",
+      "active_ensemble_weight_search": false,
+      "composition_check_status": "BLOCKED_ACTUAL",
+      "final_submission_path": null,
+      "next_action": "Phase 4 READY 제출의 total, 1-nMAE, FiCR을 registry에 기록",
+      "thresholds": {
+        "direction_signal": 0.0003,
+        "champion_eligible": 0.0005,
+        "reject_change": -0.0003
+      },
+      "candidate_count": 1,
+      "candidates": [
+        {
+          "run_id": "gbdt_v4_confirm_g1_lgb_b010",
+          "parent_run_id": "gbdt_weighted_ensemble_v3",
+          "target": "kpx_group_1",
+          "changed_factor": "lightgbm_beta",
+          "core_gate": "PASS",
+          "submission_id": "pending",
+          "submission_path": "open/gbdt_v4_confirm_g1_lgb_b010_submit.csv",
+          "actual_total_score": null,
+          "actual_total_delta": null,
+          "actual_one_minus_nmae": null,
+          "actual_one_minus_nmae_delta": null,
+          "actual_ficr": null,
+          "actual_ficr_delta": null,
+          "actual_status": "WAITING_ACTUAL",
+          "decision_reason": "실제 제출 점수가 아직 기록되지 않음",
+          "weight_search_allowed": false,
+          "champion_eligible": false
+        }
+      ],
+      "artifacts": {
+        "registry_path": "reports/submissions/gbdt_v4_submission_registry.csv",
+        "phase4_analysis_path": "reports/analysis_runs/gbdt_v4_phase4_confirmatory.json",
+        "weight_path": null,
+        "submission_path": null,
+        "report_path": "reports/gbdt_v4_phase5_gate_report_ko.md",
+        "report_ko_path": "reports/gbdt_v4_phase5_gate_report_ko.md"
+      },
+      "report_path": "reports/gbdt_v4_phase5_gate_report_ko.md",
+      "report_ko_path": "reports/gbdt_v4_phase5_gate_report_ko.md"
+    },
     {
       "run_id": "gbdt_v3_backbone_gate",
       "run_name": "GBDT V3 Spatial Full Backbone 검정",

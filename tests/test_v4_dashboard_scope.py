@@ -37,3 +37,21 @@ def test_dashboard_manifest_and_html_include_phase4_analysis() -> None:
     assert runs["gbdt_v4_phase4_confirmatory"]["submit_ready_count"] == 1
     assert '"run_id": "gbdt_v4_phase4_confirmatory"' in html
     assert '"submit_readiness": "READY"' in html
+
+
+def test_phase5_gate_is_published_as_waiting_without_a_final_submission() -> None:
+    gate = json.loads(
+        (REPORTS / "analysis_runs/gbdt_v4_phase5_gate.json").read_text()
+    )
+    manifest = json.loads((REPORTS / "results_manifest.json").read_text())
+    runs = {run["run_id"]: run for run in manifest["runs"]}
+    source = (ROOT / "report_results.py").read_text()
+    html = (REPORTS / "dashboard.html").read_text()
+
+    assert gate["phase5_status"] == "WAITING_ACTUAL"
+    assert gate["active_ensemble_weight_search"] is False
+    assert gate["final_submission_path"] is None
+    assert runs["gbdt_v4_phase5_gate"]["phase5_status"] == "WAITING_ACTUAL"
+    assert "function renderGbdtV4Phase5Gate(run)" in source
+    assert "run.analysis_type === 'gbdt_v4_phase5_gate'" in source
+    assert '"run_id": "gbdt_v4_phase5_gate"' in html

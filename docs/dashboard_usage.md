@@ -19,6 +19,13 @@ V4의 최신 의사결정 화면은 다음과 같습니다.
 - Submit-ready: `gbdt_v4_confirm_g1_lgb_b010` 1개
 - source: `reports/analysis_runs/gbdt_v4_phase4_confirmatory.json`
 
+Phase 5 승격 화면은 Phase 4 READY run의 실제 제출 결과를 감시합니다.
+
+- Run ID: `gbdt_v4_phase5_gate`
+- 초기 상태: `WAITING_ACTUAL`
+- 실제 점수 기록 전 weight search/final submission: `CLOSED`
+- source: `reports/analysis_runs/gbdt_v4_phase5_gate.json`
+
 ## 주요 파일
 
 - 서버: `serve_dashboard.py`
@@ -52,6 +59,14 @@ python train_gbdt_weight_sweep_v3.py
 ```
 
 원격 backend 전환은 `scripts/run_training.py`, Colab 전송은 `scripts/colab_train.py`를 사용합니다.
+
+Phase 4 READY 제출 결과를 registry에 기록한 뒤 아래 명령으로 Phase 5 gate와 대시보드를 갱신합니다.
+
+```bash
+python record_gbdt_submission_v4.py --actual-result-json actual_result.json
+python train_gbdt_weighted_ensemble_v4.py
+python -c "from report_results import build_dashboard; build_dashboard()"
+```
 
 ## 필요한 로컬 데이터
 

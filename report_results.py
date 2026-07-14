@@ -2833,11 +2833,96 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtV4Phase5Gate(run) {{
+      showRunView('analysis');
+      const candidates = run.candidates || [];
+      const thresholds = run.thresholds || {{}};
+      setAnalysisSectionText({{
+        analysisChart1Title: 'Actual-score 승격 기준',
+        analysisChart1Tip: 'V4 계획서에서 동결한 방향 신호, champion 자격, 변경 제외 경계입니다.',
+        analysisChart2Title: 'Phase 4 READY 실제 결과',
+        analysisChart2Tip: '실제 제출 total과 V3 parent 대비 delta가 기록되어야 다음 weight search가 열립니다.',
+        analysisChart3Title: '1-nMAE · FiCR 분해',
+        analysisChart3Tip: '총점 변화가 어느 평가 항목에서 발생했는지 분리해 public 신호를 해석합니다.',
+        analysisChart4Title: 'Phase 5 다음 동작',
+        analysisChart4Tip: '현재 gate 상태에서 허용된 다음 작업만 표시합니다.',
+        analysisTable1Title: '승격 판정 상세',
+        analysisTable1Tip: 'Actual 점수와 core/meta gate를 함께 적용한 후보별 상태입니다.',
+        analysisTable2Title: '생성 차단 상태',
+        analysisTable2Tip: '실제 근거 없이 final submission이나 weights가 생성되지 않았는지 확인합니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML = esc(run.description || 'Phase 5 actual-score promotion gate.');
+      document.getElementById('analysisCards').innerHTML = [
+        ['Phase 5', esc(run.phase5_status), 'actual + meta gate'],
+        ['Weight Search', run.active_ensemble_weight_search ? 'OPEN' : 'CLOSED', 'constrained search permission'],
+        ['Composition', esc(run.composition_check_status), 'same-parent additivity check'],
+        ['Final Submit', run.final_submission_path ? 'CREATED' : 'NOT CREATED', 'guarded output']
+      ].map(card => `<div class="card"><div class="label">${{card[0]}}</div><div class="value">${{card[1]}}</div><div class="sub">${{card[2]}}</div></div>`).join('');
+
+      document.getElementById('analysisRegimeDistributionChart').innerHTML = table(
+        ['Gate', 'Actual total Δ', 'Action'],
+        [
+          ['Direction signal', num(thresholds.direction_signal, 4), 'open constrained search after core PASS'],
+          ['Champion eligible', num(thresholds.champion_eligible, 4), 'allow V4 champion evaluation after core PASS'],
+          ['Reject change', num(thresholds.reject_change, 4), 'exclude source change']
+        ]
+      );
+      document.getElementById('analysisGenerationByRegimeChart').innerHTML = table(
+        ['Run', 'Submission', 'Actual Total', 'Actual Δ', 'Status'],
+        candidates.map(row => [
+          esc(row.run_id),
+          esc(row.submission_id),
+          row.actual_total_score == null ? '대기' : num(row.actual_total_score, 10),
+          row.actual_total_delta == null ? '대기' : num(row.actual_total_delta, 10),
+          esc(row.actual_status)
+        ])
+      );
+      document.getElementById('analysisCorrelationChart').innerHTML = table(
+        ['Run', '1-nMAE', '1-nMAE Δ', 'FiCR', 'FiCR Δ'],
+        candidates.map(row => [
+          esc(row.run_id),
+          row.actual_one_minus_nmae == null ? '대기' : num(row.actual_one_minus_nmae, 10),
+          row.actual_one_minus_nmae_delta == null ? '대기' : num(row.actual_one_minus_nmae_delta, 10),
+          row.actual_ficr == null ? '대기' : num(row.actual_ficr, 10),
+          row.actual_ficr_delta == null ? '대기' : num(row.actual_ficr_delta, 10)
+        ])
+      );
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Current status', 'Allowed next action'],
+        [[esc(run.phase5_status), esc(run.next_action)]]
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Run', 'Target', 'Factor', 'Core', 'Actual decision', 'Weight search', 'Champion'],
+        candidates.map(row => [
+          esc(row.run_id),
+          esc(row.target),
+          esc(row.changed_factor),
+          esc(row.core_gate),
+          esc(row.actual_status),
+          row.weight_search_allowed ? 'OPEN' : 'CLOSED',
+          row.champion_eligible ? 'ELIGIBLE' : 'NO'
+        ])
+      );
+      const artifacts = run.artifacts || {{}};
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Artifact', 'Value'],
+        [
+          ['Registry', esc(artifacts.registry_path)],
+          ['Weight path', esc(artifacts.weight_path || 'not created')],
+          ['Submission path', esc(artifacts.submission_path || 'not created')],
+          ['Final submission', esc(run.final_submission_path || 'not created')]
+        ]
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'gbdt_v3_ensemble_diagnostics') {{
         renderGbdtV3EnsembleDiagnostics(run);
       }} else if (run.analysis_type === 'gbdt_v4_phase4_confirmatory') {{
         renderGbdtV4Phase4Confirmatory(run);
+      }} else if (run.analysis_type === 'gbdt_v4_phase5_gate') {{
+        renderGbdtV4Phase5Gate(run);
       }} else if (run.analysis_type === 'weather_regime_classifier') {{
         renderWeatherRegimeAnalysis(run);
       }} else if (run.analysis_type === 'monthly_error_diagnostics') {{
