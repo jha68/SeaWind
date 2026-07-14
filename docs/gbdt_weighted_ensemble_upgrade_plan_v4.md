@@ -1,11 +1,11 @@
 # GBDT Weighted Ensemble Upgrade Plan v4
 
 작성일: 2026-07-14
-상태: 구현 전 최종 계획
+상태: Phase 0~3 실행 완료, Phase 4 대기
 
 > **For agentic workers:** 구현 시 `superpowers:subagent-driven-development` 또는 `superpowers:executing-plans`를 사용해 아래 work package를 순서대로 실행한다. 각 단계는 테스트, 산출물 검증, 독립 커밋까지 끝나야 완료다.
 
-**Goal:** `gbdt_weighted_ensemble_v3`의 실제 제출 점수 `0.6291529638`을 기준으로, 반복적인 동일 OOF 선택과 public leaderboard 과적합을 줄이면서 재현 가능한 `gbdt_weighted_ensemble_v4`를 만든다.
+**Goal:** workspace에서 재현 가능한 GBDT 기준선인 `gbdt_weighted_ensemble_v3`의 실제 제출 점수 `0.6291529638`을 기준으로, 반복적인 동일 OOF 선택과 public leaderboard 과적합을 줄이면서 재현 가능한 `gbdt_weighted_ensemble_v4`를 만든다. 이 기준선은 다른 팀원이 제출한 workspace 외부 상위 run을 포함한 팀 전체 champion을 뜻하지 않는다.
 
 **Architecture:** V4는 먼저 V3에서 확인된 후보 중복과 backbone gate 결함을 수정한다. 그다음 sample-weight alpha, target-specific 후보, 최종 ensemble weight의 세 고위험 결정에만 leave-one-fold-out meta-validation을 적용한다. 이 gate를 통과한 소수의 후보만 target 하나·factor 하나씩 실제 제출하고, 마지막에 target별 변경을 결합한다.
 
@@ -13,7 +13,7 @@
 
 ## Global Constraints
 
-- 기준 제출은 `gbdt_weighted_ensemble_v3`이다.
+- workspace 내 GBDT 재현 기준 제출은 `gbdt_weighted_ensemble_v3`이다. 팀 전체 제출 순위와는 구분한다.
 - 기준 실제 점수는 total `0.6291529638`, `1-nMAE=0.8698336600`, `FiCR=0.3884722670`이다.
 - 공식 점수 검산식은 `0.5 * (1-nMAE) + 0.5 * FiCR`이다.
 - OOF schema는 `rolling_3fold_v3_frozen`, expected row는 `48,265`, key fingerprint는 `25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100`이다.
@@ -39,7 +39,7 @@
 | LGB generation A2.25 | 0.6214201340 | **0.8700432017** | 0.3727970662 | -0.0035079165 | pure-generation control |
 | LGB mixed A2.25/B0.25 | 0.6259543038 | **0.8705102906** | 0.3813983170 | +0.0010262533 | LGB actual anchor |
 | XGB target-composed | 0.6264652644 | 0.8686940594 | **0.3842364693** | +0.0015372139 | XGB actual anchor |
-| GBDT weighted ensemble V3 | **0.6291529638** | **0.8698336600** | **0.3884722670** | **+0.0042249133** | 현재 champion |
+| GBDT weighted ensemble V3 | **0.6291529638** | **0.8698336600** | **0.3884722670** | **+0.0042249133** | workspace GBDT 기준선 |
 
 V3 개선분은 FiCR 기여가 크다. V4도 평균 오차만 낮추기보다 고발전량 row를 6%·8% 오차 경계 안으로 옮기는지를 함께 본다. 2026-07-14 추가 제출은 LGB Mixed와 XGB의 actual 성격을 확인했지만 모두 full submission이므로 target별 한계 기여까지 확인한 것은 아니다.
 
