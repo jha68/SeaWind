@@ -399,6 +399,6 @@
       }
     }
   ],
-  "report_path": "reports/gbdt_v4_candidate_diagnostics_report_ko.md",
-  "report_ko_path": "reports/gbdt_v4_candidate_diagnostics_report_ko.md"
+  "report_path": "reports/gbdt_v4_phase2_report_ko.md",
+  "report_ko_path": "reports/gbdt_v4_phase2_report_ko.md"
 }

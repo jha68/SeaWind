@@ -384,6 +384,8 @@ def main() -> None:
                 "analysis_type": "gbdt_v4_candidate_diagnostics",
                 "information_runs": info_rows,
                 "alpha_decisions": alpha_rows,
+                "report_path": "reports/gbdt_v4_phase2_report_ko.md",
+                "report_ko_path": "reports/gbdt_v4_phase2_report_ko.md",
             },
             ensure_ascii=False,
             indent=2,

@@ -12,8 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 REPORTS = ROOT / "reports"
 
 
-def is_v2_v3_run_id(run_id: str) -> bool:
-    return "_v2" in run_id or "_v3" in run_id
+def is_supported_gbdt_run_id(run_id: str) -> bool:
+    return any(version in run_id for version in ("_v2", "_v3", "_v4"))
 
 
 def walk_report_paths(value):
@@ -32,7 +32,7 @@ class V2V3DashboardScopeTests(unittest.TestCase):
         for folder in (REPORTS / "runs", REPORTS / "analysis_runs"):
             for path in folder.glob("*.json"):
                 run = json.loads(path.read_text())
-                self.assertTrue(is_v2_v3_run_id(run["run_id"]), path.as_posix())
+                self.assertTrue(is_supported_gbdt_run_id(run["run_id"]), path.as_posix())
 
     def test_retained_report_references_exist(self) -> None:
         missing = []
@@ -47,7 +47,7 @@ class V2V3DashboardScopeTests(unittest.TestCase):
     def test_manifest_contains_phase1_analysis_and_candidates(self) -> None:
         manifest = json.loads((REPORTS / "results_manifest.json").read_text())
         runs = {run["run_id"]: run for run in manifest["runs"]}
-        self.assertTrue(all(is_v2_v3_run_id(run_id) for run_id in runs))
+        self.assertTrue(all(is_supported_gbdt_run_id(run_id) for run_id in runs))
         self.assertEqual(
             runs["gbdt_v3_weight_sweep"]["run_name"],
             "GBDT V3 Phase 1 Sample Weighting 최적화",
@@ -70,9 +70,13 @@ class V2V3DashboardScopeTests(unittest.TestCase):
         self.assertEqual(phase2["summary"]["cutout_decision"], "EXCLUDED")
         self.assertEqual(len(phase2["candidate_summary"]), 3)
 
-    def test_only_v2_v3_submissions_remain(self) -> None:
+    def test_only_supported_gbdt_submissions_remain(self) -> None:
         submissions = ROOT.glob("open/*_submit.csv")
-        offenders = [path.name for path in submissions if "_v2" not in path.name and "_v3" not in path.name]
+        offenders = [
+            path.name
+            for path in submissions
+            if not any(version in path.name for version in ("_v2", "_v3", "_v4"))
+        ]
         self.assertEqual(offenders, [])
 
     def test_dashboard_embeds_current_manifest(self) -> None:
