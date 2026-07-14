@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import unittest
+from dataclasses import replace
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -20,6 +22,9 @@ from train_gbdt_weight_sweep_v3 import (
     robust_score,
     select_distribution_anchors,
     select_generation_winners,
+    select_top_generation_alphas,
+    train_specs,
+    unique_specs,
     fit_weighted_model,
     validate_reference_artifact,
 )
@@ -162,6 +167,51 @@ class WeightSweepCatalogTests(unittest.TestCase):
             [(spec.policy.alpha, spec.policy.beta) for spec in mixed],
             [(1.50, 0.50), (1.50, 0.25), (1.85, 0.50)],
         )
+
+    def test_semantic_duplicate_specs_are_removed_even_when_run_ids_differ(self) -> None:
+        original = fine_generation_specs(1.50)[1]
+        duplicate = replace(original, run_id="duplicate_run_id")
+
+        deduplicated = unique_specs([original, duplicate])
+
+        self.assertEqual(deduplicated, [original])
+
+    def test_train_specs_skips_semantic_candidate_already_in_results(self) -> None:
+        original = fine_generation_specs(1.50)[1]
+        duplicate = replace(original, run_id="duplicate_run_id")
+
+        with patch("train_gbdt_weight_sweep_v3.train_candidate") as train_candidate:
+            results = train_specs(
+                [duplicate],
+                bundle=object(),
+                output_root=None,
+                existing_results=[{"spec": original}],
+            )
+
+        self.assertEqual(results, [])
+        train_candidate.assert_not_called()
+
+    def test_top_generation_alphas_deduplicates_alpha_before_ranking(self) -> None:
+        summary = pd.DataFrame(
+            [
+                {"candidate": "a", "alpha": 2.25, "robust_score": 0.60},
+                {"candidate": "a-copy", "alpha": 2.25, "robust_score": 0.59},
+                {"candidate": "b", "alpha": 1.85, "robust_score": 0.58},
+            ]
+        )
+
+        self.assertEqual(select_top_generation_alphas(summary), (2.25, 1.85))
+
+    def test_top_generation_alphas_requires_two_unique_values(self) -> None:
+        summary = pd.DataFrame(
+            [
+                {"candidate": "a", "alpha": 2.25, "robust_score": 0.60},
+                {"candidate": "a-copy", "alpha": 2.25, "robust_score": 0.59},
+            ]
+        )
+
+        with self.assertRaisesRegex(ValueError, "unique generation alpha"):
+            select_top_generation_alphas(summary)
 
 
 class WeightSweepDecisionTests(unittest.TestCase):

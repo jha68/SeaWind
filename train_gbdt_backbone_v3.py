@@ -137,6 +137,15 @@ CANDIDATES: dict[str, BackboneSpec] = {
         max_estimators=900,
         learning_rate=0.04,
     ),
+    "cat_spatial_core_genw_a185_v4_control": BackboneSpec(
+        run_id="cat_spatial_core_genw_a185_v4_control",
+        run_name="CatBoost Spatial Core Generation-Weighted A1.85 V4 Control",
+        family="catboost",
+        objective="MAE",
+        feature_family="spatial_core",
+        max_estimators=900,
+        learning_rate=0.04,
+    ),
     "xgb_spatial_full_genw_a185_v3": BackboneSpec(
         run_id="xgb_spatial_full_genw_a185_v3",
         run_name="XGBoost Spatial Full Generation-Weighted A1.85 V3",
@@ -152,6 +161,15 @@ CANDIDATES: dict[str, BackboneSpec] = {
         family="xgboost",
         objective="reg:absoluteerror",
         feature_family="spatial_full_hardened",
+        max_estimators=1000,
+        learning_rate=0.04,
+    ),
+    "xgb_spatial_core_genw_a185_v4_control": BackboneSpec(
+        run_id="xgb_spatial_core_genw_a185_v4_control",
+        run_name="XGBoost Spatial Core Generation-Weighted A1.85 V4 Control",
+        family="xgboost",
+        objective="reg:absoluteerror",
+        feature_family="spatial_core",
         max_estimators=1000,
         learning_rate=0.04,
     ),
@@ -819,24 +837,40 @@ def uniform_reference_rows() -> list[dict[str, Any]]:
     return rows
 
 
-def create_backbone_summary(results: list[dict[str, Any]], integrity: dict[str, Any]) -> dict[str, Any]:
-    ANALYSIS_DIR.mkdir(parents=True, exist_ok=True)
-    summary_rows = [summarize_candidate(result) for result in results]
-    summary = pd.DataFrame(summary_rows).sort_values("fold_robust_score", ascending=False)
-    folds = pd.concat([result["fold_metrics"] for result in results], ignore_index=True)
-    target_rows = target_robust_rows(results)
-    target_df = pd.DataFrame(target_rows)
-    reference_df = pd.DataFrame(uniform_reference_rows())
-
-    decisions = []
-    for family in ["lightgbm", "catboost", "xgboost"]:
+def select_backbone_decisions(
+    summary: pd.DataFrame,
+    families: tuple[str, ...] = ("lightgbm", "catboost", "xgboost"),
+) -> list[dict[str, Any]]:
+    decisions: list[dict[str, Any]] = []
+    full_families = {"spatial_full", "spatial_full_hardened"}
+    for family in families:
         part = summary[summary["family"].eq(family)].sort_values("fold_robust_score", ascending=False)
+        full = part[part["feature_family"].isin(full_families)]
+        controls = part[~part["feature_family"].isin(full_families)]
+        if part.empty or full.empty:
+            decisions.append(
+                {
+                    "family": family,
+                    "winner": None if part.empty else str(part.iloc[0]["candidate"]),
+                    "selected_backbone": None,
+                    "best_full_robust": None,
+                    "best_control": None if controls.empty else str(controls.iloc[0]["candidate"]),
+                    "best_control_robust": None if controls.empty else float(controls.iloc[0]["fold_robust_score"]),
+                    "delta_full_vs_control": None,
+                    "spatial_full_supported": False,
+                    "gate_status": "INCOMPLETE",
+                }
+            )
+            continue
         winner = part.iloc[0]
-        best_full = part[part["feature_family"].isin(["spatial_full", "spatial_full_hardened"])].iloc[0]
-        controls = part[~part["feature_family"].isin(["spatial_full", "spatial_full_hardened"])]
-        best_control = controls.iloc[0] if len(controls) else None
-        delta_vs_control = None if best_control is None else float(best_full["fold_robust_score"] - best_control["fold_robust_score"])
-        supported = best_control is None or delta_vs_control >= -0.0005
+        best_full = full.iloc[0]
+        best_control = None if controls.empty else controls.iloc[0]
+        delta_vs_control = (
+            None
+            if best_control is None
+            else float(best_full["fold_robust_score"] - best_control["fold_robust_score"])
+        )
+        gate_status = "INCOMPLETE" if best_control is None else ("PASS" if delta_vs_control >= -0.0005 else "FAIL")
         decisions.append(
             {
                 "family": family,
@@ -846,10 +880,27 @@ def create_backbone_summary(results: list[dict[str, Any]], integrity: dict[str, 
                 "best_control": None if best_control is None else str(best_control["candidate"]),
                 "best_control_robust": None if best_control is None else float(best_control["fold_robust_score"]),
                 "delta_full_vs_control": delta_vs_control,
-                "spatial_full_supported": bool(supported),
+                "spatial_full_supported": gate_status == "PASS",
+                "gate_status": gate_status,
             }
         )
-    overall_supported = bool(all(row["spatial_full_supported"] for row in decisions))
+    return decisions
+
+
+def create_backbone_summary(results: list[dict[str, Any]], integrity: dict[str, Any]) -> dict[str, Any]:
+    ANALYSIS_DIR.mkdir(parents=True, exist_ok=True)
+    summary_rows = [summarize_candidate(result) for result in results]
+    summary = pd.DataFrame(summary_rows).sort_values("fold_robust_score", ascending=False)
+    folds = pd.concat([result["fold_metrics"] for result in results], ignore_index=True)
+    target_rows = target_robust_rows(results)
+    target_df = pd.DataFrame(target_rows)
+    reference_df = pd.DataFrame(uniform_reference_rows())
+
+    decisions = select_backbone_decisions(summary)
+    overall_supported = bool(all(row["gate_status"] == "PASS" for row in decisions))
+    overall_status = "PASS" if overall_supported else (
+        "INCOMPLETE" if any(row["gate_status"] == "INCOMPLETE" for row in decisions) else "FAIL"
+    )
     best = summary.iloc[0]
 
     summary_path = ANALYSIS_DIR / "gbdt_v3_backbone_gate_summary.csv"
@@ -867,7 +918,7 @@ def create_backbone_summary(results: list[dict[str, Any]], integrity: dict[str, 
         "# GBDT V3 Spatial Full Backbone 검정",
         "",
         "## 결론",
-        f"- Spatial full 공통 backbone gate: `{'PASS' if overall_supported else 'FAIL'}`",
+        f"- Spatial full 공통 backbone gate: `{overall_status}`",
         f"- 비교 조건: generation weighting `alpha={GENERATION_ALPHA:.2f}`, 동일 rolling 3-fold",
         f"- 최고 후보: `{best['candidate']}`",
         f"- 최고 robust score: `{best['fold_robust_score']:.6f}`",
@@ -887,15 +938,16 @@ def create_backbone_summary(results: list[dict[str, Any]], integrity: dict[str, 
         control = row["best_control"] or "N/A"
         delta = "N/A" if row["delta_full_vs_control"] is None else f"{row['delta_full_vs_control']:.6f}"
         lines.append(
-            f"| {row['family']} | {row['selected_backbone']} | {row['best_full_robust']:.6f} | "
-            f"{control} | {delta} | {'PASS' if row['spatial_full_supported'] else 'FAIL'} |"
+            f"| {row['family']} | {row['selected_backbone'] or 'N/A'} | "
+            f"{'N/A' if row['best_full_robust'] is None else format(row['best_full_robust'], '.6f')} | "
+            f"{control} | {delta} | {row['gate_status']} |"
         )
     lines.extend(
         [
             "",
             "## 판정 방법",
             "- LightGBM은 Spatial full/basic, hardened와 spatial-core, GFS+disagreement control을 같은 weighting으로 비교했습니다.",
-            "- CatBoost와 XGBoost는 full/basic과 hardened를 같은 weighting으로 paired comparison했습니다.",
+            "- CatBoost와 XGBoost도 full/basic, hardened와 spatial-core control을 같은 weighting으로 비교했습니다.",
             "- 기존 uniform-weight 결과는 참고표로만 저장했고 gate 판정은 새 generation-weighted OOF를 사용했습니다.",
             "- control이 full보다 0.0005를 초과해 우세하면 공통 backbone을 강제하지 않습니다.",
             "",
@@ -923,7 +975,7 @@ def create_backbone_summary(results: list[dict[str, Any]], integrity: dict[str, 
             "spatial_full_supported": overall_supported,
         },
         "summary_cards": [
-            {"label": "Backbone Gate", "value": "PASS" if overall_supported else "FAIL", "note": "Spatial full", "format": "text"},
+            {"label": "Backbone Gate", "value": overall_status, "note": "Spatial full", "format": "text"},
             {"label": "Candidates", "value": int(len(summary)), "note": "paired OOF", "format": "number"},
             {"label": "Best", "value": str(best["candidate"]), "note": "robust score", "format": "text"},
             {"label": "Best Robust", "value": float(best["fold_robust_score"]), "note": "mean - 0.3*std", "format": "number"},

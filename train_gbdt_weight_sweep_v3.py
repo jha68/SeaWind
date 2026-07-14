@@ -170,11 +170,15 @@ def fine_generation_specs(best_alpha: float) -> list[WeightSweepSpec]:
 
 
 def mixed_candidate_specs(best_alpha: float, second_alpha: float) -> list[WeightSweepSpec]:
-    return [
+    specs = [
         _mixed_spec(best_alpha, 0.50),
         _mixed_spec(best_alpha, 0.25),
         _mixed_spec(second_alpha, 0.50),
     ]
+    unique = unique_specs(specs)
+    if len(unique) != len(specs):
+        raise ValueError("Mixed candidate specs must have unique semantic keys")
+    return unique
 
 
 def robust_score(values: Iterable[float]) -> float:
@@ -949,13 +953,62 @@ def create_weight_sweep_summary(results: list[dict[str, Any]]) -> dict[str, Any]
     return run
 
 
+def spec_semantic_key(spec: WeightSweepSpec) -> tuple[Any, ...]:
+    alpha = None if spec.policy.alpha is None else round(float(spec.policy.alpha), 12)
+    beta = None if spec.policy.beta is None else round(float(spec.policy.beta), 12)
+    return (
+        spec.family,
+        "__all__",
+        spec.feature_family,
+        spec.objective,
+        spec.policy.kind,
+        alpha,
+        beta,
+    )
+
+
 def unique_specs(specs: Iterable[WeightSweepSpec]) -> list[WeightSweepSpec]:
-    return list({spec.run_id: spec for spec in specs}.values())
+    unique: dict[tuple[Any, ...], WeightSweepSpec] = {}
+    for spec in specs:
+        unique.setdefault(spec_semantic_key(spec), spec)
+    return list(unique.values())
 
 
-def train_specs(specs: Iterable[WeightSweepSpec], bundle: Any, output_root: Path) -> list[dict[str, Any]]:
+def select_top_generation_alphas(summary: pd.DataFrame) -> tuple[float, float]:
+    required = {"candidate", "alpha", "robust_score"}
+    missing = required - set(summary.columns)
+    if missing:
+        raise ValueError(f"Generation summary missing columns: {sorted(missing)}")
+    ranked = (
+        summary.drop_duplicates("candidate")
+        .sort_values("robust_score", ascending=False)
+        .drop_duplicates("alpha")
+    )
+    if len(ranked) < 2:
+        raise ValueError("At least two unique generation alpha values are required")
+    best_alpha = float(ranked.iloc[0]["alpha"])
+    second_alpha = float(ranked.iloc[1]["alpha"])
+    if np.isclose(best_alpha, second_alpha):
+        raise AssertionError("best_alpha and second_alpha must differ")
+    return best_alpha, second_alpha
+
+
+def train_specs(
+    specs: Iterable[WeightSweepSpec],
+    bundle: Any,
+    output_root: Path,
+    existing_results: Iterable[dict[str, Any]] = (),
+) -> list[dict[str, Any]]:
+    existing_keys = {
+        spec_semantic_key(result["spec"])
+        for result in existing_results
+        if isinstance(result.get("spec"), WeightSweepSpec)
+    }
     results = []
     for spec in unique_specs(specs):
+        if spec_semantic_key(spec) in existing_keys:
+            print(f"Skipping semantic duplicate weight candidate: {spec.run_id}", flush=True)
+            continue
         print(f"Training weight candidate: {spec.run_id}", flush=True)
         results.append(train_candidate(spec, bundle, output_root))
     return results
@@ -1015,14 +1068,20 @@ def main() -> None:
         ].sort_values("robust_score", ascending=False)
         best_alpha = float(lgb_generation.iloc[0]["alpha"])
         if fine_sweep_allowed(float(lgb_generation.iloc[0]["robust_score"])):
-            results.extend(train_specs(fine_generation_specs(best_alpha), bundle, output_root))
-            refined_summary = pd.DataFrame([summarize_result(result) for result in results])
+            results.extend(train_specs(fine_generation_specs(best_alpha), bundle, output_root, existing_results=results))
+            refined_summary = pd.DataFrame([summarize_result(result) for result in results]).drop_duplicates("candidate")
             lgb_generation = refined_summary.loc[
                 refined_summary["family"].eq("lightgbm") & refined_summary["weight_kind"].eq("generation")
-            ].sort_values("robust_score", ascending=False)
-        best_alpha = float(lgb_generation.iloc[0]["alpha"])
-        second_alpha = float(lgb_generation.iloc[1]["alpha"])
-        results.extend(train_specs(mixed_candidate_specs(best_alpha, second_alpha), bundle, output_root))
+            ].sort_values("robust_score", ascending=False).drop_duplicates("alpha")
+        best_alpha, second_alpha = select_top_generation_alphas(lgb_generation)
+        results.extend(
+            train_specs(
+                mixed_candidate_specs(best_alpha, second_alpha),
+                bundle,
+                output_root,
+                existing_results=results,
+            )
+        )
 
     run = create_weight_sweep_summary(results)
     print(
