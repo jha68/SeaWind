@@ -1,0 +1,4 @@
+﻿heldout_slot,target,fold_id,selected_candidate,official_score,anchor_score,delta,official_one_minus_nmae,official_ficr
+F1,kpx_group_2,G12-F1,gbdt_weighted_ensemble_v3,0.6387492197061548,0.6387492197061548,0.0,0.8682907840720292,0.4092076553402804
+F2,kpx_group_2,G12-F2,gbdt_weighted_ensemble_v3,0.6419559022800325,0.6419559022800325,0.0,0.8666725801084266,0.41723922445163836
+F3,kpx_group_2,G12-F3,gbdt_weighted_ensemble_v3,0.6600320962090271,0.6600320962090271,0.0,0.8790310521854392,0.44103314023261503
