@@ -36,9 +36,12 @@
 | CatBoost A2.25 기준선 | 0.6249280505 | 0.8678069767 | 0.3820491244 | 0.0000000000 | 비교 기준 |
 | G1 hardening only | 0.6231895889 | 0.8676415272 | 0.3787376506 | -0.0017384616 | 폐기 |
 | G3 Cat α=2.75 only | 0.6270140765 | 0.8679495764 | 0.3860785766 | +0.0020860260 | 채택 근거 |
+| LGB generation A2.25 | 0.6214201340 | **0.8700432017** | 0.3727970662 | -0.0035079165 | pure-generation control |
+| LGB mixed A2.25/B0.25 | 0.6259543038 | **0.8705102906** | 0.3813983170 | +0.0010262533 | LGB actual anchor |
+| XGB target-composed | 0.6264652644 | 0.8686940594 | **0.3842364693** | +0.0015372139 | XGB actual anchor |
 | GBDT weighted ensemble V3 | **0.6291529638** | **0.8698336600** | **0.3884722670** | **+0.0042249133** | 현재 champion |
 
-V3 개선분은 FiCR 기여가 크다. V4도 평균 오차만 낮추기보다 고발전량 row를 6%·8% 오차 경계 안으로 옮기는지를 함께 본다. 단, public 결과 몇 개만으로 특정 loss나 weight가 일반화된다고 결론내리지 않는다.
+V3 개선분은 FiCR 기여가 크다. V4도 평균 오차만 낮추기보다 고발전량 row를 6%·8% 오차 경계 안으로 옮기는지를 함께 본다. 2026-07-14 추가 제출은 LGB Mixed와 XGB의 actual 성격을 확인했지만 모두 full submission이므로 target별 한계 기여까지 확인한 것은 아니다.
 
 ### 1.2 V3 ensemble
 
@@ -51,9 +54,32 @@ V3 개선분은 FiCR 기여가 크다. V4도 평균 오차만 낮추기보다 �
 V4에서 먼저 해소할 불확실성은 다음 네 가지다.
 
 1. G1 CatBoost의 hardened backbone을 basic으로 되돌려야 하는가?
-2. G2에서 LGB Mixed 50%가 실제로 양의 기여를 하는가?
+2. LGB Mixed의 global actual 이득이 확인된 상황에서 G2의 LGB Mixed 50%도 양의 한계 기여를 하는가?
 3. G2 alpha를 2.25로 고정한 선택이 target별로도 유효한가?
-4. G3 Cat/XGB α=2.75와 현재 family weight가 unseen fold에서도 재선택되는가?
+4. XGB target-composed의 standalone actual은 강하지만 G3 XGB α=2.75와 현재 family weight도 target-only/meta 평가에서 재선택되는가?
+
+### 1.3 2026-07-14 추가 제출 인사이트
+
+| 비교 | ΔTotal | Δ1-nMAE | ΔFiCR | 해석 |
+|---|---:|---:|---:|---|
+| LGB Mixed B0.25 - LGB generation | **+0.0045341698** | +0.0004670889 | **+0.0086012508** | Mixed 효과 확인, 개선의 약 94.9%가 FiCR 기여 |
+| XGB target-composed - LGB Mixed | +0.0005109606 | -0.0018162312 | +0.0028381523 | LGB는 nMAE, XGB는 FiCR 강점 |
+| V3 ensemble - LGB Mixed | +0.0031986600 | -0.0006766306 | +0.0070739500 | 작은 nMAE 양보보다 family blend의 FiCR 이득이 큼 |
+| V3 ensemble - XGB target-composed | +0.0026876994 | +0.0011396006 | +0.0042357977 | blend가 XGB의 두 metric을 모두 개선 |
+
+확정하는 변경:
+
+1. `lgb_spatial_l1_mixed_a225_b025_v3`를 LGB actual anchor로 승격한다.
+2. `lgb_spatial_l1_genw_a225_v3`는 core 성능 후보가 아니라 pure-generation control로 유지한다.
+3. LGB Mixed의 test total은 generation 대비 약 5.5% 높지만 actual total도 `+0.004534` 개선됐다. 기존 volume warning은 risk flag로 유지하되 자동 탈락 근거로 사용하지 않는다.
+4. `xgb_group3_target_composed_v3`는 Cat A2.25보다 total `+0.001537`, 1-nMAE `+0.000887`, FiCR `+0.002187`이므로 단순 diversity slot이 아니라 강한 core family anchor다.
+5. XGB와 LGB의 hidden metric trade-off가 반대 방향으로 확인됐고 최종 V3가 두 atomic 후보보다 높다. V4는 family 제거보다 target별 한계 기여와 weight 안정성을 먼저 측정한다.
+
+남은 한계:
+
+- LGB generation과 Mixed의 full submission 차이는 global mixed policy의 유효성을 보여주지만 어느 target이 이득을 만들었는지는 알 수 없다.
+- XGB target-composed 점수만으로는 G3 α=2.25→2.75 효과를 분리할 수 없다.
+- public 결과로 확인한 방향은 LOFO meta gate를 대체하지 않는다.
 
 ---
 
@@ -68,6 +94,8 @@ V4에서 먼저 해소할 불확실성은 다음 네 가지다.
 | 동일 OOF 반복 선택 | V3의 가장 큰 구조적 위험 | alpha, target-specific 선택, ensemble weight에 LOFO meta-validation 필수 적용 |
 | pooled robust의 group 난이도 혼입 | 9개 target-fold std에 group 간 난이도가 섞임 | target-balanced robust를 주 selection metric으로 추가 |
 | G2 alpha=2.25 고정 | XGB target별 최적 alpha와 충돌 가능 | meta-validation 구축 후 G2 Cat/XGB alpha를 target-only 비교 |
+| LGB Mixed actual sign 미확인 | B0.25가 pure generation보다 actual `+0.004534`, FiCR `+0.008601` | B0.25를 LGB actual anchor로 승격하고 beta target contrast를 alpha보다 먼저 실행 |
+| XGB의 역할이 diversity로만 해석됨 | target-composed가 Cat A2.25보다 actual `+0.001537`, LGB Mixed보다 `+0.000511` | XGB를 core anchor로 유지하고 G3 A2.75 효과만 target/component 단위로 분리 |
 
 ### 2.2 조건부로 반영하는 항목
 
@@ -213,7 +241,14 @@ Control이 없거나 artifact integrity가 실패하면 자동 PASS하지 않고
 - `cat_spatial_mae_genw_a225_v3`
 - `cat_g1_hardened_only_experiment_v3`
 - `cat_g3_a275_only_experiment_v3`
+- `lgb_spatial_l1_genw_a225_v3`
+- `lgb_spatial_l1_mixed_a225_b025_v3`
+- `xgb_group3_target_composed_v3`
 - `gbdt_weighted_ensemble_v3`
+
+2026-07-14 추가 제출의 계산 근거와 contrast는 다음 실행 완료 notebook을 source로 유지한다.
+
+- `reports/submission_experiment_2026-07-14/gbdt_v3_core_actual_score_analysis.ipynb`
 
 검증 항목:
 
@@ -312,10 +347,12 @@ run_meta_validation(
 | `gbdt_v4_info_g1_basic_restore` | G1 Cat hardened → basic, weight 유지 | G1 hardening을 ensemble에서도 제거해야 하는가? |
 | `gbdt_v4_info_g2_no_lgb_mixed` | G2 LGB 제거, Cat/XGB 비율 재정규화 | G2 LGB의 한계 기여가 양수인가? |
 | `gbdt_v4_info_g2_lgb_mixed_only` | G2 LGB 1.0 | LGB 단독 효과와 pair interaction은 무엇인가? |
+| `gbdt_v4_info_g2_lgb_b050_component` | G2 LGB component만 B0.25→B0.50, weight 유지 | global Mixed 이득 안에서 beta 공격성이 G2에도 필요한가? |
 | `gbdt_v4_info_g3_no_lgb_mixed` | G3 LGB 제거, Cat/XGB 비율 유지 | G3 LGB 5%가 필요한가? |
 | `gbdt_v4_info_g3_cat_a275_only` | G3 Cat A2.75 1.0 | G3 XGB diversity가 실제로 필요한가? |
+| `gbdt_v4_info_g3_xgb_a225_component` | G3 XGB component만 A2.75→A2.25, weight 유지 | XGB composed의 강한 actual에 G3 high-alpha가 기여했는가? |
 
-이 run들은 OOF/meta 분석을 먼저 생성한다. 실제 제출은 서로 다른 결정을 해제하는 run만 선택하며 다섯 개를 자동으로 모두 제출하지 않는다.
+이 run들은 OOF/meta 분석을 먼저 생성한다. 실제 제출은 서로 다른 결정을 해제하는 run만 선택하며 표의 run을 자동으로 모두 제출하지 않는다. LGB global Mixed sign과 XGB full-candidate strength는 이미 확인됐으므로 같은 full submission을 반복하지 않고 target/component 단위로 남은 불확실성을 분해한다.
 
 ### 6.2 Group 2 alpha unlock
 
@@ -352,7 +389,7 @@ Alpha와 family weight를 한 결정에서 동시에 바꾸지 않는다. 기존
 ### 7.1 G3 alpha bracket
 
 - G3 Cat: A2.50/A2.75/A3.00을 비교한다.
-- G3 XGB: Phase 2 family 기여 분석에서 XGB가 남을 때만 A2.50/A2.75/A3.00을 비교한다.
+- G3 XGB: 신규 학습 전에 기존 A2.25 artifact로 `gbdt_v4_info_g3_xgb_a225_component`를 구성해 현재 A2.75 component와 비교한다. A2.75의 target-only/meta 방향이 양수이고 Phase 2 family 기여 분석에서도 XGB가 남을 때만 A2.50/A2.75/A3.00을 비교한다.
 
 Alpha와 family weight를 한 결정에서 동시에 바꾸지 않는다. Meta split에서 선택 alpha가 양 끝점을 오가면 A2.75를 유지하고 2.625/2.875 같은 추가 grid를 열지 않는다.
 
@@ -368,13 +405,21 @@ V3에서 LGB에만 확인한 mixed weight를 CatBoost에 제한적으로 이식�
 
 ### 7.3 LightGBM mixed boundary
 
-후보를 다음 세 점으로 제한한다.
+LGB Mixed A2.25/B0.25는 pure generation A2.25보다 actual total `+0.0045341698`, 1-nMAE `+0.0004670889`, FiCR `+0.0086012508`로 global sign test를 통과했다. 따라서 pure generation을 다시 core 후보로 비교하지 않고 B0.25를 actual anchor로 사용한다.
+
+신규 학습 전에 기존 `lgb_spatial_l1_mixed_a225_b050_v3` artifact로 `gbdt_v4_info_g2_lgb_b050_component`를 구성해 G2 component의 beta 방향을 먼저 확인한다. 이 target-only/meta 결과에 따라 신규 후보를 연다.
+
+- B0.25가 B0.50보다 우세: `lgb_spatial_l1_mixed_a225_b010_v4` 실행
+- B0.50이 우세: `lgb_spatial_l1_mixed_a250_b050_v4`만 alpha contrast로 실행
+- 차이 절댓값이 0.0003 미만: beta 축 종료, `lgb_spatial_l1_mixed_a250_b025_v4` 한 점만 alpha contrast로 허용
+
+조건부 신규 후보는 다음 세 점을 상한으로 한다.
 
 - `lgb_spatial_l1_mixed_a225_b010_v4`
 - `lgb_spatial_l1_mixed_a250_b025_v4`
 - `lgb_spatial_l1_mixed_a250_b050_v4`
 
-Alpha와 beta의 효과를 한 번에 추정하지 않는다. 기존 A2.25/B0.25 V3 artifact를 포함한 직교 contrast로 slope만 확인한다. Meta gate가 실패하면 A2.75나 추가 beta로 확장하지 않는다.
+Alpha와 beta의 효과를 한 번에 추정하지 않는다. 동일 beta 안에서 alpha를 비교하고, 동일 alpha 안에서 beta를 비교한다. Meta gate가 실패하면 A2.75나 추가 beta로 확장하지 않는다. B0.25의 generation 대비 약 `+5.5%` test total movement는 distribution warning으로 계속 기록하되 실제 개선이 확인됐으므로 자동 탈락시키지 않는다.
 
 ### 7.4 Objective diversity
 
@@ -430,6 +475,8 @@ raw_weight = base_weight * (1 + gamma * cf * margin)
 ---
 
 ## 8. Phase 4 — Information-first 실제 제출
+
+2026-07-14에 완료한 LGB generation, LGB Mixed B0.25, XGB target-composed의 세 full submission은 V4 catalog 고정 전의 `pre_v4_exploratory_evidence`로 registry에 등록한다. 이 결과는 global policy/family 방향을 정하는 근거지만 target 하나·factor 하나 confirmatory run을 대체하지 않는다. 같은 세 파일은 다시 제출하지 않는다.
 
 ### 8.1 Submit-ready 체크리스트
 
@@ -925,7 +972,7 @@ reports/gbdt_weighted_ensemble_v4_report_ko.md
 ### 실험 완료
 
 - 실제 제출마다 사전 가설, parent, contrast, meta result 존재
-- target 하나/factor 하나 원칙 위반 0건
+- V4 catalog 고정 이후 confirmatory 제출의 target 하나/factor 하나 원칙 위반 0건
 - 동일 hash 중복 제출 0건
 - 실제 결과가 있는 run의 decision/interpretation 기록률 100%
 
