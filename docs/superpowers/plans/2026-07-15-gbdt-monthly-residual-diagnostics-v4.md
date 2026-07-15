@@ -533,7 +533,7 @@ Stage only the new diagnostics artifacts and scope test. Commit: `data: publish 
 - Consumes: bounded `gbdt_monthly_residual_diagnostics_v4` JSON.
 - Produces: dedicated dashboard route, full `YYYY-MM` prediction/validation labels, and linked detailed CSV artifacts.
 
-- [ ] **Step 1: Write failing dashboard renderer and label tests**
+- [x] **Step 1: Write failing dashboard renderer and label tests**
 
 ```python
 def test_dashboard_has_monthly_residual_diagnostics_view_and_full_period_labels() -> None:
@@ -552,11 +552,11 @@ def test_dashboard_manifest_includes_bounded_monthly_diagnostics() -> None:
     assert (REPORTS / "results_manifest.json").stat().st_size < 4_000_000
 ```
 
-- [ ] **Step 2: Run tests and verify RED**
+- [x] **Step 2: Run tests and verify RED**
 
 Run: `uv run --with pytest pytest -q tests/test_v4_dashboard_scope.py -k 'monthly_residual or full_period'`
 
-- [ ] **Step 3: Implement the renderer and route**
+- [x] **Step 3: Implement the renderer and route**
 
 `renderGbdtMonthlyResidualDiagnosticsV4` must populate the generic analysis canvas with:
 
@@ -570,7 +570,7 @@ Run: `uv run --with pytest pytest -q tests/test_v4_dashboard_scope.py -k 'monthl
 
 Update `buildMonthlyCombinedRows` to keep the full `YYYY-MM` string, remove both 12-row truncations, and sort with `String(a.month).localeCompare(String(b.month))`.
 
-- [ ] **Step 4: Rebuild dashboard, update usage docs, and run dashboard tests**
+- [x] **Step 4: Rebuild dashboard, update usage docs, and run dashboard tests**
 
 Run:
 
@@ -579,7 +579,7 @@ uv run --with pandas python -c "from report_results import build_dashboard; buil
 uv run --with pytest pytest -q tests/test_v4_dashboard_scope.py tests/test_v2_v3_dashboard_scope.py
 ```
 
-- [ ] **Step 5: Commit dashboard changes**
+- [x] **Step 5: Commit dashboard changes**
 
 Commit: `feat: add monthly residual diagnostics dashboard`.
 

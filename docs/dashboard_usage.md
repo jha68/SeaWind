@@ -37,6 +37,18 @@ V4 core의 최종 종료 결정은 별도 analysis run으로 고정되어 있습
 - V4 prediction/submission: `NOT_CREATED_BY_GATE`
 - source: `reports/analysis_runs/gbdt_v4_core_closeout.json`
 
+월별 validation MAE 원인 진단은 전체 호환 GBDT OOF run을 하나의 analysis 화면으로 통합합니다.
+
+- Run ID: `gbdt_monthly_residual_diagnostics_v4`
+- 호환 run: 60개
+- canonical OOF: 48,265행
+- pooled source: 2,895,900행
+- 화면 범위: 연도별 peak consensus, V3 전체 `YYYY-MM` MAE, 상위 5일/stopped 제외 민감도, 발전량 mix 분해, family residual correlation
+- 상세 source: `reports/analysis_runs/gbdt_monthly_residual_diagnostics_v4_*.csv`
+- 한국어 보고서: `reports/gbdt_monthly_residual_diagnostics_v4_report_ko.md`
+
+이 화면은 모델을 재학습하거나 제출 파일을 생성하지 않습니다. 월을 연도 없이 합치면 2023년과 2024년의 서로 다른 이벤트가 섞이므로 원인 해석은 `YYYY-MM` 차트를 기준으로 합니다.
+
 `gbdt_weighted_ensemble_v3` prediction run은 제출 예측의 월별·시간대별 프로필과 OOF 검증 편차 프로필을 함께 게시합니다. 기존 source JSON에 비어 있던 차트 배열은 이미 생성된 submission/OOF artifact로 복구되며 재학습은 필요하지 않습니다.
 
 ## 주요 파일

@@ -1012,7 +1012,7 @@ def publish_diagnostics(result: DiagnosticsResult, root: Path) -> dict[str, Any]
         "report_path": artifact_paths["report_path"],
         "report_ko_path": artifact_paths["report_path"],
     }
-    _write_korean_report(report_path, run)
+    run["report_markdown_ko"] = _write_korean_report(report_path, run)
     json_path = Path(f"{prefix}.json")
     safe_run = write_strict_json(json_path, run)
     return safe_run
@@ -1212,7 +1212,7 @@ def _records(frame: pd.DataFrame) -> list[dict[str, Any]]:
     return json.loads(frame.to_json(orient="records", date_format="iso"))
 
 
-def _write_korean_report(path: Path, run: dict[str, Any]) -> None:
+def _write_korean_report(path: Path, run: dict[str, Any]) -> str:
     quality = run["data_quality"]
     findings = run["verified_findings"]
     consensus_rows = findings["yearly_peak_consensus"]
@@ -1304,6 +1304,7 @@ def _write_korean_report(path: Path, run: dict[str, Any]) -> None:
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+    return text
 
 
 def main() -> None:

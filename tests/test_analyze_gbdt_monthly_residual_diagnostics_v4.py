@@ -339,6 +339,7 @@ def test_publish_diagnostics_writes_bounded_strict_artifacts(tmp_path: Path) -> 
     assert run["verified_findings"]["calendar_peak_consensus"]
     assert len(run["core_peak_detail"]) <= 24
     assert "core_year_month" not in run
+    assert run["report_markdown_ko"].startswith("# GBDT 월별 잔차 진단 V4")
     assert "pooled_residual" not in run
     json.loads(
         (

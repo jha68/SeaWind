@@ -129,3 +129,28 @@ def test_monthly_residual_diagnostics_real_artifact_is_complete() -> None:
         ("kpx_group_2", 1),
         ("kpx_group_3", 1),
     }
+
+
+def test_dashboard_has_monthly_residual_diagnostics_view_and_full_period_labels() -> None:
+    source = (ROOT / "report_results.py").read_text()
+    assert "function renderGbdtMonthlyResidualDiagnosticsV4(run)" in source
+    assert "run.analysis_type === 'gbdt_monthly_residual_diagnostics_v4'" in source
+    monthly_source = source[
+        source.index("function buildMonthlyCombinedRows") : source.index(
+            "function buildHourlyCombinedRows"
+        )
+    ]
+    assert ".slice(0, 12)" not in monthly_source
+    assert "localeCompare" in monthly_source
+
+
+def test_dashboard_manifest_includes_bounded_monthly_diagnostics() -> None:
+    manifest = json.loads((REPORTS / "results_manifest.json").read_text())
+    run = next(
+        row
+        for row in manifest["runs"]
+        if row["run_id"] == "gbdt_monthly_residual_diagnostics_v4"
+    )
+    assert run["data_quality"]["compatible_run_count"] == 60
+    assert (REPORTS / "dashboard.html").stat().st_size < 4_000_000
+    assert (REPORTS / "results_manifest.json").stat().st_size < 4_000_000

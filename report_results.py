@@ -1668,6 +1668,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
     }}
     function monthLabel(value, fallbackIndex) {{
       const raw = String(value || '');
+      if (/^\\d{{4}}-\\d{{2}}$/.test(raw)) return raw;
       const month = raw.includes('-') ? raw.slice(5, 7) : String(fallbackIndex + 1).padStart(2, '0');
       return `${{month}}월`;
     }}
@@ -1677,7 +1678,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         if (!rowsByMonth.has(label)) rowsByMonth.set(label, {{month: label}});
         return rowsByMonth.get(label);
       }};
-      (run.monthly || []).slice(0, 12).forEach((row, idx) => {{
+      (run.monthly || []).forEach((row, idx) => {{
         const out = ensure(monthLabel(row.month, idx));
         targets.forEach(target => {{
           out[`pred_${{target}}`] = row[target];
@@ -1685,14 +1686,14 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       }});
       const deviation = run.validation_deviation || {{}};
       if (deviation.available) {{
-        (deviation.monthly || []).slice(0, 12).forEach((row, idx) => {{
+        (deviation.monthly || []).forEach((row, idx) => {{
           const out = ensure(monthLabel(row.month, idx));
           targets.forEach(target => {{
             out[`mae_${{target}}`] = row[`${{target}}_mae_kwh`];
           }});
         }});
       }}
-      return Array.from(rowsByMonth.values()).sort((a, b) => parseInt(a.month, 10) - parseInt(b.month, 10));
+      return Array.from(rowsByMonth.values()).sort((a, b) => String(a.month).localeCompare(String(b.month)));
     }}
     function buildHourlyCombinedRows(run) {{
       const rowsByHour = new Map();
@@ -2998,9 +2999,163 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtMonthlyResidualDiagnosticsV4(run) {{
+      showRunView('analysis');
+      const quality = run.data_quality || {{}};
+      const context = run.context_audit || {{}};
+      const findings = run.verified_findings || {{}};
+      const yearly = findings.yearly_peak_consensus || [];
+      const calendar = findings.calendar_peak_consensus || [];
+      const anchorDrivers = findings.anchor_peak_drivers || [];
+      const corePeaks = run.core_peak_detail || [];
+      const artifacts = run.artifacts || {{}};
+      const artifactLink = path => path
+        ? `<a href="../${{esc(path)}}" target="_blank" rel="noopener">${{esc(path)}}</a>`
+        : 'N/A';
+
+      setAnalysisSectionText({{
+        analysisChart1Title: '연도별 Peak Month Consensus',
+        analysisChart1Tip: '각 target·연도에서 MAE가 가장 높은 YYYY-MM을 run 단위로 집계합니다. 행 수가 아니라 호환 run 수가 분모입니다.',
+        analysisChart2Title: 'V3 전체 YYYY-MM Validation MAE',
+        analysisChart2Tip: 'V3 anchor의 월별 validation MAE를 연도를 보존해 표시합니다. 서로 다른 연도의 같은 달을 합치지 않습니다.',
+        analysisChart3Title: 'V3 Peak Month 제외 민감도',
+        analysisChart3Tip: '연도별 peak 월의 원 MAE와 상위 5개 고오차 일자·stopped proxy 제외 후 MAE를 비교합니다.',
+        analysisChart4Title: 'Family 잔차 상관과 중복 Cluster',
+        analysisChart4Tip: 'target별 family pair 잔차 상관과 0.995 이상 near-duplicate cluster 수를 함께 봅니다. 높은 상관의 run을 독립 증거로 과대계상하지 않습니다.',
+        analysisTable1Title: 'Core 4 Peak Driver 비교',
+        analysisTable1Tip: 'V3 ensemble과 CatBoost·LightGBM·XGBoost 핵심 후보의 연도별 peak, 상위 5일 기여, 발전량 구성/구간 내부 효과를 비교합니다.',
+        analysisTable2Title: '상위 오류 일자와 상세 Artifact',
+        analysisTable2Tip: 'Core 4의 target별 상위 오류 일자와 전체 60개 run 상세 CSV 경로입니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      const yearlySummary = yearly.map(row => `${{row.target}} ${{row.scope_value}}→${{row.peak_year_month}}`).join(' · ');
+      document.getElementById('analysisNotice').innerHTML =
+        `${{esc(run.description || '')}}<br><strong>검증된 연도별 peak:</strong> ${{esc(yearlySummary)}}`;
+      document.getElementById('analysisCards').innerHTML = [
+        ['Compatible Runs', num(quality.compatible_run_count, 0), `${{num(quality.pooled_source_rows, 0)}} pooled rows`],
+        ['Canonical OOF', num(quality.canonical_oof_rows, 0), `${{esc(quality.status)}} · excluded ${{num(quality.excluded_run_count, 0)}}`],
+        ['Stopped Context', (context.stopped || {{}}).available ? 'READY' : 'UNAVAILABLE', `${{num((context.stopped || {{}}).matched_rows, 0)}} matched`],
+        ['Weather Context', (context.weather || {{}}).available ? 'READY' : 'UNAVAILABLE', `${{num((context.weather || {{}}).missing_scada_rows, 0)}} missing SCADA rows`]
+      ].map(card => `<div class="card"><div class="label">${{card[0]}}</div><div class="value">${{card[1]}}</div><div class="sub">${{card[2]}}</div></div>`).join('');
+
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        yearly,
+        row => `${{row.target.replace('kpx_group_', 'G')}} ${{row.scope_value}} · ${{row.peak_year_month}}`,
+        row => row.share,
+        row => colors[row.target] || colors.total,
+        value => pct(value, 0),
+        'yearly peak month consensus share'
+      );
+
+      const monthMap = new Map();
+      (run.anchor_year_month || []).forEach(row => {{
+        if (!monthMap.has(row.year_month)) monthMap.set(row.year_month, {{year_month: row.year_month}});
+        monthMap.get(row.year_month)[row.target] = row.mae;
+      }});
+      const anchorMonthly = Array.from(monthMap.values()).sort((a, b) => String(a.year_month).localeCompare(String(b.year_month)));
+      renderLineChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        anchorMonthly,
+        'year_month',
+        targets.map(target => ({{key: target, color: colors[target]}})),
+        'V3 validation MAE by YYYY-MM'
+      );
+      document.getElementById('analysisGenerationByRegimeChart').innerHTML +=
+        '<div class="legend"><span style="--c:#0f766e">G1 MAE</span><span style="--c:#2563eb">G2 MAE</span><span style="--c:#b45309">G3 MAE</span></div>';
+
+      const sensitivityRows = anchorDrivers.map(row => ({{
+        label: `${{row.target.replace('kpx_group_', 'G')}} ${{row.year_month}}`,
+        raw_mae: row.mae,
+        excluding_top5: row.mae_excluding_top5_days,
+        excluding_stopped: row.mae_excluding_stopped
+      }}));
+      renderLineChart(
+        document.getElementById('analysisCorrelationChart'),
+        sensitivityRows,
+        'label',
+        [
+          {{key: 'raw_mae', color: '#0f172a'}},
+          {{key: 'excluding_top5', color: '#dc2626', dash: '5 4'}},
+          {{key: 'excluding_stopped', color: '#2563eb', dash: '2 3'}}
+        ],
+        'peak month MAE sensitivity'
+      );
+      document.getElementById('analysisCorrelationChart').innerHTML +=
+        '<div class="legend"><span style="--c:#0f172a">Raw MAE</span><span style="--c:#dc2626">상위 5일 제외</span><span style="--c:#2563eb">Stopped 제외</span></div>';
+
+      const correlationRows = (run.family_correlation || [])
+        .slice()
+        .sort((a, b) => Number(a.median_correlation) - Number(b.median_correlation))
+        .slice(0, 12)
+        .map(row => [
+          esc(row.target.replace('kpx_group_', 'G')),
+          esc(row.family_pair),
+          num(row.median_correlation, 4),
+          num(row.pair_count, 0),
+          'family pair'
+        ]);
+      const clusterCounts = {{}};
+      (run.cluster_representatives || []).forEach(row => {{
+        clusterCounts[row.target] = (clusterCounts[row.target] || 0) + 1;
+      }});
+      targets.forEach(target => correlationRows.push([
+        esc(target.replace('kpx_group_', 'G')),
+        '0.995 cluster representatives',
+        '-',
+        num(clusterCounts[target] || 0, 0),
+        'near-duplicate audit'
+      ]));
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Target', 'Family pair / audit', 'Median corr', 'Count', 'Type'],
+        correlationRows
+      );
+
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Run', 'Target', 'Peak', 'MAE', 'Top 5 days', 'Composition', 'Within-bin'],
+        corePeaks.map(row => {{
+          const observed = Number(row.observed_mae_delta);
+          const compositionShare = Number.isFinite(observed) && Math.abs(observed) > 1e-12
+            ? Number(row.composition_effect) / observed
+            : null;
+          const withinShare = Number.isFinite(observed) && Math.abs(observed) > 1e-12
+            ? Number(row.within_bin_effect) / observed
+            : null;
+          return [
+            esc(row.run_id),
+            esc(row.target),
+            esc(row.year_month),
+            num(row.mae, 1),
+            pct(row.top5_day_error_contribution, 1),
+            pct(compositionShare, 1),
+            pct(withinShare, 1)
+          ];
+        }})
+      );
+
+      const detailRows = (run.core_top_days || [])
+        .slice()
+        .sort((a, b) => Number(b.daily_abs_error) - Number(a.daily_abs_error))
+        .slice(0, 15)
+        .map(row => [
+          esc(`${{row.run_id}} · ${{row.target}}`),
+          esc(row.date),
+          `${{num(row.daily_abs_error, 1)}} kWh abs error`
+        ]);
+      Object.entries(artifacts).filter(([name]) => name.endsWith('_path')).forEach(([name, path]) => {{
+        detailRows.push(['Artifact', esc(name), artifactLink(path)]);
+      }});
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Run / Type', 'Date / Artifact', 'Value / Path'],
+        detailRows
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'gbdt_v3_ensemble_diagnostics') {{
         renderGbdtV3EnsembleDiagnostics(run);
+      }} else if (run.analysis_type === 'gbdt_monthly_residual_diagnostics_v4') {{
+        renderGbdtMonthlyResidualDiagnosticsV4(run);
       }} else if (run.analysis_type === 'gbdt_v4_phase4_confirmatory') {{
         renderGbdtV4Phase4Confirmatory(run);
       }} else if (run.analysis_type === 'gbdt_v4_phase5_gate') {{
@@ -3253,7 +3408,10 @@ def build_dashboard() -> None:
         "runs": runs,
     }
     data = json_safe(data)
-    MANIFEST_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    MANIFEST_PATH.write_text(
+        json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+        encoding="utf-8",
+    )
     DASHBOARD_PATH.write_text(build_dashboard_html(data), encoding="utf-8")
 
 
