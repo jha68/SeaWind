@@ -90,3 +90,42 @@ def test_dashboard_publishes_terminal_v4_core_closeout() -> None:
     assert "run.analysis_type === 'gbdt_v4_core_closeout'" in source
     assert '"run_id": "gbdt_v4_core_closeout"' in html
     assert '"promotion_decision": "RETAIN_V3"' in html
+
+
+def test_monthly_residual_diagnostics_real_artifact_is_complete() -> None:
+    run = json.loads(
+        (
+            REPORTS
+            / "analysis_runs/gbdt_monthly_residual_diagnostics_v4.json"
+        ).read_text()
+    )
+    assert run["data_quality"]["compatible_run_count"] == 60
+    assert run["data_quality"]["canonical_oof_rows"] == 48265
+    assert run["data_quality"]["pooled_source_rows"] == 2895900
+    assert run["data_quality"]["excluded_run_count"] == 0
+    assert run["context_audit"]["stopped"]["available"] is True
+    assert run["context_audit"]["weather"]["available"] is True
+    assert {row["target"] for row in run["consensus_peak"]} == {
+        "kpx_group_1",
+        "kpx_group_2",
+        "kpx_group_3",
+    }
+    assert {
+        (row["target"], row["scope_value"], row["peak_year_month"])
+        for row in run["verified_findings"]["yearly_peak_consensus"]
+    } == {
+        ("kpx_group_1", "2023", "2023-12"),
+        ("kpx_group_1", "2024", "2024-01"),
+        ("kpx_group_2", "2023", "2023-12"),
+        ("kpx_group_2", "2024", "2024-01"),
+        ("kpx_group_3", "2023", "2023-11"),
+        ("kpx_group_3", "2024", "2024-01"),
+    }
+    assert {
+        (row["target"], row["peak_calendar_month"])
+        for row in run["verified_findings"]["calendar_peak_consensus"]
+    } == {
+        ("kpx_group_1", 1),
+        ("kpx_group_2", 1),
+        ("kpx_group_3", 1),
+    }

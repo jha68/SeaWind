@@ -223,6 +223,19 @@ def test_partial_optional_context_is_disabled_not_imputed() -> None:
     assert joined["stopped_proxy"].isna().all()
 
 
+def test_optional_context_allows_unique_extra_source_rows() -> None:
+    canonical = build_base_context(normalized_fixture_oof())
+    stopped = canonical[OOF_KEYS].copy()
+    stopped["predicted_label"] = 0
+    extra = stopped.iloc[[-1]].copy()
+    extra["forecast_kst_dtm"] += pd.Timedelta(days=1)
+    stopped = pd.concat([stopped, extra], ignore_index=True)
+    joined, audit = join_optional_context(canonical, stopped=stopped, weather=None)
+    assert audit["stopped"]["available"] is True
+    assert audit["stopped"]["extra_source_rows"] == 1
+    assert joined["stopped_proxy"].eq(0).all()
+
+
 def test_event_precedence_is_stopped_then_top5_then_normal() -> None:
     frame = diagnostic_fixture()
     marked = mark_top_error_days(frame, top_n=1)
@@ -244,6 +257,7 @@ def test_year_month_metrics_include_event_sensitivity() -> None:
     assert row["mae"] == pytest.approx(300.0)
     assert row["mae_excluding_top5_days"] < row["mae"]
     assert row["top5_day_error_contribution"] > 0
+    assert tables.top_days["is_top_error_day"].all()
 
 
 def test_generation_mix_decomposition_reconciles_exactly() -> None:
@@ -321,6 +335,10 @@ def test_publish_diagnostics_writes_bounded_strict_artifacts(tmp_path: Path) -> 
     assert run["run_id"] == "gbdt_monthly_residual_diagnostics_v4"
     assert run["data_quality"]["status"] == "PASS"
     assert len(run["anchor_year_month"]) <= 66
+    assert run["verified_findings"]["yearly_peak_consensus"]
+    assert run["verified_findings"]["calendar_peak_consensus"]
+    assert len(run["core_peak_detail"]) <= 24
+    assert "core_year_month" not in run
     assert "pooled_residual" not in run
     json.loads(
         (

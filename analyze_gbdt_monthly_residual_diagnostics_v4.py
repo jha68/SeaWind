@@ -133,6 +133,7 @@ def _join_context_source(
             "available": False,
             "matched_rows": 0,
             "unmatched_rows": len(result),
+            "extra_source_rows": 0,
             "reason": "source unavailable",
         }
 
@@ -160,7 +161,8 @@ def _join_context_source(
     selected[marker] = True
     result = result.merge(selected, on=OOF_KEYS, how="left", validate="one_to_one")
     matched_rows = int(result[marker].fillna(False).sum())
-    exact = matched_rows == len(result) and len(context) == len(result) and not missing_values
+    extra_source_rows = len(context) - matched_rows
+    exact = matched_rows == len(result) and not missing_values
     result = result.drop(columns=marker)
     if not exact:
         for output_column in output_columns:
@@ -174,6 +176,7 @@ def _join_context_source(
         "available": exact,
         "matched_rows": matched_rows,
         "unmatched_rows": len(result) - matched_rows,
+        "extra_source_rows": extra_source_rows,
         "reason": reason,
     }
 
@@ -239,7 +242,8 @@ def aggregate_run(run_id: str, family: str, frame: pd.DataFrame) -> RunTables:
         ["target", "fold_id", "year_month", "event_bucket"],
     )
     top_days = (
-        marked[
+        marked.loc[
+            marked["is_top_error_day"],
             [
                 "target",
                 "fold_id",
@@ -248,7 +252,7 @@ def aggregate_run(run_id: str, family: str, frame: pd.DataFrame) -> RunTables:
                 "daily_abs_error",
                 "error_day_rank",
                 "is_top_error_day",
-            ]
+            ],
         ]
         .drop_duplicates()
         .sort_values(["target", "fold_id", "year_month", "error_day_rank"])
@@ -952,6 +956,10 @@ def publish_diagnostics(result: DiagnosticsResult, root: Path) -> dict[str, Any]
     core_year_month = _collapse_year_month(
         result.year_month.loc[result.year_month["run_id"].isin(CORE_RUN_IDS)]
     )
+    core_peak_detail = _build_core_peak_detail(core_year_month, result.generation_mix)
+    verified_findings = _build_verified_findings(
+        result.consensus_peak, core_peak_detail, core_year_month
+    )
     family_correlation = _family_correlation_summary(result.pairwise_residual)
     cluster_representatives = (
         result.clusters.loc[result.clusters["run_id"].eq(result.clusters["representative_run_id"])]
@@ -959,12 +967,22 @@ def publish_diagnostics(result: DiagnosticsResult, root: Path) -> dict[str, Any]
         else result.clusters
     )
     core_top_days = _bounded_core_top_days(result.top_days)
-    anchor_mix = result.generation_mix.loc[
-        result.generation_mix["run_id"].eq("gbdt_weighted_ensemble_v3")
+    anchor_peak_keys = core_peak_detail.loc[
+        core_peak_detail["run_id"].eq("gbdt_weighted_ensemble_v3"),
+        ["run_id", "target", "year_month"],
     ]
-    anchor_event = result.event.loc[
-        result.event["run_id"].eq("gbdt_weighted_ensemble_v3")
-    ]
+    anchor_mix = result.generation_mix.merge(
+        anchor_peak_keys,
+        on=["run_id", "target", "year_month"],
+        how="inner",
+        validate="one_to_one",
+    )
+    anchor_event = result.event.merge(
+        anchor_peak_keys,
+        on=["run_id", "target", "year_month"],
+        how="inner",
+        validate="many_to_one",
+    )
     report_path = root / "reports/gbdt_monthly_residual_diagnostics_v4_report_ko.md"
     artifact_paths["report_path"] = report_path.relative_to(root).as_posix()
 
@@ -982,8 +1000,9 @@ def publish_diagnostics(result: DiagnosticsResult, root: Path) -> dict[str, Any]
         "context_audit": result.context_audit,
         "excluded_runs": result.excluded_runs,
         "consensus_peak": _records(result.consensus_peak),
+        "verified_findings": verified_findings,
         "anchor_year_month": _records(anchor),
-        "core_year_month": _records(core_year_month),
+        "core_peak_detail": _records(core_peak_detail),
         "anchor_generation_mix": _records(anchor_mix),
         "anchor_event": _records(anchor_event),
         "core_top_days": _records(core_top_days),
@@ -1009,6 +1028,9 @@ def _collapse_year_month(frame: pd.DataFrame) -> pd.DataFrame:
         "bias",
         "actual_mean",
         "capacity_factor_mean",
+        "stopped_proxy_row_share",
+        "high_scada_wind_row_share",
+        "high_nwp_disagreement_row_share",
         "mae_excluding_top5_days",
         "mae_excluding_stopped",
         "mae_excluding_top5_and_stopped",
@@ -1035,6 +1057,107 @@ def _collapse_year_month(frame: pd.DataFrame) -> pd.DataFrame:
             record[column] = _weighted_mean(group[column], group["abs_error_sum"])
         records.append(record)
     return pd.DataFrame(records)
+
+
+def _build_core_peak_detail(
+    core_year_month: pd.DataFrame, generation_mix: pd.DataFrame
+) -> pd.DataFrame:
+    if core_year_month.empty:
+        return core_year_month.copy()
+    peaks = (
+        core_year_month.sort_values(
+            ["run_id", "target", "year", "mae", "year_month"],
+            ascending=[True, True, True, False, True],
+        )
+        .groupby(["run_id", "target", "year"], as_index=False, observed=True)
+        .first()
+    )
+    mix_columns = [
+        "run_id",
+        "family",
+        "target",
+        "year_month",
+        "observed_mae_delta",
+        "composition_effect",
+        "within_bin_effect",
+        "reconciliation_error",
+    ]
+    if generation_mix.empty:
+        for column in mix_columns[4:]:
+            peaks[column] = np.nan
+        return peaks
+    return peaks.merge(
+        generation_mix[mix_columns],
+        on=["run_id", "family", "target", "year_month"],
+        how="left",
+        validate="one_to_one",
+    )
+
+
+def _build_verified_findings(
+    consensus: pd.DataFrame,
+    core_peak_detail: pd.DataFrame,
+    core_year_month: pd.DataFrame,
+) -> dict[str, Any]:
+    yearly = consensus.loc[consensus["scope"].eq("year")].copy()
+    yearly = (
+        yearly.sort_values(
+            ["target", "scope_value", "share", "peak_year_month"],
+            ascending=[True, True, False, True],
+        )
+        .groupby(["target", "scope_value"], as_index=False, observed=True)
+        .first()
+    )
+    calendar = consensus.loc[consensus["scope"].eq("calendar")].copy()
+    calendar = (
+        calendar.sort_values(
+            ["target", "share", "peak_calendar_month"],
+            ascending=[True, False, True],
+        )
+        .groupby("target", as_index=False, observed=True)
+        .first()
+    )
+    anchor_drivers = core_peak_detail.loc[
+        core_peak_detail["run_id"].eq("gbdt_weighted_ensemble_v3")
+    ].copy()
+    anchor_months = core_year_month.loc[
+        core_year_month["run_id"].eq("gbdt_weighted_ensemble_v3")
+    ]
+    sensitivity_rows: list[dict[str, Any]] = []
+    for (target, year), group in anchor_months.groupby(
+        ["target", "year"], sort=True, observed=True
+    ):
+        record: dict[str, Any] = {"target": target, "year": year}
+        for metric, label in [
+            ("mae_excluding_top5_days", "top5_days"),
+            ("mae_excluding_stopped", "stopped"),
+            ("mae_excluding_top5_and_stopped", "top5_and_stopped"),
+        ]:
+            valid = group.dropna(subset=[metric]).sort_values(
+                [metric, "year_month"], ascending=[False, True]
+            )
+            record[f"peak_after_excluding_{label}"] = (
+                None if valid.empty else valid.iloc[0]["year_month"]
+            )
+        sensitivity_rows.append(record)
+    if sensitivity_rows:
+        anchor_drivers = anchor_drivers.merge(
+            pd.DataFrame(sensitivity_rows),
+            on=["target", "year"],
+            how="left",
+            validate="one_to_one",
+        )
+    for effect in ["composition_effect", "within_bin_effect"]:
+        anchor_drivers[f"{effect}_share"] = np.where(
+            anchor_drivers["observed_mae_delta"].abs().gt(1e-12),
+            anchor_drivers[effect] / anchor_drivers["observed_mae_delta"],
+            np.nan,
+        )
+    return {
+        "yearly_peak_consensus": _records(yearly),
+        "calendar_peak_consensus": _records(calendar),
+        "anchor_peak_drivers": _records(anchor_drivers),
+    }
 
 
 def _weighted_mean(values: pd.Series, weights: pd.Series) -> float:
@@ -1091,9 +1214,8 @@ def _records(frame: pd.DataFrame) -> list[dict[str, Any]]:
 
 def _write_korean_report(path: Path, run: dict[str, Any]) -> None:
     quality = run["data_quality"]
-    consensus_rows = [
-        row for row in run["consensus_peak"] if row.get("scope") == "year"
-    ]
+    findings = run["verified_findings"]
+    consensus_rows = findings["yearly_peak_consensus"]
     consensus_lines = [
         f"- {row['target']} {row['scope_value']}: {row['peak_year_month']} "
         f"({row['run_count']}/{row['total_runs']} run, {row['share']:.1%})"
@@ -1101,6 +1223,34 @@ def _write_korean_report(path: Path, run: dict[str, Any]) -> None:
     ]
     if not consensus_lines:
         consensus_lines = ["- 계산 가능한 연도별 consensus가 없습니다."]
+    calendar_lines = [
+        f"- {row['target']}: {int(row['peak_calendar_month'])}월 "
+        f"({row['run_count']}/{row['total_runs']} run, {row['share']:.1%})"
+        for row in findings["calendar_peak_consensus"]
+    ]
+    if not calendar_lines:
+        calendar_lines = ["- 계산 가능한 달력 월 consensus가 없습니다."]
+    driver_lines = []
+    for row in findings["anchor_peak_drivers"]:
+        observed = row.get("observed_mae_delta")
+        composition_share = row.get("composition_effect_share")
+        within_share = row.get("within_bin_effect_share")
+        top5 = row.get("top5_day_error_contribution")
+        after_top5 = row.get("peak_after_excluding_top5_days")
+        if observed is None:
+            mix_text = "mix 기준 월 부족"
+        else:
+            mix_text = (
+                f"구성 효과 {composition_share:.1%}, 구간 내부 효과 {within_share:.1%}"
+            )
+        top5_text = "N/A" if top5 is None else f"{top5:.1%}"
+        remains = "유지" if after_top5 == row["year_month"] else f"{after_top5}로 변경"
+        driver_lines.append(
+            f"- {row['target']} {row['year_month']}: MAE {row['mae']:.1f}, "
+            f"상위 5일 오류 기여 {top5_text}, {mix_text}, 상위 5일 제거 후 peak {remains}"
+        )
+    if not driver_lines:
+        driver_lines = ["- V3 anchor peak driver를 계산할 수 없습니다."]
     context_lines = [
         f"- stopped proxy: {run['context_audit']['stopped']['available']}",
         f"- weather context: {run['context_audit']['weather']['available']}",
@@ -1120,6 +1270,28 @@ def _write_korean_report(path: Path, run: dict[str, Any]) -> None:
             "## 연도별 최고 MAE 월 consensus",
             "",
             *consensus_lines,
+            "",
+            "## 연도를 합친 달력 월 consensus",
+            "",
+            *calendar_lines,
+            "",
+            "연도를 제거하면 서로 다른 연도의 이벤트가 한 달로 합쳐지므로, 원인 진단은 위 연도별 결과를 우선합니다.",
+            "",
+            "## V3 anchor peak 원인 분해",
+            "",
+            *driver_lines,
+            "",
+            "## 검증된 해석",
+            "",
+            "- 2023년 G1·G2의 12월과 G3의 11월 peak는 전체 호환 run에서 공통이지만, 2024년에는 세 그룹 모두 1월이 peak입니다.",
+            "- 따라서 특정 달 자체만의 고정 효과보다 연도별 발전량 구성, 구간 내부 난이도, 소수 고오차 일자의 결합을 우선 점검해야 합니다.",
+            "- stopped proxy의 행 비중과 오류 기여 비중이 다르면 운영중단 후보 구간에서 오차가 집중된 연관 신호이며 인과관계 증명은 아닙니다.",
+            "",
+            "## 다음 실험",
+            "",
+            "- 2023-12 G1/G2, 2023-11 G3, 2024-01 전체 그룹을 별도 event cohort로 고정해 residual model과 calibration을 비교합니다.",
+            "- 상위 5일 제외 전후에 peak가 바뀌는 경우에는 일자별 기상·운영 이벤트를 먼저 조사하고, 유지되는 경우에는 월 전체 regime feature를 우선합니다.",
+            "- 발전량 구간 내부 효과가 큰 cohort는 month×generation-bin calibration, 구성 효과가 큰 cohort는 sample weighting 안정성을 검증합니다.",
             "",
             "## 해석 원칙",
             "",

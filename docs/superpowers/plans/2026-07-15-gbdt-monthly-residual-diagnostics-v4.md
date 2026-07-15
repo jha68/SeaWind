@@ -478,7 +478,7 @@ Commit: `git commit -am 'feat: publish pooled monthly diagnostics'`.
 - Consumes: all current real run OOF files and shared train context.
 - Produces: source-backed tracked artifacts with 60 compatible runs and 2,895,900 reconciled source rows.
 
-- [ ] **Step 1: Add failing real-artifact scope tests**
+- [x] **Step 1: Add failing real-artifact scope tests**
 
 ```python
 def test_monthly_residual_diagnostics_real_artifact_is_complete() -> None:
@@ -490,11 +490,11 @@ def test_monthly_residual_diagnostics_real_artifact_is_complete() -> None:
     assert {row["target"] for row in run["consensus_peak"]} == {"kpx_group_1", "kpx_group_2", "kpx_group_3"}
 ```
 
-- [ ] **Step 2: Run the scope test and verify RED because the artifact is absent**
+- [x] **Step 2: Run the scope test and verify RED because the artifact is absent**
 
 Run: `uv run --with pytest pytest -q tests/test_v4_dashboard_scope.py -k monthly_residual`
 
-- [ ] **Step 3: Execute the real publisher**
+- [x] **Step 3: Execute the real publisher**
 
 Run:
 
@@ -510,11 +510,11 @@ Expected audit:
 - excluded runs: `0`
 - stopped and weather context join status: `available`
 
-- [ ] **Step 4: Reconcile output tables and run scope tests**
+- [x] **Step 4: Reconcile output tables and run scope tests**
 
 Run strict `jq` checks for run counts, source-row counts, absent non-finite values, and artifact paths. Run `uv run --with pytest pytest -q tests/test_v4_dashboard_scope.py -k monthly_residual` and expect PASS.
 
-- [ ] **Step 5: Commit generated analysis artifacts**
+- [x] **Step 5: Commit generated analysis artifacts**
 
 Stage only the new diagnostics artifacts and scope test. Commit: `data: publish monthly residual diagnostics v4`.
 
