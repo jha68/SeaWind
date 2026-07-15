@@ -1,4 +1,7 @@
-# GBDT Upgrade V5 Design
+# GBDT Upgrade V5 Design — Revision 1
+
+Revision date: 2026-07-15
+Status: approved design revision; implementation not started
 
 ## Goal
 
@@ -13,6 +16,14 @@ Three approaches were considered.
 3. Make official/FiCR diagnostics a hard gate before any V5 forecast-model training. This delays candidate training but prevents MAE-centered prioritization from conflicting with the leaderboard evidence that FiCR separates the strongest submissions.
 
 Option 3 is selected. Phase 0 through Phase 2 produce no new forecast-model run. Their results can reorder, narrow, or close the Phase 3 candidate branches.
+
+The Revision 1 feedback was evaluated through three alternatives:
+
+1. Rename the ambiguous metrics and add leakage warnings while leaving the evaluation topology unchanged. This is cheap but leaves hypothesis-selection and conditional-composition bias unresolved.
+2. Preserve the seven-phase structure while adding directional/cap-aware FiCR evidence, hypothesis freeze, forward-nested evaluation, lineage-aware public evidence, and equivalent deterministic confirmation. This closes the important validity gaps without reopening the frozen fold schema.
+3. Create a new blind holdout and redesign the fold schema. This offers stronger independent confirmation but is not credible after 2024-01 has already influenced discovery and would invalidate V3/V4 comparability.
+
+Revision 1 selects option 2. The original Phase 3 catalog sizes remain maximum budgets, not mandatory run counts; Phase 0 through Phase 2 may close or simplify branches before training.
 
 ## Evidence Carried Forward
 
@@ -48,7 +59,11 @@ actual >= 0.10 * C
 For official rows:
 
 ```text
-error_rate = abs(prediction - actual) / C
+signed_error_rate = (prediction - actual) / C
+error_rate = abs(signed_error_rate)
+direction = overprediction when signed_error_rate > 0
+            underprediction when signed_error_rate < 0
+            exact when signed_error_rate = 0
 unit_price = 4 when error_rate <= 0.06
              3 when 0.06 < error_rate <= 0.08
              0 when error_rate > 0.08
@@ -77,26 +92,59 @@ capacity_normalized_bias = mean(prediction - actual) / capacity
 
 The metric is descriptive. A mean bias near a FiCR boundary does not prove that individual row errors cluster around that boundary; the error-rate distribution and actual-weighted mass must confirm it.
 
-### Recoverable FiCR Mass
+### Directional and cap-aware FiCR recovery
 
-V5 defines four boundary metrics over official actual-generation mass.
+Every boundary and tail mass is split by signed error direction. A positive mean bias cannot authorize a downward correction unless the overprediction mass and feasible cross-fitted gain support it.
 
 ```text
-near_6_boundary_mass = actual-weighted share with 0.06 < error_rate <= 0.07
-near_8_boundary_mass = actual-weighted share with 0.08 < error_rate <= 0.10
-recoverable_ficr_mass = near_6_boundary_mass + near_8_boundary_mass
-unrecoverable_tail_mass = actual-weighted share with error_rate > 0.20
+near_6_overprediction_mass  = actual-weighted share with +6% < signed_error_rate <= +7%
+near_6_underprediction_mass = actual-weighted share with -7% <= signed_error_rate < -6%
+near_8_overprediction_mass  = actual-weighted share with +8% < signed_error_rate <= +10%
+near_8_underprediction_mass = actual-weighted share with -10% <= signed_error_rate < -8%
+
+hard_tail_overprediction_mass  = actual-weighted share with signed_error_rate > +20%
+hard_tail_underprediction_mass = actual-weighted share with signed_error_rate < -20%
+hard_tail_mass = hard_tail_overprediction_mass + hard_tail_underprediction_mass
 ```
 
-It also reports the optimistic settlement ceiling of crossing only the nearest boundary:
+`hard_tail` is descriptive, not theoretically unrecoverable.
+
+For a correction cap `c` in `{0.01, 0.02, 0.03}`, a row is recoverable under that cap when an oracle correction in the error-reducing direction, with magnitude at most `c * capacity`, can move it to a better FiCR class. V5 publishes overprediction, underprediction, actual-generation mass, settlement-value gain, and resulting best class separately for every cap.
 
 ```text
-recoverable_ficr_value_ceiling =
-  (sum(actual * 1 for near-6 rows) + sum(actual * 3 for near-8 rows))
+recoverable_under_cap_{1pct|2pct|3pct}_{overprediction|underprediction}_mass
+oracle_gain_under_cap_{1pct|2pct|3pct}
+```
+
+The legacy local-band upper bound is retained only under the explicit name:
+
+```text
+optimistic_boundary_gain_ceiling =
+  (sum(actual * 1 for 6-7% rows) + sum(actual * 3 for 8-10% rows))
   / sum(actual * 4 for all official rows)
 ```
 
-This is a prioritization upper bound, not an expected gain. It assumes no regression on rows already inside a threshold.
+This quantity assumes perfect direction knowledge and ideal recovery of the named bands. It is not the total theoretical FiCR ceiling.
+
+For each cap, V5 distinguishes:
+
+- `oracle_gain_under_cap`: residual direction and optimal row-level correction are known; this is an unattainable diagnostic upper bound
+- `cross_fitted_feasible_gain`: the observed held-out FiCR gain from an inference-safe detector and capped correction; this is an estimate, not a ceiling
+- `oracle_feasible_gap`: oracle gain minus cross-fitted feasible gain; a large gap indicates a detectable-proxy or gating problem
+
+### Detector operating-point metrics
+
+ROC-AUC and PR-AUC are not sufficient for correction selection. At gate coverage budgets of 5% and 10%, V5 reports row and actual-weighted precision, recall, correction coverage, and FiCR-loss capture.
+
+```text
+precision_at_correction_budget_5pct
+precision_at_correction_budget_10pct
+recall_at_correction_budget_10pct
+actual_weighted_recall_at_correction_budget_10pct
+recoverable_ficr_loss_capture_at_budget_10pct
+```
+
+FiCR loss is `actual * (4 - unit_price)`. The capture metric is the share of recoverable FiCR loss contained in the rows selected by the gate. A detector is operationally strong only when the top-10% gate captures at least 25% of recoverable FiCR loss and has at least 1.5× precision lift over prevalence, in addition to the discrimination gates defined later.
 
 ### Actual-weighted FiCR migration
 
@@ -122,9 +170,9 @@ V5 adds focused modules rather than extending the 1,300-line V4 diagnostics entr
 Owns pure, reusable official/FiCR calculations:
 
 - official row masking
-- error-rate bands and FiCR classes
-- actual-weighted bucket summaries
-- Recoverable FiCR Mass and value ceiling
+- signed and absolute error-rate bands and FiCR classes
+- direction-split actual-weighted bucket summaries
+- cap-aware recoverable mass, `oracle_gain_under_cap`, and `optimistic_boundary_gain_ceiling`
 - actual-weighted migration matrices
 - official group/portfolio metric reconciliation with V2
 
@@ -143,13 +191,15 @@ Owns pure diagnostic transforms:
 - FiCR class disagreement
 - family and cluster consensus
 - family winner maps
+- oracle, best-constant, and simple-linear cheap-policy evaluation
+- gate-coverage and correction-distribution shift summaries
 
 ### `regime_context_gbdt_v5.py`
 
 Builds two explicitly separated feature sets.
 
 1. Teacher-only context: SCADA wind and labels derived from actual residual behavior.
-2. Inference-safe context: GFS/LDAPS wind, direction, spread, ramp, time features, base predictions, cross-family disagreement, stopped probability, and cross-target prediction differences.
+2. Inference-safe context: GFS/LDAPS wind, direction, spread, ramp, time features, base predictions, cross-family disagreement, stopped probability, cross-target prediction differences, and family-specific G1-G2 spreads.
 
 Teacher-only columns fail validation if passed to a forecast, calibration, gate, or test-prediction interface.
 
@@ -161,18 +211,63 @@ Orchestrates source discovery, canonical OOF audits, aggregation, bounded public
 
 Evaluates whether a hard-event or broad-regime label can be detected from inference-safe features before an expert model is authorized.
 
-- Positive event prototypes are defined from outer-training history only.
-- Validation-fold residuals never define their own positive label.
+- Boundary-risk, shared-state, and event label rules and thresholds are defined from outer-training history only.
+- Outer-validation residuals may instantiate the frozen label rule for scoring, but cannot change the fitted threshold, model, features, operating point, or prediction.
 - Negatives are matched on target, season, and base-predicted capacity factor.
-- Outputs include ROC-AUC, PR-AUC, prevalence-normalized PR lift, Brier score, calibration, fold stability, and cross-winter transfer.
+- Outputs include ROC-AUC, PR-AUC, prevalence-normalized PR lift, Brier score, calibration, fold stability, cross-winter transfer, correction-budget precision/recall, actual-weighted recall, and FiCR-loss capture.
+
+Boundary risk is a three-class outer-fold target: `inside_6`, `between_6_and_8`, or `outside_8`. It is never an inference feature. The applied correction has the form:
+
+```text
+p_boundary_risk = f(base prediction, NWP, disagreement, direction,
+                    ramp, family spread, stopped probability)
+final_prediction = base_prediction + p_boundary_risk * capped_delta(X)
+```
+
+The shared hard-state label is residual-based rather than calendar-based. At a timestamp, it is positive when at least two official targets have `signed_error_rate > 0.08`, using the label rule frozen before scoring that outer fold. The detector may be audited for concentration in 2024-01, but `2024-01` is never its positive label.
+
+### `freeze_gbdt_hypotheses_v5.py`
+
+Writes one immutable Phase 2 hypothesis artifact before candidate training. For every open branch it freezes:
+
+- target and intended audit cohorts
+- residual-derived label rule and direction
+- inference-safe feature allowlist
+- correction cap candidates
+- primary metric and operating budget
+- class-migration, hard-cohort, and distribution guardrails
+- cheap-policy result and authorized model complexity
+- source evidence hashes
+
+Outer-fold results may close a frozen hypothesis but cannot change its direction, label threshold, feature list, cap grid, or primary metric. Any post-freeze change requires a new catalog version and is exploratory.
 
 ### `analyze_gbdt_public_alignment_v5.py`
 
-Joins only traceable submitted run IDs with local metrics and recorded public score components. It reports Spearman rank correlations and leave-one-out stability for candidate local selection metrics. It does not fit selection weights when fewer than 15 traceable submissions are available; with 8 to 14 it provides directional ranking evidence only, and with fewer than 8 it publishes a sample-size warning without weight recommendations.
+Joins only traceable submitted run IDs with local metrics and recorded public score components. It reports raw submission count, unique provenance lineage count, effective independent prediction-delta cluster count, Spearman rank correlations, and leave-one-lineage-out stability.
+
+```text
+lineage_id = hash(root ancestor submission SHA,
+                  changed target scope,
+                  mechanism family)
+prediction_delta = candidate prediction - internal anchor prediction
+delta clusters merge candidates when absolute Pearson correlation >= 0.995
+effective_independent_count = min(unique_lineage_count, delta_cluster_count)
+```
+
+Sample-size gates use `effective_independent_count` rather than the raw submission count. It does not fit selection weights when the effective count is below 15; with 8 to 14 it provides directional ranking evidence only, and below 8 it publishes a sample-size warning without weight recommendations.
+
+### Dual benchmark registry
+
+V5 maintains two benchmarks with different roles:
+
+1. Internal causal anchor: `gbdt_weighted_ensemble_v3`, public total `0.6291529638`; this is fully reproducible and controls local causal contrasts.
+2. Recorded team leaderboard benchmark: `NEXT_SUBMIT_coordinate_spatial_gridcoords_w0p30`, public total `0.6337835672`; its prediction artifact is currently absent from the workspace, so its status is `metadata_only`.
+
+The team benchmark cannot enter blending, correlation, or diversity selection until the exact submission file and provenance are supplied. After acquisition, V5 may compare prediction correlation, group deltas, NWP-high-wind-proxy deltas, and FiCR-sensitive prediction spread, but the internal anchor remains the causal baseline.
 
 ### Candidate modules
 
-- `calibration_gbdt_v5.py`: boundary-targeted tiny correction and broad-regime residual calibration
+- `calibration_gbdt_v5.py`: cross-fitted boundary-risk detector, capped tiny correction, and broad-regime residual calibration
 - `experts_gbdt_v5.py`: event detector, event correction, G3 residual-sign classifier, and sign-conditional magnitude correction
 - `weights_gbdt_v5.py`: capped piecewise and smooth season-by-generation training weights
 - `conditional_ensemble_gbdt_v5.py`: inference-safe gated blends and two-layer broad-plus-event compositions
@@ -194,10 +289,15 @@ Required checks:
 - fold-safe top-day behavior when duplicate timestamps exist
 - capacity-normalized bias
 - error-rate band and boundary semantics
-- actual-weighted Recoverable FiCR Mass
+- direction-split near-boundary and hard-tail mass
+- cap-aware oracle recovery for 1%, 2%, and 3% capacity corrections
 - migration matrix conservation
 - conditional-correlation cohort masks
-- traceability of public submissions to local run IDs
+- boundary-risk and shared-hard-state label contracts
+- forward-nested composition isolation contract
+- traceability, lineage, and effective-cluster mapping for public submissions
+- dual-benchmark artifact availability state
+- gate-coverage and correction-distribution shift formulas
 
 Any failure blocks Phase 1 publication.
 
@@ -210,7 +310,9 @@ Required outputs:
 - all-row versus official-only peak comparison
 - official monthly score, `1-nMAE`, FiCR, bucket distribution, bias, and top days
 - official 10% generation-bin decomposition
-- actual-weighted boundary and tail mass
+- overprediction/underprediction near-6, near-8, and hard-tail mass
+- 1%, 2%, and 3% cap-aware oracle mass and value gain
+- daily and event-level official FiCR-loss concentration
 - hard-cohort family winner and FiCR class disagreement
 - raw/cluster/family/Core 4 consensus
 - overall and conditional residual correlations
@@ -239,6 +341,18 @@ Required cohort work:
 - G1 2023-12: G1/G2 prediction-difference and spatial/direction interaction
 - G3 2024-01: weighting-plus-conditional-correction split
 
+Before any complex Phase 3 branch opens, Phase 2 evaluates a cross-fitted cheap-policy ladder under the same forward temporal isolation:
+
+1. `oracle_gain_under_cap`: exact residual direction and optimal capped correction
+2. best constant signed correction selected from `{-3%, -2%, -1%, -0.5%, 0%, +0.5%, +1%, +2%, +3%}` on inner history and frozen on outer validation
+3. simple linear shrinkage `clip(a + b * predicted_cf, -cap, +cap)` fit on inner history and frozen on outer validation
+
+If the best constant or linear policy captures at least 80% of the corresponding oracle gain with positive class migration and all guards passing, the more complex detector or residual-GBDT variant for that mechanism is removed from the catalog. If oracle gain is material but both simple policies and the detector operating gate fail, the branch closes as currently unexploitable.
+
+G2 event evidence is published at three levels: anchor top days, Core family consensus, and residual-cluster consensus. A family marks a day hard when its official daily FiCR-loss contribution exceeds that family's outer-training 90th percentile. An event expert opens only when at least two of CatBoost/LightGBM/XGBoost mark the day hard, or at least two independent residual clusters agree under the same frozen rule. Anchor-only event days remain diagnostic.
+
+Phase 2 ends by writing and hashing `reports/analysis_runs/gbdt_v5_hypothesis_freeze.json`. Because the existing OOF data, including 2024-01, influenced discovery, later evaluation is described as locked nested replay rather than blind confirmation.
+
 Baseline sensitivity uses:
 
 1. same-fold other months
@@ -250,13 +364,13 @@ The `within-bin` claim is considered strong only when it remains at least 80% un
 
 ### Phase 3 — Gated candidate generation
 
-Forecast training runs: **13 on the shared-regime route, 17 on the group-specific route**.
+Maximum candidate runs: **13 on the shared-regime route, 17 on the group-specific route**. Cheap-policy and hypothesis gates may reduce the realized count.
 
 Candidate branches:
 
 | Branch | Runs | Open condition |
 |---|---:|---|
-| FiCR boundary correction | 3 | material near-6 or near-8 actual-weighted mass and positive simulated net migration |
+| FiCR boundary policy | up to 3 | directional cap-aware oracle gain; either a passing cheap policy or boundary-risk operating gate; positive nested migration |
 | Broad regime calibration | 2 shared or 6 group-specific | detectability and cross-winter transfer pass; shared route also requires cross-target evidence |
 | G2 event expert | 2 | event detector gate passes without validation-label leakage |
 | G3 sign+magnitude expert | 2 | residual sign is conditionally separable and offset correction is rejected |
@@ -264,9 +378,11 @@ Candidate branches:
 
 No candidate uses hard-coded `2024-01`, actual generation at inference, SCADA wind at inference, or validation-fold residuals in its gate.
 
+Each group receives at most one boundary slot. A detector-backed slot is named `gbdt_v5_boundary_risk_g{1|2|3}_tiny`; a cheaper selected slot is named `gbdt_v5_boundary_{constant|linear}_g{1|2|3}_tiny`. Actual error band and residual sign are training labels and validation metrics only. A detector-backed candidate uses cross-fitted boundary-risk probability and an inference-safe capped correction at inference; a constant or linear candidate uses only its inner-selected frozen policy.
+
 #### Detectability gate
 
-- strong: ROC-AUC at least 0.75, PR-AUC lift at least 1.5 times prevalence, every scored held-out fold ROC-AUC at least 0.65, and cross-winter direction consistent
+- strong: ROC-AUC at least 0.75, PR-AUC lift at least 1.5 times prevalence, every scored held-out fold ROC-AUC at least 0.65, cross-winter direction consistent, top-10% correction-budget precision lift at least 1.5, and recoverable FiCR-loss capture at least 25%
 - exploratory only: ROC-AUC from 0.60 to below 0.75
 - closed: ROC-AUC below 0.60, no PR lift, or unstable cross-winter sign
 
@@ -276,31 +392,59 @@ An exploratory-only detector cannot create a submission candidate.
 
 Use a shared detector with group-specific correction coefficients only when:
 
-- all three 2024-01 biases have the same sign on official rows
+- the outer-train-frozen shared label is defined by simultaneous residual state rather than calendar identity
+- at least two targets exceed `+8%` signed capacity error at each positive timestamp
+- 2024-01 has elevated shared-detector activation as an audit result, not as the training label
 - at least two of the three target-pair residual correlations rise by at least 0.10 versus matched normal rows
 - the day-block-bootstrap interval for the correlation increase excludes zero for those pairs
 - a shared detector passes the detectability and cross-winter gates
 
 Otherwise use group-specific calibration or close the branch.
 
+#### Gate coverage shift guard
+
+For every inference-safe gate, publish OOF total, fold-level, and test coverage; gate-probability distribution; correction-magnitude distribution; predicted-CF distribution; group prediction volume; and upper-tail clipping frequency.
+
+Let `m` be median OOF fold coverage and `IQR` its interquartile range.
+
+- warning: `abs(test_coverage - m) > max(0.02, 2 * IQR)`
+- submission block when `m < 0.01`: `abs(test_coverage - m) > max(0.05, 3 * IQR)`
+- submission block when `m >= 0.01`: the same absolute condition and `test_coverage / m` outside `[1/3, 3]`
+
+A warning candidate is aggressive-only. A blocked candidate cannot be submitted even if local score improves.
+
 ### Phase 4 — Meta-validation and conditional composition
 
 New forecast training runs: **0**.
 
-Evaluate 16 to 30 deterministic compositions:
+Evaluate 16 to 30 deterministic compositions with forward-nested OOF:
 
 - broad-only versus event-only versus two-layer broad-plus-event correction
 - G1/G2 shared gate with group coefficients versus group-specific gates
 - G3 weighting plus conditional sign/magnitude correction
 - conditional family blend based on inference-safe regime probabilities
 
+Conditional weights, gate thresholds, correction caps, and component choices are selected on earlier inner OOF folds and applied unchanged to the next outer fold:
+
+```text
+G12: optimize on F1 -> evaluate on F2
+     optimize on F1+F2 -> evaluate on F3
+G3:  optimize on F1 -> evaluate on F2
+     optimize on F1+F2 -> evaluate on F3
+```
+
+F1 has no earlier OOF selection block and is discovery-only for conditional composition. No outer-fold metric may change a later-reported result for that same outer fold. After the nested decision is frozen, a full-history composition may be created for test inference, but its full-OOF refit score is descriptive rather than selection evidence.
+
 Selection uses official mean and robust score, FiCR migration, worst hard-cohort score, distribution guards, hard-cohort residual correlation, and FiCR class disagreement. Overall residual correlation alone cannot authorize or reject a blend.
 
-### Phase 5 — Confirmatory retraining
+### Phase 5 — Equivalent confirmatory perturbation
 
-Forecast training runs: **4 to 6**.
+Confirmatory slots: **4 to 6** for two or three survivors. Additional stochastic model fits range from **0 to 6**.
 
-Retrain the two or three surviving forecast candidates with two frozen seeds. Require consistent direction across held-out temporal folds, cross-winter slices, official score components, and distribution guards.
+- stochastic detector or residual model: frozen seeds `42` and `2026`
+- deterministic calibration or policy: expanding-history versus recent-12-month temporal fit when it has fitted parameters; otherwise 1,000-replicate day-block bootstrap plus the frozen adjacent-cap sensitivity check
+
+Every survivor receives two equivalent confirmation views. Require consistent direction across forward outer folds, cross-winter slices, official score components, class migration, and distribution guards. A deterministic policy is not counted as two independent confirmations merely because it was executed twice.
 
 ### Phase 6 — Information-first submission
 
@@ -308,7 +452,7 @@ New forecast training runs: **0**. Planned submissions: **3 to 5**.
 
 Submit isolated causal contrasts first:
 
-1. G1 boundary/broad calibration only
+1. G1 selected boundary-policy/broad calibration only
 2. G2 event/regime correction only
 3. G3 composition/sign correction only
 4. safe combined V5 only after the isolated results are recorded
@@ -324,19 +468,24 @@ The objective is a gate hierarchy, not a single overfit scalar.
 2. Official mean score must improve or remain on the Pareto frontier with a material FiCR gain.
 3. Actual-weighted FiCR migration must be net positive, including regressions from `4` to `3` or `0`.
 4. No hard cohort can deteriorate beyond the catalog guard.
-5. Prediction volume, capacity-factor tail, clipping, and correction magnitude must remain within the frozen safe envelope.
+5. Gate coverage, prediction volume, capacity-factor tail, clipping, and correction magnitude must remain within the frozen safe envelope.
 6. Conditional residual diversity or FiCR class disagreement must add value in the cohort where the candidate is intended to help.
+7. Candidate behavior must match the hashed Phase 2 hypothesis; outer results may reject but cannot retune it.
+8. A complex branch must materially outperform the cheapest authorized constant or linear policy under the same nested evaluation.
 
 Public leaderboard alignment can choose among locally valid metrics but cannot override integrity, leakage, or distribution gates.
+
+Internal GBDT success and team competitiveness are reported separately. Improvement over `gbdt_weighted_ensemble_v3` establishes pipeline progress; the gap to the metadata-only team leaderboard benchmark is contextual and cannot reject a locally valid causal experiment. Diversity against the team benchmark is unavailable until its exact file is acquired.
 
 ## Inference-Safety Rules
 
 - Actual generation and actual generation bins are allowed only in diagnostic labels, training sample weights, and validation metrics.
 - SCADA wind is teacher-only. A SCADA-discovered regime must be reproduced with GFS, LDAPS, direction, spread, or ramp before opening a candidate branch.
-- Top-error-day labels are defined from outer-training history only. The held-out fold never labels itself.
+- Boundary-risk, shared-state, and top-event label rules and thresholds are defined from outer-training history only. Held-out residuals may instantiate those frozen rules for evaluation, but never participate in fitting, threshold selection, feature selection, cap selection, or operating-point selection.
 - Base predictions from another target are inference-safe only when they are produced without that target's hidden label and aligned by timestamp.
-- `pred_g1 / cap_g1 - pred_g2 / cap_g2` and the raw G1-G2 prediction difference are permitted candidate features after OOF/test schema parity checks.
+- `pred_g1 / cap_g1 - pred_g2 / cap_g2`, raw and absolute G1-G2 prediction differences, and CatBoost/LightGBM/XGBoost-specific G1-G2 spreads are permitted candidate features after OOF/test schema parity checks.
 - No explicit year-month event identity is available to a forecast candidate.
+- Actual error band, residual direction, and the realized 4/3/0 FiCR class are never available to a boundary-risk candidate at inference.
 
 ## Output Artifacts
 
@@ -348,6 +497,8 @@ Detailed outputs:
 - `reports/analysis_runs/gbdt_v5_official_year_month.csv`
 - `reports/analysis_runs/gbdt_v5_ficr_buckets.csv`
 - `reports/analysis_runs/gbdt_v5_recoverable_ficr_mass.csv`
+- `reports/analysis_runs/gbdt_v5_directional_boundary_mass.csv`
+- `reports/analysis_runs/gbdt_v5_cap_recovery.csv`
 - `reports/analysis_runs/gbdt_v5_ficr_migration.csv`
 - `reports/analysis_runs/gbdt_v5_official_top_days.csv`
 - `reports/analysis_runs/gbdt_v5_official_generation_decomposition.csv`
@@ -358,7 +509,14 @@ Detailed outputs:
 - `reports/analysis_runs/gbdt_v5_ficr_class_disagreement.csv`
 - `reports/analysis_runs/gbdt_v5_family_winners.csv`
 - `reports/analysis_runs/gbdt_v5_event_detectability.csv`
+- `reports/analysis_runs/gbdt_v5_detector_operating_points.csv`
+- `reports/analysis_runs/gbdt_v5_event_consensus.csv`
+- `reports/analysis_runs/gbdt_v5_cheap_policy_bounds.csv`
+- `reports/analysis_runs/gbdt_v5_hypothesis_freeze.json`
+- `reports/analysis_runs/gbdt_v5_gate_coverage_shift.csv`
 - `reports/analysis_runs/gbdt_v5_public_alignment.csv`
+- `reports/analysis_runs/gbdt_v5_public_lineages.csv`
+- `reports/benchmarks/gbdt_v5_dual_benchmark.json`
 - `reports/gbdt_official_ficr_diagnostics_v5_report_ko.md`
 
 Candidate and submission outputs use existing V4 registry patterns with V5-specific catalog versions and immutable source fingerprints.
@@ -369,12 +527,14 @@ Add one V5 analysis view rather than one view per model. The bounded JSON contai
 
 - official versus all-row peak map
 - six-cohort FiCR bucket and normalized-bias table
-- Recoverable FiCR Mass and tail mass
+- directional near-boundary, cap-aware recovery, oracle-feasible gap, and hard-tail mass
 - migration summaries
 - conditional residual and FiCR class-disagreement summaries
 - raw/cluster/family/Core 4 consensus
 - event detectability and cross-winter gates
-- public alignment sample size and stable rank relationships
+- detector operating-budget and gate-coverage shift status
+- raw/lineage/effective public-alignment counts and stable rank relationships
+- internal causal anchor and team leaderboard benchmark artifact status
 - candidate and submission gate status
 
 Full row-level and pairwise detail remains in linked CSV files. `reports/dashboard.html` and `reports/results_manifest.json` remain below 4,000,000 bytes.
@@ -384,15 +544,26 @@ Full row-level and pairwise detail remains in linked CSV files. `reports/dashboa
 Use test-first development for every production unit.
 
 - Threshold tests cover exact `0.04`, `0.06`, `0.08`, `0.10`, `0.15`, and `0.20` boundaries.
+- Direction tests separate equal-magnitude overprediction and underprediction and verify the applied correction helps only the intended direction.
+- Cap-aware recovery tests cover 1%, 2%, and 3% capacity caps, multi-boundary crossings, actual-weighted value, and oracle-feasible naming.
 - FiCR reconciliation tests compare V5 metrics with `official_group_metrics` for every target.
 - Migration tests conserve row count and actual-generation mass and verify settlement delta.
 - Duplicate-fold tests prove top-day ranking cannot double-count repeated timestamps.
 - Decomposition tests reconcile under 10% bins and every baseline mode.
 - Conditional-correlation tests verify cohort masks and cross-target timestamp alignment.
 - Leakage tests reject SCADA, actual, residual, event label, or validation-derived columns at inference interfaces.
-- Detectability tests prove outer-valid residuals never define outer-valid labels.
+- Detectability isolation tests prove changing outer-valid residuals cannot change outer-train-fitted label thresholds, models, operating points, or predictions; evaluation labels are allowed to change under the frozen rule.
+- Shared-label tests prove calendar month is absent and simultaneous residual criteria require at least two targets.
+- Operating-point tests verify correction-budget coverage and actual-weighted FiCR-loss capture.
+- Event-consensus tests reject anchor-only top days and accept 2-of-3 family or multi-cluster agreement.
+- Cheap-policy tests prove constant and linear parameters are selected on inner history and frozen on outer validation.
+- Nested-composition tests prove no outer row participates in its own gate, cap, component, or weight selection.
 - Cross-winter tests enforce train/validation year separation.
-- Public alignment tests preserve unmatched submissions and enforce sample-size gates.
+- Hypothesis-freeze tests reject post-freeze changes to direction, label rule, feature allowlist, cap grid, metric, or guardrail.
+- Public alignment tests preserve unmatched submissions, cluster provenance lineages, use effective independent count, and enforce leave-one-lineage-out stability.
+- Dual-benchmark tests keep the missing team artifact in `metadata_only` status and prohibit diversity calculation.
+- Gate-shift tests cover warning, block, low-base-rate, correction-magnitude, and clipping cases.
+- Confirmation tests route stochastic candidates to two seeds and deterministic candidates to equivalent temporal/resampling checks.
 - Integration tests reproduce all 60 compatible OOF runs and the 48,265 canonical rows.
 - Dashboard tests verify the V5 route, bounded JSON, artifact links, and full `YYYY-MM` labels.
 - Final verification runs strict JSON validation, source-hash preservation, the full test suite, HTTP checks, and rendered dashboard checks.
@@ -404,31 +575,39 @@ Use test-first development for every production unit.
 - Close a cohort branch when its official-only peak or FiCR loss is not material.
 - Close a broad-regime branch if fine-bin or matched-baseline analysis retracts the within-bin claim.
 - Close an event expert when detectability or cross-winter transfer fails.
+- Close an event expert when the hard days are anchor-only rather than family/cluster consensus.
 - Close a shared detector when conditional cross-target evidence fails.
+- Close a complex branch when a cheaper frozen policy captures at least 80% of its cap-specific oracle gain with all guards passing.
 - Close a correction when actual-weighted class migration is not net positive.
+- Close or simplify a boundary branch when direction-split recoverable mass contradicts its intended correction direction.
 - Close a candidate when distribution or inference-safety gates fail, even if local mean score improves.
-- Do not infer public-alignment weights from an undersized or untraceable submission sample.
+- Block a submission when severe test gate-coverage shift exceeds the frozen guard.
+- Do not infer public-alignment weights from an undersized effective lineage count or untraceable submission sample.
+- Do not compute team-benchmark diversity while its exact prediction artifact is missing.
 
 ## Run and Submission Budget
 
-| Phase | Forecast training runs | Diagnostic fits / compositions | Submissions |
+| Phase | Maximum new candidate/model fits | Diagnostic fits / compositions | Submissions |
 |---|---:|---:|---:|
-| 0 | 0 | metric and integrity checks | 0 |
-| 1 | 0 | 60-run official diagnostics | 0 |
-| 2 | 0 | detectability and transfer fits | 0 |
-| 3 | 13 shared-route or 17 group-route | catalog gates | 0 |
-| 4 | 0 | 16-30 compositions | 0 |
-| 5 | 4-6 | confirmatory evaluation | 0 |
+| 0 | 0 | metric, label, lineage, and integrity contracts | 0 |
+| 1 | 0 | 60-run directional official diagnostics | 0 |
+| 2 | 0 | cheap policies, detectability, consensus, transfer, and hypothesis freeze | 0 |
+| 3 | 13 shared-route or 17 group-route | reduced by frozen gates | 0 |
+| 4 | 0 | 16-30 forward-nested compositions | 0 |
+| 5 | 0-6 stochastic refits | 4-6 equivalent confirmation slots | 0 |
 | 6 | 0 | submission contrasts | 3-5 |
-| **Total** | **17-23** | bounded by gates | **3-5** |
+| **Maximum** | **19 shared-route / 23 group-route** | actual count may be lower | **3-5** |
 
 ## Non-goals
 
 - No V5 model training during plan authoring.
 - No hidden test-label use.
 - No hard-coded January or December correction.
+- No calendar-month positive label for a detector.
 - No direct SCADA feature at test inference.
 - No global hyperparameter sweep unrelated to a verified cohort mechanism.
 - No promotion based on all-row MAE alone.
 - No interpretation of proxy association as causal proof.
 - No fitted public-selection objective when the traceable submission sample is too small.
+- No claim that locked nested replay is a blind confirmation of hypotheses discovered from the same historical OOF.
+- No team-benchmark blend or diversity claim until its exact artifact and provenance are available.
