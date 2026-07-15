@@ -1,0 +1,26 @@
+{
+  "status": "ready_to_share_with_caveats",
+  "metric_formula": "total = (one_minus_nmae + ficr) / 2",
+  "checks": {
+    "baseline_total_recomputed": "0.6249280505383",
+    "g1_total_recomputed": "0.6231895889",
+    "g3_total_recomputed": "0.6270140765",
+    "gbdt_insight_total_recomputed": "0.6232390404",
+    "gbdt_weighted_total_recomputed": "0.61810804615",
+    "lgb_spatial_l2_total_recomputed": "0.61591300695",
+    "composed_total": "0.6252756149",
+    "composed_one_minus_nmae": "0.8677841269",
+    "composed_ficr": "0.3827671028234"
+  },
+  "decisions": {
+    "g1_hardening": "reject",
+    "g3_alpha_2_75": "adopt",
+    "final_candidate": "cat_g3_a275_only_experiment_v3_submit.csv",
+    "submit_composed": false
+  },
+  "caveats": [
+    "Some pasted component-score digits were reconstructed from the displayed total.",
+    "Two reference runs have 5e-11 reconciliation residuals, consistent with display precision.",
+    "Public leaderboard performance may differ from private leaderboard performance."
+  ]
+}

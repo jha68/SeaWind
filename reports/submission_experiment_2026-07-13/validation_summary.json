@@ -1,0 +1,25 @@
+{
+  "generated_at_utc": "2026-07-13 13:14:12 UTC",
+  "recommended_submission_order": [
+    "open/cat_spatial_mae_genw_a225_v3_submit.csv",
+    "open/cat_g1_hardened_only_experiment_v3_submit.csv",
+    "open/cat_g3_a275_only_experiment_v3_submit.csv"
+  ],
+  "composed_reconstruction_formula": "score_g1_only + score_g3_only - score_baseline",
+  "source_paths": {
+    "baseline_submit": "open/cat_spatial_mae_genw_a225_v3_submit.csv",
+    "baseline_folds": "open/cat_spatial_mae_genw_a225_v3_models/fold_metrics.csv",
+    "g1_test": "open/cat_g1_hardened_genw_a225_v3_models/test_predictions.csv",
+    "g1_folds": "open/cat_g1_hardened_genw_a225_v3_models/fold_metrics.csv",
+    "g3_test": "open/cat_g3_genw_a275_v3_models/test_predictions.csv",
+    "g3_folds": "open/cat_g3_genw_a275_v3_models/fold_metrics.csv",
+    "composed_submit": "open/cat_group3_target_composed_v3_submit.csv",
+    "alpha100_submit": "open/cat_spatial_mae_genw_a100_v3_submit.csv"
+  },
+  "output_hashes": {
+    "open/cat_g1_hardened_only_experiment_v3_submit.csv": "13b49f540a3ef8118c6197a6523c42a17d62b55c37eb6416ad4c287173e478f4",
+    "open/cat_g3_a275_only_experiment_v3_submit.csv": "a463825440d4b237c701f3cfa6335cca24c8632654c8f18d97204e1f34d759cd"
+  },
+  "integrity_all_valid": true,
+  "max_existing_composed_diff": 3.637978807091713e-12
+}

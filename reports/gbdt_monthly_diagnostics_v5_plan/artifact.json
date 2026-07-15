@@ -1,0 +1,641 @@
+{
+  "surface": "report",
+  "manifest": {
+    "version": 1,
+    "surface": "report",
+    "title": "GBDT 월별 잔차 진단 V4 검증과 V5 업그레이드 방향",
+    "description": "전체 호환 GBDT OOF run의 월별 오차 진단을 검증하고, 결과에 근거한 V5 실험 우선순위와 게이트를 정리한 기술 보고서입니다.",
+    "generatedAt": "2026-07-15T11:36:38Z",
+    "sources": [
+      {
+        "id": "v4_diagnostic",
+        "label": "GBDT 월별 잔차 진단 V4",
+        "path": "reports/analysis_runs/gbdt_monthly_residual_diagnostics_v4.json",
+        "query": {
+          "description": "60개 호환 GBDT OOF run을 canonical OOF key로 정렬한 뒤 월·연도·fold·발전량 구간·이벤트별 오차와 민감도를 집계했습니다.",
+          "language": "python",
+          "sql": "SELECT * FROM read_json_auto('reports/analysis_runs/gbdt_monthly_residual_diagnostics_v4.json')",
+          "tables_used": [
+            "reports/analysis_runs/gbdt_monthly_residual_diagnostics_v4.json",
+            "reports/analysis_runs/gbdt_monthly_residual_diagnostics_v4_year_month.csv",
+            "reports/analysis_runs/gbdt_monthly_residual_diagnostics_v4_generation_bin.csv",
+            "reports/analysis_runs/gbdt_monthly_residual_diagnostics_v4_event.csv",
+            "reports/analysis_runs/gbdt_monthly_residual_diagnostics_v4_pairwise_residual.csv"
+          ],
+          "filters": [
+            "OOF key와 actual이 canonical OOF와 정확히 일치하는 run만 포함",
+            "발전량 구간은 actual/capacity 기준 <10%, 10-30%, 30-50%, 50-70%, >=70%",
+            "공식 평가 행은 actual/capacity >= 10%",
+            "고풍속 및 NWP disagreement는 target별 p90 이상"
+          ],
+          "metric_definitions": [
+            "MAE = mean(abs(prediction - actual))",
+            "bias = mean(prediction - actual); 양수는 과대예측",
+            "구성 효과 = peak 월과 기준 월 사이 발전량 구간 비중 변화가 만드는 MAE 차이",
+            "구간 내부 효과 = peak 월의 같은 발전량 구간 안에서 오차 수준이 달라져 생긴 MAE 차이",
+            "상위 5일 오류 기여 = 월 전체 절대오차 중 일별 절대오차 합 상위 5일이 차지한 비중"
+          ]
+        }
+      },
+      {
+        "id": "v5_recommendations",
+        "label": "V4 진단 기반 V5 실험 권고",
+        "path": "reports/gbdt_monthly_residual_diagnostics_v4_report_ko.md",
+        "query": {
+          "description": "V4의 검증된 월별 peak, 구성/구간 내부 분해, 이벤트 민감도와 residual diversity를 바탕으로 작성한 후속 실험 설계입니다.",
+          "language": "markdown",
+          "sql": "SELECT content FROM read_text('reports/gbdt_monthly_residual_diagnostics_v4_report_ko.md')",
+          "tables_used": [
+            "reports/gbdt_monthly_residual_diagnostics_v4_report_ko.md"
+          ],
+          "filters": [
+            "실제 발전량 구간은 진단과 학습 가중치에만 사용하고 inference feature로 사용하지 않음",
+            "같은 family의 alpha 변형보다 hard-cohort residual diversity를 우선",
+            "최종 선택은 공식식 score와 FiCR, 1-nMAE guardrail을 함께 사용"
+          ]
+        }
+      }
+    ],
+    "charts": [
+      {
+        "id": "peak_driver_composition",
+        "title": "Peak MAE 증가분의 구성 효과와 구간 내부 효과",
+        "subtitle": "GBDT weighted ensemble V3, 각 연도·그룹의 최고 MAE 월",
+        "showDescription": true,
+        "intent": "composition",
+        "question": "각 peak의 MAE 증가는 발전량 구간 구성 변화와 같은 구간 내 오차 악화 중 무엇이 더 크게 설명하는가?",
+        "rationale": "두 효과가 관측 MAE 증가분을 정확히 분해하므로 100% 누적 막대가 상대 기여를 가장 직접적으로 보여줍니다.",
+        "comparisonContext": {
+          "baseline": "같은 run·target·fold의 나머지 월",
+          "denominator": "peak 월 MAE와 기준 월 MAE의 차이",
+          "grain": "target × peak year-month",
+          "normalization": "composition + within-bin = 100%",
+          "unit": "share"
+        },
+        "type": "horizontalStackedBar100",
+        "dataset": "peak_drivers",
+        "sourceId": "v4_diagnostic",
+        "encodings": {
+          "x": {
+            "field": "cohort",
+            "type": "nominal",
+            "label": "Peak cohort"
+          },
+          "y": {
+            "fields": [
+              "composition_share",
+              "within_share"
+            ],
+            "type": "quantitative",
+            "format": "percent",
+            "label": "MAE 증가분 설명 비중"
+          },
+          "tooltip": [
+            {
+              "field": "mae",
+              "type": "quantitative",
+              "format": "number",
+              "label": "MAE"
+            },
+            {
+              "field": "bias",
+              "type": "quantitative",
+              "format": "number",
+              "label": "Bias"
+            }
+          ]
+        },
+        "valueFormat": "percent",
+        "labels": {
+          "values": "auto"
+        },
+        "legend": {
+          "position": "bottom",
+          "sort": "spec",
+          "title": "MAE 증가 원인"
+        },
+        "palette": {
+          "kind": "categorical"
+        },
+        "surface": {
+          "surface": "export",
+          "showControls": false,
+          "viewMode": "both"
+        }
+      },
+      {
+        "id": "top5_error_concentration",
+        "title": "Peak 월의 상위 5일 오류 기여율",
+        "subtitle": "월 전체 절대오차 중 일별 절대오차 합 상위 5일의 비중",
+        "showDescription": true,
+        "intent": "comparison",
+        "question": "월별 peak가 소수의 고오차 일자에 얼마나 집중되어 있는가?",
+        "rationale": "동일한 단위의 여섯 cohort를 직접 비교하므로 정렬된 수평 막대가 집중도 차이를 가장 읽기 쉽게 보여줍니다.",
+        "comparisonContext": {
+          "denominator": "해당 target·year-month의 전체 절대오차",
+          "grain": "target × peak year-month",
+          "unit": "share"
+        },
+        "type": "horizontalBar",
+        "dataset": "peak_drivers",
+        "sourceId": "v4_diagnostic",
+        "encodings": {
+          "x": {
+            "field": "cohort",
+            "type": "nominal",
+            "label": "Peak cohort"
+          },
+          "y": {
+            "field": "top5_share",
+            "type": "quantitative",
+            "format": "percent",
+            "label": "상위 5일 오류 기여율"
+          },
+          "tooltip": [
+            {
+              "field": "peak_after_top5",
+              "type": "text",
+              "label": "상위 5일 제외 후 peak"
+            },
+            {
+              "field": "highwind_row_share",
+              "type": "quantitative",
+              "format": "percent",
+              "label": "고풍속 행 비중"
+            },
+            {
+              "field": "highwind_error_share",
+              "type": "quantitative",
+              "format": "percent",
+              "label": "고풍속 오류 기여"
+            }
+          ]
+        },
+        "valueFormat": "percent",
+        "labels": {
+          "values": "all"
+        },
+        "palette": {
+          "kind": "sequential",
+          "name": "orange"
+        },
+        "settings": {
+          "sort": "descending",
+          "showValues": true,
+          "categoryLabelPolicy": "wrap"
+        },
+        "surface": {
+          "surface": "export",
+          "showControls": false,
+          "viewMode": "both"
+        }
+      }
+    ],
+    "tables": [
+      {
+        "id": "peak_consensus_table",
+        "title": "연도별 최고 MAE 월과 60-run 합의",
+        "subtitle": "각 run의 연도별 최고 MAE 월을 집계한 결과",
+        "showDescription": true,
+        "dataset": "peak_consensus",
+        "defaultSort": {
+          "field": "target_label",
+          "direction": "asc"
+        },
+        "density": "spacious",
+        "sourceId": "v4_diagnostic",
+        "columns": [
+          {
+            "field": "target_label",
+            "label": "그룹",
+            "type": "text"
+          },
+          {
+            "field": "year",
+            "label": "연도",
+            "format": "number"
+          },
+          {
+            "field": "peak_month",
+            "label": "최고 MAE 월",
+            "type": "text"
+          },
+          {
+            "field": "mae",
+            "label": "V3 MAE",
+            "format": "number"
+          },
+          {
+            "field": "bias",
+            "label": "V3 bias",
+            "format": "number",
+            "movement": true,
+            "role": "movement"
+          },
+          {
+            "field": "consensus_share",
+            "label": "Run 합의율",
+            "format": "percent"
+          }
+        ]
+      },
+      {
+        "id": "v5_experiment_table",
+        "title": "V5 단계별 권장 실험과 의사결정 게이트",
+        "subtitle": "최대 21개 학습 run과 12~20개 비학습 조합 탐색, 단계별 조기 종료 적용",
+        "showDescription": true,
+        "dataset": "v5_experiments",
+        "defaultSort": {
+          "field": "phase",
+          "direction": "asc"
+        },
+        "density": "spacious",
+        "sourceId": "v5_recommendations",
+        "columns": [
+          {
+            "field": "phase",
+            "label": "단계",
+            "type": "text"
+          },
+          {
+            "field": "experiment",
+            "label": "실험",
+            "type": "text"
+          },
+          {
+            "field": "run_count",
+            "label": "학습 run",
+            "format": "number"
+          },
+          {
+            "field": "hypothesis",
+            "label": "검증 가설",
+            "type": "text"
+          },
+          {
+            "field": "gate",
+            "label": "통과 조건",
+            "type": "text"
+          }
+        ]
+      }
+    ],
+    "blocks": [
+      {
+        "id": "title",
+        "type": "markdown",
+        "body": "# GBDT 월별 잔차 진단 V4 검증과 V5 업그레이드 방향"
+      },
+      {
+        "id": "technical_summary",
+        "type": "markdown",
+        "body": "## 기술 요약\n\n- **월 효과 하나로 설명되지 않습니다.** 2023년에는 G1·G2가 12월, G3가 11월에 최고 MAE였지만 2024년에는 세 그룹 모두 1월이 최고였고, 이 패턴은 60/60 run에서 같았습니다.\n- **같은 peak라도 실패 메커니즘이 다릅니다.** G3 2023-11은 발전량 구성 효과가 81.1%인 반면, G1·G2 2024-01은 동일 발전량 구간 내부 오차가 각각 93.5%, 94.0%였습니다.\n- **2024-01은 세 그룹 모두 과대예측 방향입니다.** V3 bias는 G1 +1,837, G2 +2,916, G3 +816이어서 group별 shrinkage 또는 residual calibration의 기대값이 높습니다.\n- **V5는 전역 alpha 확장보다 regime별 교정을 우선해야 합니다.** 단, 실제 발전량 구간은 test에서 알 수 없으므로 inference에서는 base prediction capacity factor와 NWP/SCADA proxy로 대체해야 합니다.",
+        "sourceId": "v4_diagnostic"
+      },
+      {
+        "id": "peak_pattern_heading",
+        "type": "markdown",
+        "body": "## 12월·11월 문제는 고정 계절성이 아니라 연도별 event pattern입니다\n\n연도를 제거해 월만 합치면 세 그룹 모두 1월이 가장 나쁘게 보입니다. 따라서 달력 월 하나를 직접 보정하면 2023년과 2024년의 서로 다른 실패를 섞게 됩니다. V5 validation은 반드시 `year-month × group × fold`를 유지해야 합니다.",
+        "sourceId": "v4_diagnostic"
+      },
+      {
+        "id": "peak_consensus_block",
+        "type": "table",
+        "tableId": "peak_consensus_table"
+      },
+      {
+        "id": "driver_heading",
+        "type": "markdown",
+        "body": "## 발전량 구성과 동일 구간 내부 오차를 분리해야 개선책이 보입니다\n\nG3 2023-11처럼 구성 효과가 큰 경우에는 group·season별 sample weighting이 직접적인 실험입니다. 반대로 2024-01처럼 구간 내부 효과가 지배적인 경우에는 weighting만 키우기보다 bias calibration, residual expert, 기상 regime feature가 더 적합합니다.",
+        "sourceId": "v4_diagnostic"
+      },
+      {
+        "id": "driver_chart_block",
+        "type": "chart",
+        "chartId": "peak_driver_composition"
+      },
+      {
+        "id": "event_heading",
+        "type": "markdown",
+        "body": "## 소수 고오차 일자는 중요하지만 단일 원인은 아닙니다\n\n상위 5일은 peak 월 전체 오류의 26.0~46.2%를 차지했습니다. 그러나 이를 제외했을 때 peak가 바뀐 것은 G2 2023-12뿐이었습니다. G2는 event-day expert를 우선하고, 나머지 cohort는 월 전체에 걸친 regime 보정을 우선해야 합니다. 고풍속 행도 약 21~24%의 행에서 27~35%의 오류를 만들었지만 이는 인과 증명이 아니라 expert gating 후보입니다.",
+        "sourceId": "v4_diagnostic"
+      },
+      {
+        "id": "top5_chart_block",
+        "type": "chart",
+        "chartId": "top5_error_concentration"
+      },
+      {
+        "id": "scope_definitions",
+        "type": "markdown",
+        "body": "## 검증 범위와 지표 정의\n\n- **대상:** canonical key와 actual이 동일한 GBDT OOF run 60개\n- **행 수:** run당 canonical OOF 48,265행, 통합 분석 2,895,900행\n- **잔차:** `prediction - actual`; 양수 bias는 과대예측\n- **공식 평가 행:** 실제 발전량이 설비용량의 10% 이상인 행\n- **발전량 구간:** 실제 capacity factor 기준 5개 구간\n- **이벤트 proxy:** 월별 상위 오차 5일, 운영중단 예측, target별 SCADA 풍속 p90 이상, NWP disagreement p90 이상",
+        "sourceId": "v4_diagnostic"
+      },
+      {
+        "id": "methodology",
+        "type": "markdown",
+        "body": "## 검증 방법은 합의·분해·민감도·다양성 네 축으로 구성했습니다\n\n1. 모든 run의 OOF key, actual, residual 계산을 canonical OOF와 대조했습니다.\n2. 월별 MAE를 연도와 fold를 보존한 채 집계하고, run별 최고 월의 consensus를 계산했습니다.\n3. peak와 같은 fold의 나머지 월을 비교 기준으로 두고 MAE 증가분을 발전량 구간 구성 효과와 동일 구간 내부 효과로 정확히 분해했습니다.\n4. 상위 5일, 운영중단 proxy, 두 조건을 제거했을 때 peak가 유지되는지 확인했습니다.\n5. 공식 평가 행의 run 간 residual correlation을 계산해 고상관 run을 독립 증거로 중복 해석하지 않았습니다.",
+        "sourceId": "v4_diagnostic"
+      },
+      {
+        "id": "robustness_limitations",
+        "type": "markdown",
+        "body": "## 강한 재현성은 확인했지만 원인 인과성과 test 재현성은 아직 미확정입니다\n\n- 60개 run이 같은 peak를 보였고 구성/구간 내부 분해의 수치 reconciliation은 부동소수점 오차 수준이었습니다.\n- stopped context는 canonical 48,265행에 모두 결합됐고 weather context는 NWP 결측 0행, SCADA 결측 2행이었습니다.\n- 다만 60개 run의 residual은 대체로 높은 상관을 가지므로 60개의 독립 실험으로 해석할 수 없습니다.\n- 운영중단과 고풍속/NWP disagreement는 연관 proxy이며 원인 변수가 아닙니다.\n- 발전량 구간은 actual을 이용한 사후 진단입니다. 이 값을 test feature로 사용하면 누수가 되므로 학습 가중치 또는 inference-safe proxy로만 전환해야 합니다.\n- 이 분석은 OOF 진단이며 leaderboard 개선을 직접 보장하지 않습니다. 최종 선택은 공식식 `0.5 × (1-nMAE + FiCR)`과 public submission으로 확인해야 합니다.",
+        "sourceId": "v4_diagnostic"
+      },
+      {
+        "id": "v5_plan_heading",
+        "type": "markdown",
+        "body": "## V5는 원인별 세 갈래를 병렬 검증한 뒤 hard-cohort diversity로 결합합니다\n\n최대 학습량은 21개 run이지만 단계별 gate를 통과한 축만 다음 단계로 넘기므로 실제 학습량은 줄어들 수 있습니다. 핵심은 G1/G2/G3에 같은 처방을 강제하지 않고, 각 peak의 메커니즘에 맞는 모델을 만든 뒤 공식 평가식으로 결합하는 것입니다.",
+        "sourceId": "v5_recommendations"
+      },
+      {
+        "id": "v5_experiment_block",
+        "type": "table",
+        "tableId": "v5_experiment_table"
+      },
+      {
+        "id": "improvement_direction",
+        "type": "markdown",
+        "body": "## 개선 방향은 평균 MAE가 아니라 FiCR 중심 공식점수와 worst-cohort를 함께 최적화하는 것입니다\n\n1. **공식점수 정렬:** 후보 gate는 mean/robust official-style score를 1순위로 두고, FiCR 증가가 1-nMAE 손실을 상쇄하는지 공식식으로 확인합니다.\n2. **그룹별 처방:** G1은 hybrid weighting+calibration, G2는 event-day/weather expert, G3는 generation-mix weighting+high-wind/stopped expert를 우선합니다.\n3. **Inference-safe regime:** 실제 generation bin 대신 base prediction capacity factor, NWP 풍속·spread, 월의 주기형 표현, stopped probability를 사용합니다.\n4. **다양성의 위치 변경:** 전체 residual correlation이 아니라 2023-12, 2023-11, 2024-01 hard cohort에서 anchor와 낮은 상관을 보이는 후보를 채택합니다.\n5. **정보형 제출:** G1 calibration only, G2 event expert only, G3 composition expert only를 먼저 제출한 뒤 결합본을 제출해 public 반응을 분리 식별합니다.",
+        "sourceId": "v5_recommendations"
+      },
+      {
+        "id": "further_questions",
+        "type": "markdown",
+        "body": "## V5에서 추가로 답해야 할 질문\n\n- 2024-01 과대예측은 월 자체가 아니라 어떤 풍속·방향·NWP spread·lead-time 조합에서 발생하는가?\n- G2 2023-12의 peak를 만든 상위 5일은 공통 기상 event로 묶이는가, 서로 다른 실패인가?\n- G3의 고발전량 구성 문제는 현재 generation weighting alpha의 부족인가, power-curve saturation 표현의 부족인가?\n- OOF hard-cohort 개선이 실제 제출에서 FiCR class migration과 같은 방향으로 재현되는가?\n- 다른 팀원의 상위 제출 파일을 확보했을 때 hard-cohort residual diversity가 현재 GBDT family보다 실제로 낮은가?"
+      }
+    ]
+  },
+  "snapshot": {
+    "version": 1,
+    "generatedAt": "2026-07-15T11:36:38Z",
+    "status": "ready",
+    "datasets": {
+      "peak_consensus": [
+        {
+          "sort_key": 1,
+          "target_label": "G1",
+          "target": "kpx_group_1",
+          "year": 2023,
+          "peak_month": "2023-12",
+          "mae": 3367.2,
+          "bias": -392.7,
+          "run_count": 60,
+          "total_runs": 60,
+          "consensus_share": 1.0
+        },
+        {
+          "sort_key": 2,
+          "target_label": "G1",
+          "target": "kpx_group_1",
+          "year": 2024,
+          "peak_month": "2024-01",
+          "mae": 4015.5,
+          "bias": 1837.2,
+          "run_count": 60,
+          "total_runs": 60,
+          "consensus_share": 1.0
+        },
+        {
+          "sort_key": 3,
+          "target_label": "G2",
+          "target": "kpx_group_2",
+          "year": 2023,
+          "peak_month": "2023-12",
+          "mae": 3141.1,
+          "bias": 1004.9,
+          "run_count": 60,
+          "total_runs": 60,
+          "consensus_share": 1.0
+        },
+        {
+          "sort_key": 4,
+          "target_label": "G2",
+          "target": "kpx_group_2",
+          "year": 2024,
+          "peak_month": "2024-01",
+          "mae": 4038.9,
+          "bias": 2915.7,
+          "run_count": 60,
+          "total_runs": 60,
+          "consensus_share": 1.0
+        },
+        {
+          "sort_key": 5,
+          "target_label": "G3",
+          "target": "kpx_group_3",
+          "year": 2023,
+          "peak_month": "2023-11",
+          "mae": 3325.5,
+          "bias": 24.6,
+          "run_count": 60,
+          "total_runs": 60,
+          "consensus_share": 1.0
+        },
+        {
+          "sort_key": 6,
+          "target_label": "G3",
+          "target": "kpx_group_3",
+          "year": 2024,
+          "peak_month": "2024-01",
+          "mae": 3172.7,
+          "bias": 816.5,
+          "run_count": 60,
+          "total_runs": 60,
+          "consensus_share": 1.0
+        }
+      ],
+      "peak_drivers": [
+        {
+          "cohort": "G1 · 2023-12",
+          "target": "G1",
+          "year_month": "2023-12",
+          "mae": 3367.2,
+          "bias": -392.7,
+          "composition_share": 0.5604,
+          "within_share": 0.4396,
+          "top5_share": 0.3003,
+          "peak_after_top5": "2023-12",
+          "stopped_row_share": 0.0148,
+          "stopped_error_share": 0.0060,
+          "highwind_row_share": 0.2272,
+          "highwind_error_share": 0.3423,
+          "nwp_disagreement_row_share": 0.1411,
+          "nwp_disagreement_error_share": 0.1688
+        },
+        {
+          "cohort": "G1 · 2024-01",
+          "target": "G1",
+          "year_month": "2024-01",
+          "mae": 4015.5,
+          "bias": 1837.2,
+          "composition_share": 0.0645,
+          "within_share": 0.9355,
+          "top5_share": 0.4453,
+          "peak_after_top5": "2024-01",
+          "stopped_row_share": 0.1425,
+          "stopped_error_share": 0.1528,
+          "highwind_row_share": 0.2191,
+          "highwind_error_share": 0.2680,
+          "nwp_disagreement_row_share": 0.2164,
+          "nwp_disagreement_error_share": 0.1692
+        },
+        {
+          "cohort": "G2 · 2023-12",
+          "target": "G2",
+          "year_month": "2023-12",
+          "mae": 3141.1,
+          "bias": 1004.9,
+          "composition_share": 0.2673,
+          "within_share": 0.7327,
+          "top5_share": 0.4051,
+          "peak_after_top5": "2023-01",
+          "stopped_row_share": 0.0121,
+          "stopped_error_share": 0.0053,
+          "highwind_row_share": 0.2419,
+          "highwind_error_share": 0.3073,
+          "nwp_disagreement_row_share": 0.1720,
+          "nwp_disagreement_error_share": 0.1823
+        },
+        {
+          "cohort": "G2 · 2024-01",
+          "target": "G2",
+          "year_month": "2024-01",
+          "mae": 4038.9,
+          "bias": 2915.7,
+          "composition_share": 0.0596,
+          "within_share": 0.9404,
+          "top5_share": 0.4623,
+          "peak_after_top5": "2024-01",
+          "stopped_row_share": 0.1465,
+          "stopped_error_share": 0.1834,
+          "highwind_row_share": 0.2164,
+          "highwind_error_share": 0.2790,
+          "nwp_disagreement_row_share": 0.2366,
+          "nwp_disagreement_error_share": 0.1802
+        },
+        {
+          "cohort": "G3 · 2023-11",
+          "target": "G3",
+          "year_month": "2023-11",
+          "mae": 3325.5,
+          "bias": 24.6,
+          "composition_share": 0.8106,
+          "within_share": 0.1894,
+          "top5_share": 0.2602,
+          "peak_after_top5": "2023-11",
+          "stopped_row_share": 0.0597,
+          "stopped_error_share": 0.1029,
+          "highwind_row_share": 0.2389,
+          "highwind_error_share": 0.3462,
+          "nwp_disagreement_row_share": 0.2431,
+          "nwp_disagreement_error_share": 0.2704
+        },
+        {
+          "cohort": "G3 · 2024-01",
+          "target": "G3",
+          "year_month": "2024-01",
+          "mae": 3172.7,
+          "bias": 816.5,
+          "composition_share": 0.3790,
+          "within_share": 0.6210,
+          "top5_share": 0.3111,
+          "peak_after_top5": "2024-01",
+          "stopped_row_share": 0.1169,
+          "stopped_error_share": 0.2217,
+          "highwind_row_share": 0.2070,
+          "highwind_error_share": 0.2888,
+          "nwp_disagreement_row_share": 0.2460,
+          "nwp_disagreement_error_share": 0.2797
+        }
+      ],
+      "v5_experiments": [
+        {
+          "sort_order": 1,
+          "phase": "Phase 0",
+          "experiment": "Event-aware validation gate 고정",
+          "run_count": 0,
+          "hypothesis": "평균 OOF 개선과 hard-cohort 개선을 분리하면 과적합 후보를 조기에 제거할 수 있다.",
+          "gate": "연도-월×group×fold, FiCR/1-nMAE, top5 포함·제외, volume shift를 모두 기록"
+        },
+        {
+          "sort_order": 2,
+          "phase": "Phase 1A",
+          "experiment": "Group별 cold-season residual calibration 2종",
+          "run_count": 6,
+          "hypothesis": "2024-01의 양의 bias와 구간 내부 오차는 cross-fitted shrinkage 또는 얕은 residual GBDT로 줄어든다.",
+          "gate": "G1/G2/G3별 2024-01 bias·MAE 개선, 다른 월 official robust score 비열화"
+        },
+        {
+          "sort_order": 3,
+          "phase": "Phase 1B",
+          "experiment": "Inference-safe event expert",
+          "run_count": 3,
+          "hypothesis": "G1 고풍속, G2 event-day weather, G3 고풍속+stopped proxy에 특화된 expert가 집중 오차를 줄인다.",
+          "gate": "해당 cohort MAE와 FiCR class migration 개선, 정상 regime 손실 제한"
+        },
+        {
+          "sort_order": 4,
+          "phase": "Phase 1C",
+          "experiment": "Season×generation adaptive weighting 2정책",
+          "run_count": 6,
+          "hypothesis": "G3 2023-11의 구성 효과와 G1의 혼합 효과는 전역 alpha보다 group별 piecewise weight에 더 잘 반응한다.",
+          "gate": "구성효과 지배 cohort 개선, prediction volume·upper tail 안정성 통과"
+        },
+        {
+          "sort_order": 5,
+          "phase": "Phase 2",
+          "experiment": "Hard-cohort residual diversity blend",
+          "run_count": 0,
+          "hypothesis": "전체 상관보다 hard cohort의 낮은 residual correlation이 앙상블 추가 가치를 더 잘 예측한다.",
+          "gate": "12~20개 비학습 조합 중 robust official score와 worst-cohort가 동시에 개선"
+        },
+        {
+          "sort_order": 6,
+          "phase": "Phase 3",
+          "experiment": "Winner confirmatory retrain",
+          "run_count": 6,
+          "hypothesis": "각 축의 승자가 seed와 temporal fold 변화에도 유지되면 실제 개선 가능성이 높다.",
+          "gate": "2개 seed·모든 held-out fold에서 방향 일치, distribution shift 경고 없음"
+        },
+        {
+          "sort_order": 7,
+          "phase": "Phase 4",
+          "experiment": "정보형 실제 제출",
+          "run_count": 0,
+          "hypothesis": "G1 calibration, G2 event expert, G3 composition expert를 분리 제출하면 public 반응의 원인을 식별할 수 있다.",
+          "gate": "3개 단일요인 제출 후 safe/aggressive 결합 2개 이내; 총 3~5회"
+        }
+      ]
+    }
+  },
+  "sources": [
+    {
+      "id": "v4_diagnostic",
+      "label": "GBDT 월별 잔차 진단 V4",
+      "path": "reports/analysis_runs/gbdt_monthly_residual_diagnostics_v4.json",
+      "query": {
+        "description": "60개 호환 GBDT OOF run의 월별 잔차 진단 산출물",
+        "language": "python",
+        "sql": "SELECT * FROM read_json_auto('reports/analysis_runs/gbdt_monthly_residual_diagnostics_v4.json')",
+        "tables_used": [
+          "reports/analysis_runs/gbdt_monthly_residual_diagnostics_v4.json"
+        ]
+      }
+    },
+    {
+      "id": "v5_recommendations",
+      "label": "V4 진단 기반 V5 실험 권고",
+      "path": "reports/gbdt_monthly_residual_diagnostics_v4_report_ko.md",
+      "query": {
+        "description": "V4 진단 결과로부터 도출한 V5 실험 및 의사결정 계획",
+        "language": "markdown",
+        "sql": "SELECT content FROM read_text('reports/gbdt_monthly_residual_diagnostics_v4_report_ko.md')",
+        "tables_used": [
+          "reports/gbdt_monthly_residual_diagnostics_v4_report_ko.md"
+        ]
+      }
+    }
+  ]
+}

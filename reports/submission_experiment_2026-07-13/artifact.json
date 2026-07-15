@@ -1,0 +1,432 @@
+{
+  "surface": "report",
+  "manifest": {
+    "version": 1,
+    "surface": "report",
+    "title": "실제 제출 3회 실험 우선순위",
+    "description": "최고 점수 탐색보다 feature 및 target-specific upgrade 실효성 검증을 우선한 제출 설계.",
+    "generatedAt": "2026-07-13T13:08:19Z",
+    "charts": [
+      {
+        "id": "fold_score_deltas",
+        "title": "Fold별 official score 변화",
+        "subtitle": "Frozen rolling 3-fold 기준, 양수는 CatBoost α=2.25 기준선 대비 개선",
+        "type": "bar",
+        "dataset": "fold_deltas",
+        "encodings": {
+          "x": {
+            "field": "fold",
+            "type": "nominal",
+            "label": "Fold"
+          },
+          "y": {
+            "field": "score_delta",
+            "type": "quantitative",
+            "label": "Score delta",
+            "format": "number"
+          },
+          "color": {
+            "field": "experiment",
+            "type": "nominal",
+            "label": "Experiment"
+          },
+          "tooltip": [
+            {
+              "field": "one_minus_nmae_delta",
+              "type": "quantitative",
+              "label": "1-nMAE delta",
+              "format": "number"
+            },
+            {
+              "field": "ficr_delta",
+              "type": "quantitative",
+              "label": "FiCR delta",
+              "format": "number"
+            }
+          ]
+        },
+        "valueFormat": "number",
+        "layout": "full",
+        "sourceId": "fold_deltas_sql"
+      }
+    ],
+    "tables": [
+      {
+        "id": "submission_ranking",
+        "title": "제출 실험 우선순위",
+        "subtitle": "1–3위는 하나의 통제 실험 세트이며, 4–5위는 추가 제출 기회의 예비 후보",
+        "dataset": "ranking",
+        "defaultSort": {
+          "field": "rank",
+          "direction": "asc"
+        },
+        "density": "spacious",
+        "layout": "full",
+        "columns": [
+          {
+            "field": "rank",
+            "label": "순위",
+            "format": "number"
+          },
+          {
+            "field": "candidate",
+            "label": "후보",
+            "type": "text"
+          },
+          {
+            "field": "change",
+            "label": "기준선 대비 변경",
+            "type": "text"
+          },
+          {
+            "field": "local_robust",
+            "label": "Local robust",
+            "format": "number"
+          },
+          {
+            "field": "local_delta",
+            "label": "Local delta",
+            "format": "number",
+            "movement": true
+          },
+          {
+            "field": "decision_value",
+            "label": "검증 가치",
+            "type": "text"
+          }
+        ],
+        "sourceId": "ranking_sql"
+      },
+      {
+        "id": "test_shift",
+        "title": "Hidden-test 예측 이동폭",
+        "subtitle": "각 단일 변경 후보와 CatBoost α=2.25 기준선의 8,760시간 비교",
+        "dataset": "test_shift",
+        "defaultSort": {
+          "field": "mean_abs_diff_kwh",
+          "direction": "desc"
+        },
+        "density": "spacious",
+        "layout": "full",
+        "columns": [
+          {
+            "field": "experiment",
+            "label": "실험",
+            "type": "text"
+          },
+          {
+            "field": "target",
+            "label": "그룹",
+            "type": "text"
+          },
+          {
+            "field": "correlation",
+            "label": "상관",
+            "format": "number"
+          },
+          {
+            "field": "mean_abs_diff_kwh",
+            "label": "평균 |차이| kWh",
+            "format": "number"
+          },
+          {
+            "field": "p95_abs_diff_kwh",
+            "label": "P95 |차이| kWh",
+            "format": "number"
+          },
+          {
+            "field": "changed_rows_pct",
+            "label": "변경 행 %",
+            "format": "number"
+          }
+        ],
+        "sourceId": "test_shift_sql"
+      }
+    ],
+    "sources": [
+      {
+        "id": "ranking_sql",
+        "label": "ranking report snapshot query",
+        "path": "reports/submission_experiment_2026-07-13/report_snapshot.sqlite",
+        "query": {
+          "engine": "sqlite",
+          "language": "sql",
+          "sql": "SELECT rank, candidate, file, role, change, local_robust, local_delta, decision_value FROM ranking ORDER BY rank ASC",
+          "description": "Executed query producing the bounded ranking report dataset.",
+          "executed_at": "2026-07-13T13:08:19Z",
+          "tables_used": [
+            "ranking"
+          ]
+        }
+      },
+      {
+        "id": "fold_deltas_sql",
+        "label": "fold_deltas report snapshot query",
+        "path": "reports/submission_experiment_2026-07-13/report_snapshot.sqlite",
+        "query": {
+          "engine": "sqlite",
+          "language": "sql",
+          "sql": "SELECT fold, experiment, score_delta, one_minus_nmae_delta, ficr_delta FROM fold_deltas ORDER BY experiment, fold",
+          "description": "Executed query producing the bounded fold_deltas report dataset.",
+          "executed_at": "2026-07-13T13:08:19Z",
+          "tables_used": [
+            "fold_deltas"
+          ]
+        }
+      },
+      {
+        "id": "test_shift_sql",
+        "label": "test_shift report snapshot query",
+        "path": "reports/submission_experiment_2026-07-13/report_snapshot.sqlite",
+        "query": {
+          "engine": "sqlite",
+          "language": "sql",
+          "sql": "SELECT experiment, target, correlation, mean_abs_diff_kwh, p95_abs_diff_kwh, generation_sum_delta_pct, changed_rows_pct FROM test_shift ORDER BY mean_abs_diff_kwh DESC",
+          "description": "Executed query producing the bounded test_shift report dataset.",
+          "executed_at": "2026-07-13T13:08:19Z",
+          "tables_used": [
+            "test_shift"
+          ]
+        }
+      }
+    ],
+    "blocks": [
+      {
+        "id": "title",
+        "type": "markdown",
+        "body": "# 실제 제출 3회 실험 우선순위"
+      },
+      {
+        "id": "executive_summary",
+        "type": "markdown",
+        "body": "## Executive Summary\n\n- **1–3위 세트를 그대로 제출하는 것이 최선입니다.** CatBoost α=2.25 기준선, Group 1 hardening 단독 변경, Group 3 α=2.75 단독 변경으로 구성합니다.\n- **목표는 최고점 탐색이 아니라 효과 분리입니다.** 세 결과만 있으면 G1 feature 효과와 G3 weighting 효과를 각각 확인할 수 있습니다.\n- **최종 composed 점수는 추가 제출 없이 복원됩니다.** `Score(composed) = Score(G1-only) + Score(G3-only) - Score(baseline)`입니다.\n- **검증 상태는 조건부 사용 가능입니다.** 제출 파일 무결성과 계산은 검증됐지만 hidden label이 없어 실제 효과는 대회 결과로 확인해야 합니다."
+      },
+      {
+        "id": "metric_definition",
+        "type": "markdown",
+        "body": "## 세 제출이 하나의 통제 실험을 이룹니다\n\n대회 최종 점수는 세 그룹 점수의 동일가중 평균입니다. 따라서 기준선에서 Group 1만 바꾼 파일과 Group 3만 바꾼 파일을 별도로 제출하면, 두 업그레이드의 전체 점수 기여를 서로 섞지 않고 관찰할 수 있습니다. 결과는 반드시 같은 날의 같은 평가 규칙 아래 비교하세요."
+      },
+      {
+        "id": "ranking_intro",
+        "type": "markdown",
+        "sourceId": "ranking_sql",
+        "body": "## 1–3위는 순차 후보가 아니라 함께 쓰는 세트입니다\n\n1위 기준선이 없으면 2·3위의 효과를 해석할 수 없습니다. 2위는 feature 추가효과를, 3위는 target별 가중치 재튜닝 효과를 분리합니다. 4위는 α 민감도 추가 확인, 5위는 최종 패키지 직접 확인용이지만 앞의 세 결과보다 정보 증분이 작습니다."
+      },
+      {
+        "id": "ranking_table",
+        "type": "table",
+        "tableId": "submission_ranking",
+        "layout": "full"
+      },
+      {
+        "id": "fold_findings",
+        "type": "markdown",
+        "sourceId": "fold_deltas_sql",
+        "body": "## G1 hardening은 일관되고, G3 재튜닝은 검증 필요성이 큽니다\n\nG1 hardening은 세 fold 모두 official score가 개선됐고 개선은 주로 FiCR에서 발생했습니다. G3 α=2.75는 앞선 두 fold에서 개선됐지만 최근 fold에서는 하락했습니다. 즉 G1은 재현성 확인, G3는 일반화 여부 판별이라는 서로 다른 질문을 실제 제출로 답하게 됩니다."
+      },
+      {
+        "id": "fold_chart",
+        "type": "chart",
+        "chartId": "fold_score_deltas",
+        "layout": "full"
+      },
+      {
+        "id": "shift_findings",
+        "type": "markdown",
+        "sourceId": "test_shift_sql",
+        "body": "## 두 실험 모두 hidden-test 예측을 충분히 움직입니다\n\n기준선과의 상관은 높지만 G1은 평균 439kWh, G3는 평균 378kWh 달라지고 각 대상 그룹의 97% 이상 행이 바뀝니다. 따라서 결과가 같게 나올 가능성만 높은 미세 변형이 아니라, 비교할 만한 실질적 개입입니다."
+      },
+      {
+        "id": "shift_table",
+        "type": "table",
+        "tableId": "test_shift",
+        "layout": "full"
+      },
+      {
+        "id": "next_steps",
+        "type": "markdown",
+        "body": "## 점수가 나오면 이렇게 결정하세요\n\n1. 기준선 점수를 `S0`, G1-only를 `S1`, G3-only를 `S3`로 기록합니다.\n2. `S1 > S0`이면 G1 hardening을 유지하고, 아니면 원복합니다.\n3. `S3 > S0`이면 G3 α=2.75를 유지하고, 아니면 α=2.25를 유지합니다.\n4. 두 변경을 모두 적용한 예상 점수는 `S1 + S3 - S0`입니다.\n5. 대회가 1−nMAE와 FiCR도 제공하면 같은 방식으로 각 지표를 별도 복원해 개선 원인을 확인합니다."
+      },
+      {
+        "id": "further_questions",
+        "type": "markdown",
+        "body": "## 다음에 답할 질문\n\n- G1 개선이 실제로도 FiCR 중심인가?\n- G3의 최근-fold 하락이 hidden test에서도 재현되는가?\n- 공식 표시 정밀도가 composed 복원값을 의사결정하기에 충분한가?"
+      },
+      {
+        "id": "caveats",
+        "type": "markdown",
+        "body": "## Caveats and Assumptions\n\n- 로컬 robust 점수는 frozen rolling OOF의 `mean - 0.3×population std`이며 실제 대회 점수와 동일한 표본은 아닙니다.\n- composed 점수 복원식은 공개된 동일가중 그룹 집계가 실제 채점에도 그대로 적용된다는 전제입니다.\n- 점수 화면의 반올림 때문에 복원값에는 표시 정밀도 수준의 오차가 생길 수 있습니다.\n- 기존 composed 후보를 바로 제출하면 두 변경이 섞여 feature와 weighting 중 무엇이 효과를 냈는지 알 수 없습니다."
+      }
+    ]
+  },
+  "snapshot": {
+    "version": 1,
+    "generatedAt": "2026-07-13T13:08:19Z",
+    "status": "ready",
+    "datasets": {
+      "ranking": [
+        {
+          "rank": 1,
+          "candidate": "cat_spatial_mae_genw_a225_v3",
+          "file": "open/cat_spatial_mae_genw_a225_v3_submit.csv",
+          "role": "control",
+          "change": "없음",
+          "local_robust": 0.5880332626456416,
+          "local_delta": 0.0,
+          "decision_value": "두 단일 변경 실험의 공통 기준선"
+        },
+        {
+          "rank": 2,
+          "candidate": "cat_g1_hardened_only_experiment_v3",
+          "file": "open/cat_g1_hardened_only_experiment_v3_submit.csv",
+          "role": "isolated_upgrade",
+          "change": "Group 1만 hardened feature",
+          "local_robust": 0.58987574360459,
+          "local_delta": 0.0018424809589484,
+          "decision_value": "feature hardening의 hidden-test 효과 분리"
+        },
+        {
+          "rank": 3,
+          "candidate": "cat_g3_a275_only_experiment_v3",
+          "file": "open/cat_g3_a275_only_experiment_v3_submit.csv",
+          "role": "isolated_upgrade",
+          "change": "Group 3만 generation weight α 2.25→2.75",
+          "local_robust": 0.5890138609754713,
+          "local_delta": 0.0009805983298296,
+          "decision_value": "target별 가중치 재튜닝 효과 분리"
+        },
+        {
+          "rank": 4,
+          "candidate": "cat_spatial_mae_genw_a100_v3",
+          "file": "open/cat_spatial_mae_genw_a100_v3_submit.csv",
+          "role": "sensitivity_control",
+          "change": "전체 그룹 α 2.25→1.00",
+          "local_robust": 0.5842693834052539,
+          "local_delta": -0.0037638792403876,
+          "decision_value": "generation weighting 강도의 외부 일반화 검증"
+        },
+        {
+          "rank": 5,
+          "candidate": "cat_group3_target_composed_v3",
+          "file": "open/cat_group3_target_composed_v3_submit.csv",
+          "role": "package_confirmation",
+          "change": "Group 1 hardening + Group 3 α 2.75",
+          "local_robust": 0.5908723806986316,
+          "local_delta": 0.0028391180529899,
+          "decision_value": "최종 패키지 직접 확인; 단, 1–3 결과로 점수 복원 가능"
+        }
+      ],
+      "fold_deltas": [
+        {
+          "fold": "G12-F1",
+          "experiment": "G1 hardening",
+          "score_delta": 0.001394526066606,
+          "one_minus_nmae_delta": -0.0006195016681622,
+          "ficr_delta": 0.0034085538013742
+        },
+        {
+          "fold": "G12-F2",
+          "experiment": "G1 hardening",
+          "score_delta": 0.0106864435359061,
+          "one_minus_nmae_delta": -7.342123090503527e-06,
+          "ficr_delta": 0.0213802291949027
+        },
+        {
+          "fold": "G12-F3",
+          "experiment": "G1 hardening",
+          "score_delta": 0.0023015906448045,
+          "one_minus_nmae_delta": 9.352612644564218e-06,
+          "ficr_delta": 0.0045938286769645
+        },
+        {
+          "fold": "G3-F1",
+          "experiment": "G3 α=2.75",
+          "score_delta": 0.0041123832359526,
+          "one_minus_nmae_delta": 0.0005777737289148,
+          "ficr_delta": 0.0076469927429904
+        },
+        {
+          "fold": "G3-F2",
+          "experiment": "G3 α=2.75",
+          "score_delta": 0.0043652624561729,
+          "one_minus_nmae_delta": 0.0010505420688553,
+          "ficr_delta": 0.0076799828434906
+        },
+        {
+          "fold": "G3-F3",
+          "experiment": "G3 α=2.75",
+          "score_delta": -0.002978490615308,
+          "one_minus_nmae_delta": -0.0005701733763888,
+          "ficr_delta": -0.0053868078542274
+        }
+      ],
+      "test_shift": [
+        {
+          "experiment": "G1 hardening",
+          "target": "kpx_group_1",
+          "correlation": 0.9956632651877934,
+          "mean_abs_diff_kwh": 439.3987035006307,
+          "p95_abs_diff_kwh": 1177.6241497715546,
+          "generation_sum_delta_pct": -0.1557875155865789,
+          "changed_rows_pct": 98.0593607305936
+        },
+        {
+          "experiment": "G3 α=2.75",
+          "target": "kpx_group_3",
+          "correlation": 0.9965864774529588,
+          "mean_abs_diff_kwh": 377.7326413275175,
+          "p95_abs_diff_kwh": 1018.103557041046,
+          "generation_sum_delta_pct": 0.4199173035509964,
+          "changed_rows_pct": 97.32876712328768
+        }
+      ]
+    }
+  },
+  "sources": [
+    {
+      "id": "ranking_sql",
+      "label": "ranking report snapshot query",
+      "path": "reports/submission_experiment_2026-07-13/report_snapshot.sqlite",
+      "query": {
+        "engine": "sqlite",
+        "language": "sql",
+        "sql": "SELECT rank, candidate, file, role, change, local_robust, local_delta, decision_value FROM ranking ORDER BY rank ASC",
+        "description": "Executed query producing the bounded ranking report dataset.",
+        "executed_at": "2026-07-13T13:08:19Z",
+        "tables_used": [
+          "ranking"
+        ]
+      }
+    },
+    {
+      "id": "fold_deltas_sql",
+      "label": "fold_deltas report snapshot query",
+      "path": "reports/submission_experiment_2026-07-13/report_snapshot.sqlite",
+      "query": {
+        "engine": "sqlite",
+        "language": "sql",
+        "sql": "SELECT fold, experiment, score_delta, one_minus_nmae_delta, ficr_delta FROM fold_deltas ORDER BY experiment, fold",
+        "description": "Executed query producing the bounded fold_deltas report dataset.",
+        "executed_at": "2026-07-13T13:08:19Z",
+        "tables_used": [
+          "fold_deltas"
+        ]
+      }
+    },
+    {
+      "id": "test_shift_sql",
+      "label": "test_shift report snapshot query",
+      "path": "reports/submission_experiment_2026-07-13/report_snapshot.sqlite",
+      "query": {
+        "engine": "sqlite",
+        "language": "sql",
+        "sql": "SELECT experiment, target, correlation, mean_abs_diff_kwh, p95_abs_diff_kwh, generation_sum_delta_pct, changed_rows_pct FROM test_shift ORDER BY mean_abs_diff_kwh DESC",
+        "description": "Executed query producing the bounded test_shift report dataset.",
+        "executed_at": "2026-07-13T13:08:19Z",
+        "tables_used": [
+          "test_shift"
+        ]
+      }
+    }
+  ]
+}
