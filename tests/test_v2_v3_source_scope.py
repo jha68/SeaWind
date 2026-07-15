@@ -10,6 +10,7 @@ ALLOWED_ROOT_PYTHON = {
     "accelerator_config.py",
     "analyze_gbdt_clipping_policy_v2.py",
     "analyze_gbdt_feature_builder_v2.py",
+    "analyze_gbdt_monthly_residual_diagnostics_v4.py",
     "analyze_gbdt_oof_v3.py",
     "analyze_gbdt_v4_phase2.py",
     "analyze_scada_probability_gate_v2.py",

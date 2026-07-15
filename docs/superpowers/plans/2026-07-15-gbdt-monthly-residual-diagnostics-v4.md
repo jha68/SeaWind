@@ -594,11 +594,11 @@ Commit: `feat: add monthly residual diagnostics dashboard`.
 - Consumes: completed code, artifacts, dashboard, and tests.
 - Produces: verified branch ready for `main` integration.
 
-- [ ] **Step 1: Run strict artifact and source-preservation checks**
+- [x] **Step 1: Run strict artifact and source-preservation checks**
 
 Verify all JSON with `allow_nan` rejection, compare SHA-256 of canonical V3 OOF/submission against their pre-run values, assert every detailed CSV has the documented grain/key uniqueness, and run `git diff --check`.
 
-- [ ] **Step 2: Run the full test suite**
+- [x] **Step 2: Run the full test suite**
 
 Run:
 
@@ -610,7 +610,7 @@ uv run --with pytest --with lightgbm --with catboost --with xgboost \
 
 Expected: zero failures.
 
-- [ ] **Step 3: Run HTTP dashboard checks**
+- [x] **Step 3: Run HTTP dashboard checks**
 
 Start `PORT=3033 uv run python serve_dashboard.py`, then require root redirect, dashboard `200`, API `200`, the diagnostics run in `/api/results`, and full V3 year-month arrays. Stop the server after checks.
 
