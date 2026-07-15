@@ -411,7 +411,7 @@ Commit: `git commit -am 'feat: decompose monthly residual drivers'`.
 - Consumes: project root and optional injected context for tests.
 - Produces: `build_diagnostics(root: Path, *, include_weather: bool = True) -> DiagnosticsResult`, `publish_diagnostics(result: DiagnosticsResult, root: Path) -> dict[str, Any]`, Korean report, and CLI.
 
-- [ ] **Step 1: Write a failing fixture-level orchestration test**
+- [x] **Step 1: Write a failing fixture-level orchestration test**
 
 ```python
 def test_build_diagnostics_includes_valid_runs_and_records_invalid_runs(tmp_path: Path) -> None:
@@ -424,11 +424,11 @@ def test_build_diagnostics_includes_valid_runs_and_records_invalid_runs(tmp_path
     assert result.excluded_runs[0]["reason"] == "actual values do not match canonical actual values"
 ```
 
-- [ ] **Step 2: Run the orchestration test and verify RED**
+- [x] **Step 2: Run the orchestration test and verify RED**
 
 Run: `uv run --with pytest --with pandas pytest -q tests/test_analyze_gbdt_monthly_residual_diagnostics_v4.py -k build_diagnostics`
 
-- [ ] **Step 3: Implement streaming orchestration**
+- [x] **Step 3: Implement streaming orchestration**
 
 The implementation must:
 
@@ -439,7 +439,7 @@ The implementation must:
 5. Create the residual matrix only after compatible runs are known.
 6. Raise when zero compatible runs remain.
 
-- [ ] **Step 4: Write failing strict-publisher assertions**
+- [x] **Step 4: Write failing strict-publisher assertions**
 
 ```python
 def test_publish_diagnostics_writes_bounded_strict_artifacts(tmp_path: Path) -> None:
@@ -455,11 +455,11 @@ def test_publish_diagnostics_writes_bounded_strict_artifacts(tmp_path: Path) -> 
     assert (tmp_path / "reports/gbdt_monthly_residual_diagnostics_v4_report_ko.md").exists()
 ```
 
-- [ ] **Step 5: Run RED, then implement CSV/JSON/report publication and CLI**
+- [x] **Step 5: Run RED, then implement CSV/JSON/report publication and CLI**
 
 The JSON embeds only data-quality, consensus, V3 anchor, Core 4 summaries, family correlation, cluster representatives, top days, focus mix/event detail, report paths, and artifact paths. Use `report_results.write_strict_json` for finite serialization. The CLI defaults to the current project root and accepts `--skip-weather-context` for controlled diagnostics only.
 
-- [ ] **Step 6: Run Task 3 tests and commit**
+- [x] **Step 6: Run Task 3 tests and commit**
 
 Run: `uv run --with pytest --with pandas --with openpyxl pytest -q tests/test_analyze_gbdt_monthly_residual_diagnostics_v4.py`
 

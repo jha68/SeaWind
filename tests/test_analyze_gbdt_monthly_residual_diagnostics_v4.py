@@ -14,6 +14,7 @@ from analyze_gbdt_monthly_residual_diagnostics_v4 import (
     build_base_context,
     build_diagnostics,
     build_peak_consensus,
+    build_weather_flags,
     classify_family,
     cluster_near_duplicates,
     decompose_generation_mix,
@@ -301,3 +302,50 @@ def test_pairwise_residual_correlations_are_separated_by_target() -> None:
     pairwise = pairwise_residual_correlations(residuals, targets)
     assert pairwise.query("target == 'kpx_group_1'")["residual_correlation"].iloc[0] == pytest.approx(1.0)
     assert pairwise.query("target == 'kpx_group_2'")["residual_correlation"].iloc[0] == pytest.approx(-1.0)
+
+
+def test_build_diagnostics_includes_valid_runs_and_records_invalid_runs(tmp_path: Path) -> None:
+    project = fixture_project(tmp_path, compatible_runs=2, invalid_actual_runs=1)
+    result = build_diagnostics(project, include_weather=False)
+    assert result.data_quality["discovered_run_count"] == 3
+    assert result.data_quality["compatible_run_count"] == 2
+    assert result.data_quality["excluded_run_count"] == 1
+    assert result.data_quality["pooled_source_rows"] == 8
+    assert result.excluded_runs[0]["reason"] == "actual values do not match canonical actual values"
+
+
+def test_publish_diagnostics_writes_bounded_strict_artifacts(tmp_path: Path) -> None:
+    project = fixture_project(tmp_path, compatible_runs=2, invalid_actual_runs=0)
+    result = build_diagnostics(project, include_weather=False)
+    run = publish_diagnostics(result, project)
+    assert run["run_id"] == "gbdt_monthly_residual_diagnostics_v4"
+    assert run["data_quality"]["status"] == "PASS"
+    assert len(run["anchor_year_month"]) <= 66
+    assert "pooled_residual" not in run
+    json.loads(
+        (
+            tmp_path
+            / "reports/analysis_runs/gbdt_monthly_residual_diagnostics_v4.json"
+        ).read_text(),
+        parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)),
+    )
+    assert (
+        tmp_path
+        / "reports/analysis_runs/gbdt_monthly_residual_diagnostics_v4_year_month.csv"
+    ).exists()
+    assert (
+        tmp_path / "reports/gbdt_monthly_residual_diagnostics_v4_report_ko.md"
+    ).exists()
+
+
+def test_weather_flags_use_target_relative_ninetieth_percentiles() -> None:
+    context = build_base_context(normalized_fixture_oof())
+    nwp = context[OOF_KEYS].copy()
+    nwp["gfs_local_wind"] = [1.0, 2.0, 3.0, 10.0]
+    nwp["ldaps_local_wind"] = [1.0, 2.0, 0.0, 1.0]
+    scada = context[OOF_KEYS].copy()
+    scada["scada_wind_speed"] = [1.0, 2.0, 3.0, 10.0]
+    weather = build_weather_flags(context, nwp=nwp, scada=scada)
+    assert weather["high_scada_wind"].sum() == 1
+    assert weather["high_nwp_disagreement"].sum() == 1
+    assert weather.attrs["thresholds"]["kpx_group_1"]["scada_wind_p90"] == pytest.approx(7.9)

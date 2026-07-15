@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import argparse
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from itertools import combinations
+import json
 from pathlib import Path
 from typing import Any
 
@@ -61,9 +64,9 @@ def normalize_oof(path: Path) -> pd.DataFrame:
 
 def audit_oof(candidate: pd.DataFrame, canonical: pd.DataFrame) -> None:
     if not candidate[OOF_KEYS].equals(canonical[OOF_KEYS]):
-        raise ValueError("candidate OOF keys do not match canonical OOF keys")
+        raise ValueError("OOF keys do not match canonical OOF keys")
     if not np.allclose(candidate["actual"], canonical["actual"], rtol=0, atol=1e-9):
-        raise ValueError("candidate actual values do not match canonical actual values")
+        raise ValueError("actual values do not match canonical actual values")
 
 
 def build_base_context(canonical: pd.DataFrame) -> pd.DataFrame:
@@ -375,6 +378,17 @@ def _aggregate_generation_bins(frame: pd.DataFrame) -> pd.DataFrame:
 
 def decompose_generation_mix(generation: pd.DataFrame) -> pd.DataFrame:
     key_columns = ["run_id", "family", "target", "fold_id"]
+    output_columns = [
+        *key_columns,
+        "year_month",
+        "baseline_month_count",
+        "focus_mae",
+        "baseline_mae",
+        "observed_mae_delta",
+        "composition_effect",
+        "within_bin_effect",
+        "reconciliation_error",
+    ]
     rows: list[dict[str, Any]] = []
     for key, group in generation.groupby(key_columns, sort=True, observed=True):
         months = sorted(group["year_month"].unique())
@@ -420,7 +434,7 @@ def decompose_generation_mix(generation: pd.DataFrame) -> pd.DataFrame:
                 }
             )
             rows.append(record)
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=output_columns)
 
 
 def build_peak_consensus(year_month: pd.DataFrame) -> pd.DataFrame:
@@ -591,9 +605,544 @@ def cluster_near_duplicates(pairwise: pd.DataFrame, *, threshold: float = 0.995)
     return pd.DataFrame(rows)
 
 
-def build_diagnostics(root: Path, *, include_weather: bool = True) -> Any:
-    raise NotImplementedError
+@dataclass(frozen=True)
+class DiagnosticsResult:
+    data_quality: dict[str, Any]
+    context_audit: dict[str, Any]
+    excluded_runs: list[dict[str, str]]
+    run_summary: pd.DataFrame
+    year_month: pd.DataFrame
+    calendar_month: pd.DataFrame
+    generation_bin: pd.DataFrame
+    event: pd.DataFrame
+    top_days: pd.DataFrame
+    generation_mix: pd.DataFrame
+    consensus_peak: pd.DataFrame
+    pairwise_residual: pd.DataFrame
+    clusters: pd.DataFrame
 
 
-def publish_diagnostics(result: Any, root: Path) -> dict[str, Any]:
-    raise NotImplementedError
+def build_diagnostics(root: Path, *, include_weather: bool = True) -> DiagnosticsResult:
+    root = Path(root).resolve()
+    canonical_path = root / "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv"
+    if not canonical_path.exists():
+        raise FileNotFoundError(f"canonical OOF not found: {canonical_path}")
+    canonical = normalize_oof(canonical_path)
+    context = build_base_context(canonical)
+
+    stopped_path = root / "reports/analysis_runs/scada_stopped_classifier_v2_audit_predictions.csv"
+    stopped = pd.read_csv(stopped_path, encoding="utf-8-sig") if stopped_path.exists() else None
+    weather = _build_weather_context(root, context) if include_weather else None
+    weather_metadata = {} if weather is None else dict(weather.attrs)
+    context, context_audit = join_optional_context(
+        context,
+        stopped=stopped,
+        weather=weather,
+    )
+    if weather_metadata:
+        context_audit["weather"].update(weather_metadata)
+
+    inventory = _discover_validation_runs(root)
+    excluded_runs: list[dict[str, str]] = []
+    run_summaries: list[dict[str, Any]] = []
+    table_lists: dict[str, list[pd.DataFrame]] = {
+        "year_month": [],
+        "calendar_month": [],
+        "generation_bin": [],
+        "event": [],
+        "top_days": [],
+    }
+    residual_vectors: dict[str, np.ndarray] = {}
+
+    for run in inventory:
+        run_id = run["run_id"]
+        family = classify_family(run_id)
+        candidate_path = root / run["validation_predictions_path"]
+        try:
+            candidate = normalize_oof(candidate_path)
+            audit_oof(candidate, canonical)
+            joined = context.merge(
+                candidate[[*OOF_KEYS, "prediction", "residual", "abs_error"]],
+                on=OOF_KEYS,
+                how="left",
+                validate="one_to_one",
+            )
+            tables = aggregate_run(run_id, family, joined)
+        except (OSError, TypeError, ValueError) as error:
+            excluded_runs.append({"run_id": run_id, "reason": str(error)})
+            continue
+
+        residual_vectors[run_id] = candidate["residual"].to_numpy(copy=True)
+        official = joined["is_official_eval"].fillna(False).astype(bool)
+        for target, group in joined.groupby("target", sort=True, observed=True):
+            target_official = official.loc[group.index]
+            run_summaries.append(
+                {
+                    "run_id": run_id,
+                    "family": family,
+                    "target": target,
+                    "rows": int(len(group)),
+                    "official_rows": int(target_official.sum()),
+                    "mae": float(group["abs_error"].mean()),
+                    "official_mae": _masked_mean(group["abs_error"], target_official),
+                    "bias": float(group["residual"].mean()),
+                }
+            )
+        for table_name in table_lists:
+            table_lists[table_name].append(getattr(tables, table_name))
+
+    if not residual_vectors:
+        raise RuntimeError("no compatible validation runs remain")
+
+    combined = {
+        name: pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
+        for name, tables in table_lists.items()
+    }
+    residual_matrix = pd.DataFrame(residual_vectors)
+    pairwise = pairwise_residual_correlations(residual_matrix, canonical["target"])
+    clusters = cluster_near_duplicates(pairwise) if not pairwise.empty else pd.DataFrame()
+    consensus = build_peak_consensus(combined["year_month"])
+    generation_mix = decompose_generation_mix(combined["generation_bin"])
+    compatible_count = len(residual_vectors)
+    data_quality = {
+        "status": "PASS" if not excluded_runs else "WARN",
+        "discovered_run_count": len(inventory),
+        "compatible_run_count": compatible_count,
+        "excluded_run_count": len(excluded_runs),
+        "canonical_oof_rows": len(canonical),
+        "pooled_source_rows": len(canonical) * compatible_count,
+    }
+    return DiagnosticsResult(
+        data_quality=data_quality,
+        context_audit=context_audit,
+        excluded_runs=excluded_runs,
+        run_summary=pd.DataFrame(run_summaries),
+        year_month=combined["year_month"],
+        calendar_month=combined["calendar_month"],
+        generation_bin=combined["generation_bin"],
+        event=combined["event"],
+        top_days=combined["top_days"],
+        generation_mix=generation_mix,
+        consensus_peak=consensus,
+        pairwise_residual=pairwise,
+        clusters=clusters,
+    )
+
+
+def _discover_validation_runs(root: Path) -> list[dict[str, str]]:
+    runs: list[dict[str, str]] = []
+    for path in sorted((root / "reports/runs").glob("*.json")):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        validation = payload.get("validation_deviation") or {}
+        prediction_path = payload.get("validation_predictions_path")
+        run_id = payload.get("run_id")
+        if validation.get("available") is not True or not prediction_path or not run_id:
+            continue
+        if not (root / prediction_path).exists():
+            continue
+        runs.append(
+            {
+                "run_id": str(run_id),
+                "validation_predictions_path": str(prediction_path),
+            }
+        )
+    return runs
+
+
+def _build_weather_context(root: Path, context: pd.DataFrame) -> pd.DataFrame | None:
+    data_dir = root / "open"
+    required_paths = [
+        data_dir / "train/gfs_train.csv",
+        data_dir / "train/ldaps_train.csv",
+        data_dir / "train/scada_vestas_train.csv",
+        data_dir / "train/scada_unison_train.csv",
+    ]
+    if not all(path.exists() for path in required_paths):
+        return None
+
+    from features_gbdt_v2 import build_base_frames
+
+    base = build_base_frames(data_dir=data_dir)
+    nwp_parts: list[pd.DataFrame] = []
+    for target in CAPACITY_KWH:
+        spatial = base.train_spatial[target]
+        required_columns = [
+            "forecast_kst_dtm",
+            "gfs_local_ws100_dw",
+            "ldaps_local_ws50_dw",
+        ]
+        missing = [column for column in required_columns if column not in spatial]
+        if missing:
+            raise ValueError(f"{target} spatial weather missing columns {missing}")
+        target_keys = context.loc[context["target"].eq(target), OOF_KEYS]
+        target_nwp = target_keys.merge(
+            spatial[required_columns],
+            on="forecast_kst_dtm",
+            how="left",
+            validate="many_to_one",
+        ).rename(
+            columns={
+                "gfs_local_ws100_dw": "gfs_local_wind",
+                "ldaps_local_ws50_dw": "ldaps_local_wind",
+            }
+        )
+        nwp_parts.append(target_nwp)
+    nwp = pd.concat(nwp_parts, ignore_index=True)
+
+    hourly_scada = _load_scada_hourly_wind(data_dir / "train")
+    scada = context[OOF_KEYS].merge(
+        hourly_scada,
+        on=["target", "forecast_kst_dtm"],
+        how="left",
+        validate="many_to_one",
+    )
+    return build_weather_flags(context, nwp=nwp, scada=scada)
+
+
+def _load_scada_hourly_wind(train_dir: Path) -> pd.DataFrame:
+    source_config = {
+        "kpx_group_1": ("scada_vestas_train.csv", "vestas", range(1, 7)),
+        "kpx_group_2": ("scada_vestas_train.csv", "vestas", range(7, 13)),
+        "kpx_group_3": ("scada_unison_train.csv", "unison", range(1, 6)),
+    }
+    source_cache: dict[tuple[str, str], pd.DataFrame] = {}
+    parts: list[pd.DataFrame] = []
+    for target, (filename, prefix, turbines) in source_config.items():
+        wind_columns = [f"{prefix}_wtg{turbine:02d}_ws" for turbine in turbines]
+        cache_key = (filename, prefix)
+        if cache_key not in source_cache:
+            all_turbines = range(1, 13) if prefix == "vestas" else range(1, 6)
+            use_columns = [
+                "kst_dtm",
+                *[f"{prefix}_wtg{turbine:02d}_ws" for turbine in all_turbines],
+            ]
+            source_cache[cache_key] = pd.read_csv(
+                train_dir / filename,
+                usecols=use_columns,
+                parse_dates=["kst_dtm"],
+                encoding="utf-8-sig",
+            )
+        raw = source_cache[cache_key]
+        winds = raw[wind_columns].apply(pd.to_numeric, errors="coerce")
+        winds = winds.mask(winds.lt(0) | winds.gt(40))
+        hourly = pd.DataFrame(
+            {
+                "forecast_kst_dtm": raw["kst_dtm"].dt.ceil("h"),
+                "scada_wind_speed": winds.mean(axis=1),
+            }
+        )
+        hourly = hourly.groupby("forecast_kst_dtm", as_index=False).agg(
+            scada_wind_speed=("scada_wind_speed", "mean")
+        )
+        hourly.insert(0, "target", target)
+        parts.append(hourly)
+    return pd.concat(parts, ignore_index=True)
+
+
+def build_weather_flags(
+    context: pd.DataFrame,
+    *,
+    nwp: pd.DataFrame,
+    scada: pd.DataFrame,
+) -> pd.DataFrame:
+    for name, source, values in [
+        ("nwp", nwp, ["gfs_local_wind", "ldaps_local_wind"]),
+        ("scada", scada, ["scada_wind_speed"]),
+    ]:
+        missing = [column for column in [*OOF_KEYS, *values] if column not in source]
+        if missing:
+            raise ValueError(f"{name} weather context missing columns {missing}")
+        if source.duplicated(OOF_KEYS).any():
+            raise ValueError(f"{name} weather context has duplicate OOF keys")
+
+    weather = context[OOF_KEYS].merge(
+        nwp[[*OOF_KEYS, "gfs_local_wind", "ldaps_local_wind"]],
+        on=OOF_KEYS,
+        how="left",
+        validate="one_to_one",
+    )
+    weather = weather.merge(
+        scada[[*OOF_KEYS, "scada_wind_speed"]],
+        on=OOF_KEYS,
+        how="left",
+        validate="one_to_one",
+    )
+    weather["nwp_disagreement"] = (
+        weather["gfs_local_wind"] - weather["ldaps_local_wind"]
+    ).abs()
+    weather["high_scada_wind"] = pd.Series(pd.NA, index=weather.index, dtype="boolean")
+    weather["high_nwp_disagreement"] = pd.Series(
+        pd.NA, index=weather.index, dtype="boolean"
+    )
+    thresholds: dict[str, dict[str, float | None]] = {}
+    for target, index in weather.groupby("target", sort=True, observed=True).groups.items():
+        target_frame = weather.loc[index]
+        scada_threshold = target_frame["scada_wind_speed"].quantile(0.90)
+        disagreement_threshold = target_frame["nwp_disagreement"].quantile(0.90)
+        valid_scada = target_frame["scada_wind_speed"].notna()
+        valid_disagreement = target_frame["nwp_disagreement"].notna()
+        weather.loc[target_frame.index[valid_scada], "high_scada_wind"] = target_frame.loc[
+            valid_scada, "scada_wind_speed"
+        ].ge(scada_threshold)
+        weather.loc[
+            target_frame.index[valid_disagreement], "high_nwp_disagreement"
+        ] = target_frame.loc[valid_disagreement, "nwp_disagreement"].ge(
+            disagreement_threshold
+        )
+        thresholds[str(target)] = {
+            "scada_wind_p90": None
+            if pd.isna(scada_threshold)
+            else float(scada_threshold),
+            "nwp_disagreement_p90": None
+            if pd.isna(disagreement_threshold)
+            else float(disagreement_threshold),
+        }
+    weather.attrs["thresholds"] = thresholds
+    weather.attrs["missing_scada_rows"] = int(weather["scada_wind_speed"].isna().sum())
+    weather.attrs["missing_nwp_rows"] = int(weather["nwp_disagreement"].isna().sum())
+    return weather
+
+
+RUN_ID = "gbdt_monthly_residual_diagnostics_v4"
+CORE_RUN_IDS = [
+    "gbdt_weighted_ensemble_v3",
+    "cat_spatial_mae_genw_a225_v3",
+    "lgb_spatial_l1_mixed_a225_b025_v3",
+    "xgb_spatial_abs_genw_a225_v3",
+]
+
+
+def publish_diagnostics(result: DiagnosticsResult, root: Path) -> dict[str, Any]:
+    from report_results import write_strict_json
+
+    root = Path(root).resolve()
+    analysis_dir = root / "reports/analysis_runs"
+    analysis_dir.mkdir(parents=True, exist_ok=True)
+    prefix = analysis_dir / RUN_ID
+
+    generation_export = result.generation_bin.merge(
+        result.generation_mix,
+        on=["run_id", "family", "target", "fold_id", "year_month"],
+        how="left",
+        validate="many_to_one",
+    )
+    csv_tables = {
+        "run_summary": result.run_summary,
+        "year_month": result.year_month,
+        "calendar_month": result.calendar_month,
+        "generation_bin": generation_export,
+        "event": result.event,
+        "top_days": result.top_days,
+        "pairwise_residual": result.pairwise_residual,
+    }
+    artifact_paths: dict[str, str] = {}
+    for name, table in csv_tables.items():
+        path = Path(f"{prefix}_{name}.csv")
+        table.to_csv(path, index=False, encoding="utf-8")
+        artifact_paths[f"{name}_path"] = path.relative_to(root).as_posix()
+
+    anchor = _collapse_year_month(
+        result.year_month.loc[
+            result.year_month["run_id"].eq("gbdt_weighted_ensemble_v3")
+        ]
+    )
+    core_year_month = _collapse_year_month(
+        result.year_month.loc[result.year_month["run_id"].isin(CORE_RUN_IDS)]
+    )
+    family_correlation = _family_correlation_summary(result.pairwise_residual)
+    cluster_representatives = (
+        result.clusters.loc[result.clusters["run_id"].eq(result.clusters["representative_run_id"])]
+        if not result.clusters.empty
+        else result.clusters
+    )
+    core_top_days = _bounded_core_top_days(result.top_days)
+    anchor_mix = result.generation_mix.loc[
+        result.generation_mix["run_id"].eq("gbdt_weighted_ensemble_v3")
+    ]
+    anchor_event = result.event.loc[
+        result.event["run_id"].eq("gbdt_weighted_ensemble_v3")
+    ]
+    report_path = root / "reports/gbdt_monthly_residual_diagnostics_v4_report_ko.md"
+    artifact_paths["report_path"] = report_path.relative_to(root).as_posix()
+
+    run = {
+        "run_id": RUN_ID,
+        "run_name": "GBDT 월별 잔차 진단 V4",
+        "run_type": "analysis",
+        "analysis_type": RUN_ID,
+        "created_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "description": (
+            "호환 가능한 전체 GBDT OOF run의 월별 MAE를 연도·fold·발전량 구간·"
+            "이벤트·운영중단 proxy·기상 regime으로 분해한 통합 진단입니다."
+        ),
+        "data_quality": result.data_quality,
+        "context_audit": result.context_audit,
+        "excluded_runs": result.excluded_runs,
+        "consensus_peak": _records(result.consensus_peak),
+        "anchor_year_month": _records(anchor),
+        "core_year_month": _records(core_year_month),
+        "anchor_generation_mix": _records(anchor_mix),
+        "anchor_event": _records(anchor_event),
+        "core_top_days": _records(core_top_days),
+        "family_correlation": _records(family_correlation),
+        "cluster_representatives": _records(cluster_representatives),
+        "artifacts": artifact_paths,
+        "report_path": artifact_paths["report_path"],
+        "report_ko_path": artifact_paths["report_path"],
+    }
+    _write_korean_report(report_path, run)
+    json_path = Path(f"{prefix}.json")
+    safe_run = write_strict_json(json_path, run)
+    return safe_run
+
+
+def _collapse_year_month(frame: pd.DataFrame) -> pd.DataFrame:
+    if frame.empty:
+        return frame.copy()
+    keys = ["run_id", "family", "target", "year", "month", "year_month"]
+    working = frame.copy()
+    weighted_columns = [
+        "mae",
+        "bias",
+        "actual_mean",
+        "capacity_factor_mean",
+        "mae_excluding_top5_days",
+        "mae_excluding_stopped",
+        "mae_excluding_top5_and_stopped",
+    ]
+    records: list[dict[str, Any]] = []
+    for key, group in working.groupby(keys, sort=True, observed=True):
+        record = dict(zip(keys, key, strict=True))
+        weights = group["rows"].astype(float)
+        record["rows"] = int(weights.sum())
+        record["official_rows"] = int(group["official_rows"].sum())
+        for column in weighted_columns:
+            record[column] = _weighted_mean(group[column], weights)
+        record["official_mae"] = _weighted_mean(
+            group["official_mae"], group["official_rows"].astype(float)
+        )
+        error_sum = float(group["abs_error_sum"].sum())
+        record["abs_error_sum"] = error_sum
+        for column in [
+            "top5_day_error_contribution",
+            "stopped_proxy_error_contribution",
+            "high_scada_wind_error_contribution",
+            "high_nwp_disagreement_error_contribution",
+        ]:
+            record[column] = _weighted_mean(group[column], group["abs_error_sum"])
+        records.append(record)
+    return pd.DataFrame(records)
+
+
+def _weighted_mean(values: pd.Series, weights: pd.Series) -> float:
+    valid = values.notna() & weights.notna() & weights.gt(0)
+    if not valid.any():
+        return np.nan
+    return float(np.average(values.loc[valid].astype(float), weights=weights.loc[valid]))
+
+
+def _family_correlation_summary(pairwise: pd.DataFrame) -> pd.DataFrame:
+    if pairwise.empty:
+        return pairwise.copy()
+    frame = pairwise.copy()
+    frame["family_a"] = frame["run_a"].map(classify_family)
+    frame["family_b"] = frame["run_b"].map(classify_family)
+    family_pairs = np.sort(frame[["family_a", "family_b"]].to_numpy(dtype=str), axis=1)
+    frame["family_pair"] = [f"{left} × {right}" for left, right in family_pairs]
+    return (
+        frame.groupby(["target", "family_pair"], as_index=False, observed=True)
+        .agg(
+            pair_count=("residual_correlation", "size"),
+            mean_correlation=("residual_correlation", "mean"),
+            median_correlation=("residual_correlation", "median"),
+            min_correlation=("residual_correlation", "min"),
+            max_correlation=("residual_correlation", "max"),
+        )
+        .sort_values(["target", "mean_correlation"], ascending=[True, False])
+        .reset_index(drop=True)
+    )
+
+
+def _bounded_core_top_days(top_days: pd.DataFrame) -> pd.DataFrame:
+    if top_days.empty:
+        return top_days.copy()
+    core = top_days.loc[
+        top_days["run_id"].isin(CORE_RUN_IDS) & top_days["is_top_error_day"].astype(bool)
+    ].copy()
+    return (
+        core.sort_values(
+            ["run_id", "target", "daily_abs_error", "date"],
+            ascending=[True, True, False, True],
+        )
+        .groupby(["run_id", "target"], as_index=False, observed=True)
+        .head(5)
+        .reset_index(drop=True)
+    )
+
+
+def _records(frame: pd.DataFrame) -> list[dict[str, Any]]:
+    if frame.empty:
+        return []
+    return json.loads(frame.to_json(orient="records", date_format="iso"))
+
+
+def _write_korean_report(path: Path, run: dict[str, Any]) -> None:
+    quality = run["data_quality"]
+    consensus_rows = [
+        row for row in run["consensus_peak"] if row.get("scope") == "year"
+    ]
+    consensus_lines = [
+        f"- {row['target']} {row['scope_value']}: {row['peak_year_month']} "
+        f"({row['run_count']}/{row['total_runs']} run, {row['share']:.1%})"
+        for row in consensus_rows
+    ]
+    if not consensus_lines:
+        consensus_lines = ["- 계산 가능한 연도별 consensus가 없습니다."]
+    context_lines = [
+        f"- stopped proxy: {run['context_audit']['stopped']['available']}",
+        f"- weather context: {run['context_audit']['weather']['available']}",
+    ]
+    text = "\n".join(
+        [
+            "# GBDT 월별 잔차 진단 V4",
+            "",
+            "## 데이터 품질",
+            "",
+            f"- 호환 run: {quality['compatible_run_count']}",
+            f"- 제외 run: {quality['excluded_run_count']}",
+            f"- canonical OOF 행: {quality['canonical_oof_rows']:,}",
+            f"- 통합 source 행: {quality['pooled_source_rows']:,}",
+            *context_lines,
+            "",
+            "## 연도별 최고 MAE 월 consensus",
+            "",
+            *consensus_lines,
+            "",
+            "## 해석 원칙",
+            "",
+            "- 같은 월이 반복해서 높더라도 고상관 run은 독립 증거로 간주하지 않습니다.",
+            "- 발전량 구성 효과와 동일 발전량 구간 내부 오차 효과를 분리해 확인합니다.",
+            "- stopped 및 기상 연관성은 원인 증명이 아니라 후속 실험 후보입니다.",
+            "- 전체 상세 근거는 연결된 CSV 산출물을 기준으로 재검증할 수 있습니다.",
+            "",
+        ]
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build pooled GBDT monthly residual diagnostics")
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument("--skip-weather-context", action="store_true")
+    args = parser.parse_args()
+    result = build_diagnostics(args.root, include_weather=not args.skip_weather_context)
+    run = publish_diagnostics(result, args.root)
+    print(json.dumps(run["data_quality"], ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
