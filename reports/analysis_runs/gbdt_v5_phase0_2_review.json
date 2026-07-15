@@ -1,0 +1,366 @@
+{
+  "run_id": "gbdt_v5_phase0_2_review",
+  "run_name": "GBDT V5 Phase 0~2 Review",
+  "run_type": "analysis",
+  "analysis_type": "gbdt_v5_phase0_2_review",
+  "created_at_utc": "2026-07-15 12:00:00 UTC",
+  "description": "Official-only FiCR 진단, inference-safe detectability, cheap-policy bound, public lineage를 함께 검토한 Phase 0~2 의사결정 화면입니다.",
+  "status": "PHASE_0_2_COMPLETE_NO_PHASE3_CANDIDATE",
+  "data_quality": {
+    "status": "WARN",
+    "discovered_run_count": 60,
+    "compatible_raw_oof_run_count": 58,
+    "missing_raw_oof_run_count": 2,
+    "canonical_oof_rows": 48265,
+    "note": "두 control run은 집계 보고서는 있으나 raw OOF artifact가 없어 official-only 재계산에서 제외했습니다."
+  },
+  "official_vs_all_peaks": [
+    {
+      "target": "kpx_group_1",
+      "year": "2023",
+      "all_row_peak": "2023-12",
+      "official_peak": "2023-12",
+      "official_nmae": 0.160447,
+      "official_ficr": 0.273143
+    },
+    {
+      "target": "kpx_group_1",
+      "year": "2024",
+      "all_row_peak": "2024-01",
+      "official_peak": "2024-01",
+      "official_nmae": 0.129572,
+      "official_ficr": 0.372483
+    },
+    {
+      "target": "kpx_group_2",
+      "year": "2023",
+      "all_row_peak": "2023-12",
+      "official_peak": "2023-07",
+      "official_nmae": 0.153483,
+      "official_ficr": 0.291353
+    },
+    {
+      "target": "kpx_group_2",
+      "year": "2024",
+      "all_row_peak": "2024-01",
+      "official_peak": "2024-01",
+      "official_nmae": 0.158133,
+      "official_ficr": 0.473244
+    },
+    {
+      "target": "kpx_group_3",
+      "year": "2023",
+      "all_row_peak": "2023-11",
+      "official_peak": "2023-07",
+      "official_nmae": 0.188836,
+      "official_ficr": 0.167175
+    },
+    {
+      "target": "kpx_group_3",
+      "year": "2024",
+      "all_row_peak": "2024-01",
+      "official_peak": "2024-03",
+      "official_nmae": 0.151604,
+      "official_ficr": 0.247352
+    }
+  ],
+  "directional_boundary": [
+    {
+      "target": "kpx_group_1",
+      "band": "near_8",
+      "over_mass_share": 0.008618,
+      "under_mass_share": 0.022375
+    },
+    {
+      "target": "kpx_group_2",
+      "band": "near_8",
+      "over_mass_share": 0.012611,
+      "under_mass_share": 0.019362
+    },
+    {
+      "target": "kpx_group_3",
+      "band": "near_8",
+      "over_mass_share": 0.00622,
+      "under_mass_share": 0.009102
+    }
+  ],
+  "cap_recovery": [
+    {
+      "target": "kpx_group_1",
+      "cap": 0.03,
+      "oracle_ficr_gain": 0.123303,
+      "best_cross_fitted_gain": 0.040929,
+      "capture_ratio": 0.331941
+    },
+    {
+      "target": "kpx_group_2",
+      "cap": 0.03,
+      "oracle_ficr_gain": 0.127389,
+      "best_cross_fitted_gain": 0.007162,
+      "capture_ratio": 0.056218
+    },
+    {
+      "target": "kpx_group_3",
+      "cap": 0.03,
+      "oracle_ficr_gain": 0.105834,
+      "best_cross_fitted_gain": 0.012051,
+      "capture_ratio": 0.113868
+    }
+  ],
+  "ficr_migration": [
+    {
+      "target": "kpx_group_1",
+      "cap": 0.03,
+      "zero_to_three_rows": 876,
+      "zero_to_four_rows": 424,
+      "three_to_four_rows": 1004,
+      "oracle_ficr_delta": 0.12337
+    },
+    {
+      "target": "kpx_group_2",
+      "cap": 0.03,
+      "zero_to_three_rows": 856,
+      "zero_to_four_rows": 432,
+      "three_to_four_rows": 1027,
+      "oracle_ficr_delta": 0.130185
+    },
+    {
+      "target": "kpx_group_3",
+      "cap": 0.03,
+      "zero_to_three_rows": 518,
+      "zero_to_four_rows": 256,
+      "three_to_four_rows": 561,
+      "oracle_ficr_delta": 0.100024
+    }
+  ],
+  "conditional_diversity": [
+    {
+      "target": "kpx_group_1",
+      "all_official_min_residual_corr": 0.947741,
+      "near_8_min_residual_corr": 0.844037,
+      "near_8_max_weighted_class_disagreement": 0.541046
+    },
+    {
+      "target": "kpx_group_2",
+      "all_official_min_residual_corr": 0.946004,
+      "near_8_min_residual_corr": 0.829081,
+      "near_8_max_weighted_class_disagreement": 0.703482
+    },
+    {
+      "target": "kpx_group_3",
+      "all_official_min_residual_corr": 0.944222,
+      "near_8_min_residual_corr": 0.803783,
+      "near_8_max_weighted_class_disagreement": 0.617482
+    }
+  ],
+  "detector_operating_points": [
+    {
+      "branch": "boundary_3_under_cap1",
+      "status": "exploratory_only",
+      "mean_auc": 0.628625,
+      "min_auc": 0.604389,
+      "min_pr_lift": 1.632102,
+      "min_loss_capture_at_10pct": 0.050098
+    },
+    {
+      "branch": "shared_hard_state",
+      "status": "exploratory_only",
+      "mean_auc": 0.629852,
+      "min_auc": 0.61559,
+      "min_pr_lift": 1.124842,
+      "min_loss_capture_at_10pct": 0.126484
+    },
+    {
+      "branch": "g2_event_consensus",
+      "status": "exploratory_only",
+      "fold_auc": [
+        0.618827,
+        0.853732
+      ],
+      "fold_loss_capture_at_10pct": [
+        0.1573,
+        0.4342
+      ]
+    },
+    {
+      "branch": "high_wind_proxy_g1",
+      "status": "diagnostic_only_strong_pass",
+      "min_auc": 0.940228,
+      "min_loss_capture_at_10pct": 0.578266
+    },
+    {
+      "branch": "high_wind_proxy_g2",
+      "status": "diagnostic_only_strong_pass",
+      "min_auc": 0.932109,
+      "min_loss_capture_at_10pct": 0.533243
+    },
+    {
+      "branch": "high_wind_proxy_g3",
+      "status": "diagnostic_only_strong_pass",
+      "min_auc": 0.924773,
+      "min_loss_capture_at_10pct": 0.519691
+    }
+  ],
+  "cheap_policy_bounds": [
+    {
+      "target": "kpx_group_1",
+      "cap": 0.03,
+      "oracle_gain": 0.123303,
+      "constant_gain": 0.040929,
+      "linear_gain": 0.040929,
+      "cheap_capture": 0.331941
+    },
+    {
+      "target": "kpx_group_2",
+      "cap": 0.03,
+      "oracle_gain": 0.127389,
+      "constant_gain": 0.005414,
+      "linear_gain": 0.007162,
+      "cheap_capture": 0.056218
+    },
+    {
+      "target": "kpx_group_3",
+      "cap": 0.03,
+      "oracle_gain": 0.105834,
+      "constant_gain": 0.012051,
+      "linear_gain": 0.012051,
+      "cheap_capture": 0.113868
+    }
+  ],
+  "temporal_availability": [
+    {
+      "target": "kpx_group_1",
+      "train": "2023-01/02",
+      "validation": "2023-12/2024-01/02",
+      "status": "PARTIAL_ONLY"
+    },
+    {
+      "target": "kpx_group_2",
+      "train": "2023-01/02",
+      "validation": "2023-12/2024-01/02",
+      "status": "PARTIAL_ONLY"
+    },
+    {
+      "target": "kpx_group_3",
+      "train": null,
+      "validation": null,
+      "status": "NOT_AVAILABLE"
+    }
+  ],
+  "public_alignment": {
+    "raw_scored_count": 11,
+    "traceable_lineage_count": 3,
+    "effective_independent_count": 3,
+    "max_revision3_abs_delta_correlation": 0.130524,
+    "public_usage": "warning_only",
+    "fitted_public_selection_allowed": false
+  },
+  "dual_benchmark": {
+    "internal_causal_anchor": {
+      "run_id": "gbdt_weighted_ensemble_v3",
+      "public_total_score": 0.6291529638,
+      "status": "reproducible"
+    },
+    "team_leaderboard_benchmark": {
+      "run_id": "NEXT_SUBMIT_coordinate_spatial_gridcoords_w0p30",
+      "public_total_score": 0.6337835672,
+      "status": "metadata_only",
+      "diversity_analysis_allowed": false
+    }
+  },
+  "revision3_actual_deltas": [
+    {
+      "run_id": "gbdt_v4_info_g2_no_lgb_mixed",
+      "target": "kpx_group_2",
+      "total_delta": -0.0013418234,
+      "one_minus_nmae_delta": -0.0003822388,
+      "ficr_delta": -0.002301408,
+      "decision": "reject"
+    },
+    {
+      "run_id": "gbdt_v4_confirm_g3_xgb_a250",
+      "target": "kpx_group_3",
+      "total_delta": 5.28197e-05,
+      "one_minus_nmae_delta": 8.4951e-05,
+      "ficr_delta": 2.06883e-05,
+      "decision": "neutral"
+    },
+    {
+      "run_id": "gbdt_v4_confirm_g2_cat_a185",
+      "target": "kpx_group_2",
+      "total_delta": -3.08238e-05,
+      "one_minus_nmae_delta": -3.62264e-05,
+      "ficr_delta": -2.54212e-05,
+      "decision": "neutral"
+    }
+  ],
+  "actual_closures": [
+    {
+      "hypothesis_id": "G2_LGB_GLOBAL_REMOVAL_CURRENT_V3_BLEND",
+      "status": "CLOSED_BY_ACTUAL",
+      "scope": "current V3 G2 blend; LGB Mixed 50% global removal",
+      "reopening_rule": "inference-safe conditional regime weighting only"
+    },
+    {
+      "hypothesis_id": "G2_CAT_GLOBAL_ALPHA_CURRENT_BACKBONE_WEIGHT25",
+      "status": "CLOSED_BY_ACTUAL_NO_MATERIAL",
+      "scope": "CatBoost current backbone at 25% component weight",
+      "reopening_rule": "new backbone/objective/weighting mechanism lineage only"
+    },
+    {
+      "hypothesis_id": "G3_XGB_GLOBAL_ALPHA_CURRENT_BACKBONE_WEIGHT35",
+      "status": "CLOSED_BY_ACTUAL_NO_MATERIAL",
+      "scope": "XGBoost current backbone at 35% component weight",
+      "reopening_rule": "new regime-specific mechanism or backbone lineage only"
+    }
+  ],
+  "phase_gates": [
+    {
+      "phase": "Phase 0",
+      "status": "COMPLETE_WARN",
+      "note": "metric/data contract frozen; raw OOF 58/60"
+    },
+    {
+      "phase": "Phase 1",
+      "status": "COMPLETE",
+      "note": "official-only FiCR diagnostics and directional recovery complete"
+    },
+    {
+      "phase": "Phase 2",
+      "status": "COMPLETE_NO_OPEN_BRANCH",
+      "note": "25 branches closed, 3 high-wind proxies diagnostic-only"
+    },
+    {
+      "phase": "Phase 3",
+      "status": "NOT_STARTED_BY_GATE",
+      "note": "no complex_allowed or cheap_only branch"
+    }
+  ],
+  "run_budget": {
+    "forecast_model_training_runs": 0,
+    "operational_detector_branches_evaluated": 25,
+    "cheap_policy_target_cap_cells": 9,
+    "phase3_authorized_training_runs": 0,
+    "note": "Phase 0~2는 기존 OOF 기반 진단·교차적합 detector 평가이며 신규 발전량 forecast 모델을 학습하지 않았습니다."
+  },
+  "artifacts": {
+    "metric_contract": "reports/analysis_runs/gbdt_v5_metric_contract.json",
+    "official_year_month": "reports/analysis_runs/gbdt_v5_official_year_month.csv",
+    "directional_boundary": "reports/analysis_runs/gbdt_v5_directional_boundary_mass.csv",
+    "cap_recovery": "reports/analysis_runs/gbdt_v5_cap_recovery.csv",
+    "ficr_migration": "reports/analysis_runs/gbdt_v5_ficr_migration.csv",
+    "conditional_correlation": "reports/analysis_runs/gbdt_v5_conditional_correlation.csv",
+    "class_disagreement": "reports/analysis_runs/gbdt_v5_ficr_class_disagreement.csv",
+    "detector_operating_points": "reports/analysis_runs/gbdt_v5_detector_operating_points.csv",
+    "event_consensus": "reports/analysis_runs/gbdt_v5_event_consensus.csv",
+    "cheap_policy_bounds": "reports/analysis_runs/gbdt_v5_cheap_policy_bounds.csv",
+    "temporal_transfer": "reports/analysis_runs/gbdt_v5_temporal_transfer.csv",
+    "hypothesis_freeze": "reports/analysis_runs/gbdt_v5_hypothesis_freeze.json",
+    "public_lineages": "reports/analysis_runs/gbdt_v5_public_lineages.csv",
+    "dual_benchmark": "reports/benchmarks/gbdt_v5_dual_benchmark.json",
+    "report_ko_path": "reports/gbdt_official_ficr_diagnostics_v5_report_ko.md",
+    "report_path": "reports/gbdt_official_ficr_diagnostics_v5_report_ko.md"
+  },
+  "report_path": "reports/gbdt_official_ficr_diagnostics_v5_report_ko.md",
+  "report_ko_path": "reports/gbdt_official_ficr_diagnostics_v5_report_ko.md"
+}

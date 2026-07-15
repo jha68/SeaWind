@@ -1,0 +1,1519 @@
+{
+  "freeze_version": "gbdt-v5-r3-phase2",
+  "catalog_version": "v5-r3-phase2",
+  "status": "frozen",
+  "actual_closures": [
+    {
+      "hypothesis_id": "G2_LGB_GLOBAL_REMOVAL_CURRENT_V3_BLEND",
+      "status": "CLOSED_BY_ACTUAL",
+      "target_scope": "kpx_group_2",
+      "actual_scope": "current V3 G2 blend; LGB Mixed 50% global removal",
+      "incumbent": "LGB Mixed 50%",
+      "reopening_rule": "inference-safe conditional regime weighting only"
+    },
+    {
+      "hypothesis_id": "G2_CAT_GLOBAL_ALPHA_CURRENT_BACKBONE_WEIGHT25",
+      "status": "CLOSED_BY_ACTUAL_NO_MATERIAL",
+      "target_scope": "kpx_group_2",
+      "actual_scope": "CatBoost current backbone at 25% component weight",
+      "incumbent": "A2.25",
+      "reopening_rule": "new backbone/objective/weighting mechanism lineage only"
+    },
+    {
+      "hypothesis_id": "G3_XGB_GLOBAL_ALPHA_CURRENT_BACKBONE_WEIGHT35",
+      "status": "CLOSED_BY_ACTUAL_NO_MATERIAL",
+      "target_scope": "kpx_group_3",
+      "actual_scope": "XGBoost current backbone at 35% component weight",
+      "incumbent": "A2.75",
+      "reopening_rule": "new regime-specific mechanism or backbone lineage only"
+    }
+  ],
+  "source_evidence_sha256": {
+    "gbdt_v5_detector_operating_points.csv": "e888bfbf2890014c40af63051ff63e1ee7d38f1618612d692c5fbb2173111411",
+    "gbdt_v5_cheap_policy_bounds.csv": "b5cdcd64fac0fb58acc44433bf44c71e9eabe99e9554942360a5509b27f2efc7",
+    "gbdt_v5_high_wind_proxy.csv": "49e3ae66ed7fafcfc40ffe172c6674f96448af315eead94be664243b5bc332e9",
+    "gbdt_v5_event_detectability.csv": "05eaeed7f66ec2d02c38d75fe5c4e07cdc9ec409c678b61b2efe4c304a38a195",
+    "gbdt_v5_temporal_transfer.csv": "257ec0d217f41bbe62a5bd7a09bfb14ab4d9601a44b847122e0324d0338198b4"
+  },
+  "branches": [
+    {
+      "branch_id": "boundary_1_over_cap1",
+      "target_scope": "kpx_group_1",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.01_over",
+      "correction_direction": "over",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.01
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "constant",
+        "cross_fitted_feasible_gain": 0.0132682404593015,
+        "oracle_gain_under_cap": 0.0418446950900966,
+        "capture_ratio": 0.3170829762466521,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "8901a934cc0711f5f70d3c41b8e15475e0961298bd0daef4c19abf1f059197c9"
+    },
+    {
+      "branch_id": "boundary_1_over_cap2",
+      "target_scope": "kpx_group_1",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.02_over",
+      "correction_direction": "over",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.02
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "constant",
+        "cross_fitted_feasible_gain": 0.0281732498193368,
+        "oracle_gain_under_cap": 0.0849943373050092,
+        "capture_ratio": 0.3314720805250209,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "f635e4b70e3dd06142ed318285fe02a8d396ac9e015172a472f06043731ce9c3"
+    },
+    {
+      "branch_id": "boundary_1_over_cap3",
+      "target_scope": "kpx_group_1",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.03_over",
+      "correction_direction": "over",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.03
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "constant",
+        "cross_fitted_feasible_gain": 0.040929317737791,
+        "oracle_gain_under_cap": 0.1233029982439069,
+        "capture_ratio": 0.33194097727314226,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "191fdff3965d623a13e74cd40f521fe1a1a8f847c4614cf85cde5286c08b8d8f"
+    },
+    {
+      "branch_id": "boundary_1_under_cap1",
+      "target_scope": "kpx_group_1",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.01_under",
+      "correction_direction": "under",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.01
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "constant",
+        "cross_fitted_feasible_gain": 0.0132682404593015,
+        "oracle_gain_under_cap": 0.0418446950900966,
+        "capture_ratio": 0.3170829762466521,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "62913958390186c3627f164bca638cfd489e82c5e65a70afcf420948cbc497d4"
+    },
+    {
+      "branch_id": "boundary_1_under_cap2",
+      "target_scope": "kpx_group_1",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.02_under",
+      "correction_direction": "under",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.02
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "constant",
+        "cross_fitted_feasible_gain": 0.0281732498193368,
+        "oracle_gain_under_cap": 0.0849943373050092,
+        "capture_ratio": 0.3314720805250209,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "244114216d18768f136ac7da09c6f8af959c060559f821ab8942b276e3cc6b35"
+    },
+    {
+      "branch_id": "boundary_1_under_cap3",
+      "target_scope": "kpx_group_1",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.03_under",
+      "correction_direction": "under",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.03
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "constant",
+        "cross_fitted_feasible_gain": 0.040929317737791,
+        "oracle_gain_under_cap": 0.1233029982439069,
+        "capture_ratio": 0.33194097727314226,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "f57bbb4b221c52d4bce3ef94fa8e6fc09963e13a4ca89d0a0836d669ab4acc04"
+    },
+    {
+      "branch_id": "boundary_2_over_cap1",
+      "target_scope": "kpx_group_2",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.01_over",
+      "correction_direction": "over",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.01
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "constant",
+        "cross_fitted_feasible_gain": 0.0054144175989664,
+        "oracle_gain_under_cap": 0.0430797695955129,
+        "capture_ratio": 0.1256835319641625,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "b022f46830be251155b58cbcdc1ea86f3d08b62b243937394e6a46af69894f59"
+    },
+    {
+      "branch_id": "boundary_2_over_cap2",
+      "target_scope": "kpx_group_2",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.02_over",
+      "correction_direction": "over",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.02
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "constant",
+        "cross_fitted_feasible_gain": 0.0054144175989664,
+        "oracle_gain_under_cap": 0.0846454422973503,
+        "capture_ratio": 0.06396584921780119,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "d4f865f2110d4d422175bd32cfc6c23112c10d758409654425e1b04223bb64fe"
+    },
+    {
+      "branch_id": "boundary_2_over_cap3",
+      "target_scope": "kpx_group_2",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.03_over",
+      "correction_direction": "over",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.03
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "linear",
+        "cross_fitted_feasible_gain": 0.0071615890919008,
+        "oracle_gain_under_cap": 0.1273887383721098,
+        "capture_ratio": 0.05621838463445166,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "7f06c6926f7bc6b967afc328b7849b5c704e66a3d2c2d5dd08ef0179d4996bcc"
+    },
+    {
+      "branch_id": "boundary_2_under_cap1",
+      "target_scope": "kpx_group_2",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.01_under",
+      "correction_direction": "under",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.01
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "constant",
+        "cross_fitted_feasible_gain": 0.0054144175989664,
+        "oracle_gain_under_cap": 0.0430797695955129,
+        "capture_ratio": 0.1256835319641625,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "3260c664b32eb350d34de832d37dada20f40c5f7a2710a72af5a647a96787ba8"
+    },
+    {
+      "branch_id": "boundary_2_under_cap2",
+      "target_scope": "kpx_group_2",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.02_under",
+      "correction_direction": "under",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.02
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "constant",
+        "cross_fitted_feasible_gain": 0.0054144175989664,
+        "oracle_gain_under_cap": 0.0846454422973503,
+        "capture_ratio": 0.06396584921780119,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "d3bc10dfc9dc340f12c1831971b5a1ef2a8bcab570c7bcb0926f1421bfd77534"
+    },
+    {
+      "branch_id": "boundary_2_under_cap3",
+      "target_scope": "kpx_group_2",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.03_under",
+      "correction_direction": "under",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.03
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "linear",
+        "cross_fitted_feasible_gain": 0.0071615890919008,
+        "oracle_gain_under_cap": 0.1273887383721098,
+        "capture_ratio": 0.05621838463445166,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "d60c4b98a17c6ff3a9df8852e698c54db50eb12b75f628e40f02037fb04f0cf4"
+    },
+    {
+      "branch_id": "boundary_3_over_cap1",
+      "target_scope": "kpx_group_3",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.01_over",
+      "correction_direction": "over",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.01
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "linear",
+        "cross_fitted_feasible_gain": 0.0019587786328662,
+        "oracle_gain_under_cap": 0.0331867337830307,
+        "capture_ratio": 0.059022941084602244,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "41d92d3a7e63ff3afe328b2d1fa8b24d83bcfe93309e2b464e94d5d588c1bb55"
+    },
+    {
+      "branch_id": "boundary_3_over_cap2",
+      "target_scope": "kpx_group_3",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.02_over",
+      "correction_direction": "over",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.02
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "constant",
+        "cross_fitted_feasible_gain": 0.0076909689370281,
+        "oracle_gain_under_cap": 0.0703455932329658,
+        "capture_ratio": 0.1093312115736613,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "b7d43137ce42c616ffdfc58fb21a2467eacfcf45b854ab8658d8b9e624830efb"
+    },
+    {
+      "branch_id": "boundary_3_over_cap3",
+      "target_scope": "kpx_group_3",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.03_over",
+      "correction_direction": "over",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.03
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "constant",
+        "cross_fitted_feasible_gain": 0.0120512504811146,
+        "oracle_gain_under_cap": 0.1058335010796339,
+        "capture_ratio": 0.11386990280182356,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "63ef44de6861ae345bcc5449730a1df926f61b2f9b567d4b5962686ff1e9968b"
+    },
+    {
+      "branch_id": "boundary_3_under_cap1",
+      "target_scope": "kpx_group_3",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.01_under",
+      "correction_direction": "under",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.01
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "exploratory_only",
+        "selected_policy_level": "linear",
+        "cross_fitted_feasible_gain": 0.0019587786328662,
+        "oracle_gain_under_cap": 0.0331867337830307,
+        "capture_ratio": 0.059022941084602244,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "0254207e8901d8760406ce506e51268ac70c0e972a8e4f1be51fbf6b331c2bc8"
+    },
+    {
+      "branch_id": "boundary_3_under_cap2",
+      "target_scope": "kpx_group_3",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.02_under",
+      "correction_direction": "under",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.02
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "constant",
+        "cross_fitted_feasible_gain": 0.0076909689370281,
+        "oracle_gain_under_cap": 0.0703455932329658,
+        "capture_ratio": 0.1093312115736613,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "4038a0d8a87f4e9b4e3c8e1b0ed0a255721003863ed6edda036c02d0bd0733e6"
+    },
+    {
+      "branch_id": "boundary_3_under_cap3",
+      "target_scope": "kpx_group_3",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "recoverable_failure_under_cap_0.03_under",
+      "correction_direction": "under",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.03
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed",
+        "selected_policy_level": "constant",
+        "cross_fitted_feasible_gain": 0.0120512504811146,
+        "oracle_gain_under_cap": 0.1058335010796339,
+        "capture_ratio": 0.11386990280182356,
+        "guard_pass": true
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "8225532303b4b10bc4ff8782418b7b9150b134a1d6e70fa0624541efec46213b"
+    },
+    {
+      "branch_id": "g3_sign_overprediction",
+      "target_scope": "kpx_group_3",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "outer-training residual state; fixed threshold contract",
+      "correction_direction": "overprediction",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed"
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "2b600dce9d6c7f717ccfb6fe868c5b1dd18fd275669ba1369fe736c3552ccf75"
+    },
+    {
+      "branch_id": "g3_sign_underprediction",
+      "target_scope": "kpx_group_3",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "outer-training residual state; fixed threshold contract",
+      "correction_direction": "underprediction",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "closed"
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "5a95f51b55ca36249261a0d6de951cecf0ada47f1591163b19a2eb6d717f4e0e"
+    },
+    {
+      "branch_id": "shared_hard_state",
+      "target_scope": "shared",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "outer-training residual state; fixed threshold contract",
+      "correction_direction": "shared",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "exploratory_only"
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "9c3893e28ef9a681e74094733778891a566b1c54b84b3c13f934ed7b59093acc"
+    },
+    {
+      "branch_id": "g2_event_consensus",
+      "target_scope": "kpx_group_2",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "outer-training eligible day plus 2-of-3 family/cluster consensus",
+      "correction_direction": "conditional",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [
+        0.01,
+        0.02,
+        0.03
+      ],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "exploratory_only"
+      },
+      "authorized_complexity": "closed",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "116f1bde652dcd4fcae61956c69e9855764c364783fd44ed2bcdd19b79430086"
+    },
+    {
+      "branch_id": "high_wind_proxy_1",
+      "target_scope": "kpx_group_1",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "SCADA high-wind teacher label; NWP-only proxy detector",
+      "correction_direction": "diagnostic_only",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "strong_pass"
+      },
+      "authorized_complexity": "diagnostic_only",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "90e046ae74134015e4d724622cb5e327fd3e5732837af8c55ad55119120d8352"
+    },
+    {
+      "branch_id": "high_wind_proxy_2",
+      "target_scope": "kpx_group_2",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "SCADA high-wind teacher label; NWP-only proxy detector",
+      "correction_direction": "diagnostic_only",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "strong_pass"
+      },
+      "authorized_complexity": "diagnostic_only",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "2f883b32cc0e91f0bdfe475ac015be0813d45a7012d10c93cede5129b54ed0df"
+    },
+    {
+      "branch_id": "high_wind_proxy_3",
+      "target_scope": "kpx_group_3",
+      "audit_cohorts": [
+        "all_official",
+        "peak_hard_cohorts"
+      ],
+      "label_rule": "SCADA high-wind teacher label; NWP-only proxy detector",
+      "correction_direction": "diagnostic_only",
+      "feature_allowlist": [
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement"
+      ],
+      "cap_grid": [],
+      "primary_metric": "official_total_score_with_ficr_migration_guard",
+      "correction_budgets": [
+        0.05,
+        0.1
+      ],
+      "score_guards": {
+        "robust_score_tolerance": -0.0005,
+        "mean_score_material_gain": 0.0003,
+        "ficr_material_gain": 0.0006,
+        "worst_target_score_tolerance": -0.001,
+        "worst_hard_cohort_score_tolerance": -0.002
+      },
+      "migration_guard": "actual_weighted_migration_net > 0",
+      "distribution_guards": {
+        "volume_warn": 0.05,
+        "volume_block": 0.1,
+        "gate_coverage_shift": "WARN/BLOCK OR rule from V5 metric contract"
+      },
+      "cheap_policy_result": {
+        "detector_status": "strong_pass"
+      },
+      "authorized_complexity": "diagnostic_only",
+      "actual_status": "NOT_APPLICABLE",
+      "actual_scope": null,
+      "reopening_rule": null,
+      "evidence_sha256": "2975e898db6e6dbfca5468b71821c4622185b7d89b05c353667f8f269cdae5d5"
+    },
+    {
+      "branch_id": "G2_LGB_GLOBAL_REMOVAL_CURRENT_V3_BLEND",
+      "target_scope": "kpx_group_2",
+      "audit_cohorts": [
+        "public_actual_target_only_contrast"
+      ],
+      "label_rule": "actual public contrast",
+      "correction_direction": "closed_scope",
+      "feature_allowlist": [],
+      "cap_grid": [],
+      "primary_metric": "public_total_and_components",
+      "correction_budgets": [],
+      "score_guards": {},
+      "migration_guard": "not_applicable",
+      "distribution_guards": {},
+      "cheap_policy_result": {},
+      "authorized_complexity": "closed",
+      "actual_status": "CLOSED_BY_ACTUAL",
+      "actual_scope": "current V3 G2 blend; LGB Mixed 50% global removal",
+      "reopening_rule": "inference-safe conditional regime weighting only",
+      "evidence_sha256": "c5d616d1a322c0b0718be7e3a31ae78e2cc2ecc8bd04c934952bfc1ca6339419"
+    },
+    {
+      "branch_id": "G2_CAT_GLOBAL_ALPHA_CURRENT_BACKBONE_WEIGHT25",
+      "target_scope": "kpx_group_2",
+      "audit_cohorts": [
+        "public_actual_target_only_contrast"
+      ],
+      "label_rule": "actual public contrast",
+      "correction_direction": "closed_scope",
+      "feature_allowlist": [],
+      "cap_grid": [],
+      "primary_metric": "public_total_and_components",
+      "correction_budgets": [],
+      "score_guards": {},
+      "migration_guard": "not_applicable",
+      "distribution_guards": {},
+      "cheap_policy_result": {},
+      "authorized_complexity": "closed",
+      "actual_status": "CLOSED_BY_ACTUAL_NO_MATERIAL",
+      "actual_scope": "CatBoost current backbone at 25% component weight",
+      "reopening_rule": "new backbone/objective/weighting mechanism lineage only",
+      "evidence_sha256": "7cabf63cdb8f924c694990b7889fa629f5d59739a50104d3083f53de4416f274"
+    },
+    {
+      "branch_id": "G3_XGB_GLOBAL_ALPHA_CURRENT_BACKBONE_WEIGHT35",
+      "target_scope": "kpx_group_3",
+      "audit_cohorts": [
+        "public_actual_target_only_contrast"
+      ],
+      "label_rule": "actual public contrast",
+      "correction_direction": "closed_scope",
+      "feature_allowlist": [],
+      "cap_grid": [],
+      "primary_metric": "public_total_and_components",
+      "correction_budgets": [],
+      "score_guards": {},
+      "migration_guard": "not_applicable",
+      "distribution_guards": {},
+      "cheap_policy_result": {},
+      "authorized_complexity": "closed",
+      "actual_status": "CLOSED_BY_ACTUAL_NO_MATERIAL",
+      "actual_scope": "XGBoost current backbone at 35% component weight",
+      "reopening_rule": "new regime-specific mechanism or backbone lineage only",
+      "evidence_sha256": "281be13e32998bb306b59077c812bbc34c311b65aaaa4f4f6f4c9e4000a2b1c3"
+    }
+  ],
+  "summary": {
+    "branch_count": 28,
+    "complex_allowed": 0,
+    "cheap_only": 0,
+    "closed": 25,
+    "diagnostic_only": 3
+  },
+  "freeze_sha256": "c0eff8ffab953841acb40cafec10a5d2c631ee4f6113e0dcd554d79669a41369"
+}

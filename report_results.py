@@ -3151,9 +3151,108 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtV5Phase02Review(run) {{
+      showRunView('analysis');
+      setAnalysisSectionText({{
+        analysisChart1Title: 'Official vs all-row peak',
+        analysisChart1Tip: '일반 MAE peak와 official-row NMAE peak를 같은 연도·그룹에서 비교합니다. YYYY-MM을 보존합니다.',
+        analysisChart2Title: 'Directional boundary / cap recovery',
+        analysisChart2Tip: '3% capacity cap에서 oracle FiCR gain 중 cross-fitted cheap policy가 회수한 비율입니다.',
+        analysisChart3Title: 'Detector operating points',
+        analysisChart3Tip: 'Forward held-out block의 최소 AUC입니다. high-wind proxy는 탐지 진단만 통과했으며 correction 후보 승격을 뜻하지 않습니다.',
+        analysisChart4Title: 'FiCR migration',
+        analysisChart4Tip: '3% oracle cap에서 0→3, 0→4, 3→4로 이동 가능한 행 수입니다. 실제 deployable gain이 아닌 상한 진단입니다.',
+        analysisTable1Title: 'Cheap vs oracle / conditional diversity',
+        analysisTable1Tip: 'Cheap policy의 oracle 회수율과 near-8 구간에서 family residual/class divergence를 함께 봅니다.',
+        analysisTable2Title: 'Public lineage / dual benchmark',
+        analysisTable2Tip: 'Revision 3 actual delta, CLOSED_BY_ACTUAL 범위, public 독립 lineage 수와 재개 조건을 보여줍니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '<span style="--c:#2563eb">0→3</span><span style="--c:#0f766e">0→4</span><span style="--c:#b45309">3→4</span>';
+      const quality = run.data_quality || {{}};
+      const gates = run.phase_gates || [];
+      const phase2 = gates.find(row => row.phase === 'Phase 2') || {{}};
+      document.getElementById('analysisNotice').innerHTML = `Phase 0~2 완료. Official-only 재계산은 raw OOF ${{num(quality.compatible_raw_oof_run_count, 0)}}/${{num(quality.discovered_run_count, 0)}}개를 사용했습니다. ${{esc(phase2.note || '')}} Public 결과는 독립 lineage 부족으로 warning-only이며 Phase 3 forecast 학습은 시작하지 않았습니다.`;
+      const cards = [
+        {{label: 'Phase 상태', value: run.status, note: 'strict hypothesis freeze'}},
+        {{label: 'Official OOF', value: quality.canonical_oof_rows, note: `${{num(quality.compatible_raw_oof_run_count, 0)}} compatible runs`}},
+        {{label: 'Phase 3 허용', value: (run.run_budget || {{}}).phase3_authorized_training_runs, note: 'complex_allowed + cheap_only'}},
+        {{label: 'Public effective', value: (run.public_alignment || {{}}).effective_independent_count, note: `${{(run.public_alignment || {{}}).raw_scored_count || 0}} scored submissions`}},
+        {{label: 'Forecast 학습', value: (run.run_budget || {{}}).forecast_model_training_runs, note: 'Phase 0~2'}},
+      ];
+      document.getElementById('analysisCards').innerHTML = cards.map(card => (
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{esc(card.value)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
+      )).join('');
+
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        run.official_vs_all_peaks || [],
+        row => `${{groupShort(row.target)}} ${{row.year}} ${{row.all_row_peak}}→${{row.official_peak}}`,
+        row => row.official_nmae,
+        row => row.all_row_peak === row.official_peak ? '#0f766e' : '#b45309',
+        value => pct(value, 1),
+        'Official NMAE at official peak month'
+      );
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        run.cap_recovery || [],
+        row => groupShort(row.target),
+        row => row.capture_ratio,
+        row => Number(row.capture_ratio) >= 0.8 ? '#0f766e' : '#b42318',
+        value => pct(value, 1),
+        'Cross-fitted cheap policy / oracle gain at 3% cap'
+      );
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        run.detector_operating_points || [],
+        row => row.branch,
+        row => row.min_auc,
+        row => String(row.status).includes('strong_pass') ? '#0f766e' : (row.status === 'exploratory_only' ? '#b45309' : '#64748b'),
+        value => num(value, 3),
+        'Minimum forward held-out ROC-AUC'
+      );
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Group', 'Cap', '0→3 rows', '0→4 rows', '3→4 rows', 'Oracle FiCR Δ'],
+        (run.ficr_migration || []).map(row => [
+          esc(row.target), pct(row.cap, 0), num(row.zero_to_three_rows, 0), num(row.zero_to_four_rows, 0),
+          num(row.three_to_four_rows, 0), num(row.oracle_ficr_delta, 5)
+        ])
+      );
+
+      const diversity = Object.fromEntries((run.conditional_diversity || []).map(row => [row.target, row]));
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Group', 'Oracle', 'Best cheap', 'Capture', 'All corr', 'Near-8 corr', 'Near-8 class disagree'],
+        (run.cheap_policy_bounds || []).map(row => {{
+          const peer = diversity[row.target] || {{}};
+          return [
+            esc(row.target), num(row.oracle_gain, 5), num(Math.max(row.constant_gain || 0, row.linear_gain || 0), 5), pct(row.cheap_capture, 1),
+            num(peer.all_official_min_residual_corr, 3), num(peer.near_8_min_residual_corr, 3), pct(peer.near_8_max_weighted_class_disagreement, 1)
+          ];
+        }})
+      );
+
+      const publicRows = (run.revision3_actual_deltas || []).map(row => [
+        esc(row.run_id), esc(row.target), num(row.total_delta, 7), num(row.one_minus_nmae_delta, 7), num(row.ficr_delta, 7), esc(row.decision)
+      ]);
+      const closureRows = (run.actual_closures || []).map(row => [
+        esc(row.hypothesis_id), esc(row.status), esc(row.scope), '', '', esc(`Reopen: ${{row.reopening_rule}}`)
+      ]);
+      const benchmark = (run.dual_benchmark || {{}}).team_leaderboard_benchmark || {{}};
+      publicRows.push(['Team benchmark', esc(benchmark.run_id), num(benchmark.public_total_score, 10), '', '', esc(benchmark.status)]);
+      publicRows.push(['Effective lineages', num((run.public_alignment || {{}}).effective_independent_count, 0), '', '', '', esc((run.public_alignment || {{}}).public_usage)]);
+      Object.entries(run.artifacts || {{}}).forEach(([name, path]) => {{
+        publicRows.push(['Artifact', esc(name), artifactLink(path), '', '', '']);
+      }});
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Run / hypothesis', 'Target / status', 'Total Δ / scope', '1-nMAE Δ', 'FiCR Δ', 'Decision / reopening rule'],
+        [...publicRows, ...closureRows]
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'gbdt_v3_ensemble_diagnostics') {{
         renderGbdtV3EnsembleDiagnostics(run);
+      }} else if (run.analysis_type === 'gbdt_v5_phase0_2_review') {{
+        renderGbdtV5Phase02Review(run);
       }} else if (run.analysis_type === 'gbdt_monthly_residual_diagnostics_v4') {{
         renderGbdtMonthlyResidualDiagnosticsV4(run);
       }} else if (run.analysis_type === 'gbdt_v4_phase4_confirmatory') {{
@@ -3367,6 +3466,10 @@ def build_dashboard() -> None:
     for path in sorted(ANALYSIS_RUN_DIR.glob("*.json"), reverse=True):
         with path.open(encoding="utf-8") as f:
             run = json.load(f)
+        # V5 stores metric contracts and freeze manifests beside dashboard runs.
+        # They remain linked artifacts and must not be treated as selectable runs.
+        if not run.get("run_id") or not run.get("analysis_type"):
+            continue
         run.setdefault("run_type", "analysis")
         ko_path = analysis_report_path(run)
         legacy_report_path = REPORT_DIR / f"{run['run_id']}_report.md"

@@ -1,0 +1,6 @@
+﻿target,kind,train_block,valid_block,status,evidence_note
+kpx_group_1,cross_winter,2023-01/02,2023-12/2024-01/02,PARTIAL_ONLY,One forward direction only; not blind multi-winter confirmation
+kpx_group_2,cross_winter,2023-01/02,2023-12/2024-01/02,PARTIAL_ONLY,One forward direction only; not blind multi-winter confirmation
+kpx_group_3,cross_winter,,,NOT_AVAILABLE,No comparable earlier winter labels for this target
+shared,shared,S1,S2,AVAILABLE,One forward direction only; not blind multi-winter confirmation
+shared,shared,S1+S2,S3,AVAILABLE,One forward direction only; not blind multi-winter confirmation

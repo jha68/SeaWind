@@ -1,8 +1,8 @@
-# SeaWind V2/V3/V4 Dashboard Usage Guide
+# SeaWind V2/V3/V4/V5 Dashboard Usage Guide
 
 ## 범위
 
-대시보드는 V2/V3/V4 prediction run과 analysis run을 표시합니다. V1 standalone 실험은 현재 tree와 selector에서 제거되어 있으며 과거 Git 이력에서만 조회합니다.
+대시보드는 V2/V3/V4 prediction run과 V5 Phase 0~2 analysis run을 표시합니다. V1 standalone 실험은 현재 tree와 selector에서 제거되어 있으며 과거 Git 이력에서만 조회합니다.
 
 현재 핵심 analysis run은 다음과 같습니다.
 
@@ -50,6 +50,23 @@ V4 core의 최종 종료 결정은 별도 analysis run으로 고정되어 있습
 이 화면은 모델을 재학습하거나 제출 파일을 생성하지 않습니다. 월을 연도 없이 합치면 2023년과 2024년의 서로 다른 이벤트가 섞이므로 원인 해석은 `YYYY-MM` 차트를 기준으로 합니다.
 
 `gbdt_weighted_ensemble_v3` prediction run은 제출 예측의 월별·시간대별 프로필과 OOF 검증 편차 프로필을 함께 게시합니다. 기존 source JSON에 비어 있던 차트 배열은 이미 생성된 submission/OOF artifact로 복구되며 재학습은 필요하지 않습니다.
+
+V5 Phase 0~2 review는 신규 발전량 forecast 모델을 학습하지 않고 기존 OOF를 official FiCR 기준으로 재진단한 결과입니다.
+
+- Run ID: `gbdt_v5_phase0_2_review`
+- 상태: `PHASE_0_2_COMPLETE_NO_PHASE3_CANDIDATE`
+- raw OOF 호환: 58/60 run (`WARN`; control 2개 raw artifact 누락)
+- 주요 결론: all-row peak와 official peak가 G2/G3에서 달라지며, 경계 detector correction branch는 동결 기준을 통과하지 못함
+- high-wind proxy: 세 그룹 모두 `strong_pass`이나 원인 탐지용 `diagnostic_only`
+- Phase 3 허용 학습 run: 0개
+- public registry: 11건 중 traceable/effective lineage 3개, `warning_only`
+- 팀 최고 benchmark: 파일 부재로 `metadata_only`; prediction diversity 계산 금지
+- source: `reports/analysis_runs/gbdt_v5_phase0_2_review.json`
+- 상세 집계: `reports/analysis_runs/gbdt_v5_*.csv`
+- 가설 동결: `reports/analysis_runs/gbdt_v5_hypothesis_freeze.json`
+- 한국어 보고서: `reports/gbdt_official_ficr_diagnostics_v5_report_ko.md`
+
+대시보드의 3% cap migration과 oracle gain은 실제 제출 가능한 성능이 아니라 residual 방향을 아는 상한입니다. 후보 승격 판단은 cross-fitted feasible gain과 detectability gate를 따릅니다.
 
 ## 주요 파일
 

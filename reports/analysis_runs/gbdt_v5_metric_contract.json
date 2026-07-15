@@ -1,0 +1,38 @@
+{
+  "contract_version": "gbdt_v5_official_ficr_r3",
+  "fold_schema_version": "rolling_3fold_v3_frozen",
+  "canonical_oof_rows": 48265,
+  "canonical_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+  "official_rule": "actual >= 0.10 * capacity",
+  "ficr_classes": {
+    "inside_6": 4,
+    "between_6_and_8": 3,
+    "outside_8": 0
+  },
+  "error_bands": [
+    "le_4",
+    "4_to_6",
+    "6_to_8",
+    "8_to_10",
+    "10_to_15",
+    "15_to_20",
+    "gt_20"
+  ],
+  "cap_grid": [
+    0.01,
+    0.02,
+    0.03
+  ],
+  "clipping": "clip(prediction + capped_delta, 0, capacity)",
+  "constants": {
+    "robust_score_tolerance": -0.0005,
+    "mean_score_material_gain": 0.0003,
+    "ficr_material_gain": 0.0006,
+    "minimum_material_oracle_gain": 0.0012,
+    "worst_target_score_tolerance": -0.001,
+    "worst_hard_cohort_score_tolerance": -0.002,
+    "prediction_volume_warning_fraction": 0.05,
+    "prediction_volume_block_fraction": 0.1,
+    "g3_near_zero_threshold": 0.04
+  }
+}

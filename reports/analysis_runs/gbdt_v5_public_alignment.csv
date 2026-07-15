@@ -1,0 +1,2 @@
+raw_scored_count,traceable_lineage_count,delta_cluster_count,effective_independent_count,public_usage,fitted_public_selection_allowed,max_revision3_abs_delta_correlation,spearman,ci_low,ci_high,rank_direction_consistency
+11,3,3,3,warning_only,False,0.13052409246066723,,,,

@@ -1,0 +1,22 @@
+{
+  "internal_causal_anchor": {
+    "run_id": "gbdt_weighted_ensemble_v3",
+    "public_total_score": 0.6291529638,
+    "public_one_minus_nmae": 0.86983366,
+    "public_ficr": 0.3884722676,
+    "status": "reproducible",
+    "path": "open/gbdt_weighted_ensemble_v3_submit.csv",
+    "submission_sha256": "c7641f336288953b7ad1ea432368e0feea60a535524500bf556074f74e7e14c9"
+  },
+  "team_leaderboard_benchmark": {
+    "run_id": "NEXT_SUBMIT_coordinate_spatial_gridcoords_w0p30",
+    "public_total_score": 0.6337835672,
+    "public_one_minus_nmae": 0.8685602854,
+    "public_ficr": 0.399006849,
+    "status": "metadata_only",
+    "path": null,
+    "submission_sha256": null,
+    "diversity_analysis_allowed": false,
+    "restriction": "Exact prediction file and provenance are required before correlation, diversity, or blending."
+  }
+}

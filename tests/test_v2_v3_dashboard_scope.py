@@ -13,7 +13,7 @@ REPORTS = ROOT / "reports"
 
 
 def is_supported_gbdt_run_id(run_id: str) -> bool:
-    return any(version in run_id for version in ("_v2", "_v3", "_v4"))
+    return any(version in run_id for version in ("_v2", "_v3", "_v4", "_v5"))
 
 
 def walk_report_paths(value):
@@ -32,6 +32,10 @@ class V2V3DashboardScopeTests(unittest.TestCase):
         for folder in (REPORTS / "runs", REPORTS / "analysis_runs"):
             for path in folder.glob("*.json"):
                 run = json.loads(path.read_text())
+                # Metric contracts and hypothesis-freeze files are linked artifacts,
+                # not selectable dashboard runs.
+                if "run_id" not in run:
+                    continue
                 self.assertTrue(is_supported_gbdt_run_id(run["run_id"]), path.as_posix())
 
     def test_retained_report_references_exist(self) -> None:
