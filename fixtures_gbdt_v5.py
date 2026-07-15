@@ -159,7 +159,7 @@ def event_day_fixture() -> pd.DataFrame:
     specs = (
         (pd.Timestamp("2023-12-10"), 24, 0.25, True),
         (pd.Timestamp("2023-12-11"), 8, 0.25, False),
-        (pd.Timestamp("2023-12-12"), 24, 0.02, False),
+        (pd.Timestamp("2023-12-12"), 12, 0.10, False),
     )
     target = "kpx_group_2"
     capacity = CAPACITY[target]
