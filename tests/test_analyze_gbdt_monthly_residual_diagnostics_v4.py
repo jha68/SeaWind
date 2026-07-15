@@ -20,6 +20,7 @@ from analyze_gbdt_monthly_residual_diagnostics_v4 import (
     join_optional_context,
     mark_top_error_days,
     normalize_oof,
+    pairwise_residual_correlations,
     publish_diagnostics,
 )
 
@@ -219,3 +220,84 @@ def test_partial_optional_context_is_disabled_not_imputed() -> None:
     assert audit["stopped"]["available"] is False
     assert audit["stopped"]["unmatched_rows"] == 1
     assert joined["stopped_proxy"].isna().all()
+
+
+def test_event_precedence_is_stopped_then_top5_then_normal() -> None:
+    frame = diagnostic_fixture()
+    marked = mark_top_error_days(frame, top_n=1)
+    assert marked.loc[marked["stopped_proxy"].eq(1), "event_bucket"].eq("stopped_proxy").all()
+    assert marked.loc[
+        marked["is_top_error_day"] & marked["stopped_proxy"].ne(1),
+        "event_bucket",
+    ].eq("top5_error_day_nonstopped").all()
+    assert set(marked["event_bucket"]) == {
+        "stopped_proxy",
+        "top5_error_day_nonstopped",
+        "normal",
+    }
+
+
+def test_year_month_metrics_include_event_sensitivity() -> None:
+    tables = aggregate_run("fixture", "ensemble", diagnostic_fixture())
+    row = tables.year_month.query("year_month == '2023-12'").iloc[0]
+    assert row["mae"] == pytest.approx(300.0)
+    assert row["mae_excluding_top5_days"] < row["mae"]
+    assert row["top5_day_error_contribution"] > 0
+
+
+def test_generation_mix_decomposition_reconciles_exactly() -> None:
+    generation = generation_mix_fixture()
+    result = decompose_generation_mix(generation)
+    assert np.allclose(
+        result["observed_mae_delta"],
+        result["composition_effect"] + result["within_bin_effect"],
+        rtol=0,
+        atol=1e-9,
+    )
+    assert result["reconciliation_error"].abs().max() <= 1e-9
+
+
+def test_peak_consensus_counts_runs_not_rows() -> None:
+    consensus = build_peak_consensus(consensus_fixture())
+    row = consensus.query(
+        "target == 'kpx_group_1' and scope == 'year' and scope_value == '2023'"
+    ).iloc[0]
+    assert row["peak_year_month"] == "2023-12"
+    assert row["run_count"] == 3
+    assert row["share"] == pytest.approx(1.0)
+
+
+def test_near_duplicate_cluster_uses_frozen_threshold() -> None:
+    pairwise = pd.DataFrame(
+        [
+            {
+                "target": "kpx_group_1",
+                "run_a": "a",
+                "run_b": "b",
+                "residual_correlation": 0.999,
+            },
+            {
+                "target": "kpx_group_1",
+                "run_a": "b",
+                "run_b": "c",
+                "residual_correlation": 0.994,
+            },
+        ]
+    )
+    clusters = cluster_near_duplicates(pairwise, threshold=0.995)
+    cluster_by_run = clusters.set_index("run_id")["cluster_id"].to_dict()
+    assert cluster_by_run["a"] == cluster_by_run["b"]
+    assert cluster_by_run["c"] != cluster_by_run["b"]
+
+
+def test_pairwise_residual_correlations_are_separated_by_target() -> None:
+    residuals = pd.DataFrame(
+        {
+            "a": [1.0, 2.0, 1.0, 2.0],
+            "b": [2.0, 4.0, 2.0, 1.0],
+        }
+    )
+    targets = pd.Series(["kpx_group_1", "kpx_group_1", "kpx_group_2", "kpx_group_2"])
+    pairwise = pairwise_residual_correlations(residuals, targets)
+    assert pairwise.query("target == 'kpx_group_1'")["residual_correlation"].iloc[0] == pytest.approx(1.0)
+    assert pairwise.query("target == 'kpx_group_2'")["residual_correlation"].iloc[0] == pytest.approx(-1.0)

@@ -317,7 +317,7 @@ Commit: `git commit -am 'feat: validate monthly diagnostics sources'` after expl
 - Consumes: one normalized run joined to shared context.
 - Produces: `mark_top_error_days`, `aggregate_run`, `decompose_generation_mix`, `build_peak_consensus`, `pairwise_residual_correlations`, and `cluster_near_duplicates`.
 
-- [ ] **Step 1: Write failing event precedence and sensitivity tests**
+- [x] **Step 1: Write failing event precedence and sensitivity tests**
 
 ```python
 def test_event_precedence_is_stopped_then_top5_then_normal() -> None:
@@ -336,15 +336,15 @@ def test_year_month_metrics_include_event_sensitivity() -> None:
     assert row["top5_day_error_contribution"] > 0
 ```
 
-- [ ] **Step 2: Run tests and verify RED**
+- [x] **Step 2: Run tests and verify RED**
 
 Run: `uv run --with pytest --with pandas pytest -q tests/test_analyze_gbdt_monthly_residual_diagnostics_v4.py -k 'event or sensitivity'`
 
-- [ ] **Step 3: Implement event marking and per-run tables**
+- [x] **Step 3: Implement event marking and per-run tables**
 
 `aggregate_run` must return a frozen `RunTables` dataclass with `year_month`, `calendar_month`, `generation_bin`, `event`, and `top_days` DataFrames. Daily ranking is computed inside `(run_id, target, year_month)` from summed absolute error, and every aggregation carries `run_id`, `family`, `target`, and the applicable time/fold dimensions.
 
-- [ ] **Step 4: Write the failing exact mix-decomposition test**
+- [x] **Step 4: Write the failing exact mix-decomposition test**
 
 ```python
 def test_generation_mix_decomposition_reconciles_exactly() -> None:
@@ -359,7 +359,7 @@ def test_generation_mix_decomposition_reconciles_exactly() -> None:
     assert result["reconciliation_error"].abs().max() <= 1e-9
 ```
 
-- [ ] **Step 5: Run the mix test RED, then implement the Oaxaca-style identity**
+- [x] **Step 5: Run the mix test RED, then implement the Oaxaca-style identity**
 
 For focus bin shares `p_f`, focus bin MAE `e_f`, baseline shares `p_b`, and baseline bin MAE `e_b`:
 
@@ -372,7 +372,7 @@ reconciliation_error = observed_mae_delta - composition_effect - within_bin_effe
 
 Use the other months in the same run/target/fold as the baseline and omit a row only when no baseline month exists.
 
-- [ ] **Step 6: Write failing consensus, correlation, and clustering tests**
+- [x] **Step 6: Write failing consensus, correlation, and clustering tests**
 
 ```python
 def test_peak_consensus_counts_runs_not_rows() -> None:
@@ -393,7 +393,7 @@ def test_near_duplicate_cluster_uses_frozen_threshold() -> None:
     assert clusters.set_index("run_id")["cluster_id"].to_dict()["c"] != clusters.set_index("run_id")["cluster_id"].to_dict()["b"]
 ```
 
-- [ ] **Step 7: Implement consensus, correlations, union-find clusters, run all Task 2 tests, and commit**
+- [x] **Step 7: Implement consensus, correlations, union-find clusters, run all Task 2 tests, and commit**
 
 Run: `uv run --with pytest --with pandas pytest -q tests/test_analyze_gbdt_monthly_residual_diagnostics_v4.py`
 
