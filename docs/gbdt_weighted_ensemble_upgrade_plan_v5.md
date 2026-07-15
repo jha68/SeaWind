@@ -1,508 +1,435 @@
-# GBDT Weighted Ensemble Upgrade Plan V5
+# GBDT Weighted Ensemble Upgrade Plan V5 — Revision 2
 
 작성일: 2026-07-15
-상태: 설계 완료, 실행 전
-기준선: `gbdt_weighted_ensemble_v3` public total `0.6291529638`, `1-nMAE=0.8698336600`, `FiCR=0.3884722676`
+상태: 설계 확정, 실행 전
+설계 기준: `docs/superpowers/specs/2026-07-15-gbdt-upgrade-v5-design.md`
 
-> 이 문서는 V5 계획만 정의한다. 진단 코드 개발, 신규 학습, 제출 파일 생성, 실제 제출은 아직 시작하지 않는다.
+기준선:
 
-## 1. 결론 요약
+- 내부 인과 anchor: `gbdt_weighted_ensemble_v3` — public `0.6291529638`, `1-nMAE=0.8698336600`, `FiCR=0.3884722676`
+- 팀 leaderboard benchmark: `NEXT_SUBMIT_coordinate_spatial_gridcoords_w0p30` — public `0.6337835672`
 
-V5의 핵심은 모델 수를 먼저 늘리는 것이 아니라, V4의 월별 MAE 진단을 **official row와 FiCR 중심으로 다시 정렬한 뒤 근거가 확인된 실험만 여는 것**이다.
+> 이 문서는 V5의 실행 순서와 승격 기준만 정의한다. V5 코드 개발, 신규 학습, 제출 파일 생성, 실제 제출은 아직 시작하지 않는다.
 
-전체 Phase는 **7개(Phase 0~6)**다.
+## 1. 실행 요약
 
-| Phase | 목적 | 신규 forecast 학습 run | 기타 계산 | 실제 제출 |
+V5는 일반 MAE가 큰 구간을 무조건 고치지 않는다. 공식 평가 row에서 FiCR의 6%·8% 경계 손실 중 **방향과 correction cap을 고려했을 때 실제로 회복 가능한 손실**을 찾고, inference-safe detector가 그 row를 시간 외 구간에서도 탐지할 수 있을 때만 correction을 학습한다.
+
+전체 Phase는 7개다.
+
+| Phase | 목적 | 신규 forecast 학습 | 기타 실행 | 실제 제출 |
 |---|---|---:|---:|---:|
-| 0 | 무결성·공식 지표 계약 고정 | 0 | metric/integrity test | 0 |
-| 1 | official-only·FiCR 진단 | 0 | 60-run 재집계 | 0 |
-| 2 | hard cohort 원인·탐지 가능성 검증 | 0 | diagnostic classifier/transfer fit | 0 |
-| 3 | gate를 통과한 후보 학습 | 13 또는 17 | candidate gate | 0 |
-| 4 | meta-validation·조건부 조합 | 0 | 16~30개 deterministic composition | 0 |
-| 5 | 최종 후보 confirmatory 재학습 | 4~6 | 2~3후보 × 2 seed | 0 |
+| 0 | metric·label·clipping·guard 계약 고정 | 0 | 무결성 테스트 | 0 |
+| 1 | official-only·FiCR 손실 진단 | 0 | 기존 OOF 재집계 | 0 |
+| 2 | 원인·탐지성·cheap policy 검증과 가설 동결 | 0 | diagnostic fit | 0 |
+| 3 | gate를 통과한 후보 생성 | 최대 13 또는 17 | catalog gate | 0 |
+| 4 | forward-nested 조건부 조합 | 0 | 16~30개 composition | 0 |
+| 5 | 동등한 확인 교란 | 0~6 | seed·시간창·bootstrap | 0 |
 | 6 | 정보획득형 public 검증 | 0 | 제출 결과 해석 | 3~5 |
-| **합계** |  | **17~23** | gate로 제한 | **3~5** |
+| **최대 합계** |  | **19 또는 23** | gate로 축소 | **3~5** |
 
-Phase 3의 run 수가 13 또는 17인 이유는 2024-01 hard regime을 세 그룹이 공유하는 detector 하나로 설명할 수 있으면 13개, 그룹별 detector가 필요하면 17개이기 때문이다. Phase 0~2 결과가 약하면 해당 branch를 닫으므로 실제 학습 수는 이 상한보다 줄어들 수 있다.
+Shared detector가 성립하면 Phase 3은 최대 13개, 그룹별 detector가 필요하면 최대 17개다. Phase 5의 stochastic confirmatory fit은 최대 6개다. Oracle 이득이 작거나 cheap policy로 충분하면 해당 complex branch를 닫으므로 실제 run 수는 이보다 적다.
 
-## 2. V5가 해결할 문제
+## 2. 현재 가설
 
-### 2.1 현재 리더보드에서 중요한 것은 FiCR 차이다
-
-상위 제출은 `1-nMAE`가 비슷한 반면 FiCR 차이가 총점 순서를 크게 바꿨다.
+상위 제출은 `1-nMAE`가 비슷하지만 FiCR 차이가 총점 순서를 크게 바꿨다.
 
 ```text
 total = 0.5 * (1 - nMAE) + 0.5 * FiCR
 ```
 
-따라서 V5는 일반 MAE가 큰 row를 무조건 줄이지 않는다. 실제 발전량 가중치가 크면서 6%·8% 경계 바로 바깥에 있는 row를 안쪽으로 이동시키는 실험을 우선한다.
+월별 discovery 결과는 서로 다른 원인을 가리킨다.
 
-### 2.2 V4의 월별 발견은 서로 다른 메커니즘을 가리킨다
+| Cohort | 용량 대비 Bias | 구성 효과 | 구간 내부 효과 | V5 가설 |
+|---|---:|---:|---:|---|
+| G1 2023-12 | -1.8% | 56.0% | 44.0% | 구성+공간/풍향 혼합형 |
+| G1 2024-01 | **+8.5%** | 6.5% | 93.5% | 8% 경계 근처 broad regime |
+| G2 2023-12 | +4.7% | 26.7% | 73.3% | 소수 event day 중심 |
+| G2 2024-01 | **+13.5%** | 6.0% | 94.0% | broad regime+extreme event |
+| G3 2023-11 | +0.1% | 81.1% | 18.9% | 구성 변화+bimodal residual |
+| G3 2024-01 | +3.9% | 37.9% | 62.1% | weighting+conditional correction |
 
-| Cohort | Bias | 용량 대비 Bias | 구성 효과 | 구간 내부 효과 | 현재 가설 |
-|---|---:|---:|---:|---:|---|
-| G1 2023-12 | -393 | -1.8% | 56.0% | 44.0% | 구성+공간/풍향 혼합형 |
-| G1 2024-01 | +1,837 | **+8.5%** | 6.5% | 93.5% | FiCR 8% 경계 근처 broad regime |
-| G2 2023-12 | +1,005 | +4.7% | 26.7% | 73.3% | 소수 event day 중심 |
-| G2 2024-01 | +2,916 | **+13.5%** | 6.0% | 94.0% | 강한 broad+extreme regime |
-| G3 2023-11 | +25 | +0.1% | 81.1% | 18.9% | 발전량 구성·bimodal residual 가능성 |
-| G3 2024-01 | +816 | +3.9% | 37.9% | 62.1% | weighting+conditional correction 혼합형 |
+이 수치는 discovery 근거다. Official-only 진단, 10% CF bin, matched baseline에서도 반복되어야 학습 branch를 연다.
 
-이 수치는 전체 row MAE 분석 결과다. official row에서도 같은 cohort가 중요한지 확인되기 전에는 학습 우선순위로 확정하지 않는다.
+2024-01 세 그룹의 공통 과대예측은 shared latent regime일 수 있다. 그러나 `2024-01`을 positive label로 사용하지 않는다. Outer-training residual에서 같은 timestamp의 official target 중 최소 2개가 `signed_error_rate > +8%`인 상태를 shared hard state로 정의한다. 2024-01은 detector가 그 상태를 설명하는지 확인하는 audit cohort일 뿐이다.
 
-### 2.3 2024-01은 shared latent regime일 수 있다
+## 3. 동결할 metric 계약
 
-2024-01에는 G1/G2/G3 모두 과대예측했다. 평시보다 이 기간의 target 간 residual correlation이 뚜렷하게 높고 inference-safe detector가 cross-winter transfer를 통과하면 다음 구조를 사용한다.
+### 3.1 Official population과 FiCR class
 
-```text
-shared_gate_probability = p(hard_regime | GFS, LDAPS, direction, ramp, base predictions)
-correction_g = shared_gate_probability * group_specific_delta_g
-```
-
-공통 gate가 성립하지 않으면 그룹별 correction으로 축소한다. `month == January` 같은 규칙은 사용하지 않는다.
-
-## 3. 공식 지표 계약
-
-### 3.1 Official row와 FiCR
-
-그룹 설비용량을 `C`라고 할 때 다음 row만 공식 평가 진단에 포함한다.
+설비용량을 `C`라고 한다.
 
 ```text
 official = actual >= 0.10 * C
-error_rate = abs(prediction - actual) / C
-signed_bias = prediction - actual
-4원 class = error_rate <= 0.06
-3원 class = 0.06 < error_rate <= 0.08
-0원 class = error_rate > 0.08
+signed_error_rate = (prediction - actual) / C
+absolute_error_rate = abs(signed_error_rate)
+
+p4: absolute_error_rate <= 0.06
+p3: 0.06 < absolute_error_rate <= 0.08
+p0: absolute_error_rate > 0.08
 ```
 
-FiCR은 row 수가 아니라 실제 발전량으로 가중한다.
+양수는 과대예측, 음수는 과소예측이다. FiCR은 actual generation으로 가중한다.
 
 ```text
-FiCR = sum(actual * unit_price) / sum(actual * 4)
+capacity_normalized_bias = mean(prediction - actual) / C
 ```
 
-### 3.2 필수 error-rate band
+이는 설명값이며 평균 bias만으로 correction 방향을 결정하지 않는다.
 
-모든 hard cohort에 대해 다음 band를 row 비율과 actual-weighted 비율로 동시에 출력한다.
+### 3.2 Descriptive class와 operational target
+
+설명용 3-class 확률은 다음과 같다.
 
 ```text
-<=4%, 4~6%, 6~8%, 8~10%, 10~15%, 15~20%, >20%
+p4 = P(inside_6)
+p3 = P(between_6_and_8)
+p0 = P(outside_8)
+expected_ficr_loss = 0*p4 + 1*p3 + 4*p0
 ```
 
-G1 2024-01의 평균 bias가 +8.5%라는 사실만으로 작은 correction이 유효하다고 판단하지 않는다. 실제 `8~10%` actual-weighted mass가 충분히 크고 correction 방향이 일관적이어야 한다.
+Multiclass ROC-AUC와 class별 PR은 진단값이다. 승격 gate는 cap·방향별 binary target `recoverable_failure_under_cap_c_direction`에 대한 ROC-AUC, PR-AUC lift, correction-budget capture를 사용한다.
 
-### 3.3 Recoverable FiCR Mass
+### 3.3 방향별·cap별 recovery
 
-V5의 우선순위 지표로 다음을 추가한다.
+필수 error band는 `<=4%, 4~6%, 6~8%, 8~10%, 10~15%, 15~20%, >20%`다. 다음 actual-weighted mass를 과대·과소 방향으로 나눈다.
+
+- `near_6_overprediction_mass`, `near_6_underprediction_mass`
+- `near_8_overprediction_mass`, `near_8_underprediction_mass`
+- `hard_tail_overprediction_mass`, `hard_tail_underprediction_mass`, `hard_tail_mass`
+
+정확한 signed 구간은 다음과 같다.
 
 ```text
-near_6_boundary_mass = actual-weighted share at 6~7%
-near_8_boundary_mass = actual-weighted share at 8~10%
-recoverable_ficr_mass = near_6_boundary_mass + near_8_boundary_mass
-unrecoverable_tail_mass = actual-weighted share above 20%
+near_6_over:  +6% < signed_error_rate <= +7%
+near_6_under: -7% <= signed_error_rate < -6%
+near_8_over:  +8% < signed_error_rate <= +10%
+near_8_under: -10% <= signed_error_rate < -8%
+hard_tail_over:  signed_error_rate > +20%
+hard_tail_under: signed_error_rate < -20%
 ```
 
-낙관적 최대 회복 가능 FiCR도 계산한다.
+`>20%`는 어려운 tail이지 이론적으로 회복 불가능한 영역이 아니므로 `unrecoverable`이라고 부르지 않는다.
+
+Correction cap은 capacity의 1%, 2%, 3%다. 각 cap·방향에 대해 다음을 계산한다.
 
 ```text
-ceiling = (
-  sum(actual * 1 for 6~7% rows)
-  + sum(actual * 3 for 8~10% rows)
-) / sum(actual * 4 for all official rows)
+q34 = P(3원 -> 4원)
+q03 = P(0원 -> 3원)
+q04 = P(0원 -> 4원)
+recoverable_probability = q34 + q03 + q04
+expected_recoverable_value = 1*q34 + 3*q03 + 4*q04
 ```
 
-이는 예상 이득이 아니라 branch 우선순위를 비교하는 상한이다.
+5%, 10% gate coverage budget에서 precision, recall, actual-weighted recall, FiCR loss capture를 cap·방향이 일치하는 denominator로 계산한다. 강한 operating point는 top-10% precision lift `>=1.5`이면서 recoverable FiCR loss capture `>=25%`여야 한다.
 
-### 3.4 Actual-weighted class migration
+### 3.4 Oracle, feasible gain, clipping
 
-모든 correction 후보는 `4원/3원/0원` before-after migration matrix를 출력한다.
+설명용 상한은 `optimistic_boundary_gain_ceiling`으로 부른다.
 
-| Before \ After | 4원 | 3원 | 0원 |
-|---|---|---|---|
-| 4원 | 유지 | 악화 | 심각 악화 |
-| 3원 | 개선 | 유지 | 악화 |
-| 0원 | 큰 개선 | 개선 | 유지 |
+```text
+oracle_gain_under_cap
+cross_fitted_feasible_gain
+oracle_feasible_gap = oracle_gain_under_cap - cross_fitted_feasible_gain
+```
 
-각 cell에 row 수, actual 합, actual 비중, 정산가치 변화를 저장한다. `0→3/4`와 `3→4`의 actual-weighted 이득이 `4→3/0`과 `3→0` 손실보다 커야만 승격한다.
+모든 oracle, cheap policy, calibration, composition, migration, OOF, submission은 같은 clipping을 적용한다.
 
-## 4. 공통 안전 규칙
+```text
+bounded_delta = clip(raw_delta, -cap*C, +cap*C)
+corrected_prediction = clip(base_prediction + bounded_delta, 0, C)
+```
 
-- SCADA 풍속은 원인 발견용 teacher signal로만 사용한다.
-- test-time gate에는 GFS, LDAPS, 두 NWP의 disagreement, 풍향, NWP ramp, base prediction, family disagreement, stopped probability만 허용한다.
-- event label은 각 outer fold의 training history에서만 정의한다. validation residual로 validation event label을 만들지 않는다.
-- actual, actual CF, residual, FiCR class는 진단·학습 weight·validation에만 사용한다.
-- 다른 target의 base prediction은 같은 timestamp의 OOF/test prediction으로 생성되고 hidden label을 쓰지 않을 때만 허용한다.
-- `pred_g1 - pred_g2`와 capacity-normalized G1-G2 prediction difference는 schema parity 검사를 통과한 뒤 사용한다.
-- 후보 catalog는 Phase 2 결과를 보고 한 번 freeze한다. 이후 후보 추가는 새 catalog version과 `exploratory` 표시가 필요하다.
-- 모든 후보는 `rolling_3fold_v3_frozen`과 48,265 canonical OOF key를 유지한다.
+Migration matrix의 settlement delta는 직접 계산한 `FiCR_after - FiCR_before`와 `1e-12` 이내로 일치해야 한다.
+
+## 4. Phase 0 수치와 안전 계약
+
+후보 결과를 보기 전에 다음을 고정한다.
+
+```text
+robust_score_tolerance = -0.0005
+mean_score_material_gain = +0.0003
+ficr_material_gain = +0.0006
+minimum_material_oracle_gain = +0.0012
+worst_target_score_tolerance = -0.0010
+worst_hard_cohort_score_tolerance = -0.0020
+prediction_volume_warning_fraction = 0.05
+prediction_volume_block_fraction = 0.10
+g3_near_zero_threshold = 0.04
+```
+
+Branch 규칙:
+
+- Oracle gain `<0.0012`이면 닫는다.
+- Cheap policy가 모든 guard를 통과하고 FiCR gain `>=0.0006`, positive migration, oracle gain의 `>=80%`를 회수하면 complex branch를 제거한다.
+- Complex branch는 남은 oracle gap `>=0.0006`이고 detector gate도 통과할 때만 연다.
+
+공통 안전 규칙:
+
+- SCADA는 원인 발견용 teacher signal로만 사용한다.
+- Candidate inference에는 GFS, LDAPS, disagreement, 풍향, NWP ramp, base prediction, family disagreement, stopped probability만 허용한다.
+- Actual, actual CF, residual, 실제 FiCR class·boundary band는 inference에서 금지한다.
+- Boundary 후보는 `P(recoverable failure | inference-safe X) * capped_delta(X)` 구조여야 한다.
+- Event threshold·prototype·operating point는 outer-training history에서만 만든다.
+- Shared label은 같은 timestamp와 같은 held-out role에서 official target이 최소 2개일 때만 만든다.
+- 다른 target base prediction은 동일 timestamp의 OOF/test prediction이고 schema parity를 통과할 때만 쓴다.
+- Phase 2 이후 가설·방향·feature·cap·metric을 동결하고 locked nested replay만 수행한다.
 - V2/V3/V4 artifact를 덮어쓰지 않는다.
 
-## 5. Phase별 상세 계획
+## 5. Phase별 계획
 
 ### Phase 0 — 무결성·metric contract
 
-신규 forecast 학습 run: **0개**
+신규 forecast 학습: **0개**
 
-목적은 V5의 지표가 기존 공식 구현과 정확히 일치하고 이후 진단이 fold 중복이나 boundary 정의 오류에 오염되지 않게 하는 것이다.
+- 기존 official metric과 그룹별 `1e-12` 일치 검증
+- Canonical OOF key와 fold 중복 정책 검증
+- Threshold·direction·cap recovery·clipping·migration 테스트
+- Cap3 oracle gain `>=` cap2 `>=` cap1 테스트
+- Outer-validation residual을 바꿔도 outer-trained threshold·model·operating point·prediction이 변하지 않는 isolation test
+- Label, temporal block, nested evaluation, lineage, dual benchmark 계약 고정
 
-필수 작업:
-
-1. V5 official score와 `validation_gbdt_v2.official_group_metrics`를 그룹별로 정확히 대조한다.
-2. `(target, forecast_kst_dtm)`이 여러 fold에 중복되는지 감사한다.
-3. 중복이 있으면 top error day는 fold별 산출 후 집계하거나 timestamp당 canonical prediction 하나만 사용한다.
-4. 4%, 6%, 8%, 10%, 15%, 20% 경계값 테스트를 고정한다.
-5. capacity-normalized bias, actual-weighted bucket, Recoverable FiCR Mass, migration 보존식을 테스트한다.
-6. public 제출 이력과 local run artifact의 traceability를 분류한다.
-7. hard-cohort conditional correlation과 FiCR class disagreement mask 계약을 고정한다.
-8. event/regime detector가 outer-validation label을 읽지 못하는 leakage sentinel을 고정한다.
-9. public alignment의 표본 수 gate와 leave-one-out 안정성 규칙을 고정한다.
-
-통과 조건:
-
-- V2 공식 metric과 모든 그룹에서 일치
-- migration matrix의 row 수·actual 합 보존
-- fold 중복 처리 정책 확정
-- SCADA/actual/residual leakage column 차단
-- detectability·public alignment 계산이 학습 후보 선택 전에 재현 가능
-
-실패 시 Phase 1을 시작하지 않는다.
+실패하면 Phase 1을 시작하지 않는다.
 
 ### Phase 1 — Official-only·FiCR 진단
 
-신규 forecast 학습 run: **0개**
-진단 대상: 호환 가능한 기존 OOF **60개 run**
+신규 forecast 학습: **0개**
+진단 대상: canonical key와 metric contract를 통과한 기존 OOF **예상 60개 run**
 
-필수 산출:
+- All-row peak와 official-only peak 비교
+- 월×그룹 official score, `1-nMAE`, FiCR, signed bias, 7개 error band
+- 방향별 near-6/near-8와 hard-tail mass
+- Cap 1/2/3%별 oracle recoverable mass와 gain
+- Daily/event official FiCR loss concentration
+- Official top-5 day와 제거 후 peak
+- 일반·hard cohort·near-boundary·high-wind·stopped proxy residual correlation
+- FiCR class disagreement와 raw run/cluster/family/core consensus 분리
 
-1. all-row MAE peak와 official-only peak 비교
-2. 월×그룹별 official score, `1-nMAE`, FiCR, bias, error-rate bucket
-3. official top-5 error day와 제거 후 peak
-4. 10% 단위 actual CF decomposition
-5. near-6, near-8, tail actual-weighted mass
-6. hard cohort별 family winner와 FiCR class disagreement
-7. 전체·hard cohort·high-wind·stopped proxy·near-6·near-8 conditional residual correlation
-8. 평시와 2024-01의 target 간 residual correlation 비교
-9. raw run, near-duplicate cluster, family, Core 4 consensus를 분리 출력
+### Phase 2 — 원인·detectability·cheap policy
 
-핵심 판단:
+신규 forecast 학습: **0개**
 
-- G1 2024-01의 `8~10%` mass가 크면 tiny downward calibration을 최우선 branch로 연다.
-- G2 2024-01이 `10~20%`에 더 많이 몰리면 tiny calibration 대신 강한 regime correction을 검토한다.
-- G3 2023-11의 문제 bin이 `<10%`라면 공식 점수 관점 우선순위를 낮춘다.
-- official-only에서 기존 peak가 사라지면 해당 V4 가설을 닫는다.
-
-Phase 1에서 residual calibration 또는 event expert 가설을 유지하려면 다음 네 조건을 동시에 만족해야 한다.
-
-1. 해당 cohort에 actual-weighted recoverable mass 또는 material tail loss가 존재한다.
-2. correction 방향이 temporal fold에서 일치하고 simulated class migration이 net positive다.
-3. inference-safe regime detectability가 최소 exploratory 범위에 있고, 제출 후보로 가려면 Phase 2의 strong gate를 통과한다.
-4. explicit `2024-01` 식별 없이 다른 겨울의 유사 기상 상태에서도 같은 방향이 관찰된다.
-
-### Phase 2 — 원인·detectability·transfer 진단
-
-신규 forecast 학습 run: **0개**
-diagnostic fit: forecast run registry와 분리 기록
-
-희소한 다차원 표를 피하기 위해 다음 순서로 분해한다.
-
-1. `CF × NWP wind`
-2. `CF × GFS-LDAPS disagreement`
-3. `CF × direction sector`
-4. `CF × ramp magnitude`
-5. 앞 단계로 설명되지 않을 때만 hour/daytime
-
-SCADA high-wind는 오류 집중 여부를 찾는 teacher label로만 사용한다. 이어서 GFS/LDAPS 풍속, disagreement, 풍향, NWP ramp로 만든 proxy의 precision·recall과 fold 안정성을 확인하고, 이 proxy가 통과할 때만 high-wind 조건을 후보 gate에 허용한다.
-
-#### 2A. 2024-01 G1/G2/G3 shared regime
-
-- 평시 대비 hard cohort target 간 residual correlation 변화
-- 같은 방향 bias 재현 여부
-- GFS/LDAPS와 base prediction만 사용한 broad-regime detector
-- 2023 winter 학습→2024 winter 검증 방식의 cross-winter transfer
-- shared detector와 group-specific detector 비교
-
-Shared route 통과 조건:
-
-- official row에서 세 그룹 bias 방향이 같음
-- target pair 3개 중 2개 이상에서 hard cohort correlation이 matched normal 대비 `+0.10` 이상
-- 해당 차이의 day-block bootstrap interval이 0을 제외
-- detector ROC-AUC `>=0.75`, PR lift `>=1.5`, 각 held-out fold AUC `>=0.65`
-- cross-winter bias/correction 방향 일치
-
-#### 2B. G2 2023-12 event day
-
-- outer-training history에서만 top-event prototype 정의
-- matched normal negative 구성
-- 시간별 actual/pred, GFS, LDAPS, disagreement, ramp, stopped proxy, family prediction 비교
-- inference-safe event detector의 AUC, PR-AUC, calibration, fold 안정성 평가
-
-Detector가 AUC `<0.60`이거나 PR lift가 없으면 event expert branch를 닫는다. AUC `0.60~0.75`는 분석용으로만 유지하고 제출 후보를 만들지 않는다.
-
-#### 2C. G3 2023-11 composition·residual sign
-
-- 10% generation bin에서 official composition 재확인
-- underprediction / near-zero / overprediction 3-class 구조 확인
-- wind, direction, disagreement, predicted CF, ramp, stopped proxy별 sign separability 평가
-- sign classifier가 일관되지 않으면 offset과 sign expert를 모두 닫고 weighting만 검토
-
-#### 2D. 2023-12 G1/G2 반대 bias
-
-- 풍향 sector별 G1/G2 residual 방향 비교
-- G1/G2 base prediction과 capacity-normalized prediction difference
-- turbine 위치·GFS grid·국소 풍향 interaction
-- 가까운 유사 설비라는 공통성보다 위치별 exposure가 더 잘 설명하는지 확인
-
-#### 2E. G3 2024-01 혼합 구조
-
-- composition과 within-bin 기여를 official row에서 재측정
-- weighting only, conditional correction only, 결합 후보를 열 근거를 분리
-- G1/G2 shared gate가 G3에도 유효한지 별도 검증
-
-#### 2F. Within-bin sensitivity
-
-다음 네 baseline에서 composition/within-bin 분해를 재계산한다.
-
-1. 같은 fold의 다른 모든 월
-2. cold-season 월
-3. 다른 연도의 동일 calendar month
-4. actual CF와 inference-safe weather regime matched sample
-
-`within-bin >=80%`가 fine bin과 matched baseline에서 유지될 때만 strong regime으로 판정한다. `<50%`면 기존 94% 해석을 철회하고, `50~80%`는 혼합형으로 처리한다.
-
-#### 2G. Public leaderboard alignment
-
-workspace에서 local run과 public 결과가 모두 추적되는 제출만 사용한다.
-
-- local mean/robust/FiCR/worst-cohort/volume/recoverable mass와 public total/FiCR/1-nMAE의 Spearman correlation
-- leave-one-submission-out 안정성
-- 다른 팀원의 workspace 외부 run은 파일·OOF·config가 확보되기 전에는 제외
-
-표본 규칙:
-
-- 추적 가능 제출 `<8`: 경고만 출력
-- `8~14`: 방향성 참고만 허용
-- `>=15`: leave-one-out이 안정적인 metric만 selection tie-break weight 후보
-
-Public alignment는 leakage·무결성·분포 gate를 절대 우회하지 않는다.
-
-### Phase 3 — Gate 기반 후보 학습
-
-신규 forecast 학습 run: **shared route 13개 / group-specific route 17개**
-
-| Branch | 후보 수 | 후보의 역할 | Open gate |
-|---|---:|---|---|
-| FiCR boundary correction | 3 | G1/G2/G3 near-boundary tiny correction | recoverable mass와 simulated net migration 양수 |
-| Broad regime calibration | 2 또는 6 | shared gate 2강도 또는 그룹별 2강도 | detectability·transfer 통과 |
-| G2 event expert | 2 | safe/aggressive event correction | outer-fold-safe detector 통과 |
-| G3 sign+magnitude expert | 2 | sign classifier+조건부 correction 2강도 | sign separability 통과 |
-| G1/G3 adaptive weighting | 4 | group×generation/regime weight | official fine-bin composition 유지 |
-
-#### Shared route 13개
+1. CF를 10% 단위로 재분해하고 전체 월, cold season, CF+weather matched baseline에서 within-bin effect를 재검증한다.
+2. Shared hard-state detector는 month가 아니라 outer-training 동시 residual label을 사용한다.
+3. G2 event day는 다음 eligibility를 통과해야 한다.
 
 ```text
-boundary_g1_tiny
-boundary_g2_tiny
-boundary_g3_tiny
-shared_regime_safe
-shared_regime_strong
-g2_event_safe
-g2_event_strong
-g3_sign_magnitude_safe
-g3_sign_magnitude_strong
-g1_weight_piecewise
-g1_weight_smooth
-g3_weight_piecewise
-g3_weight_smooth
+official_rows >= 12
+actual_mass >= max(1.2 * capacity, outer_train_daily_actual_mass_q10)
 ```
 
-#### Group-specific route 추가 4개
+Family daily FiCR loss가 outer-training 90th percentile을 넘고 Cat/LGB/XGB 3개 중 2개 이상 또는 독립 residual cluster 2개 이상이 동의해야 event branch를 연다.
 
-Shared 2개 대신 `G1/G2/G3 × safe/strong` 6개를 학습하므로 총 17개가 된다.
+4. G3 sign class는 아래처럼 동결한다.
 
 ```text
-g1_regime_safe / g1_regime_strong
-g2_regime_safe / g2_regime_strong
-g3_regime_safe / g3_regime_strong
+underprediction: signed_error_rate < -0.04
+near_zero: abs(signed_error_rate) <= 0.04
+overprediction: signed_error_rate > +0.04
 ```
 
-각 후보는 anchor 대비 다음을 함께 저장한다.
-
-- official mean, target-balanced robust, fold별 score
-- FiCR와 `1-nMAE`
-- cohort별 normalized bias와 error band
-- actual-weighted migration matrix
-- correction magnitude와 prediction volume/tail
-- intended cohort 외 collateral damage
-- inference-safe feature fingerprint
-
-### Phase 4 — Meta-validation·조건부 composition
-
-신규 forecast 학습 run: **0개**
-평가 composition: **16~30개**
-
-Phase 3 prediction artifact를 재사용해 다음을 비교한다.
-
-- broad-only vs event-only vs `broad + extreme event` 2층 correction
-- shared gate+group coefficient vs group-specific gate
-- G3 weighting only vs sign correction only vs 두 방식 결합
-- hard regime에서 family weight가 달라지는 conditional ensemble
-- 안전형 correction cap vs 공격형 cap
-
-전체 residual correlation보다 다음을 우선한다.
-
-- hard cohort residual correlation
-- near-6/near-8 row correlation
-- FiCR class disagreement
-- family별 `0원→3원`, `3원→4원` 구조
-
-승격 gate:
-
-1. official robust score가 frozen tolerance 밖으로 악화되지 않음
-2. official mean 개선 또는 FiCR가 유의하게 좋아지는 Pareto frontier
-3. actual-weighted class migration net positive
-4. intended hard cohort 개선, 다른 hard cohort guard 통과
-5. prediction volume·상단 CF·clipping·correction 크기 안전
-6. 효과 방향이 최소 2/3 temporal fold에서 일치
-
-### Phase 5 — Confirmatory retraining
-
-신규 forecast 학습 run: **4~6개**
-
-Phase 4 생존 후보 2~3개를 frozen hyperparameter와 seed 2개로 재학습한다.
-
-확인 항목:
-
-- held-out temporal fold 방향 일치
-- cross-winter slice 일치
-- FiCR migration 재현
-- 최악 hard cohort와 최악 target 보호
-- OOF/test feature schema와 prediction distribution 일치
-- seed 변화에 따른 correction/gate 안정성
-
-한 seed만 좋은 후보는 aggressive에도 승격하지 않는다.
-
-### Phase 6 — 정보획득형 실제 제출
-
-신규 forecast 학습 run: **0개**
-예정 제출: **3~5개**
-
-제출 목적은 최고 local 후보를 순서대로 올리는 것이 아니라, public 결과 하나가 가능한 많은 가설을 분리하도록 하는 것이다.
-
-우선 제출 순서:
-
-| 순서 | 제출 contrast | 확인 질문 | 다음 결정 |
-|---:|---|---|---|
-| 1 | G1 boundary/broad correction only | near-8 mass를 회수하면 public FiCR도 오르는가? | G1 branch와 correction 강도 |
-| 2 | G2 event/regime correction only | tiny calibration이 아닌 stronger gate가 필요한가? | event/broad/2층 구조 선택 |
-| 3 | G3 composition/sign correction only | weighting 또는 sign expert가 public FiCR에 기여하는가? | G3 branch 선택 |
-| 4 | safe combined V5 | isolated positive 효과가 결합 후 유지되는가? | V5 safe champion |
-| 5 | aggressive combined V5 | 남은 uncertainty가 correction cap인지 확인 | aggressive 채택/폐기 |
-
-각 제출 전에 다음을 기록한다.
-
-- 제출 파일과 source fingerprint
-- anchor에서 바뀐 target·factor 한 개
-- local expected `0→3/4`, `3→4`, `4→3/0`, `3→0` actual mass
-- public total/FiCR/1-nMAE의 가능한 결과별 해석
-- 해당 결과로 열거나 닫을 다음 branch
-
-격리 제출이 실패하면 combined 제출로 덮지 않고 원인을 먼저 닫는다.
-
-## 6. 개선 방향별 의사결정
-
-| 진단 결과 | 선택할 개선 | 피할 개선 |
-|---|---|---|
-| G1 2024-01 `8~10%` mass 큼, bias 일관 | 작은 downward boundary correction | 전체 row 강한 scale-down |
-| G2 2024-01 `10~20%` mass 큼 | broad+event 2층 correction | tiny offset 하나 |
-| 2024-01 target correlation 상승·shared detector 통과 | 공통 gate+그룹별 coefficient | target별 detector 3개 |
-| shared evidence 실패 | 그룹별 gate 또는 branch 종료 | 억지 shared calibration |
-| G2 event detector 통과 | conditional event expert | December month feature |
-| G2 event detector 실패 | event branch 종료 | OOF top-day 암기 |
-| G3 sign 분리 가능 | sign classifier+sign별 magnitude | 평균 offset |
-| G3 composition만 유지 | group×generation weighting | residual expert |
-| SCADA 현상만 강하고 NWP proxy 약함 | 원인 설명에만 사용 | test inference gate |
-| hard cohort family class disagreement 큼 | conditional family blend | global correlation만 보고 제거 |
-
-## 7. 산출물 계획
-
-### 7.1 Phase 0~2 진단
+5. G1/G2의 `pred_cf` 차이, 절대차이와 family별 G1-G2 spread를 진단한다.
+6. 모든 branch에 cheap policy ladder를 먼저 적용한다.
 
 ```text
-reports/analysis_runs/gbdt_official_ficr_diagnostics_v5.json
-reports/analysis_runs/gbdt_v5_official_year_month.csv
-reports/analysis_runs/gbdt_v5_ficr_buckets.csv
-reports/analysis_runs/gbdt_v5_recoverable_ficr_mass.csv
-reports/analysis_runs/gbdt_v5_ficr_migration.csv
-reports/analysis_runs/gbdt_v5_official_top_days.csv
-reports/analysis_runs/gbdt_v5_official_generation_decomposition.csv
-reports/analysis_runs/gbdt_v5_baseline_sensitivity.csv
-reports/analysis_runs/gbdt_v5_peak_cohort_drilldowns.csv
-reports/analysis_runs/gbdt_v5_high_wind_proxy.csv
-reports/analysis_runs/gbdt_v5_conditional_correlation.csv
-reports/analysis_runs/gbdt_v5_ficr_class_disagreement.csv
-reports/analysis_runs/gbdt_v5_family_winners.csv
-reports/analysis_runs/gbdt_v5_event_detectability.csv
-reports/analysis_runs/gbdt_v5_public_alignment.csv
-reports/gbdt_official_ficr_diagnostics_v5_report_ko.md
+Level A: clipping을 포함한 oracle cap bound
+Level B: constant {-3,-2,-1,-0.5,0,+0.5,+1,+2,+3}% correction
+Level C: clip(a + b*predicted_cf, -cap, +cap) linear shrinkage
 ```
 
-### 7.2 Phase 3~6
+Inner objective는 guard를 먼저 적용한 뒤 official total score를 최대화한다. `1e-6` tie는 FiCR, migration net value, 작은 correction 순으로 결정하며 outer validation에는 선택값을 고정 적용한다.
 
-- `configs/gbdt_v5_candidate_catalog.json`
-- candidate별 model/OOF/submission artifact와 config hash
-- `reports/analysis_runs/gbdt_v5_candidate_evaluation.json`
-- candidate별 actual-weighted migration CSV
-- Phase 4 composition decision JSON/CSV
-- Phase 5 confirmatory summary
-- `reports/submissions/gbdt_v5_submit_queue.csv/json`
-- `reports/submissions/gbdt_v5_submission_registry.csv/json`
+Temporal block은 다음처럼 고정한다.
 
-### 7.3 대시보드
+```text
+winter_2022_23 = [2022-12-01, 2023-03-01)
+winter_2023_24 = [2023-12-01, 2024-03-01)
+winter_2024_25 = [2024-12-01, 2025-03-01)
 
-V5 analysis view 하나에 다음만 집계한다.
+S1 = [2023-07-01, 2024-01-01)
+S2 = [2024-01-01, 2024-07-01)
+S3 = [2024-07-01, 2025-01-01)
+```
 
-- all-row vs official peak
-- 6개 hard cohort FiCR bucket·normalized bias
-- recoverable/tail mass
-- migration summary
-- conditional correlation·FiCR class disagreement
-- raw/cluster/family/Core 4 consensus
-- detectability·cross-winter gate
-- public alignment 표본 수와 안정적인 상관
-- Phase별 candidate/submission gate 상태
+G1/G2는 2023-01~02에서 2023-12~2024-02로 한 번의 partial winter transfer만 가능하다. G3 cross-winter는 `NOT_AVAILABLE`이며 forward seasonal stability만 보고한다. Shared detector는 `S1 -> S2`와 `S1+S2 -> S3`를 쓴다.
 
-행 단위 상세는 CSV로 연결하고 `dashboard.html`과 `results_manifest.json`은 각각 4 MB 미만을 유지한다.
+마지막으로 `reports/analysis_runs/gbdt_v5_hypothesis_freeze.json`에 target/cohort, label/direction, inference feature allowlist, cap, budget, metric, guard, cheap 결과, complex branch 여부, evidence hash를 고정한다.
 
-## 8. 완료·중단 기준
+### Phase 3 — Gate 기반 후보 생성
 
-V5 core 완료 조건:
+신규 forecast 학습: **최대 13개(shared) 또는 17개(group-specific)**
 
-- official metric reconciliation PASS
-- top-day fold 중복 정책 PASS
-- Phase 0~2 진단과 candidate catalog freeze
-- gate가 연 branch만 학습
-- confirmatory 2-seed 재현
-- migration net positive와 distribution guard PASS
-- 정보획득 제출 결과와 해석 registry 기록
-- 대시보드·메인·한국어 보고서 게시
+| Branch | 최대 run |
+|---|---:|
+| Shared/group broad calibration | 2 또는 6 |
+| 그룹별 boundary slot | 3 |
+| G2 event detector/expert | 2 |
+| G3 sign/magnitude | 2 |
+| Group-specific weighting | 4 |
+| **합계** | **13 또는 17** |
 
-즉시 중단하거나 branch를 닫는 조건:
+그룹별 boundary slot은 최대 1개다. 선택 메커니즘에 따라 ID를 구분한다.
 
-- official-only에서 해당 cohort의 FiCR 손실이 중요하지 않음
-- fine-bin/matched baseline에서 within-bin 가설 철회
-- event/regime detector 또는 cross-winter transfer 실패
-- validation residual label leakage 발견
-- class migration이 actual-weighted net negative
-- local mean이 올라도 prediction volume, tail, clipping, worst cohort가 guard 위반
-- traceable public 표본이 부족한데 selection weight를 학습하려는 경우
+- Detector: `gbdt_v5_boundary_risk_g1_tiny` 등
+- Cheap constant: `gbdt_v5_boundary_constant_g1_tiny` 등
+- Cheap linear: `gbdt_v5_boundary_linear_g1_tiny` 등
 
-## 9. 기대 결과와 해석 범위
+Detector 강한 gate:
 
-V5는 특정 점수 상승을 보장하는 대규모 sweep이 아니다. 기대하는 개선은 다음 세 가지다.
+- Binary ROC-AUC `>=0.75`
+- PR-AUC lift `>=1.5`
+- 각 held-out block AUC `>=0.65`
+- Applicable temporal transfer 통과
+- 5%·10% budget precision lift `>=1.5`
+- Top-10% cap-matched FiCR loss capture `>=25%`
 
-1. G1의 8% 경계 근처 과대예측을 작은 correction으로 회수한다.
-2. G2의 broad regime와 extreme event를 구분해 과소·과보정을 줄인다.
-3. G3의 composition 또는 residual sign 구조에 맞는 weighting/expert만 선택한다.
+`[0.60, 0.75)`는 exploratory-only, `<0.60`은 branch 종료다.
 
-가장 중요한 성공 기준은 한 번의 local 최고점이 아니라, **왜 개선됐는지 설명 가능하고 temporal fold·cross-winter·public isolated contrast에서 같은 방향이 재현되는 V5 후보를 만드는 것**이다.
+Gate coverage shift는 다음 OR 규칙을 쓴다.
+
+```text
+m = median historical fold coverage
+ratio = (test_coverage + 0.005) / (m + 0.005)
+
+WARN:
+  abs(test - m) > max(0.02, 2*IQR)
+  OR ratio outside [0.5, 2.0]
+
+BLOCK:
+  abs(test - m) > max(0.05, 3*IQR)
+  OR ratio outside [1/3, 3]
+```
+
+WARN은 aggressive-only, BLOCK은 제출 금지다.
+
+### Phase 4 — Forward-nested composition
+
+신규 forecast 학습: **0개**
+Composition: **16~30개**
+
+평가 전에 `configs/gbdt_v5_composition_catalog.json`을 만들고 component, weight, gate threshold, cap, target, objective, tie-break, evaluation key와 hash를 고정한다. 결과를 본 뒤 추가한 조합은 exploratory catalog version으로 분리한다.
+
+```text
+F1 optimize -> F2 evaluate
+F1+F2 optimize -> F3 evaluate
+F1 = discovery-only
+```
+
+Shared gate는 `S1 -> S2`, `S1+S2 -> S3`를 사용한다. Candidate와 anchor는 정확히 같은 key에서 계산한다.
+
+```text
+candidate_nested_F2_F3_score
+anchor_nested_F2_F3_score
+delta_nested_F2_F3
+nested_target_robust = mean(F2, F3) - 0.3*std(F2, F3)
+candidate_full_oof_refit_score_descriptive
+anchor_full_oof_score_descriptive
+```
+
+두-block robust는 기존 3-fold robust와 다른 지표다. Full-OOF refit은 설명용이다. Conditional weight도 inner에서 정하고 outer에 고정 적용한다.
+
+### Phase 5 — 동등한 확인 교란
+
+Confirmatory slot: **4~6개**, 추가 stochastic fit: **0~6개**
+
+- Stochastic model: seed `42`, `2026`
+- Fitted deterministic policy: expanding window와 recent-12-month window
+- 완전 deterministic policy: 1,000회 day-block bootstrap와 미리 고정한 adjacent-cap sensitivity
+
+동일한 deterministic 실행을 두 번 돌린 것을 독립 확인으로 세지 않는다.
+
+### Phase 6 — 정보획득형 제출
+
+실제 제출: **3~5개**
+
+1. 안전형 anchor 또는 cheap policy
+2. FiCR boundary-risk correction
+3. Shared/broad regime 또는 G2 event branch
+4. Nested conditional composition
+5. 필요 시 team-best와 prediction diversity가 큰 후보
+
+각 제출은 질문, 예상 방향, 성공/실패 시 해석, 다음 의사결정을 사전에 기록한다. Gate BLOCK 후보와 provenance 없는 team-best 파일은 제출·블렌드 대상이 아니다.
+
+## 6. 후보 승격 규칙
+
+모든 후보는 다음을 만족해야 한다.
+
+1. Nested robust delta `>= -0.0005`
+2. Nested mean score `>= +0.0003` 또는 FiCR `>= +0.0006`인 Pareto 개선이며 1-nMAE guard 통과
+3. Actual-weighted migration net positive
+4. Worst target delta `>= -0.0010`
+5. Worst hard cohort delta `>= -0.0020`
+6. Prediction volume 변화 5% 초과 WARN, 10% 초과 reject
+7. Correction cap, clipping, schema, hypothesis hash 유효
+8. Complex candidate가 cheap policy보다 material하게 우수
+
+통과 후보 중 `delta_nested_F2_F3`를 최대화한다. Tie는 nested FiCR, migration net value, 적은 component, 작은 correction 순이다.
+
+## 7. Public alignment와 dual benchmark
+
+Public 제출의 독립성은 raw count가 아니라 lineage와 prediction delta cluster로 계산한다.
+
+```text
+lineage_id = hash(
+  root ancestor SHA,
+  base model family,
+  target scope,
+  mechanism family,
+  feature lineage,
+  training-data lineage
+)
+
+prediction_delta = candidate - anchor
+abs(Pearson(delta_i, delta_j)) >= 0.995 -> same cluster
+effective_count = min(unique_lineages, delta_clusters)
+```
+
+- Effective count <8: 경고만
+- 8~14: 방향성 참고
+- >=15: 안정적 metric만 tie-break 후보
+
+Spearman, lineage-bootstrap 95% CI, rank-direction consistency, leave-one-lineage-out sign consistency를 본다. Public 결과로 Phase 2 가설 방향을 바꾸지 않는다.
+
+팀 최고 benchmark 파일은 현재 workspace에 없으므로 상태는 `metadata_only`다. Exact file과 provenance를 받기 전에는 correlation, diversity, blend를 계산하지 않는다.
+
+## 8. 필수 산출물
+
+```text
+reports/analysis_runs/gbdt_v5_metric_contract.json
+reports/analysis_runs/gbdt_v5_directional_boundary_mass.csv
+reports/analysis_runs/gbdt_v5_cap_recovery.csv
+reports/analysis_runs/gbdt_v5_detector_operating_points.csv
+reports/analysis_runs/gbdt_v5_event_consensus.csv
+reports/analysis_runs/gbdt_v5_cheap_policy_bounds.csv
+reports/analysis_runs/gbdt_v5_hypothesis_freeze.json
+reports/analysis_runs/gbdt_v5_gate_coverage_shift.csv
+reports/analysis_runs/gbdt_v5_temporal_transfer.csv
+reports/analysis_runs/gbdt_v5_nested_composition_evaluation.csv
+reports/analysis_runs/gbdt_v5_public_lineages.csv
+reports/benchmarks/gbdt_v5_dual_benchmark.json
+reports/gbdt_v5_candidate_catalog.json
+configs/gbdt_v5_composition_catalog.json
+reports/analysis_runs/gbdt_v5_confirmatory_results.csv
+reports/submissions/gbdt_v5_submission_registry.csv
+```
+
+Dashboard/main에는 directional boundary, cap recovery, migration, conditional diversity, detector operating point, cheap-vs-oracle, gate shift, nested candidate-anchor parity, public lineage, dual benchmark, Phase gate와 run budget을 표시한다.
+
+## 9. 중단 조건과 완료 정의
+
+중단 조건:
+
+- Metric reconciliation, canonical key, clipping 또는 leakage isolation 실패
+- Oracle gain `<0.0012`
+- Cheap policy가 complex branch 필요성을 제거
+- Detector AUC `<0.60` 또는 temporal stability 실패
+- Event consensus·minimum daily mass 실패
+- Nested robust/target/hard-cohort guard 실패
+- Migration net non-positive
+- Test gate coverage BLOCK
+- Prediction volume 10% 초과
+- Hypothesis/catalog hash 불일치
+
+V5 core 완료는 최고 OOF 모델 하나를 만드는 것이 아니다. FiCR 손실을 방향·cap·actual mass로 설명하고, 실제값 없이 탐지 가능한 branch만 학습하며, cheap policy와 complex model의 필요성을 분리하고, candidate와 anchor를 같은 nested population에서 비교해야 한다. 마지막 3~5회 제출은 각각 다음 의사결정을 바꾸는 정보를 제공해야 한다.
+
+실행 우선순위는 **official FiCR 진단 → cheap upper bound → detectability → gated candidate → forward-nested composition → 동등한 확인 교란 → 정보획득형 제출**이다.
