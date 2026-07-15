@@ -1,4 +1,4 @@
-# GBDT Upgrade V5 Design — Revision 2
+# GBDT Upgrade V5 Design — Revision 3
 
 Revision date: 2026-07-15
 Status: reviewed design revision; implementation not started
@@ -23,7 +23,7 @@ The Revision 1 feedback was evaluated through three alternatives:
 2. Preserve the seven-phase structure while adding directional/cap-aware FiCR evidence, hypothesis freeze, forward-nested evaluation, lineage-aware public evidence, and equivalent deterministic confirmation. This closes the important validity gaps without reopening the frozen fold schema.
 3. Create a new blind holdout and redesign the fold schema. This offers stronger independent confirmation but is not credible after 2024-01 has already influenced discovery and would invalidate V3/V4 comparability.
 
-Revision 1 selected option 2. Revision 2 closes the remaining operational ambiguities: cap-specific binary detectability, clipping parity, frozen numerical materiality, matching nested anchor populations, explicit temporal coverage, composition-catalog freeze, and exact reconciliation tests. The original Phase 3 catalog sizes remain maximum budgets, not mandatory run counts; Phase 0 through Phase 2 may close or simplify branches before training.
+Revision 1 selected option 2. Revision 2 closes the remaining operational ambiguities: cap-specific binary detectability, clipping parity, frozen numerical materiality, matching nested anchor populations, explicit temporal coverage, composition-catalog freeze, and exact reconciliation tests. Revision 3 registers three target-only public contrasts and freezes their scoped actual decisions. The original Phase 3 catalog sizes remain maximum budgets, not mandatory run counts; Phase 0 through Phase 2 may close or simplify branches before training.
 
 ## Evidence Carried Forward
 
@@ -45,6 +45,49 @@ The actual submission history also establishes that score separation among stron
 ```text
 total = 0.5 * (1 - nMAE) + 0.5 * FiCR
 ```
+
+### Public actual evidence added in Revision 3
+
+All three files contain 8,760 aligned timestamps and change only the intended
+target. The maximum non-target deviation is `3.64e-12`, which is CSV
+serialization noise. The score identity reconciles within `5e-11`.
+
+| Run | Target change | Δ Total | Δ 1-nMAE | Δ FiCR | Actual decision |
+|---|---|---:|---:|---:|---|
+| `gbdt_v4_info_g2_no_lgb_mixed` | remove the 50% G2 LGB Mixed source and renormalize Cat/XGB | -0.0013418234 | -0.0003822388 | -0.0023014080 | reject |
+| `gbdt_v4_confirm_g3_xgb_a250` | G3 XGB A2.75 → A2.50 at the current 35% component weight | +0.0000528197 | +0.0000849510 | +0.0000206883 | neutral |
+| `gbdt_v4_confirm_g2_cat_a185` | G2 Cat A2.25 → A1.85 at the current 25% component weight | -0.0000308238 | -0.0000362264 | -0.0000254212 | neutral |
+
+The G2 no-LGB loss is material and 85.76% of its total-score loss comes from
+the FiCR component. This proves that the current G2 blend needs the LGB Mixed
+presence; it does not identify the hidden test rows or prove that every
+possible LGB down-weighting is harmful. The two alpha substitutions are well
+below the frozen `+0.0003` material total-score gain. Neutrality retains the
+incumbent A2.25/A2.75 settings; it does not prove that those settings are
+universally optimal.
+
+Revision 3 freezes three scoped decisions:
+
+```text
+G2_LGB_GLOBAL_REMOVAL_CURRENT_V3_BLEND
+  status = CLOSED_BY_ACTUAL
+  incumbent = LGB Mixed 50%
+  reopen = inference-safe conditional regime weighting only
+
+G2_CAT_GLOBAL_ALPHA_CURRENT_BACKBONE_WEIGHT25
+  status = CLOSED_BY_ACTUAL_NO_MATERIAL
+  incumbent = A2.25
+  reopen = a new backbone/objective/weighting mechanism lineage only
+
+G3_XGB_GLOBAL_ALPHA_CURRENT_BACKBONE_WEIGHT35
+  status = CLOSED_BY_ACTUAL_NO_MATERIAL
+  incumbent = A2.75
+  reopen = a new regime-specific mechanism or backbone lineage only
+```
+
+These closures ban adjacent global alpha sweeps and repeated full-family
+removal submissions. They do not block FiCR boundary-risk correction, event
+experts, or inference-safe conditional weighting.
 
 ## Metric Contract
 
@@ -319,6 +362,8 @@ effective_independent_count = min(unique_lineage_count, delta_cluster_count)
 
 Sample-size gates use `effective_independent_count` rather than the raw submission count. It does not fit selection weights when the effective count is below 15; with 8 to 14 it provides directional ranking evidence only, and below 8 it publishes a sample-size warning without weight recommendations. For every reported Spearman relationship it also publishes a lineage-bootstrap 95% interval, rank-direction consistency, and leave-one-lineage-out sign consistency. Public evidence never changes a frozen Phase 2 hypothesis direction.
 
+The Revision 3 registry contains 11 scored rows. The three new prediction-delta vectors have a maximum pairwise absolute correlation of `0.141193` (`<= 0.142`), so they are not duplicate delta clusters with each other. The effective count for all 11 remains unknown until every traceable submission is clustered; raw count 11 never authorizes a fitted public-selection objective.
+
 Missing root, feature, or training-data lineage metadata makes a submission untraceable for correlation fitting; it remains visible in the audit inventory.
 
 ### Dual benchmark registry
@@ -362,6 +407,8 @@ Required checks:
 - boundary-risk and shared-hard-state label contracts
 - forward-nested composition isolation contract
 - traceability, lineage, and effective-cluster mapping for public submissions
+- reconciliation of the 11 scored registry records, including the three Revision 3 target-only contrasts and their submission SHA256 values
+- scoped `CLOSED_BY_ACTUAL` status and reopening rules in the hypothesis freeze
 - dual-benchmark artifact availability state
 - gate-coverage and correction-distribution shift formulas
 - all materiality, score, worst-target, worst-cohort, volume, correction-cap, and G3 near-zero constants
@@ -489,6 +536,8 @@ Candidate branches:
 
 No candidate uses hard-coded `2024-01`, actual generation at inference, SCADA wind at inference, or validation-fold residuals in its gate.
 
+The G1/G3 weighting branch may introduce generation-, boundary-risk-, or regime-dependent weights, but it may not reopen the closed G2 Cat or G3 XGB global alpha sweeps. The current G2 LGB Mixed source and 50% base weight remain the Phase 3 anchor. A G2 departure is allowed only as a Phase 4 frozen inference-safe conditional composition evaluated against that anchor; Phase 3 does not add a G2 global weight sweep.
+
 Each group receives at most one boundary slot. A detector-backed slot is named `gbdt_v5_boundary_risk_g{1|2|3}_tiny`; a cheaper selected slot is named `gbdt_v5_boundary_{constant|linear}_g{1|2|3}_tiny`. Actual error band and residual sign are training labels and validation metrics only. A detector-backed candidate uses cross-fitted boundary-risk probability and an inference-safe capped correction at inference; a constant or linear candidate uses only its inner-selected frozen policy.
 
 #### Detectability gate
@@ -568,6 +617,8 @@ The frozen Phase 4 objective first applies all score, FiCR, migration, target, h
 
 Selection uses official mean and robust score, FiCR migration, worst hard-cohort score, distribution guards, hard-cohort residual correlation, and FiCR class disagreement. Overall residual correlation alone cannot authorize or reject a blend.
 
+A component-level gate is necessary but never sufficient. The G3 XGB A2.50 component passed its Phase 3 alpha-selection gate but failed after insertion into the final V3 composition; therefore every promoted component must pass the matching forward-nested final-composition gate.
+
 ### Phase 5 — Equivalent confirmatory perturbation
 
 Confirmatory slots: **4 to 6** for two or three survivors. Additional stochastic model fits range from **0 to 6**.
@@ -590,6 +641,8 @@ Submit isolated causal contrasts first:
 5. aggressive combined V5 only when it answers a remaining selection question
 
 Every submission record states the hypothesis, changed target/factor, expected FiCR migrations, possible outcomes, and decision unlocked.
+
+Phase 6 rejects a submission when it repeats a scoped `CLOSED_BY_ACTUAL` hypothesis or when its prediction delta belongs to an already answered mechanism lineage with absolute delta correlation at least `0.995`. A new lineage may be submitted only when it changes the inference-safe mechanism and answers a new frozen question.
 
 ## Candidate Selection Objective
 

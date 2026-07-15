@@ -1,4 +1,4 @@
-# GBDT Weighted Ensemble Upgrade Plan V5 — Revision 2
+# GBDT Weighted Ensemble Upgrade Plan V5 — Revision 3
 
 작성일: 2026-07-15
 상태: 설계 확정, 실행 전
@@ -52,6 +52,37 @@ total = 0.5 * (1 - nMAE) + 0.5 * FiCR
 이 수치는 discovery 근거다. Official-only 진단, 10% CF bin, matched baseline에서도 반복되어야 학습 branch를 연다.
 
 2024-01 세 그룹의 공통 과대예측은 shared latent regime일 수 있다. 그러나 `2024-01`을 positive label로 사용하지 않는다. Outer-training residual에서 같은 timestamp의 official target 중 최소 2개가 `signed_error_rate > +8%`인 상태를 shared hard state로 정의한다. 2024-01은 detector가 그 상태를 설명하는지 확인하는 audit cohort일 뿐이다.
+
+### 2.1 Revision 3 actual public evidence
+
+세 파일은 모두 8,760개 timestamp와 제출 schema가 V3와 일치하며, 비변경 target의 최대 차이는 `3.64e-12`다. 공식 점수식도 `5e-11` 이내로 일치한다.
+
+| 제출 run | 변경 | Δ Total | Δ 1-nMAE | Δ FiCR | 판정 |
+|---|---|---:|---:|---:|---|
+| `gbdt_v4_info_g2_no_lgb_mixed` | G2 LGB Mixed 50% 제거 후 Cat/XGB 재정규화 | -0.0013418234 | -0.0003822388 | -0.0023014080 | reject |
+| `gbdt_v4_confirm_g3_xgb_a250` | G3 XGB A2.75 → A2.50, weight 35% | +0.0000528197 | +0.0000849510 | +0.0000206883 | neutral |
+| `gbdt_v4_confirm_g2_cat_a185` | G2 Cat A2.25 → A1.85, weight 25% | -0.0000308238 | -0.0000362264 | -0.0000254212 | neutral |
+
+G2 no-LGB total 손실의 `85.76%`는 FiCR component에서 발생했다. 이는 현재 G2 V3 blend에 LGB Mixed presence가 필요하다는 actual 근거지만, hidden row를 보지 못하므로 특정 고발전량 band의 원인까지 확정하지 않는다. 두 alpha 대비는 material 기준 `+0.0003`보다 작다. 따라서 incumbent A2.25/A2.75를 유지하되, 이를 전역 최적점으로 주장하지 않는다.
+
+```text
+G2_LGB_GLOBAL_REMOVAL_CURRENT_V3_BLEND
+  status = CLOSED_BY_ACTUAL
+  incumbent = LGB Mixed 50%
+  reopen = inference-safe conditional regime weighting only
+
+G2_CAT_GLOBAL_ALPHA_CURRENT_BACKBONE_WEIGHT25
+  status = CLOSED_BY_ACTUAL_NO_MATERIAL
+  incumbent = A2.25
+  reopen = new backbone/objective/weighting mechanism lineage only
+
+G3_XGB_GLOBAL_ALPHA_CURRENT_BACKBONE_WEIGHT35
+  status = CLOSED_BY_ACTUAL_NO_MATERIAL
+  incumbent = A2.75
+  reopen = new regime-specific mechanism or backbone lineage only
+```
+
+이 closure는 동일 global alpha 세분화와 full-family removal 반복만 금지한다. FiCR boundary-risk correction, event expert, inference-safe conditional weighting은 계속 허용한다.
 
 ## 3. 동결할 metric 계약
 
@@ -188,6 +219,8 @@ Branch 규칙:
 - Cap3 oracle gain `>=` cap2 `>=` cap1 테스트
 - Outer-validation residual을 바꿔도 outer-trained threshold·model·operating point·prediction이 변하지 않는 isolation test
 - Label, temporal block, nested evaluation, lineage, dual benchmark 계약 고정
+- Public registry 11건과 세 신규 submission SHA·점수 component·target-only 범위 재검산
+- 세 scoped `CLOSED_BY_ACTUAL` 상태와 reopening rule을 hypothesis freeze에 고정
 
 실패하면 Phase 1을 시작하지 않는다.
 
@@ -268,6 +301,8 @@ G1/G2는 2023-01~02에서 2023-12~2024-02로 한 번의 partial winter transfer�
 | Group-specific weighting | 4 |
 | **합계** | **13 또는 17** |
 
+G1/G3 weighting은 generation bin, FiCR boundary risk, inference-safe regime에 기반한 새 정책만 허용하며 G2 Cat/G3 XGB global alpha sweep을 다시 열 수 없다. G2 LGB Mixed 50%는 Phase 3 base anchor로 유지한다. 이 weight에서 벗어나는 실험은 Phase 4의 frozen conditional composition에서 특정 regime에만 적용할 수 있으며, Phase 3에 G2 global weight sweep을 추가하지 않는다.
+
 그룹별 boundary slot은 최대 1개다. 선택 메커니즘에 따라 ID를 구분한다.
 
 - Detector: `gbdt_v5_boundary_risk_g1_tiny` 등
@@ -328,6 +363,8 @@ anchor_full_oof_score_descriptive
 
 두-block robust는 기존 3-fold robust와 다른 지표다. Full-OOF refit은 설명용이다. Conditional weight도 inner에서 정하고 outer에 고정 적용한다.
 
+Component-level gate PASS는 최종 승격 근거가 아니다. G3 XGB A2.50은 component alpha gate를 통과했지만 V3 composition에 삽입한 confirmatory gate에서 실패했다. 모든 component는 동일 ensemble weight에서 forward-nested final-composition gate를 별도로 통과해야 한다.
+
 ### Phase 5 — 동등한 확인 교란
 
 Confirmatory slot: **4~6개**, 추가 stochastic fit: **0~6개**
@@ -349,6 +386,8 @@ Confirmatory slot: **4~6개**, 추가 stochastic fit: **0~6개**
 5. 필요 시 team-best와 prediction diversity가 큰 후보
 
 각 제출은 질문, 예상 방향, 성공/실패 시 해석, 다음 의사결정을 사전에 기록한다. Gate BLOCK 후보와 provenance 없는 team-best 파일은 제출·블렌드 대상이 아니다.
+
+Scoped `CLOSED_BY_ACTUAL` hypothesis의 반복 제출과 이미 답한 mechanism lineage에서 `abs(prediction_delta_correlation) >= 0.995`인 제출은 금지한다. 새 inference-safe mechanism과 새 frozen question을 가진 lineage만 재개할 수 있다.
 
 ## 6. 후보 승격 규칙
 
@@ -390,6 +429,8 @@ effective_count = min(unique_lineages, delta_clusters)
 
 Spearman, lineage-bootstrap 95% CI, rank-direction consistency, leave-one-lineage-out sign consistency를 본다. Public 결과로 Phase 2 가설 방향을 바꾸지 않는다.
 
+Revision 3 registry의 scored raw count는 11개다. 신규 세 prediction delta의 pairwise 절대 상관은 최대 `0.141193`(`<= 0.142`)이므로 서로 중복 cluster는 아니지만, 전체 11개의 effective count는 모든 traceable lineage를 함께 clustering한 뒤 확정한다. Raw count만으로 fitted public selection을 만들지 않는다.
+
 팀 최고 benchmark 파일은 현재 workspace에 없으므로 상태는 `metadata_only`다. Exact file과 provenance를 받기 전에는 correlation, diversity, blend를 계산하지 않는다.
 
 ## 8. 필수 산출물
@@ -411,6 +452,11 @@ reports/gbdt_v5_candidate_catalog.json
 configs/gbdt_v5_composition_catalog.json
 reports/analysis_runs/gbdt_v5_confirmatory_results.csv
 reports/submissions/gbdt_v5_submission_registry.csv
+reports/submissions/gbdt_v4_submission_registry.csv
+reports/submissions/gbdt_v4_submission_registry.json
+reports/submissions/gbdt_v4_info_g2_no_lgb_mixed_actual_result.json
+reports/submissions/gbdt_v4_confirm_g3_xgb_a250_actual_result.json
+reports/submissions/gbdt_v4_confirm_g2_cat_a185_actual_result.json
 ```
 
 Dashboard/main에는 directional boundary, cap recovery, migration, conditional diversity, detector operating point, cheap-vs-oracle, gate shift, nested candidate-anchor parity, public lineage, dual benchmark, Phase gate와 run budget을 표시한다.

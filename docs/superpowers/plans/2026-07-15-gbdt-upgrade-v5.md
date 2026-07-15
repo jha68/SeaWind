@@ -1,4 +1,4 @@
-# GBDT Upgrade V5 Implementation Plan — Revision 2
+# GBDT Upgrade V5 Implementation Plan — Revision 3
 
 > **For Codex:** REQUIRED SUB-SKILL: Use `superpowers:executing-plans` to execute this plan task-by-task with the listed review gates. Do not start Phase 3 training until the Phase 2 hypothesis freeze is complete.
 
@@ -38,6 +38,10 @@ reports/runs/*.json
 reports/analysis_runs/gbdt_monthly_residual_diagnostics_v4*.csv
 reports/official_scores.json
 reports/submissions/gbdt_v4_submission_registry.csv
+reports/submissions/gbdt_v4_submission_registry.json
+reports/submissions/gbdt_v4_info_g2_no_lgb_mixed_actual_result.json
+reports/submissions/gbdt_v4_confirm_g3_xgb_a250_actual_result.json
+reports/submissions/gbdt_v4_confirm_g2_cat_a185_actual_result.json
 open/sample_submission.csv
 ```
 
@@ -612,10 +616,13 @@ The artifact freezes per branch:
 branch_id, target_scope, audit_cohorts, label_rule, correction_direction,
 feature_allowlist, cap_grid, primary_metric, correction_budgets,
 score_guards, migration_guard, distribution_guards,
-cheap_policy_result, authorized_complexity, evidence_sha256
+cheap_policy_result, authorized_complexity, actual_status,
+actual_scope, reopening_rule, evidence_sha256
 ```
 
 Reject post-freeze changes to direction, label threshold, feature allowlist, cap, metric, guard, or evidence hash unless `catalog_version` changes and `status=exploratory`.
+
+The three Revision 3 decisions must be frozen exactly as `G2_LGB_GLOBAL_REMOVAL_CURRENT_V3_BLEND=CLOSED_BY_ACTUAL`, `G2_CAT_GLOBAL_ALPHA_CURRENT_BACKBONE_WEIGHT25=CLOSED_BY_ACTUAL_NO_MATERIAL`, and `G3_XGB_GLOBAL_ALPHA_CURRENT_BACKBONE_WEIGHT35=CLOSED_BY_ACTUAL_NO_MATERIAL`. Tests must reject an adjacent global alpha or full-removal branch while accepting a new inference-safe regime mechanism that satisfies the recorded reopening rule.
 
 **Step 2: Implement branch decisions**
 
@@ -675,6 +682,8 @@ build_dual_benchmark_registry(workspace: Path) -> dict[str, object]
 - Under 8 publishes warning; 8~14 directional only; 15+ stable metrics may tie-break.
 - Bootstrap CI, rank direction, and leave-one-lineage sign are present.
 - Missing team-best file remains `metadata_only` and prohibits diversity.
+- The registry contains 11 scored records and the three Revision 3 evidence JSON files reconcile to their submission SHA256, parent V3 metrics, component deltas, and official score formula within `5e-11`.
+- The three new prediction-delta vectors are distinct from one another under the `0.995` clustering threshold; the analyzer still computes the effective count over all traceable records before permitting any public tie-break.
 
 **Step 2: Implement and verify**
 
@@ -720,6 +729,7 @@ Require one bounded V5 view with:
 - cheap/oracle/feasible comparison
 - temporal availability
 - public effective count and dual benchmark artifact status
+- Revision 3 actual-delta table and scoped `CLOSED_BY_ACTUAL` status/reopening rule
 - Phase gate and run budget
 
 Reject row-level data in embedded JSON, missing artifact links, truncated `YYYY-MM` labels, and files over 4,000,000 bytes.
@@ -775,6 +785,8 @@ The catalog must:
 - use mechanism-specific IDs
 - contain no year-month feature, actual, residual, FiCR class, or SCADA inference column
 - cap the shared route at 13 and group-specific route at 17
+- exclude the closed G2 global LGB-removal, G2 Cat global-alpha, and G3 XGB global-alpha hypotheses
+- require a new mechanism lineage plus the exact recorded reopening rule before any scoped closure can re-enter an exploratory catalog
 
 Valid boundary IDs:
 
@@ -917,6 +929,8 @@ git commit -m "feat: add V5 event and sign experts"
 **Step 1: Write failing tests**
 
 - Weights are target/group and 10%-CF-bin specific but use actual CF only at training.
+- G1/G3 weights may depend on generation bin, boundary risk, or an inference-safe regime, but may not launch an adjacent G2 Cat or G3 XGB global alpha sweep.
+- The current G2 LGB Mixed 50% source remains the Phase 3 anchor; Task 15 must not add a G2 global weight sweep.
 - Candidate runner executes exactly the frozen catalog, no hidden sweep.
 - OOF and test schemas match.
 - Candidate artifact records hypothesis SHA, catalog SHA, seed, cap, features, source fingerprints.
@@ -1023,6 +1037,8 @@ evaluate_forward_nested(
 - Nested-anchor parity test fails on one-row mismatch.
 - Two-block robust is named `nested_target_robust`, not legacy robust.
 - Full-OOF refit score is descriptive only.
+- A component-level PASS cannot bypass final-composition evaluation; the G3 XGB A2.50 fixture must reproduce the rule that a component PASS followed by a composition FAIL is not promotable.
+- Any G2 LGB weight departure is a frozen inference-safe conditional composition selected on inner history, applied only to its gated regime, and evaluated against the 50% anchor on identical outer keys.
 
 **Step 2: Implement frozen selection fields**
 
@@ -1101,7 +1117,7 @@ expected_migrations, success_interpretation, failure_interpretation,
 decision_unlocked, gate_coverage_status, volume_status, provenance_sha
 ```
 
-Reject gate BLOCK, volume reject, missing catalog hash, missing provenance, and missing sample-submission parity. The code only writes files and registry records; it never uploads externally.
+Reject gate BLOCK, volume reject, missing catalog hash, missing provenance, missing sample-submission parity, any scoped `CLOSED_BY_ACTUAL` hypothesis, and any already answered mechanism lineage with absolute prediction-delta correlation at least `0.995`. A reopened submission must carry a new inference-safe mechanism, a new frozen question, and the satisfied reopening rule. The code only writes files and registry records; it never uploads externally.
 
 **Step 3: Implement and verify**
 
