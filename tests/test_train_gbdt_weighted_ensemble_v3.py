@@ -1521,6 +1521,11 @@ def test_publish_writes_strict_required_artifacts_and_korean_only_report(
 
     assert diagnostics_run["run_id"] == "gbdt_v3_ensemble_diagnostics"
     assert final_run["run_id"] == "gbdt_weighted_ensemble_v3"
+    assert len(final_run["monthly"]) >= 12
+    assert len(final_run["hourly"]) == 24
+    assert final_run["validation_deviation"]["available"] is True
+    assert final_run["validation_deviation"]["monthly"]
+    assert len(final_run["validation_deviation"]["hourly"]) == 24
     required = [
         "open/gbdt_weighted_ensemble_v3_submit.csv",
         "open/gbdt_weighted_ensemble_v3_models/ensemble_weights.csv",

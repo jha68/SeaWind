@@ -1700,6 +1700,20 @@ def write_final_outputs(
     validation_ficr = float(
         np.mean([row["official_ficr"] for row in validation_targets])
     )
+    from report_results import (
+        json_safe,
+        load_validation_deviation,
+        read_prediction,
+        render_markdown_report_ko,
+        summarize_predictions,
+    )
+
+    dashboard_summary, _, dashboard_monthly, dashboard_hourly = (
+        summarize_predictions(read_prediction(submission_path))
+    )
+    validation_deviation = json_safe(
+        load_validation_deviation(deployed_dir / "oof_predictions.csv")
+    )
     run = {
         "run_id": "gbdt_weighted_ensemble_v3",
         "run_name": "GBDT Weighted Ensemble V3 Final",
@@ -1718,7 +1732,7 @@ def write_final_outputs(
         "validation_predictions_path": (
             deployed_dir / "oof_predictions.csv"
         ).relative_to(root).as_posix(),
-        "prediction_summary": _prediction_summary(submission),
+        "prediction_summary": dashboard_summary,
         "validation": {
             "available": True,
             "targets": validation_targets,
@@ -1728,11 +1742,7 @@ def write_final_outputs(
                 0.5 * validation_one_minus + 0.5 * validation_ficr
             ),
         },
-        "validation_deviation": {
-            "available": False,
-            "summary": [],
-            "worst_rows": [],
-        },
+        "validation_deviation": validation_deviation,
         "actual_metrics": {"available": False, "groups": []},
         "official": {
             "available": False,
@@ -1740,8 +1750,8 @@ def write_final_outputs(
             "ficr": None,
             "score": None,
         },
-        "monthly": [],
-        "hourly": [],
+        "monthly": dashboard_monthly.to_dict(orient="records"),
+        "hourly": dashboard_hourly.to_dict(orient="records"),
         "submission_checks": checks,
         "ensemble": _json_ready(
             {
@@ -1764,8 +1774,6 @@ def write_final_outputs(
             "report_ko_path": "reports/gbdt_weighted_ensemble_v3_report_ko.md",
         },
     }
-    from report_results import render_markdown_report_ko
-
     report_path = report_dir / "gbdt_weighted_ensemble_v3_report_ko.md"
     english_report_path = report_dir / "gbdt_weighted_ensemble_v3_report_en.md"
     if english_report_path.exists():
@@ -1775,6 +1783,38 @@ def write_final_outputs(
         run_dir / "gbdt_weighted_ensemble_v3.json", run
     )
     return written
+
+
+def refresh_v3_prediction_dashboard_run(
+    *, output_root: str | Path = Path(".")
+) -> dict[str, Any]:
+    """Refresh V3 dashboard chart profiles from already-published artifacts."""
+    from report_results import (
+        json_safe,
+        load_validation_deviation,
+        read_prediction,
+        render_markdown_report_ko,
+        summarize_predictions,
+    )
+
+    root = Path(output_root)
+    run_path = root / "reports" / "runs" / "gbdt_weighted_ensemble_v3.json"
+    run = _read_strict_json(run_path)
+    prediction_path = root / str(run["prediction_path"])
+    validation_path = root / str(run["validation_predictions_path"])
+    summary, _, monthly, hourly = summarize_predictions(
+        read_prediction(prediction_path)
+    )
+    run["prediction_summary"] = summary
+    run["monthly"] = monthly.to_dict(orient="records")
+    run["hourly"] = hourly.to_dict(orient="records")
+    run["validation_deviation"] = json_safe(
+        load_validation_deviation(validation_path)
+    )
+
+    report_path = root / str(run["report_ko_path"])
+    report_path.write_text(render_markdown_report_ko(run), encoding="utf-8")
+    return _write_strict_json(run_path, run)
 
 
 def _read_strict_json(path: Path) -> dict[str, Any]:
