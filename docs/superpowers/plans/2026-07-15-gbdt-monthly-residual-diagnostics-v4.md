@@ -614,6 +614,6 @@ Expected: zero failures.
 
 Start `PORT=3033 uv run python serve_dashboard.py`, then require root redirect, dashboard `200`, API `200`, the diagnostics run in `/api/results`, and full V3 year-month arrays. Stop the server after checks.
 
-- [ ] **Step 4: Review the diff and integrate only intended files**
+- [x] **Step 4: Review the diff and integrate only intended files**
 
 Preserve unrelated main-checkout files. Fast-forward local `main`, rerun the full suite on main, push `origin/main` without force, and verify local/remote SHA equality.
