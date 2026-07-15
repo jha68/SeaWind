@@ -2916,6 +2916,88 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtV4CoreCloseout(run) {{
+      showRunView('analysis');
+      const candidates = run.candidate_decisions || [];
+      const thresholds = run.thresholds || {{}};
+      setAnalysisSectionText({{
+        analysisChart1Title: 'V4 Core 종료 결정',
+        analysisChart1Tip: '고정된 실제 제출 승격 기준과 최종 core 상태를 함께 표시합니다.',
+        analysisChart2Title: 'Champion · 확인 실험 비교',
+        analysisChart2Tip: '유지된 V3 champion과 최고 V4 확인 실험의 실제 총점 및 delta를 비교합니다.',
+        analysisChart3Title: '승격 기준 대비 Actual Delta',
+        analysisChart3Tip: '확인 실험의 실제 점수 변화가 방향 신호와 champion 기준에 도달했는지 확인합니다.',
+        analysisChart4Title: '종료 후 허용 상태',
+        analysisChart4Tip: '승격 후보가 없을 때 composition, weights, prediction 및 제출 파일이 생성되지 않았는지 보여줍니다.',
+        analysisTable1Title: 'Core 종료 근거',
+        analysisTable1Tip: '후보별 실제 판정과 search 권한을 고정된 의사결정 기록으로 확인합니다.',
+        analysisTable2Title: '최종 Artifact 상태',
+        analysisTable2Tip: '추천 V3 산출물과 생성하지 않은 V4 산출물을 명시적으로 구분합니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML = esc(run.description || 'GBDT V4 core terminal decision.');
+      document.getElementById('analysisCards').innerHTML = [
+        ['Core', esc(run.core_status), 'terminal state'],
+        ['Promotion', esc(run.promotion_decision), esc(run.recommended_run_id)],
+        ['Composition', esc(run.composition_check_status), 'no promoted component'],
+        ['V4 Prediction', esc(run.v4_prediction_status), 'guarded output']
+      ].map(card => `<div class="card"><div class="label">${{card[0]}}</div><div class="value">${{card[1]}}</div><div class="sub">${{card[2]}}</div></div>`).join('');
+
+      document.getElementById('analysisRegimeDistributionChart').innerHTML = table(
+        ['Decision', 'Value', 'Meaning'],
+        [
+          ['Core status', esc(run.core_status), 'V4 core 종료 완료'],
+          ['Promotion', esc(run.promotion_decision), '기존 V3 champion 유지'],
+          ['Recommended run', esc(run.recommended_run_id), num(run.recommended_actual_total_score, 10)]
+        ]
+      );
+      document.getElementById('analysisGenerationByRegimeChart').innerHTML = table(
+        ['Run', 'Actual Total', 'V3 대비 Δ', 'Decision'],
+        [
+          [esc(run.recommended_run_id), num(run.recommended_actual_total_score, 10), num(0, 10), 'RETAINED'],
+          [esc(run.best_confirmatory_run_id), num(run.best_confirmatory_actual_total_score, 10), num(run.best_confirmatory_actual_total_delta, 10), 'NOT PROMOTED']
+        ]
+      );
+      document.getElementById('analysisCorrelationChart').innerHTML = table(
+        ['Measure', 'Value'],
+        [
+          ['Actual delta', num(run.best_confirmatory_actual_total_delta, 10)],
+          ['Direction signal', num(thresholds.direction_signal, 10)],
+          ['Champion threshold', num(thresholds.champion_eligible, 10)]
+        ]
+      );
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Output', 'Status', 'Reason'],
+        [
+          ['Composition', esc(run.composition_check_status), esc(run.composition_check_reason)],
+          ['V4 prediction', esc(run.v4_prediction_status), esc(run.v4_prediction_reason)],
+          ['Next research', 'DEFERRED', esc(run.next_research)]
+        ]
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Run', 'Target', 'Factor', 'Actual total', 'Actual Δ', 'Status', 'Weight search'],
+        candidates.map(row => [
+          esc(row.run_id),
+          esc(row.target),
+          esc(row.changed_factor),
+          num(row.actual_total_score, 10),
+          num(row.actual_total_delta, 10),
+          esc(row.actual_status),
+          row.weight_search_allowed ? 'OPEN' : 'CLOSED'
+        ])
+      );
+      const artifacts = run.artifacts || {{}};
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Artifact', 'Value'],
+        [
+          ['Recommended submission', esc(artifacts.recommended_submission_path)],
+          ['V4 weights', esc(run.weight_path || 'not created by gate')],
+          ['V4 submission', esc(run.final_submission_path || 'not created by gate')],
+          ['Phase 5 gate', esc(artifacts.phase5_gate_path)]
+        ]
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'gbdt_v3_ensemble_diagnostics') {{
         renderGbdtV3EnsembleDiagnostics(run);
@@ -2923,6 +3005,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         renderGbdtV4Phase4Confirmatory(run);
       }} else if (run.analysis_type === 'gbdt_v4_phase5_gate') {{
         renderGbdtV4Phase5Gate(run);
+      }} else if (run.analysis_type === 'gbdt_v4_core_closeout') {{
+        renderGbdtV4CoreCloseout(run);
       }} else if (run.analysis_type === 'weather_regime_classifier') {{
         renderWeatherRegimeAnalysis(run);
       }} else if (run.analysis_type === 'monthly_error_diagnostics') {{

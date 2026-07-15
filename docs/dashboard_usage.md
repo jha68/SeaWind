@@ -27,6 +27,18 @@ Phase 5 승격 화면은 Phase 4 READY run의 실제 제출 결과를 감시합�
 - weight search/final submission: `CLOSED`
 - source: `reports/analysis_runs/gbdt_v4_phase5_gate.json`
 
+V4 core의 최종 종료 결정은 별도 analysis run으로 고정되어 있습니다.
+
+- Run ID: `gbdt_v4_core_closeout`
+- Core 상태: `COMPLETE`
+- 승격 결정: `RETAIN_V3`
+- 권장 run: `gbdt_weighted_ensemble_v3`
+- Composition: `SKIPPED_NO_PROMOTED_COMPONENT`
+- V4 prediction/submission: `NOT_CREATED_BY_GATE`
+- source: `reports/analysis_runs/gbdt_v4_core_closeout.json`
+
+`gbdt_weighted_ensemble_v3` prediction run은 제출 예측의 월별·시간대별 프로필과 OOF 검증 편차 프로필을 함께 게시합니다. 기존 source JSON에 비어 있던 차트 배열은 이미 생성된 submission/OOF artifact로 복구되며 재학습은 필요하지 않습니다.
+
 ## 주요 파일
 
 - 서버: `serve_dashboard.py`

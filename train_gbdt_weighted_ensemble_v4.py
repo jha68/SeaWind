@@ -17,6 +17,10 @@ DEFAULT_REGISTRY_PATH = Path("reports/submissions/gbdt_v4_submission_registry.cs
 DEFAULT_PHASE4_PATH = Path("reports/analysis_runs/gbdt_v4_phase4_confirmatory.json")
 DEFAULT_OUTPUT_PATH = Path("reports/analysis_runs/gbdt_v4_phase5_gate.json")
 DEFAULT_REPORT_PATH = Path("reports/gbdt_v4_phase5_gate_report_ko.md")
+DEFAULT_CLOSEOUT_OUTPUT_PATH = Path(
+    "reports/analysis_runs/gbdt_v4_core_closeout.json"
+)
+DEFAULT_CLOSEOUT_REPORT_PATH = Path("reports/gbdt_v4_core_closeout_report_ko.md")
 
 
 def _optional_float(value: Any) -> float | None:
@@ -110,6 +114,7 @@ def build_phase5_gate_state(registry: pd.DataFrame, phase4: dict[str, Any]) -> d
                 "submission_path": queued.get("submission_path"),
                 "actual_total_score": actual_score,
                 "actual_total_delta": actual_delta,
+                "parent_actual_total_score": parent_score,
                 "actual_one_minus_nmae": _optional_float(row.get("actual_one_minus_nmae")),
                 "actual_one_minus_nmae_delta": _metric_delta(
                     row, parent, "actual_one_minus_nmae"
@@ -163,6 +168,123 @@ def build_phase5_gate_state(registry: pd.DataFrame, phase4: dict[str, Any]) -> d
         "report_path": str(DEFAULT_REPORT_PATH),
         "report_ko_path": str(DEFAULT_REPORT_PATH),
     }
+
+
+def build_core_closeout_state(phase5: dict[str, Any]) -> dict[str, Any]:
+    """Build the terminal V4 core record after the frozen gate retains V3."""
+    if phase5.get("analysis_type") != "gbdt_v4_phase5_gate":
+        raise ValueError("V4 core closeout requires the Phase 5 gate analysis")
+    if phase5.get("phase5_status") != "V3_RETAINED":
+        raise ValueError("V4 core closeout requires a terminal V3_RETAINED gate")
+    if phase5.get("active_ensemble_weight_search"):
+        raise ValueError("V4 core closeout cannot retain V3 while weight search is active")
+
+    candidates = list(phase5.get("candidates", []))
+    if not candidates:
+        raise ValueError("V4 core closeout requires at least one confirmatory candidate")
+    if any(row.get("actual_status") == "WAITING_ACTUAL" for row in candidates):
+        raise ValueError("V4 core closeout cannot contain WAITING_ACTUAL candidates")
+    if any(row.get("weight_search_allowed") for row in candidates):
+        raise ValueError("V4 core closeout cannot skip an allowed weight search")
+
+    scored = [
+        row for row in candidates if _optional_float(row.get("actual_total_score")) is not None
+    ]
+    if not scored:
+        raise ValueError("V4 core closeout requires an actual confirmatory score")
+    best = max(scored, key=lambda row: float(row["actual_total_score"]))
+    recommended_run_id = str(best["parent_run_id"])
+    recommended_score = _optional_float(best.get("parent_actual_total_score"))
+    if recommended_score is None:
+        candidate_score = _optional_float(best.get("actual_total_score"))
+        candidate_delta = _optional_float(best.get("actual_total_delta"))
+        if candidate_score is None or candidate_delta is None:
+            raise ValueError("V4 core closeout cannot recover the retained V3 score")
+        recommended_score = candidate_score - candidate_delta
+
+    return {
+        "run_id": "gbdt_v4_core_closeout",
+        "run_type": "analysis",
+        "analysis_type": "gbdt_v4_core_closeout",
+        "created_at_utc": datetime.now(timezone.utc).strftime(
+            "%Y-%m-%d %H:%M:%S UTC"
+        ),
+        "description": "고정된 실제 제출 승격 기준으로 V4 core를 종료하고 기존 V3 champion을 유지한 최종 의사결정 기록입니다.",
+        "core_status": "COMPLETE",
+        "promotion_decision": "RETAIN_V3",
+        "recommended_run_id": recommended_run_id,
+        "recommended_actual_total_score": recommended_score,
+        "best_confirmatory_run_id": best["run_id"],
+        "best_confirmatory_actual_total_score": _optional_float(
+            best.get("actual_total_score")
+        ),
+        "best_confirmatory_actual_total_delta": _optional_float(
+            best.get("actual_total_delta")
+        ),
+        "composition_check_status": "SKIPPED_NO_PROMOTED_COMPONENT",
+        "composition_check_reason": "실제 방향 신호 기준을 통과한 신규 component가 없어 composition 검사를 실행하지 않음",
+        "v4_prediction_status": "NOT_CREATED_BY_GATE",
+        "v4_prediction_reason": "승격 가능한 후보가 없어 V4 가중치와 제출 파일을 생성하지 않음",
+        "final_submission_path": None,
+        "weight_path": None,
+        "thresholds": dict(phase5.get("thresholds", {})),
+        "candidate_count": len(candidates),
+        "candidate_decisions": candidates,
+        "next_research": "V3를 제출 champion으로 유지하고, V4 후속 연구는 새 독립 신호 또는 팀원 상위 제출 artifact 확보 후 재개",
+        "artifacts": {
+            "phase5_gate_path": str(DEFAULT_OUTPUT_PATH),
+            "recommended_submission_path": "open/gbdt_weighted_ensemble_v3_submit.csv",
+            "v4_weight_path": None,
+            "v4_submission_path": None,
+            "report_path": str(DEFAULT_CLOSEOUT_REPORT_PATH),
+        },
+        "report_path": str(DEFAULT_CLOSEOUT_REPORT_PATH),
+        "report_ko_path": str(DEFAULT_CLOSEOUT_REPORT_PATH),
+    }
+
+
+def build_core_closeout_report(state: dict[str, Any]) -> str:
+    delta = state["best_confirmatory_actual_total_delta"]
+    rows = "\n".join(
+        "| {run_id} | {score:.10f} | {delta:+.10f} | {status} |".format(
+            run_id=row["run_id"],
+            score=float(row["actual_total_score"]),
+            delta=float(row["actual_total_delta"]),
+            status=row["actual_status"],
+        )
+        for row in state["candidate_decisions"]
+    )
+    return f"""# GBDT V4 Core 종료 보고서
+
+생성 시각: {state['created_at_utc']}
+
+## 종료 결정
+
+- Core 상태: **{state['core_status']}**
+- 승격 결정: **{state['promotion_decision']} (V3 유지)**
+- 권장 run: **{state['recommended_run_id']}**
+- 권장 실제 총점: **{state['recommended_actual_total_score']:.10f}**
+- 최고 확인 실험: **{state['best_confirmatory_run_id']}** (`{delta:+.10f}`)
+
+실제 총점 변화가 방향 신호 기준 `+0.0003`에 미달해 active weight search를 열지 않았다. 따라서 신규 V4 component composition, 최종 가중치 및 제출 파일은 만들지 않고 V3를 유지한다.
+
+## 확인 실험 판정
+
+| Run | 실제 총점 | V3 대비 Δ | 판정 |
+|---|---:|---:|---|
+{rows}
+
+## 산출물 상태
+
+- Composition: **{state['composition_check_status']}**
+- V4 prediction: **{state['v4_prediction_status']}**
+- V4 weight path: `None`
+- V4 submission path: `None`
+
+## 다음 연구
+
+{state['next_research']}
+"""
 
 
 def build_report(state: dict[str, Any]) -> str:
@@ -225,6 +347,18 @@ def write_phase5_gate(
     report_path.write_text(build_report(state), encoding="utf-8")
 
 
+def write_core_closeout(
+    state: dict[str, Any], output_path: Path, report_path: Path
+) -> None:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(
+        json.dumps(state, ensure_ascii=False, indent=2, allow_nan=False),
+        encoding="utf-8",
+    )
+    report_path.write_text(build_core_closeout_report(state), encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Evaluate the actual-score gate before GBDT V4 ensemble weight search."
@@ -233,12 +367,22 @@ def main() -> None:
     parser.add_argument("--phase4", type=Path, default=DEFAULT_PHASE4_PATH)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_PATH)
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT_PATH)
+    parser.add_argument(
+        "--closeout-output", type=Path, default=DEFAULT_CLOSEOUT_OUTPUT_PATH
+    )
+    parser.add_argument(
+        "--closeout-report", type=Path, default=DEFAULT_CLOSEOUT_REPORT_PATH
+    )
     args = parser.parse_args()
 
     registry = pd.read_csv(args.registry, encoding="utf-8-sig")
     phase4 = json.loads(args.phase4.read_text(encoding="utf-8"))
     state = build_phase5_gate_state(registry, phase4)
     write_phase5_gate(state, args.output, args.report)
+    closeout = None
+    if state["phase5_status"] == "V3_RETAINED":
+        closeout = build_core_closeout_state(state)
+        write_core_closeout(closeout, args.closeout_output, args.closeout_report)
     print(
         json.dumps(
             {
@@ -247,6 +391,9 @@ def main() -> None:
                     "active_ensemble_weight_search"
                 ],
                 "output": str(args.output),
+                "closeout_output": (
+                    str(args.closeout_output) if closeout is not None else None
+                ),
             },
             ensure_ascii=False,
         )

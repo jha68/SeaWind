@@ -57,3 +57,36 @@ def test_phase5_gate_publishes_neutral_actual_as_v3_retained() -> None:
     assert "run.analysis_type === 'gbdt_v4_phase5_gate'" in source
     assert '"run_id": "gbdt_v4_phase5_gate"' in html
     assert '"actual_status": "STOP_REFINEMENT"' in html
+
+
+def test_v3_prediction_run_publishes_dashboard_chart_profiles() -> None:
+    run = json.loads(
+        (REPORTS / "runs/gbdt_weighted_ensemble_v3.json").read_text()
+    )
+
+    assert len(run["monthly"]) >= 12
+    assert len(run["hourly"]) == 24
+    assert run["validation_deviation"]["available"] is True
+    assert run["validation_deviation"]["monthly"]
+    assert len(run["validation_deviation"]["hourly"]) == 24
+
+
+def test_dashboard_publishes_terminal_v4_core_closeout() -> None:
+    closeout = json.loads(
+        (REPORTS / "analysis_runs/gbdt_v4_core_closeout.json").read_text()
+    )
+    manifest = json.loads((REPORTS / "results_manifest.json").read_text())
+    runs = {run["run_id"]: run for run in manifest["runs"]}
+    source = (ROOT / "report_results.py").read_text()
+    html = (REPORTS / "dashboard.html").read_text()
+
+    assert closeout["core_status"] == "COMPLETE"
+    assert closeout["promotion_decision"] == "RETAIN_V3"
+    assert closeout["composition_check_status"] == "SKIPPED_NO_PROMOTED_COMPONENT"
+    assert closeout["v4_prediction_status"] == "NOT_CREATED_BY_GATE"
+    assert closeout["final_submission_path"] is None
+    assert runs["gbdt_v4_core_closeout"]["core_status"] == "COMPLETE"
+    assert "function renderGbdtV4CoreCloseout(run)" in source
+    assert "run.analysis_type === 'gbdt_v4_core_closeout'" in source
+    assert '"run_id": "gbdt_v4_core_closeout"' in html
+    assert '"promotion_decision": "RETAIN_V3"' in html

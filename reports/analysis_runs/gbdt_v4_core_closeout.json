@@ -1,0 +1,59 @@
+{
+  "run_id": "gbdt_v4_core_closeout",
+  "run_type": "analysis",
+  "analysis_type": "gbdt_v4_core_closeout",
+  "created_at_utc": "2026-07-15 06:16:55 UTC",
+  "description": "고정된 실제 제출 승격 기준으로 V4 core를 종료하고 기존 V3 champion을 유지한 최종 의사결정 기록입니다.",
+  "core_status": "COMPLETE",
+  "promotion_decision": "RETAIN_V3",
+  "recommended_run_id": "gbdt_weighted_ensemble_v3",
+  "recommended_actual_total_score": 0.6291529638,
+  "best_confirmatory_run_id": "gbdt_v4_confirm_g1_lgb_b010",
+  "best_confirmatory_actual_total_score": 0.6293445926,
+  "best_confirmatory_actual_total_delta": 0.0001916288,
+  "composition_check_status": "SKIPPED_NO_PROMOTED_COMPONENT",
+  "composition_check_reason": "실제 방향 신호 기준을 통과한 신규 component가 없어 composition 검사를 실행하지 않음",
+  "v4_prediction_status": "NOT_CREATED_BY_GATE",
+  "v4_prediction_reason": "승격 가능한 후보가 없어 V4 가중치와 제출 파일을 생성하지 않음",
+  "final_submission_path": null,
+  "weight_path": null,
+  "thresholds": {
+    "direction_signal": 0.0003,
+    "champion_eligible": 0.0005,
+    "reject_change": -0.0003
+  },
+  "candidate_count": 1,
+  "candidate_decisions": [
+    {
+      "run_id": "gbdt_v4_confirm_g1_lgb_b010",
+      "parent_run_id": "gbdt_weighted_ensemble_v3",
+      "target": "kpx_group_1",
+      "changed_factor": "lightgbm_beta",
+      "core_gate": "PASS",
+      "submission_id": "reported_by_user_2026-07-15",
+      "submission_path": "open/gbdt_v4_confirm_g1_lgb_b010_submit.csv",
+      "actual_total_score": 0.6293445926,
+      "actual_total_delta": 0.0001916288,
+      "parent_actual_total_score": 0.6291529638,
+      "actual_one_minus_nmae": 0.8698780607,
+      "actual_one_minus_nmae_delta": 4.44007000000024e-05,
+      "actual_ficr": 0.3888111245,
+      "actual_ficr_delta": 0.00033885690000001745,
+      "actual_status": "STOP_REFINEMENT",
+      "decision_reason": "actual 변화가 중립 구간이므로 동일 factor refinement 종료",
+      "weight_search_allowed": false,
+      "champion_eligible": false
+    }
+  ],
+  "next_research": "V3를 제출 champion으로 유지하고, V4 후속 연구는 새 독립 신호 또는 팀원 상위 제출 artifact 확보 후 재개",
+  "artifacts": {
+    "phase5_gate_path": "reports/analysis_runs/gbdt_v4_phase5_gate.json",
+    "recommended_submission_path": "open/gbdt_weighted_ensemble_v3_submit.csv",
+    "v4_weight_path": null,
+    "v4_submission_path": null,
+    "report_path": "reports/gbdt_v4_core_closeout_report_ko.md",
+    "report_ko_path": "reports/gbdt_v4_core_closeout_report_ko.md"
+  },
+  "report_path": "reports/gbdt_v4_core_closeout_report_ko.md",
+  "report_ko_path": "reports/gbdt_v4_core_closeout_report_ko.md"
+}
