@@ -1,7 +1,7 @@
-# GBDT Upgrade V5 Design — Revision 1
+# GBDT Upgrade V5 Design — Revision 2
 
 Revision date: 2026-07-15
-Status: approved design revision; implementation not started
+Status: reviewed design revision; implementation not started
 
 ## Goal
 
@@ -23,7 +23,7 @@ The Revision 1 feedback was evaluated through three alternatives:
 2. Preserve the seven-phase structure while adding directional/cap-aware FiCR evidence, hypothesis freeze, forward-nested evaluation, lineage-aware public evidence, and equivalent deterministic confirmation. This closes the important validity gaps without reopening the frozen fold schema.
 3. Create a new blind holdout and redesign the fold schema. This offers stronger independent confirmation but is not credible after 2024-01 has already influenced discovery and would invalidate V3/V4 comparability.
 
-Revision 1 selects option 2. The original Phase 3 catalog sizes remain maximum budgets, not mandatory run counts; Phase 0 through Phase 2 may close or simplify branches before training.
+Revision 1 selected option 2. Revision 2 closes the remaining operational ambiguities: cap-specific binary detectability, clipping parity, frozen numerical materiality, matching nested anchor populations, explicit temporal coverage, composition-catalog freeze, and exact reconciliation tests. The original Phase 3 catalog sizes remain maximum budgets, not mandatory run counts; Phase 0 through Phase 2 may close or simplify branches before training.
 
 ## Evidence Carried Forward
 
@@ -134,17 +134,55 @@ For each cap, V5 distinguishes:
 
 ### Detector operating-point metrics
 
-ROC-AUC and PR-AUC are not sufficient for correction selection. At gate coverage budgets of 5% and 10%, V5 reports row and actual-weighted precision, recall, correction coverage, and FiCR-loss capture.
+The three-class boundary head retains probabilities for diagnosis:
+
+```text
+p4 = P(inside_6)
+p3 = P(between_6_and_8)
+p0 = P(outside_8)
+expected_ficr_loss = 0 * p4 + 1 * p3 + 4 * p0
+```
+
+Macro one-vs-rest ROC-AUC, weighted ROC-AUC, and per-class PR-AUC are descriptive only and never authorize correction. Operational gates use a separate cap- and direction-specific binary target:
+
+```text
+recoverable_failure_under_cap_c_direction = 1
+```
+
+The positive class contains official rows whose current class is `3` or `0` and whose class improves after an oracle correction with the same frozen cap, direction, and final clipping contract. Each cap/direction head estimates the probability of recoverable settlement gain; the applied gate score is expected recoverable settlement value, not a multiclass macro AUC.
+
+```text
+q34 = P(recoverable 3 -> 4 under cap c and direction d)
+q03 = P(recoverable 0 -> 3 under cap c and direction d)
+q04 = P(recoverable 0 -> 4 under cap c and direction d)
+recoverable_probability = q34 + q03 + q04
+expected_recoverable_value = 1 * q34 + 3 * q03 + 4 * q04
+```
+
+The three transitions are mutually exclusive training labels. Binary ROC-AUC and PR-AUC use `recoverable_probability` against any recoverable transition; correction-budget ranking uses `expected_recoverable_value`.
+
+ROC-AUC and PR-AUC alone are not sufficient for correction selection. At gate coverage budgets of 5% and 10%, V5 reports row and actual-weighted precision, recall, correction coverage, and FiCR-loss capture.
 
 ```text
 precision_at_correction_budget_5pct
 precision_at_correction_budget_10pct
 recall_at_correction_budget_10pct
 actual_weighted_recall_at_correction_budget_10pct
-recoverable_ficr_loss_capture_at_budget_10pct
+recoverable_ficr_loss_capture_at_budget_10pct_cap_{1pct|2pct|3pct}
 ```
 
-FiCR loss is `actual * (4 - unit_price)`. The capture metric is the share of recoverable FiCR loss contained in the rows selected by the gate. A detector is operationally strong only when the top-10% gate captures at least 25% of recoverable FiCR loss and has at least 1.5× precision lift over prevalence, in addition to the discrimination gates defined later.
+FiCR loss is `actual * (4 - unit_price)`. For cap `c` and direction `d`, the denominator is the sum of oracle-recoverable FiCR loss under that same cap and direction after clipping. Results use a long format with `cap`, `direction`, `coverage_budget`, `loss_capture`, and denominator mass, so detectors with different caps are never compared against different hidden denominators. A detector is operationally strong only when its cap-matched top-10% gate captures at least 25% of recoverable FiCR loss and has at least 1.5× precision lift over prevalence, in addition to the binary discrimination gates defined later.
+
+### Final prediction clipping contract
+
+All oracle, cheap-policy, calibration, composition, migration, OOF, and submission calculations use the same final prediction path:
+
+```text
+bounded_delta = clip(raw_delta, -cap * capacity, +cap * capacity)
+corrected_prediction = clip(base_prediction + bounded_delta, 0, capacity)
+```
+
+Recoverability and oracle gain are computed from `corrected_prediction`, not the unclipped delta. No diagnostic may claim a transition that the submission inference path cannot produce.
 
 ### Actual-weighted FiCR migration
 
@@ -160,6 +198,28 @@ V5 reports four levels separately:
 - Core 4 consensus
 
 Raw `60/60` agreement is never described as 60 independent confirmations.
+
+### Frozen materiality and guardrail constants
+
+Phase 0 writes these values into the metric/hypothesis contract before any Phase 3 candidate result exists:
+
+```text
+robust_score_tolerance = -0.0005
+mean_score_material_gain = +0.0003
+ficr_material_gain = +0.0006
+minimum_material_oracle_gain = +0.0012
+worst_target_score_tolerance = -0.0010
+worst_hard_cohort_score_tolerance = -0.0020
+prediction_volume_warning_fraction = 0.05
+prediction_volume_block_fraction = 0.10
+g3_near_zero_threshold = 0.04 capacity error
+```
+
+The score/target tolerances preserve the V4 guard scale. `ficr_material_gain=0.0006` contributes `0.0003` total score when `1-nMAE` is unchanged, and the oracle floor is twice that FiCR gain so a branch has room to survive imperfect detection.
+
+Correction magnitude is governed by the candidate's frozen 1%, 2%, or 3% capacity cap; any post-clipping path that exceeds its declared pre-clipping cap is an integrity failure.
+
+A branch closes when `oracle_gain_under_cap < minimum_material_oracle_gain`. A cheap policy may remove the complex branch only when all guards pass, its FiCR gain is at least `ficr_material_gain`, its actual-weighted migration value is positive, and `cheap_gain / oracle_gain >= 0.80`. A complex branch opens only when its remaining oracle gap is at least `ficr_material_gain` and its detector operating gate passes.
 
 ## Architecture
 
@@ -214,7 +274,7 @@ Evaluates whether a hard-event or broad-regime label can be detected from infere
 - Boundary-risk, shared-state, and event label rules and thresholds are defined from outer-training history only.
 - Outer-validation residuals may instantiate the frozen label rule for scoring, but cannot change the fitted threshold, model, features, operating point, or prediction.
 - Negatives are matched on target, season, and base-predicted capacity factor.
-- Outputs include ROC-AUC, PR-AUC, prevalence-normalized PR lift, Brier score, calibration, fold stability, cross-winter transfer, correction-budget precision/recall, actual-weighted recall, and FiCR-loss capture.
+- Outputs include ROC-AUC, PR-AUC, prevalence-normalized PR lift, Brier score, calibration, fold stability, availability-aware temporal transfer, correction-budget precision/recall, actual-weighted recall, and FiCR-loss capture.
 
 Boundary risk is a three-class outer-fold target: `inside_6`, `between_6_and_8`, or `outside_8`. It is never an inference feature. The applied correction has the form:
 
@@ -247,14 +307,19 @@ Joins only traceable submitted run IDs with local metrics and recorded public sc
 
 ```text
 lineage_id = hash(root ancestor submission SHA,
+                  base model family,
                   changed target scope,
-                  mechanism family)
+                  mechanism family,
+                  feature lineage,
+                  training-data lineage)
 prediction_delta = candidate prediction - internal anchor prediction
 delta clusters merge candidates when absolute Pearson correlation >= 0.995
 effective_independent_count = min(unique_lineage_count, delta_cluster_count)
 ```
 
-Sample-size gates use `effective_independent_count` rather than the raw submission count. It does not fit selection weights when the effective count is below 15; with 8 to 14 it provides directional ranking evidence only, and below 8 it publishes a sample-size warning without weight recommendations.
+Sample-size gates use `effective_independent_count` rather than the raw submission count. It does not fit selection weights when the effective count is below 15; with 8 to 14 it provides directional ranking evidence only, and below 8 it publishes a sample-size warning without weight recommendations. For every reported Spearman relationship it also publishes a lineage-bootstrap 95% interval, rank-direction consistency, and leave-one-lineage-out sign consistency. Public evidence never changes a frozen Phase 2 hypothesis direction.
+
+Missing root, feature, or training-data lineage metadata makes a submission untraceable for correlation fitting; it remains visible in the audit inventory.
 
 ### Dual benchmark registry
 
@@ -289,6 +354,7 @@ Required checks:
 - fold-safe top-day behavior when duplicate timestamps exist
 - capacity-normalized bias
 - error-rate band and boundary semantics
+- final `[0, capacity]` clipping parity across every diagnostic and inference path
 - direction-split near-boundary and hard-tail mass
 - cap-aware oracle recovery for 1%, 2%, and 3% capacity corrections
 - migration matrix conservation
@@ -298,6 +364,8 @@ Required checks:
 - traceability, lineage, and effective-cluster mapping for public submissions
 - dual-benchmark artifact availability state
 - gate-coverage and correction-distribution shift formulas
+- all materiality, score, worst-target, worst-cohort, volume, correction-cap, and G3 near-zero constants
+- cheap-policy and composition-selection objectives and tie-breaks
 
 Any failure blocks Phase 1 publication.
 
@@ -341,15 +409,31 @@ Required cohort work:
 - G1 2023-12: G1/G2 prediction-difference and spatial/direction interaction
 - G3 2024-01: weighting-plus-conditional-correction split
 
+The G3 residual-sign classes are frozen in Phase 0:
+
+```text
+underprediction = signed_error_rate < -0.04
+near_zero = abs(signed_error_rate) <= 0.04
+overprediction = signed_error_rate > +0.04
+```
+
+Phase 2 may reject this three-class mechanism but cannot retune the 4% threshold after viewing separability.
+
 Before any complex Phase 3 branch opens, Phase 2 evaluates a cross-fitted cheap-policy ladder under the same forward temporal isolation:
 
 1. `oracle_gain_under_cap`: exact residual direction and optimal capped correction
 2. best constant signed correction selected from `{-3%, -2%, -1%, -0.5%, 0%, +0.5%, +1%, +2%, +3%}` on inner history and frozen on outer validation
 3. simple linear shrinkage `clip(a + b * predicted_cf, -cap, +cap)` fit on inner history and frozen on outer validation
 
-If the best constant or linear policy captures at least 80% of the corresponding oracle gain with positive class migration and all guards passing, the more complex detector or residual-GBDT variant for that mechanism is removed from the catalog. If oracle gain is material but both simple policies and the detector operating gate fail, the branch closes as currently unexploitable.
+The cheap-policy objective is frozen before evaluation:
 
-G2 event evidence is published at three levels: anchor top days, Core family consensus, and residual-cluster consensus. A family marks a day hard when its official daily FiCR-loss contribution exceeds that family's outer-training 90th percentile. An event expert opens only when at least two of CatBoost/LightGBM/XGBoost mark the day hard, or at least two independent residual clusters agree under the same frozen rule. Anchor-only event days remain diagnostic.
+1. reject policies with `1-nMAE delta < -0.0005`, non-positive migration value, cap violation, or any hard guard failure
+2. maximize official total score on the inner history
+3. for total-score ties within `1e-6`, prefer higher FiCR gain, then higher migration value, then smaller mean absolute correction
+
+The chosen policy is applied unchanged to the outer block. If the best constant or linear policy captures at least 80% of the corresponding oracle gain, has `FiCR gain >= 0.0006`, positive class migration, and all guards pass, the more complex detector or residual-GBDT variant for that mechanism is removed from the catalog. The branch closes when oracle gain is below `0.0012`. If oracle gain is material but both simple policies and the detector operating gate fail, the branch closes as currently unexploitable.
+
+G2 event evidence is published at three levels: anchor top days, Core family consensus, and residual-cluster consensus. First form provisional outer-training days with at least 12 official hourly rows, then compute their 10th-percentile actual official-generation mass. A day is eligible only when it has at least 12 official rows and mass of at least `max(1.2 * capacity, that frozen 10th percentile)`. A family marks an eligible day hard when its official daily FiCR-loss contribution exceeds that family's outer-training 90th percentile. All learned percentiles come from the outer-training block and are frozen on the outer block. An event expert opens only when at least two of CatBoost/LightGBM/XGBoost mark the day hard, or at least two independent residual clusters agree under the same frozen rule. Anchor-only event days remain diagnostic.
 
 Phase 2 ends by writing and hashing `reports/analysis_runs/gbdt_v5_hypothesis_freeze.json`. Because the existing OOF data, including 2024-01, influenced discovery, later evaluation is described as locked nested replay rather than blind confirmation.
 
@@ -362,6 +446,33 @@ Baseline sensitivity uses:
 
 The `within-bin` claim is considered strong only when it remains at least 80% under 10% generation bins and the matched-regime baseline. A result below 50% retracts the strong regime interpretation; 50% to 80% remains mixed and cannot open a broad-only correction branch by itself.
 
+#### Winter and shared temporal blocks
+
+Calendar windows are fixed as half-open intervals:
+
+```text
+winter_2022_23 = [2022-12-01 00:00, 2023-03-01 00:00)
+winter_2023_24 = [2023-12-01 00:00, 2024-03-01 00:00)
+winter_2024_25 = [2024-12-01 00:00, 2025-03-01 00:00)
+```
+
+Canonical OOF availability makes these incomplete: G1/G2 cover only January-February 2023 for `winter_2022_23`; G3 has no OOF rows there; and all groups cover only December 2024 for `winter_2024_25`. Therefore:
+
+- G1/G2 may report one partial forward transfer from January-February 2023 to December 2023-February 2024.
+- G3 cross-winter transfer is `NOT_AVAILABLE`; it uses forward seasonal-block stability instead.
+- A shared three-target detector cannot claim cross-winter generalization. It uses aligned shared blocks and reports one-step forward transfer only.
+- No result is described as generalization across multiple winters.
+
+Shared OOF blocks are:
+
+```text
+S1 = [2023-07-01, 2024-01-01)  # G12-F2 with G3-F1
+S2 = [2024-01-01, 2024-07-01)  # G12-F3 with G3-F2
+S3 = [2024-07-01, 2025-01-01)  # G12-F3 with G3-F3
+```
+
+A shared-state label requires timestamp alignment, at least two official targets, and only OOF predictions/residuals that are in the same held-out evaluation role for that shared block. Missing or non-official targets do not count toward the two-target threshold. Shared forward evaluation is `S1 -> S2`, then `S1+S2 -> S3` with every label rule, feature, cap, and operating point frozen before its outer block.
+
 ### Phase 3 — Gated candidate generation
 
 Maximum candidate runs: **13 on the shared-regime route, 17 on the group-specific route**. Cheap-policy and hypothesis gates may reduce the realized count.
@@ -371,7 +482,7 @@ Candidate branches:
 | Branch | Runs | Open condition |
 |---|---:|---|
 | FiCR boundary policy | up to 3 | directional cap-aware oracle gain; either a passing cheap policy or boundary-risk operating gate; positive nested migration |
-| Broad regime calibration | 2 shared or 6 group-specific | detectability and cross-winter transfer pass; shared route also requires cross-target evidence |
+| Broad regime calibration | 2 shared or 6 group-specific | detectability and the applicable partial-winter or forward-seasonal transfer pass; shared route also requires cross-target evidence |
 | G2 event expert | 2 | event detector gate passes without validation-label leakage |
 | G3 sign+magnitude expert | 2 | residual sign is conditionally separable and offset correction is rejected |
 | G1/G3 adaptive weighting | 4 | official fine-bin composition remains material |
@@ -382,9 +493,9 @@ Each group receives at most one boundary slot. A detector-backed slot is named `
 
 #### Detectability gate
 
-- strong: ROC-AUC at least 0.75, PR-AUC lift at least 1.5 times prevalence, every scored held-out fold ROC-AUC at least 0.65, cross-winter direction consistent, top-10% correction-budget precision lift at least 1.5, and recoverable FiCR-loss capture at least 25%
-- exploratory only: ROC-AUC from 0.60 to below 0.75
-- closed: ROC-AUC below 0.60, no PR lift, or unstable cross-winter sign
+- strong: cap-specific recoverable-failure binary ROC-AUC at least 0.75, PR-AUC lift at least 1.5 times prevalence, every scored held-out block ROC-AUC at least 0.65, the applicable partial-winter or forward-seasonal direction consistent, top-10% correction-budget precision lift at least 1.5, and cap-matched recoverable FiCR-loss capture at least 25%
+- exploratory only: cap-specific recoverable-failure binary ROC-AUC from 0.60 to below 0.75
+- closed: binary ROC-AUC below 0.60, no PR lift, or unstable applicable temporal-transfer sign
 
 An exploratory-only detector cannot create a submission candidate.
 
@@ -397,7 +508,7 @@ Use a shared detector with group-specific correction coefficients only when:
 - 2024-01 has elevated shared-detector activation as an audit result, not as the training label
 - at least two of the three target-pair residual correlations rise by at least 0.10 versus matched normal rows
 - the day-block-bootstrap interval for the correlation increase excludes zero for those pairs
-- a shared detector passes the detectability and cross-winter gates
+- a shared detector passes the detectability and `S1 -> S2`, `S1+S2 -> S3` forward-block gates
 
 Otherwise use group-specific calibration or close the branch.
 
@@ -405,11 +516,14 @@ Otherwise use group-specific calibration or close the branch.
 
 For every inference-safe gate, publish OOF total, fold-level, and test coverage; gate-probability distribution; correction-magnitude distribution; predicted-CF distribution; group prediction volume; and upper-tail clipping frequency.
 
-Let `m` be median OOF fold coverage and `IQR` its interquartile range.
+Let `m` be median OOF fold coverage, `IQR` its interquartile range, and use a 0.5-percentage-point stabilizer for low base rates:
 
-- warning: `abs(test_coverage - m) > max(0.02, 2 * IQR)`
-- submission block when `m < 0.01`: `abs(test_coverage - m) > max(0.05, 3 * IQR)`
-- submission block when `m >= 0.01`: the same absolute condition and `test_coverage / m` outside `[1/3, 3]`
+```text
+stabilized_ratio = (test_coverage + 0.005) / (m + 0.005)
+```
+
+- warning when `abs(test_coverage - m) > max(0.02, 2 * IQR)` **or** `stabilized_ratio` lies outside `[0.5, 2.0]`
+- submission block when `abs(test_coverage - m) > max(0.05, 3 * IQR)` **or** `stabilized_ratio` lies outside `[1/3, 3]`
 
 A warning candidate is aggressive-only. A blocked candidate cannot be submitted even if local score improves.
 
@@ -424,6 +538,8 @@ Evaluate 16 to 30 deterministic compositions with forward-nested OOF:
 - G3 weighting plus conditional sign/magnitude correction
 - conditional family blend based on inference-safe regime probabilities
 
+Before reading F2/F3 or S2/S3 composition results, V5 writes and hashes `configs/gbdt_v5_composition_catalog.json` with the component sets, allowed weight grid, gate-threshold grid, correction caps, target scope, primary objective, tie-breaks, and evaluation keys. Any composition added after outer results is placed in a new exploratory catalog version and cannot become the confirmatory winner in that cycle.
+
 Conditional weights, gate thresholds, correction caps, and component choices are selected on earlier inner OOF folds and applied unchanged to the next outer fold:
 
 ```text
@@ -435,6 +551,21 @@ G3:  optimize on F1 -> evaluate on F2
 
 F1 has no earlier OOF selection block and is discovery-only for conditional composition. No outer-fold metric may change a later-reported result for that same outer fold. After the nested decision is frozen, a full-history composition may be created for test inference, but its full-OOF refit score is descriptive rather than selection evidence.
 
+Candidate and anchor are recomputed on exactly the same outer evaluation keys. Selection tables contain separate fields:
+
+```text
+candidate_nested_F2_F3_score
+anchor_nested_F2_F3_score
+delta_nested_F2_F3
+nested_target_robust = mean(F2, F3 target scores) - 0.3 * std(F2, F3 target scores)
+candidate_full_oof_refit_score_descriptive
+anchor_full_oof_score_descriptive
+```
+
+For shared compositions the equivalent evidence uses aligned `S2` and `S3` keys. Two-block nested robust metrics are not labeled or compared as the legacy three-fold robust score.
+
+The frozen Phase 4 objective first applies all score, FiCR, migration, target, hard-cohort, and distribution guards; among eligible compositions it maximizes `delta_nested_F2_F3`, then nested FiCR gain, then migration value, then prefers the smaller component count and correction magnitude.
+
 Selection uses official mean and robust score, FiCR migration, worst hard-cohort score, distribution guards, hard-cohort residual correlation, and FiCR class disagreement. Overall residual correlation alone cannot authorize or reject a blend.
 
 ### Phase 5 — Equivalent confirmatory perturbation
@@ -444,7 +575,7 @@ Confirmatory slots: **4 to 6** for two or three survivors. Additional stochastic
 - stochastic detector or residual model: frozen seeds `42` and `2026`
 - deterministic calibration or policy: expanding-history versus recent-12-month temporal fit when it has fitted parameters; otherwise 1,000-replicate day-block bootstrap plus the frozen adjacent-cap sensitivity check
 
-Every survivor receives two equivalent confirmation views. Require consistent direction across forward outer folds, cross-winter slices, official score components, class migration, and distribution guards. A deterministic policy is not counted as two independent confirmations merely because it was executed twice.
+Every survivor receives two equivalent confirmation views. Require consistent direction across forward outer folds, available winter/seasonal slices, official score components, class migration, and distribution guards. A deterministic policy is not counted as two independent confirmations merely because it was executed twice.
 
 ### Phase 6 — Information-first submission
 
@@ -464,16 +595,18 @@ Every submission record states the hypothesis, changed target/factor, expected F
 
 The objective is a gate hierarchy, not a single overfit scalar.
 
-1. Official robust score must not be worse than the anchor beyond the frozen numerical tolerance.
-2. Official mean score must improve or remain on the Pareto frontier with a material FiCR gain.
+1. Official robust score delta must be at least `-0.0005` on the matching nested population.
+2. Official mean score must gain at least `+0.0003` or remain on the Pareto frontier with FiCR gain at least `+0.0006` and the frozen `1-nMAE` guard.
 3. Actual-weighted FiCR migration must be net positive, including regressions from `4` to `3` or `0`.
-4. No hard cohort can deteriorate beyond the catalog guard.
+4. Worst-target score delta must be at least `-0.0010` and worst hard-cohort score delta at least `-0.0020` on matching keys.
 5. Gate coverage, prediction volume, capacity-factor tail, clipping, and correction magnitude must remain within the frozen safe envelope.
 6. Conditional residual diversity or FiCR class disagreement must add value in the cohort where the candidate is intended to help.
 7. Candidate behavior must match the hashed Phase 2 hypothesis; outer results may reject but cannot retune it.
 8. A complex branch must materially outperform the cheapest authorized constant or linear policy under the same nested evaluation.
 
 Public leaderboard alignment can choose among locally valid metrics but cannot override integrity, leakage, or distribution gates.
+
+A target prediction-volume move above 5% versus the internal anchor is warning/aggressive-only; above 10% is a rejection. Any correction-cap or final clipping contract violation is a rejection.
 
 Internal GBDT success and team competitiveness are reported separately. Improvement over `gbdt_weighted_ensemble_v3` establishes pipeline progress; the gap to the metadata-only team leaderboard benchmark is contextual and cannot reject a locally valid causal experiment. Diversity against the team benchmark is unavailable until its exact file is acquired.
 
@@ -494,6 +627,7 @@ Primary analysis run: `gbdt_official_ficr_diagnostics_v5`.
 Detailed outputs:
 
 - `reports/analysis_runs/gbdt_official_ficr_diagnostics_v5.json`
+- `reports/analysis_runs/gbdt_v5_metric_contract.json`
 - `reports/analysis_runs/gbdt_v5_official_year_month.csv`
 - `reports/analysis_runs/gbdt_v5_ficr_buckets.csv`
 - `reports/analysis_runs/gbdt_v5_recoverable_ficr_mass.csv`
@@ -514,9 +648,12 @@ Detailed outputs:
 - `reports/analysis_runs/gbdt_v5_cheap_policy_bounds.csv`
 - `reports/analysis_runs/gbdt_v5_hypothesis_freeze.json`
 - `reports/analysis_runs/gbdt_v5_gate_coverage_shift.csv`
+- `reports/analysis_runs/gbdt_v5_temporal_transfer.csv`
+- `reports/analysis_runs/gbdt_v5_nested_composition_evaluation.csv`
 - `reports/analysis_runs/gbdt_v5_public_alignment.csv`
 - `reports/analysis_runs/gbdt_v5_public_lineages.csv`
 - `reports/benchmarks/gbdt_v5_dual_benchmark.json`
+- `configs/gbdt_v5_composition_catalog.json`
 - `reports/gbdt_official_ficr_diagnostics_v5_report_ko.md`
 
 Candidate and submission outputs use existing V4 registry patterns with V5-specific catalog versions and immutable source fingerprints.
@@ -531,7 +668,7 @@ Add one V5 analysis view rather than one view per model. The bounded JSON contai
 - migration summaries
 - conditional residual and FiCR class-disagreement summaries
 - raw/cluster/family/Core 4 consensus
-- event detectability and cross-winter gates
+- event detectability and availability-aware temporal-transfer gates
 - detector operating-budget and gate-coverage shift status
 - raw/lineage/effective public-alignment counts and stable rank relationships
 - internal causal anchor and team leaderboard benchmark artifact status
@@ -546,23 +683,29 @@ Use test-first development for every production unit.
 - Threshold tests cover exact `0.04`, `0.06`, `0.08`, `0.10`, `0.15`, and `0.20` boundaries.
 - Direction tests separate equal-magnitude overprediction and underprediction and verify the applied correction helps only the intended direction.
 - Cap-aware recovery tests cover 1%, 2%, and 3% capacity caps, multi-boundary crossings, actual-weighted value, and oracle-feasible naming.
+- Clipping tests cover lower-bound clipping, upper-bound clipping, and simultaneous correction-cap plus capacity clipping.
+- Oracle monotonicity tests require `oracle_gain_cap3 >= oracle_gain_cap2 >= oracle_gain_cap1` on identical rows.
 - FiCR reconciliation tests compare V5 metrics with `official_group_metrics` for every target.
-- Migration tests conserve row count and actual-generation mass and verify settlement delta.
+- Migration tests conserve row count and actual-generation mass and require migration settlement delta to equal `FiCR_after - FiCR_before` exactly within `1e-12`.
 - Duplicate-fold tests prove top-day ranking cannot double-count repeated timestamps.
 - Decomposition tests reconcile under 10% bins and every baseline mode.
 - Conditional-correlation tests verify cohort masks and cross-target timestamp alignment.
 - Leakage tests reject SCADA, actual, residual, event label, or validation-derived columns at inference interfaces.
 - Detectability isolation tests prove changing outer-valid residuals cannot change outer-train-fitted label thresholds, models, operating points, or predictions; evaluation labels are allowed to change under the frozen rule.
-- Shared-label tests prove calendar month is absent and simultaneous residual criteria require at least two targets.
-- Operating-point tests verify correction-budget coverage and actual-weighted FiCR-loss capture.
-- Event-consensus tests reject anchor-only top days and accept 2-of-3 family or multi-cluster agreement.
+- Boundary-detector tests keep multiclass metrics descriptive and apply gates only to cap/direction-specific recoverable-failure binary targets.
+- Shared-label tests prove calendar month is absent, timestamps are aligned, all inputs share the same outer evaluation role, and at least two official targets are required.
+- G3 sign tests freeze `near_zero` at absolute 4% capacity error.
+- Operating-point tests verify correction-budget coverage and cap/direction-matched actual-weighted FiCR-loss denominators.
+- Event-consensus tests reject ineligible low-mass and anchor-only top days and accept eligible 2-of-3 family or multi-cluster agreement.
 - Cheap-policy tests prove constant and linear parameters are selected on inner history and frozen on outer validation.
-- Nested-composition tests prove no outer row participates in its own gate, cap, component, or weight selection.
-- Cross-winter tests enforce train/validation year separation.
+- Materiality tests freeze all numerical thresholds before candidate results and cover the oracle floor, absolute cheap gain, capture ratio, and residual-opportunity rules.
+- Composition-catalog tests reject post-outer-result changes unless the catalog version becomes exploratory.
+- Nested-composition tests prove no outer row participates in its own gate, cap, component, or weight selection and require candidate/anchor parity on identical F2/F3 or S2/S3 keys.
+- Winter tests enforce the exact half-open dates, report target-specific coverage, and prevent G3/shared evidence from being mislabeled as multi-winter generalization.
 - Hypothesis-freeze tests reject post-freeze changes to direction, label rule, feature allowlist, cap grid, metric, or guardrail.
-- Public alignment tests preserve unmatched submissions, cluster provenance lineages, use effective independent count, and enforce leave-one-lineage-out stability.
+- Public alignment tests preserve unmatched submissions, cluster enriched provenance lineages, use effective independent count, and enforce lineage-bootstrap interval plus leave-one-lineage-out sign stability.
 - Dual-benchmark tests keep the missing team artifact in `metadata_only` status and prohibit diversity calculation.
-- Gate-shift tests cover warning, block, low-base-rate, correction-magnitude, and clipping cases.
+- Gate-shift tests cover absolute-or-relative warning/block logic, stabilized low-base-rate ratios, correction magnitude, and clipping cases.
 - Confirmation tests route stochastic candidates to two seeds and deterministic candidates to equivalent temporal/resampling checks.
 - Integration tests reproduce all 60 compatible OOF runs and the 48,265 canonical rows.
 - Dashboard tests verify the V5 route, bounded JSON, artifact links, and full `YYYY-MM` labels.
@@ -574,10 +717,11 @@ Use test-first development for every production unit.
 - Stop official publication if duplicate-fold handling is unresolved.
 - Close a cohort branch when its official-only peak or FiCR loss is not material.
 - Close a broad-regime branch if fine-bin or matched-baseline analysis retracts the within-bin claim.
-- Close an event expert when detectability or cross-winter transfer fails.
+- Close an event expert when detectability or its applicable availability-aware temporal transfer fails.
 - Close an event expert when the hard days are anchor-only rather than family/cluster consensus.
 - Close a shared detector when conditional cross-target evidence fails.
-- Close a complex branch when a cheaper frozen policy captures at least 80% of its cap-specific oracle gain with all guards passing.
+- Close the whole branch when cap-specific oracle gain is below `0.0012`.
+- Remove the complex branch only when a cheaper frozen policy gains at least `0.0006` FiCR, captures at least 80% of cap-specific oracle gain, has positive migration, and passes all guards.
 - Close a correction when actual-weighted class migration is not net positive.
 - Close or simplify a boundary branch when direction-split recoverable mass contradicts its intended correction direction.
 - Close a candidate when distribution or inference-safety gates fail, even if local mean score improves.
