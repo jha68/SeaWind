@@ -232,6 +232,7 @@ The analysis is sequential to avoid sparse cross-products.
 
 Required cohort work:
 
+- High-wind: use SCADA wind only as a teacher label, then measure the precision, recall, PR-AUC, and fold stability of an inference-safe GFS/LDAPS proxy before authorizing any high-wind gate
 - G1/G2 2024-01: boundary mass, broad bias, shared latent-regime correlation, and cross-winter transfer
 - G2 2023-12: outer-train-defined top-event prototype, hourly event teardown, and event detectability
 - G3 2023-11: fine-bin official composition and three-class residual-sign structure
@@ -351,6 +352,8 @@ Detailed outputs:
 - `reports/analysis_runs/gbdt_v5_official_top_days.csv`
 - `reports/analysis_runs/gbdt_v5_official_generation_decomposition.csv`
 - `reports/analysis_runs/gbdt_v5_baseline_sensitivity.csv`
+- `reports/analysis_runs/gbdt_v5_peak_cohort_drilldowns.csv`
+- `reports/analysis_runs/gbdt_v5_high_wind_proxy.csv`
 - `reports/analysis_runs/gbdt_v5_conditional_correlation.csv`
 - `reports/analysis_runs/gbdt_v5_ficr_class_disagreement.csv`
 - `reports/analysis_runs/gbdt_v5_family_winners.csv`
