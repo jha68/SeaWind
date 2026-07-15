@@ -4,6 +4,7 @@ import pandas as pd
 
 from train_gbdt_weighted_ensemble_v4 import (
     actual_gate_decision,
+    build_report,
     build_phase5_gate_state,
 )
 
@@ -103,3 +104,11 @@ def test_phase5_state_decomposes_actual_metric_deltas_and_opens_search() -> None
     assert candidate["actual_one_minus_nmae_delta"] == 0.8700 - 0.86983366
     assert candidate["actual_ficr_delta"] == (2 * (0.6291529638 + 0.0005) - 0.8700) - 0.3884722676
 
+
+def test_phase5_report_explains_neutral_actual_instead_of_missing_actual() -> None:
+    state = build_phase5_gate_state(_registry(actual_delta=0.0001), _phase4())
+
+    report = build_report(state)
+
+    assert "실제 제출 점수가 없는 상태" not in report
+    assert "승격 기준을 충족하지 않아" in report

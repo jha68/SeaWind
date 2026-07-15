@@ -161,8 +161,9 @@ def write_registry(registry: pd.DataFrame, csv_path: Path, json_path: Path) -> N
     validate_submission_registry(registry)
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     registry.to_csv(csv_path, index=False, encoding="utf-8-sig")
+    records = registry.astype(object).where(pd.notna(registry), None).to_dict(orient="records")
     json_path.write_text(
-        json.dumps(registry.where(pd.notna(registry), None).to_dict(orient="records"), ensure_ascii=False, indent=2),
+        json.dumps(records, ensure_ascii=False, indent=2, allow_nan=False),
         encoding="utf-8",
     )
 

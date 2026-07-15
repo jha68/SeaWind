@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pandas as pd
 import pytest
 
@@ -8,6 +10,7 @@ from record_gbdt_submission_v4 import (
     record_actual_result,
     refresh_pending_submission_hash,
     validate_submission_registry,
+    write_registry,
 )
 
 
@@ -144,3 +147,35 @@ def test_hash_refresh_rejects_already_scored_submission() -> None:
 
     with pytest.raises(ValueError, match="already submitted"):
         refresh_pending_submission_hash(registry, "run-1", "b" * 64)
+
+
+def test_write_registry_serializes_missing_values_as_standard_json_null(tmp_path) -> None:
+    registry = append_submission_record(pd.DataFrame(), valid_record())
+    registry = append_submission_record(
+        registry,
+        valid_record(
+            run_id="run-2",
+            submission_sha256="b" * 64,
+            submission_id="pending",
+            actual_total_score=None,
+            actual_one_minus_nmae=None,
+            actual_ficr=None,
+        ),
+    )
+    source_csv_path = tmp_path / "source_registry.csv"
+    registry.to_csv(source_csv_path, index=False)
+    registry = pd.read_csv(source_csv_path)
+    csv_path = tmp_path / "registry.csv"
+    json_path = tmp_path / "registry.json"
+
+    write_registry(registry, csv_path, json_path)
+
+    text = json_path.read_text(encoding="utf-8")
+    assert "NaN" not in text
+    parsed = json.loads(
+        text,
+        parse_constant=lambda value: (_ for _ in ()).throw(
+            ValueError(f"non-standard JSON constant: {value}")
+        ),
+    )
+    assert parsed[1]["actual_total_score"] is None

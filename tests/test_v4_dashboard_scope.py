@@ -39,7 +39,7 @@ def test_dashboard_manifest_and_html_include_phase4_analysis() -> None:
     assert '"submit_readiness": "READY"' in html
 
 
-def test_phase5_gate_is_published_as_waiting_without_a_final_submission() -> None:
+def test_phase5_gate_publishes_neutral_actual_as_v3_retained() -> None:
     gate = json.loads(
         (REPORTS / "analysis_runs/gbdt_v4_phase5_gate.json").read_text()
     )
@@ -48,10 +48,12 @@ def test_phase5_gate_is_published_as_waiting_without_a_final_submission() -> Non
     source = (ROOT / "report_results.py").read_text()
     html = (REPORTS / "dashboard.html").read_text()
 
-    assert gate["phase5_status"] == "WAITING_ACTUAL"
+    assert gate["phase5_status"] == "V3_RETAINED"
     assert gate["active_ensemble_weight_search"] is False
     assert gate["final_submission_path"] is None
-    assert runs["gbdt_v4_phase5_gate"]["phase5_status"] == "WAITING_ACTUAL"
+    assert gate["candidates"][0]["actual_status"] == "STOP_REFINEMENT"
+    assert runs["gbdt_v4_phase5_gate"]["phase5_status"] == "V3_RETAINED"
     assert "function renderGbdtV4Phase5Gate(run)" in source
     assert "run.analysis_type === 'gbdt_v4_phase5_gate'" in source
     assert '"run_id": "gbdt_v4_phase5_gate"' in html
+    assert '"actual_status": "STOP_REFINEMENT"' in html

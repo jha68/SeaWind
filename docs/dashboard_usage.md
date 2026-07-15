@@ -22,8 +22,9 @@ V4의 최신 의사결정 화면은 다음과 같습니다.
 Phase 5 승격 화면은 Phase 4 READY run의 실제 제출 결과를 감시합니다.
 
 - Run ID: `gbdt_v4_phase5_gate`
-- 초기 상태: `WAITING_ACTUAL`
-- 실제 점수 기록 전 weight search/final submission: `CLOSED`
+- 현재 상태: `V3_RETAINED`
+- G1 B0.10 actual delta: `+0.0001916288` (`STOP_REFINEMENT`)
+- weight search/final submission: `CLOSED`
 - source: `reports/analysis_runs/gbdt_v4_phase5_gate.json`
 
 ## 주요 파일

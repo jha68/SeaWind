@@ -179,6 +179,12 @@ def build_report(state: dict[str, Any]) -> str:
             )
         )
     table_rows = "\n".join(rows) or "| - | - | - | - | 후보 없음 |"
+    if state["phase5_status"] == "WAITING_ACTUAL":
+        guard_note = "실제 제출 점수가 없는 상태에서는 최종 가중치, composition 또는 V4 제출 파일을 만들지 않는다."
+    elif state["active_ensemble_weight_search"]:
+        guard_note = "실제 방향 신호로 weight search는 열렸지만, 최종 승격 검증 전에는 V4 제출 파일을 만들지 않는다."
+    else:
+        guard_note = "실제 결과가 승격 기준을 충족하지 않아 최종 가중치, composition 또는 V4 제출 파일을 만들지 않는다."
     return f"""# GBDT V4 Phase 5 승격 게이트
 
 생성 시각: {state['created_at_utc']}
@@ -190,7 +196,7 @@ def build_report(state: dict[str, Any]) -> str:
 - Composition check: **{state['composition_check_status']}**
 - 다음 작업: {state['next_action']}
 
-실제 제출 점수가 없는 상태에서는 최종 가중치, composition 또는 V4 제출 파일을 만들지 않는다.
+{guard_note}
 
 ## 고정 판정 기준
 
