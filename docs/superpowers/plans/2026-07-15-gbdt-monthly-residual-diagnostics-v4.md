@@ -167,7 +167,7 @@ def fixture_project(root: Path, *, compatible_runs: int, invalid_actual_runs: in
 - Consumes: `reports/runs/*.json`, canonical OOF, optional stopped/weather context.
 - Produces: `classify_family(run_id: str) -> str`, `normalize_oof(path: Path) -> pd.DataFrame`, `audit_oof(candidate: pd.DataFrame, canonical: pd.DataFrame) -> None`, `build_base_context(canonical: pd.DataFrame) -> pd.DataFrame`, and `join_optional_context(...) -> tuple[pd.DataFrame, dict[str, Any]]`.
 
-- [ ] **Step 1: Write failing schema and family tests**
+- [x] **Step 1: Write failing schema and family tests**
 
 ```python
 def test_classify_family_is_deterministic() -> None:
@@ -199,13 +199,13 @@ def test_audit_oof_rejects_key_and_actual_mismatch() -> None:
         audit_oof(changed, canonical)
 ```
 
-- [ ] **Step 2: Run the tests and verify RED**
+- [x] **Step 2: Run the tests and verify RED**
 
 Run: `uv run --with pytest --with pandas pytest -q tests/test_analyze_gbdt_monthly_residual_diagnostics_v4.py`
 
 Expected: collection fails because `analyze_gbdt_monthly_residual_diagnostics_v4` does not exist.
 
-- [ ] **Step 3: Implement strict OOF normalization and audit**
+- [x] **Step 3: Implement strict OOF normalization and audit**
 
 ```python
 OOF_KEYS = ["target", "fold_id", "forecast_kst_dtm"]
@@ -253,7 +253,7 @@ def audit_oof(candidate: pd.DataFrame, canonical: pd.DataFrame) -> None:
         raise ValueError("candidate actual values do not match canonical actual values")
 ```
 
-- [ ] **Step 4: Add failing context tests**
+- [x] **Step 4: Add failing context tests**
 
 ```python
 def test_base_context_assigns_calendar_official_and_generation_bins() -> None:
@@ -272,7 +272,7 @@ def test_partial_optional_context_is_disabled_not_imputed() -> None:
     assert joined["stopped_proxy"].isna().all()
 ```
 
-- [ ] **Step 5: Run context tests and verify RED, then implement context functions**
+- [x] **Step 5: Run context tests and verify RED, then implement context functions**
 
 Run: `uv run --with pytest --with pandas pytest -q tests/test_analyze_gbdt_monthly_residual_diagnostics_v4.py -k context`
 
@@ -299,7 +299,7 @@ def build_base_context(canonical: pd.DataFrame) -> pd.DataFrame:
 
 `join_optional_context` must require an exact one-to-one key join whenever a context source exists. Partial sources set their derived columns to `NaN` and report `available=false`, `matched_rows`, and `unmatched_rows`.
 
-- [ ] **Step 6: Run Task 1 tests and commit**
+- [x] **Step 6: Run Task 1 tests and commit**
 
 Run: `uv run --with pytest --with pandas pytest -q tests/test_analyze_gbdt_monthly_residual_diagnostics_v4.py`
 

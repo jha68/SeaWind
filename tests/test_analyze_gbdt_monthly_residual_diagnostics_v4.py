@@ -1,0 +1,221 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from analyze_gbdt_monthly_residual_diagnostics_v4 import (
+    OOF_KEYS,
+    aggregate_run,
+    audit_oof,
+    build_base_context,
+    build_diagnostics,
+    build_peak_consensus,
+    classify_family,
+    cluster_near_duplicates,
+    decompose_generation_mix,
+    join_optional_context,
+    mark_top_error_days,
+    normalize_oof,
+    publish_diagnostics,
+)
+
+
+def fixture_oof() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "target": ["kpx_group_1"] * 4,
+            "fold_id": ["G12-F1"] * 4,
+            "forecast_kst_dtm": pd.to_datetime(
+                [
+                    "2023-01-01 00:00:00",
+                    "2023-01-01 01:00:00",
+                    "2023-01-02 00:00:00",
+                    "2023-01-02 01:00:00",
+                ]
+            ),
+            "actual": [1000.0, 5000.0, 10000.0, 18000.0],
+            "prediction": [1100.0, 4900.0, 10200.0, 17800.0],
+        }
+    )
+
+
+def normalized_fixture_oof() -> pd.DataFrame:
+    frame = fixture_oof().copy()
+    frame["residual"] = frame["prediction"] - frame["actual"]
+    frame["abs_error"] = frame["residual"].abs()
+    return frame.sort_values(["target", "fold_id", "forecast_kst_dtm"]).reset_index(drop=True)
+
+
+def diagnostic_fixture() -> pd.DataFrame:
+    frame = pd.DataFrame(
+        {
+            "target": ["kpx_group_1"] * 8,
+            "fold_id": ["G12-F1"] * 8,
+            "forecast_kst_dtm": pd.to_datetime(
+                [
+                    "2023-11-01 00:00:00",
+                    "2023-11-01 01:00:00",
+                    "2023-11-02 00:00:00",
+                    "2023-11-02 01:00:00",
+                    "2023-12-01 00:00:00",
+                    "2023-12-01 01:00:00",
+                    "2023-12-02 00:00:00",
+                    "2023-12-02 01:00:00",
+                ]
+            ),
+            "actual": [1000.0, 5000.0, 10000.0, 18000.0, 1000.0, 5000.0, 10000.0, 18000.0],
+            "residual": [50.0, -50.0, 100.0, -100.0, 100.0, -200.0, 300.0, -600.0],
+            "stopped_proxy": [0, 0, 0, 0, 1, 0, 0, 0],
+            "high_scada_wind": [False, False, False, False, True, False, True, True],
+            "high_nwp_disagreement": [False, False, False, False, False, True, True, False],
+        }
+    )
+    frame["prediction"] = frame["actual"] + frame["residual"]
+    frame["abs_error"] = frame["residual"].abs()
+    return build_base_context(frame).merge(
+        frame[
+            [
+                *OOF_KEYS,
+                "prediction",
+                "residual",
+                "abs_error",
+                "stopped_proxy",
+                "high_scada_wind",
+                "high_nwp_disagreement",
+            ]
+        ],
+        on=OOF_KEYS,
+        how="left",
+        validate="one_to_one",
+    )
+
+
+def generation_mix_fixture() -> pd.DataFrame:
+    rows = []
+    for year_month, values in {
+        "2023-11": [("<10%", 50, 100.0), (">=70%", 50, 300.0)],
+        "2023-12": [("<10%", 75, 200.0), (">=70%", 25, 400.0)],
+    }.items():
+        for generation_bin, count, mae in values:
+            rows.append(
+                {
+                    "run_id": "fixture",
+                    "family": "ensemble",
+                    "target": "kpx_group_1",
+                    "fold_id": "G12-F1",
+                    "year_month": year_month,
+                    "generation_bin": generation_bin,
+                    "rows": count,
+                    "abs_error_sum": count * mae,
+                    "mae": mae,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def consensus_fixture() -> pd.DataFrame:
+    rows = []
+    for run_id in ["a", "b", "c"]:
+        rows.extend(
+            [
+                {
+                    "run_id": run_id,
+                    "target": "kpx_group_1",
+                    "year": 2023,
+                    "year_month": "2023-11",
+                    "mae": 100.0,
+                },
+                {
+                    "run_id": run_id,
+                    "target": "kpx_group_1",
+                    "year": 2023,
+                    "year_month": "2023-12",
+                    "mae": 200.0,
+                },
+            ]
+        )
+    return pd.DataFrame(rows)
+
+
+def fixture_project(root: Path, *, compatible_runs: int, invalid_actual_runs: int) -> Path:
+    canonical = fixture_oof()
+    artifact_dir = root / "reports/artifacts/gbdt_weighted_ensemble_v3"
+    run_dir = root / "reports/runs"
+    artifact_dir.mkdir(parents=True)
+    run_dir.mkdir(parents=True)
+    canonical_path = artifact_dir / "oof_predictions.csv"
+    canonical.to_csv(canonical_path, index=False)
+    run_specs: list[tuple[str, pd.DataFrame, Path]] = []
+    for index in range(compatible_runs):
+        run_id = "gbdt_weighted_ensemble_v3" if index == 0 else f"lgb_fixture_{index}"
+        path = canonical_path if index == 0 else root / f"open/{run_id}_models/oof_predictions.csv"
+        if index:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            canonical.assign(prediction=canonical["prediction"] + index).to_csv(path, index=False)
+        run_specs.append((run_id, canonical, path))
+    for index in range(invalid_actual_runs):
+        run_id = f"xgb_invalid_{index}"
+        path = root / f"open/{run_id}_models/oof_predictions.csv"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        changed = canonical.copy()
+        changed.loc[0, "actual"] += 1.0
+        changed.to_csv(path, index=False)
+        run_specs.append((run_id, changed, path))
+    for run_id, _, path in run_specs:
+        payload = {
+            "run_id": run_id,
+            "run_type": "prediction",
+            "validation_predictions_path": path.relative_to(root).as_posix(),
+            "validation_deviation": {"available": True},
+        }
+        (run_dir / f"{run_id}.json").write_text(json.dumps(payload), encoding="utf-8")
+    return root
+
+
+def test_classify_family_is_deterministic() -> None:
+    assert classify_family("cat_spatial_mae_genw_a225_v3") == "catboost"
+    assert classify_family("lgb_spatial_l1_mixed_a225_b025_v3") == "lightgbm"
+    assert classify_family("xgb_spatial_abs_genw_a225_v3") == "xgboost"
+    assert classify_family("gbdt_weighted_ensemble_v3") == "ensemble"
+
+
+def test_normalize_oof_recomputes_residual_and_rejects_duplicate_keys(tmp_path: Path) -> None:
+    frame = fixture_oof()
+    path = tmp_path / "oof.csv"
+    frame.to_csv(path, index=False)
+    normalized = normalize_oof(path)
+    assert normalized["residual"].tolist() == [100.0, -100.0, 200.0, -200.0]
+    duplicated = pd.concat([frame, frame.iloc[[0]]], ignore_index=True)
+    duplicated.to_csv(path, index=False)
+    with pytest.raises(ValueError, match="duplicate OOF keys"):
+        normalize_oof(path)
+
+
+def test_audit_oof_rejects_key_and_actual_mismatch() -> None:
+    canonical = normalized_fixture_oof()
+    with pytest.raises(ValueError, match="OOF keys"):
+        audit_oof(canonical.iloc[:-1], canonical)
+    changed = canonical.copy()
+    changed.loc[0, "actual"] += 1e-6
+    with pytest.raises(ValueError, match="actual values"):
+        audit_oof(changed, canonical)
+
+
+def test_base_context_assigns_calendar_official_and_generation_bins() -> None:
+    context = build_base_context(normalized_fixture_oof())
+    assert context["year_month"].tolist()[:2] == ["2023-01", "2023-01"]
+    assert set(context["generation_bin"].astype(str)) == {"<10%", "10-30%", "30-50%", ">=70%"}
+    assert context["is_official_eval"].equals(context["capacity_factor"].ge(0.10))
+
+
+def test_partial_optional_context_is_disabled_not_imputed() -> None:
+    canonical = build_base_context(normalized_fixture_oof())
+    stopped = canonical[OOF_KEYS + ["actual"]].iloc[:-1].rename(columns={"actual": "actual_label"})
+    joined, audit = join_optional_context(canonical, stopped=stopped, weather=None)
+    assert audit["stopped"]["available"] is False
+    assert audit["stopped"]["unmatched_rows"] == 1
+    assert joined["stopped_proxy"].isna().all()
