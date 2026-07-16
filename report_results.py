@@ -3248,11 +3248,98 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtV51Phase2BReview(run) {{
+      showRunView('analysis');
+      setAnalysisSectionText({{
+        analysisChart1Title: 'Official peak catalog',
+        analysisChart1Tip: 'Target·연도별 nMAE 최대, FiCR 최소, total-score 최소 월을 YYYY-MM 단위로 분리합니다.',
+        analysisChart2Title: 'Candidate vs controls',
+        analysisChart2Tip: 'Forward outer validation에서 high-wind candidate와 global constant, 동일 예산 random control의 official score delta를 비교합니다.',
+        analysisChart3Title: 'Action cohort guard',
+        analysisChart3Tip: 'Score-primary와 별도 FiCR-secondary 월에서 candidate가 만든 최악 official score delta입니다.',
+        analysisChart4Title: 'Source artifacts',
+        analysisChart4Tip: 'V5.1 freeze와 집계 CSV, 한국어 보고서의 재현 가능한 원본 경로입니다.',
+        analysisTable1Title: 'Peak actionability',
+        analysisTable1Tip: '공식 평가 row와 actual mass가 충분한 action cohort의 bias, high-wind overlap, family winner를 표시합니다.',
+        analysisTable2Title: 'High-wind reopening decision',
+        analysisTable2Tip: '두 forward fold의 방향·materiality·migration·global-control 우위·action cohort guard를 합친 최종 판정입니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      const disagreement = run.official_metric_disagreement || {{}};
+      const gateCounts = run.gate_counts || {{}};
+      const budget = run.run_budget || {{}};
+      const summary = run.high_wind_actionability || [];
+      document.getElementById('analysisNotice').innerHTML = `V5.1 Phase 2B는 공식 score/FiCR peak를 재정렬하고 high-wind detector correction을 forward-nested OOF에서 검증했습니다. Phase 3 허가 slot은 ${{num(run.phase3_authorized_slots, 0)}}개이며 신규 제출 파일은 생성하지 않았습니다.`;
+      document.getElementById('analysisCards').innerHTML = [
+        ['공식 지표 Peak 불일치', num(disagreement.cells_with_different_peak_months, 0), `${{num(disagreement.target_year_cells, 0)}} target-year cells`],
+        ['High-wind Gate', `${{num(gateCounts.open_for_phase3 || 0, 0)}} OPEN`, `${{num(gateCounts.diagnostic_only || 0, 0)}} diagnostic only`],
+        ['Phase 3 Slot', num(run.phase3_authorized_slots, 0), 'maximum 3 target slots'],
+        ['Forecast 학습', num(budget.forecast_training_runs, 0), 'Phase 2B analysis only'],
+        ['Parent V5 Freeze', String(run.parent_v5_freeze_sha256 || '').slice(0, 12), 'SHA256 unchanged']
+      ].map(card => `<div class="card"><div class="label">${{esc(card[0])}}</div><div class="value">${{esc(card[1])}}</div><div class="sub">${{esc(card[2])}}</div></div>`).join('');
+
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        run.official_peak_catalog || [],
+        row => `${{groupShort(row.target)}} ${{row.year_month}} ${{String(row.criterion).replace('_peak', '')}}`,
+        row => row.official_score,
+        row => row.criterion === 'score_peak' ? '#b42318' : (row.criterion === 'ficr_peak' ? '#b45309' : '#2563eb'),
+        value => num(value, 5),
+        'Official total score at each independently selected peak'
+      );
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        (run.nested_policy_evidence || []).filter(row => row.evaluation_kind !== 'no_correction'),
+        row => `${{groupShort(row.target)}} ${{row.valid_block}} ${{row.evaluation_kind}}`,
+        row => row.official_score_gain,
+        row => row.evaluation_kind === 'candidate' ? '#2563eb' : (row.evaluation_kind === 'global_constant' ? '#0f766e' : '#94a3b8'),
+        value => num(value, 6),
+        'Forward held-out official score delta'
+      );
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        summary,
+        row => groupShort(row.target),
+        row => row.worst_action_cohort_score_gain,
+        row => Number(row.worst_action_cohort_score_gain) >= -0.002 ? '#0f766e' : '#b42318',
+        value => num(value, 6),
+        'Worst action-cohort score delta; guard = -0.002'
+      );
+
+      const artifactLinkV51 = path => {{
+        const value = String(path || '');
+        const href = value.startsWith('../') ? value.slice(3) : `analysis_runs/${{value}}`;
+        return `<a href="${{esc(href)}}" target="_blank" rel="noopener">${{esc(value)}}</a>`;
+      }};
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Artifact', 'Path'],
+        (run.artifacts || []).map((path, index) => [`Source ${{index + 1}}`, artifactLinkV51(path)])
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Group', 'YYYY-MM', 'Role', 'Rows', 'Year mass', 'Bias', 'High-wind loss', 'Family winner', 'Class disagree'],
+        (run.peak_actionability || []).map(row => [
+          esc(groupShort(row.target)), esc(row.year_month), esc(row.role), num(row.official_rows, 0),
+          pct(row.target_year_mass_share, 1), pct(row.capacity_normalized_bias, 1),
+          pct(row.high_wind_ficr_loss_share, 1), esc(row.family_winner), pct(row.family_class_disagreement, 1)
+        ])
+      );
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Group', 'Detector', 'Directions', 'Mean score Δ', 'Mean FiCR Δ', 'Worst fold', 'Global 대비', 'Action guard', 'Status'],
+        summary.map(row => [
+          esc(groupShort(row.target)), esc(row.prior_detector_status), esc(row.fold_directions),
+          num(row.mean_score_gain, 6), num(row.mean_ficr_gain, 6), num(row.worst_score_gain, 6),
+          num(row.control_score_advantage, 6), num(row.worst_action_cohort_score_gain, 6), esc(row.status)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'gbdt_v3_ensemble_diagnostics') {{
         renderGbdtV3EnsembleDiagnostics(run);
       }} else if (run.analysis_type === 'gbdt_v5_phase0_2_review') {{
         renderGbdtV5Phase02Review(run);
+      }} else if (run.analysis_type === 'gbdt_v51_phase2b_review') {{
+        renderGbdtV51Phase2BReview(run);
       }} else if (run.analysis_type === 'gbdt_monthly_residual_diagnostics_v4') {{
         renderGbdtMonthlyResidualDiagnosticsV4(run);
       }} else if (run.analysis_type === 'gbdt_v4_phase4_confirmatory') {{

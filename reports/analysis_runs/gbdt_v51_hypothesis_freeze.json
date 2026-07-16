@@ -1,0 +1,125 @@
+{
+  "freeze_version": "gbdt-v5.1-phase2b",
+  "status": "frozen",
+  "parent_v5_freeze_sha256": "d0827641a41212ab71a5cd5cf49f90f9cf6d78461f7b62f7a38e046f013fae10",
+  "source_evidence_sha256": {
+    "gbdt_v51_official_peak_catalog.csv": "af910efc94ed516c688d425a120419e2d530505201ed00ada217512bae0f21f9",
+    "gbdt_v51_high_wind_nested_policy.csv": "57daf9154aff7ee89a17b0c6a52125d69e4b080f9b51b737a58950040d27f6bc"
+  },
+  "anchor": {
+    "run_id": "gbdt_weighted_ensemble_v3",
+    "canonical_oof_rows": 48265,
+    "canonical_oof_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+    "official_eligibility": "actual >= 0.10 * capacity"
+  },
+  "inference_feature_allowlist": [
+    "base_prediction",
+    "family_disagreement",
+    "gfs_local_wind",
+    "hour",
+    "ldaps_local_wind",
+    "month",
+    "nwp_disagreement",
+    "pred_cf_g1",
+    "pred_cf_g1_minus_g2",
+    "pred_cf_g2",
+    "predicted_cf",
+    "stopped_probability"
+  ],
+  "actual_closures": [
+    {
+      "hypothesis_id": "G2_LGB_GLOBAL_REMOVAL_CURRENT_V3_BLEND",
+      "status": "CLOSED_BY_ACTUAL",
+      "target_scope": "kpx_group_2",
+      "actual_scope": "current V3 G2 blend; LGB Mixed 50% global removal",
+      "incumbent": "LGB Mixed 50%",
+      "reopening_rule": "inference-safe conditional regime weighting only"
+    },
+    {
+      "hypothesis_id": "G2_CAT_GLOBAL_ALPHA_CURRENT_BACKBONE_WEIGHT25",
+      "status": "CLOSED_BY_ACTUAL_NO_MATERIAL",
+      "target_scope": "kpx_group_2",
+      "actual_scope": "CatBoost current backbone at 25% component weight",
+      "incumbent": "A2.25",
+      "reopening_rule": "new backbone/objective/weighting mechanism lineage only"
+    },
+    {
+      "hypothesis_id": "G3_XGB_GLOBAL_ALPHA_CURRENT_BACKBONE_WEIGHT35",
+      "status": "CLOSED_BY_ACTUAL_NO_MATERIAL",
+      "target_scope": "kpx_group_3",
+      "actual_scope": "XGBoost current backbone at 35% component weight",
+      "incumbent": "A2.75",
+      "reopening_rule": "new regime-specific mechanism or backbone lineage only"
+    }
+  ],
+  "branches": [
+    {
+      "target": "kpx_group_1",
+      "prior_detector_status": "strong_pass",
+      "evaluable_folds": 2,
+      "fold_directions": "up",
+      "mean_score_gain": 0.008853181665428922,
+      "mean_ficr_gain": 0.017264179902539978,
+      "worst_score_gain": 0.006410272032201236,
+      "mean_nmae_delta": 0.0004421834283176995,
+      "migration_net": 0.017264179902539988,
+      "action_cohort_count": 1,
+      "worst_action_cohort_score_gain": -0.00436210148222449,
+      "global_mean_score_gain": 0.022713598374202837,
+      "global_mean_ficr_gain": 0.04092931773779104,
+      "control_score_advantage": -0.013860416708773915,
+      "control_ficr_advantage": -0.023665137835251066,
+      "selected_policies": "G12-F2:budget=0.10,delta=+0.030 | G12-F3:budget=0.10,delta=+0.030",
+      "status": "diagnostic_only",
+      "reason": "failed correction gates: action_cohort_guard, matched_control"
+    },
+    {
+      "target": "kpx_group_2",
+      "prior_detector_status": "strong_pass",
+      "evaluable_folds": 2,
+      "fold_directions": "up",
+      "mean_score_gain": -0.0009562155547939155,
+      "mean_ficr_gain": -0.0015270221323698818,
+      "worst_score_gain": -0.0012256287496171803,
+      "mean_nmae_delta": -0.0003854089772179492,
+      "migration_net": -0.0015270221323698732,
+      "action_cohort_count": 3,
+      "worst_action_cohort_score_gain": -0.004528214000012576,
+      "global_mean_score_gain": 0.005031393564442432,
+      "global_mean_ficr_gain": 0.01324231252465674,
+      "control_score_advantage": -0.005987609119236348,
+      "control_ficr_advantage": -0.014769334657026623,
+      "selected_policies": "G12-F2:budget=0.10,delta=+0.020 | G12-F3:budget=0.05,delta=+0.020",
+      "status": "diagnostic_only",
+      "reason": "failed correction gates: material_gain, worst_fold, migration, action_cohort_guard, matched_control"
+    },
+    {
+      "target": "kpx_group_3",
+      "prior_detector_status": "strong_pass",
+      "evaluable_folds": 2,
+      "fold_directions": "up",
+      "mean_score_gain": 7.333511785612146e-07,
+      "mean_ficr_gain": -0.0006026559519094199,
+      "worst_score_gain": -0.0005379650084624821,
+      "mean_nmae_delta": 0.0006041226542665701,
+      "migration_net": -0.0006026559519094877,
+      "action_cohort_count": 1,
+      "worst_action_cohort_score_gain": 0.002762037710718257,
+      "global_mean_score_gain": 0.005398614255776313,
+      "global_mean_ficr_gain": 0.010082035873498651,
+      "control_score_advantage": -0.005397880904597752,
+      "control_ficr_advantage": -0.010684691825408071,
+      "selected_policies": "G3-F2:budget=0.10,delta=+0.020 | G3-F3:budget=0.10,delta=+0.030",
+      "status": "diagnostic_only",
+      "reason": "failed correction gates: material_gain, worst_fold, migration, matched_control"
+    }
+  ],
+  "phase3_authorized_slots": 0,
+  "run_budget": {
+    "forecast_training_runs": 0,
+    "submission_files": 0,
+    "public_submissions": 0,
+    "phase3_max_target_slots": 3
+  },
+  "freeze_sha256": "bea20c8f504854ad676c3af3f99fc711a912beb27710e21ee17420ac03c6a787"
+}

@@ -24,7 +24,7 @@ from phase2b_gbdt_v51 import (
     summarize_peak_actionability,
     validate_v51_freeze,
 )
-from report_results import write_strict_json
+from report_results import utc_now, write_strict_json
 
 
 RUN_ID: Final[str] = "gbdt_v51_phase2b_review"
@@ -71,10 +71,69 @@ def _review_payload(
         peaks.groupby(["target", "year"], sort=True)["year_month"].nunique().gt(1)
     )
     gate_counts = summary["status"].value_counts().sort_index().to_dict()
+    peak_view = peaks[
+        ["target", "year", "criterion", "year_month", "official_nmae", "official_ficr", "official_score"]
+    ]
+    action_view = actionability[
+        [
+            "target",
+            "year_month",
+            "role",
+            "official_rows",
+            "target_year_mass_share",
+            "mass_status",
+            "capacity_normalized_bias",
+            "high_wind_actual_share",
+            "high_wind_ficr_loss_share",
+            "family_winner",
+            "family_class_disagreement",
+        ]
+    ]
+    nested_view = nested[
+        [
+            "target",
+            "valid_block",
+            "evaluation_kind",
+            "evaluable",
+            "coverage_budget",
+            "delta_fraction",
+            "correction_direction",
+            "official_score_gain",
+            "official_ficr_gain",
+            "one_minus_nmae_delta",
+            "migration_net",
+            "action_cohort_count",
+            "worst_action_cohort_score_gain",
+        ]
+    ]
+    summary_view = summary[
+        [
+            "target",
+            "prior_detector_status",
+            "evaluable_folds",
+            "fold_directions",
+            "mean_score_gain",
+            "mean_ficr_gain",
+            "worst_score_gain",
+            "mean_nmae_delta",
+            "migration_net",
+            "action_cohort_count",
+            "worst_action_cohort_score_gain",
+            "global_mean_score_gain",
+            "global_mean_ficr_gain",
+            "control_score_advantage",
+            "control_ficr_advantage",
+            "selected_policies",
+            "status",
+            "reason",
+        ]
+    ]
     return {
         "run_id": RUN_ID,
+        "created_at_utc": utc_now().isoformat(),
         "analysis_type": "gbdt_v51_phase2b_review",
         "phase": "2B",
+        "report_ko_path": "reports/gbdt_v51_phase2b_report_ko.md",
         "anchor": {
             "run_id": ANCHOR_RUN_ID,
             "canonical_oof_rows": 48_265,
@@ -99,10 +158,10 @@ def _review_payload(
             "public_submissions": 0,
             "phase3_max_target_slots": 3,
         },
-        "official_peak_catalog": peaks.to_dict("records"),
-        "peak_actionability": actionability.to_dict("records"),
-        "nested_policy_evidence": nested.to_dict("records"),
-        "high_wind_actionability": summary.to_dict("records"),
+        "official_peak_catalog": peak_view.to_dict("records"),
+        "peak_actionability": action_view.to_dict("records"),
+        "nested_policy_evidence": nested_view.to_dict("records"),
+        "high_wind_actionability": summary_view.to_dict("records"),
         "artifacts": [
             *OUTPUT_SCHEMAS,
             "gbdt_v51_hypothesis_freeze.json",

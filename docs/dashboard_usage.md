@@ -2,7 +2,7 @@
 
 ## 범위
 
-대시보드는 V2/V3/V4 prediction run과 V5 Phase 0~2 analysis run을 표시합니다. V1 standalone 실험은 현재 tree와 selector에서 제거되어 있으며 과거 Git 이력에서만 조회합니다.
+대시보드는 V2/V3/V4 prediction run과 V5/V5.1 analysis run을 표시합니다. V1 standalone 실험은 현재 tree와 selector에서 제거되어 있으며 과거 Git 이력에서만 조회합니다.
 
 현재 핵심 analysis run은 다음과 같습니다.
 
@@ -67,6 +67,23 @@ V5 Phase 0~2 review는 신규 발전량 forecast 모델을 학습하지 않고 �
 - 한국어 보고서: `reports/gbdt_official_ficr_diagnostics_v5_report_ko.md`
 
 대시보드의 3% cap migration과 oracle gain은 실제 제출 가능한 성능이 아니라 residual 방향을 아는 상한입니다. 후보 승격 판단은 cross-fitted feasible gain과 detectability gate를 따릅니다.
+
+V5.1 Phase 2B review는 V5의 high-wind `strong_pass`를 실제 correction actionability로 재검증한 후 별도 freeze로 종료합니다.
+
+- Run ID: `gbdt_v51_phase2b_review`
+- 공식 peak catalog: nMAE 최대, FiCR 최소, total-score 최소 월을 target×year별로 독립 선정
+- action cohort: total-score peak를 primary, 서로 다른 FiCR peak를 secondary로 사용(7개)
+- nested evaluation: `F1→F2`, `F1+F2→F3`; inner detector/policy 선택 후 outer validation 고정 평가
+- matched controls: no correction, global constant, 동일 coverage의 deterministic random budget
+- 결론: 3개 target 모두 `diagnostic_only`; Phase 3 허가 slot 0개
+- 원인: G1은 global constant보다 낮고 action-cohort guard 위반, G2/G3는 materiality·migration·global-control gate 실패
+- forecast 학습/제출 CSV/public 제출: 0건
+- source: `reports/analysis_runs/gbdt_v51_phase2b_review.json`
+- 상세 집계: `reports/analysis_runs/gbdt_v51_*.csv`
+- 별도 동결: `reports/analysis_runs/gbdt_v51_hypothesis_freeze.json`
+- 한국어 보고서: `reports/gbdt_v51_phase2b_report_ko.md`
+
+V5.1 freeze는 기존 `gbdt_v5_hypothesis_freeze.json`을 수정하지 않고 SHA256으로 parent를 참조합니다. 따라서 detector가 강하다는 이유만으로 Phase 3 candidate를 생성하지 않습니다.
 
 ## 주요 파일
 
