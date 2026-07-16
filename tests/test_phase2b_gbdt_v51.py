@@ -2,12 +2,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+import pytest
 
+import phase2b_gbdt_v51 as phase2b
 from phase2b_gbdt_v51 import (
     action_cohort_catalog,
     derive_official_peak_catalog,
+    evaluate_high_wind_nested,
+    inner_detector_scores,
+    stable_hash_selection,
     summarize_peak_actionability,
+    validate_v51_inference_features,
 )
 
 
@@ -134,3 +141,145 @@ def test_peak_actionability_reports_ficr_loss_and_high_wind_overlap() -> None:
     assert eligible["capacity_normalized_bias"] > 0
     assert eligible["family_winner"] == "lightgbm"
     assert eligible["family_class_disagreement"] > 0
+
+
+def _nested_fixture() -> tuple[pd.DataFrame, pd.DataFrame]:
+    rows = []
+    starts = {
+        "rolling_3fold_v3_frozen_F1": pd.Timestamp("2023-01-01"),
+        "rolling_3fold_v3_frozen_F2": pd.Timestamp("2023-07-01"),
+        "rolling_3fold_v3_frozen_F3": pd.Timestamp("2024-01-01"),
+    }
+    for fold_id, start in starts.items():
+        for position in range(20):
+            rows.append(
+                {
+                    "target": "kpx_group_1",
+                    "fold_id": fold_id,
+                    "forecast_kst_dtm": start + pd.Timedelta(hours=position),
+                    "actual": 10_000.0,
+                    "prediction": 12_000.0 if position < 10 else 10_200.0,
+                    "capacity": 21_600.0,
+                    "is_official": True,
+                    "feature_ready": True,
+                    "gfs_local_wind": float(position),
+                    "ldaps_local_wind": float(position) + 0.5,
+                    "nwp_disagreement": 0.5,
+                    "scada_wind_speed": 20.0 if position < 10 else 5.0,
+                    "base_prediction": 12_000.0 if position < 10 else 10_200.0,
+                    "predicted_cf": (12_000.0 if position < 10 else 10_200.0) / 21_600.0,
+                    "stopped_probability": 0.0,
+                    "hour": position,
+                    "month": start.month,
+                    "pred_cf_g1": 0.5,
+                    "pred_cf_g2": 0.5,
+                    "pred_cf_g1_minus_g2": 0.0,
+                    "family_disagreement": 0.01,
+                }
+            )
+    action = pd.DataFrame(
+        [
+            {
+                "target": "kpx_group_1",
+                "year": 2023,
+                "year_month": "2023-07",
+                "role": "primary",
+                "source_criteria": "score_peak",
+            },
+            {
+                "target": "kpx_group_1",
+                "year": 2024,
+                "year_month": "2024-01",
+                "role": "primary",
+                "source_criteria": "score_peak",
+            },
+        ]
+    )
+    return pd.DataFrame(rows), action
+
+
+def test_stable_hash_selection_is_order_invariant() -> None:
+    frame, _ = _nested_fixture()
+    first = stable_hash_selection(frame, 0.10)
+    shuffled_frame = frame.sample(frac=1, random_state=7)
+    shuffled = stable_hash_selection(shuffled_frame, 0.10)
+
+    first_keys = set(zip(frame.loc[first, "target"], frame.loc[first, "forecast_kst_dtm"], strict=True))
+    shuffled_keys = set(
+        zip(
+            shuffled_frame.loc[shuffled, "target"],
+            shuffled_frame.loc[shuffled, "forecast_kst_dtm"],
+            strict=True,
+        )
+    )
+    assert first_keys == shuffled_keys
+
+
+def test_inference_features_reject_teacher_and_explicit_cohort_columns() -> None:
+    with pytest.raises(ValueError, match="inference"):
+        validate_v51_inference_features(["gfs_local_wind", "scada_wind_speed"])
+    with pytest.raises(ValueError, match="cohort"):
+        validate_v51_inference_features(["gfs_local_wind", "is_2024_08"])
+
+
+def test_outer_policy_is_selected_from_train_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    context, action = _nested_fixture()
+    selected_folds: list[set[str]] = []
+
+    class FakeDetector:
+        def predict_probability(self, frame: pd.DataFrame) -> np.ndarray:
+            return frame["gfs_local_wind"].rank(pct=True).to_numpy(dtype=float)
+
+    def fake_select(train: pd.DataFrame, score: pd.Series) -> dict[str, object]:
+        selected_folds.append(set(train["fold_id"].astype(str)))
+        return {
+            "coverage_budget": 0.10,
+            "delta_fraction": -0.01,
+            "selection_kind": "high_wind_detector",
+            "inference_feature_names": ("gfs_local_wind",),
+        }
+
+    monkeypatch.setattr(phase2b, "inner_detector_scores", lambda train, features: train["gfs_local_wind"].rank(pct=True))
+    monkeypatch.setattr(phase2b, "select_gated_policy", fake_select)
+    monkeypatch.setattr(phase2b, "fit_operational_detector", lambda train, label, features: FakeDetector())
+
+    result = evaluate_high_wind_nested(context, action)
+
+    assert selected_folds == [
+        {"rolling_3fold_v3_frozen_F1"},
+        {"rolling_3fold_v3_frozen_F1", "rolling_3fold_v3_frozen_F2"},
+    ]
+    assert set(result["evaluation_kind"]) == {
+        "candidate",
+        "global_constant",
+        "random_budget",
+        "no_correction",
+    }
+    assert set(result.loc[result["evaluation_kind"].eq("candidate"), "valid_block"]) == {
+        "rolling_3fold_v3_frozen_F2",
+        "rolling_3fold_v3_frozen_F3",
+    }
+
+
+def test_inner_detector_scores_only_fill_forward_validation_dates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frame = pd.DataFrame(
+        {
+            "target": "kpx_group_1",
+            "forecast_kst_dtm": pd.date_range("2023-01-01", periods=160, freq="D"),
+            "scada_wind_speed": np.tile(np.arange(10, dtype=float), 16),
+            "gfs_local_wind": np.arange(160, dtype=float),
+        }
+    )
+
+    class FakeDetector:
+        def predict_probability(self, valid: pd.DataFrame) -> np.ndarray:
+            return valid["gfs_local_wind"].rank(pct=True).to_numpy(dtype=float)
+
+    monkeypatch.setattr(phase2b, "fit_operational_detector", lambda train, label, features: FakeDetector())
+    scores = inner_detector_scores(frame, ("gfs_local_wind",))
+
+    assert scores is not None
+    assert int(scores.notna().sum()) == 120
+    assert scores.iloc[:40].isna().all()

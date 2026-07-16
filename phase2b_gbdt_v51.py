@@ -1,11 +1,25 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+from hashlib import sha256
+import re
 from typing import Final
 
 import numpy as np
 import pandas as pd
+from sklearn.model_selection import TimeSeriesSplit
 
-from metrics_gbdt_v5 import ficr_class, summarize_official_metrics
+from evaluate_gbdt_regime_detectability_v5 import (
+    _forward_fold_splits,
+    fit_operational_detector,
+)
+from metrics_gbdt_v5 import (
+    apply_capped_correction,
+    ficr_class,
+    reconcile_migration_delta,
+    summarize_official_metrics,
+)
+from regime_context_gbdt_v5 import validate_inference_columns
 from validation_gbdt_v2 import CAPACITY_KWH
 
 
@@ -53,6 +67,41 @@ PEAK_ACTIONABILITY_COLUMNS: Final[tuple[str, ...]] = (
     "family_winner",
     "family_winner_score",
     "family_class_disagreement",
+)
+
+CORRECTION_GRID: Final[tuple[float, ...]] = (
+    -0.03,
+    -0.02,
+    -0.01,
+    -0.005,
+    0.0,
+    0.005,
+    0.01,
+    0.02,
+    0.03,
+)
+COVERAGE_BUDGETS: Final[tuple[float, ...]] = (0.05, 0.10)
+NESTED_POLICY_COLUMNS: Final[tuple[str, ...]] = (
+    "target",
+    "train_block",
+    "valid_block",
+    "evaluation_kind",
+    "evaluable",
+    "coverage_budget",
+    "delta_fraction",
+    "selection_kind",
+    "feature_columns",
+    "official_rows",
+    "selected_rows",
+    "selected_coverage",
+    "correction_direction",
+    "official_score_gain",
+    "official_ficr_gain",
+    "one_minus_nmae_delta",
+    "migration_net",
+    "action_cohort_count",
+    "worst_action_cohort_score_gain",
+    "not_evaluable_reason",
 )
 
 
@@ -177,6 +226,9 @@ def _family_cohort_diagnostics(
         if pd.notna(delta) and float(delta) > 1e-9:
             raise ValueError("Core family actual values do not match the anchor cohort")
         families = families.drop(columns="actual_source")
+    anchor_family = official[keys + ["actual", "prediction"]].copy()
+    anchor_family["family"] = "ensemble_v3"
+    families = pd.concat([families, anchor_family], ignore_index=True)
     scores: list[tuple[str, float, float]] = []
     for family, family_rows in families.groupby("family", sort=True):
         metrics = summarize_official_metrics(family_rows)
@@ -240,3 +292,430 @@ def summarize_peak_actionability(
             }
         )
     return pd.DataFrame(rows, columns=PEAK_ACTIONABILITY_COLUMNS)
+
+
+def validate_v51_inference_features(features: Sequence[str]) -> None:
+    try:
+        validate_inference_columns(features)
+    except ValueError as exc:
+        raise ValueError(f"V5.1 inference feature contract failed: {exc}") from exc
+    explicit = []
+    for feature in features:
+        normalized = str(feature).lower()
+        if (
+            "cohort" in normalized
+            or "year_month" in normalized
+            or re.search(r"20\d{2}[-_]?(?:0[1-9]|1[0-2])", normalized)
+        ):
+            explicit.append(str(feature))
+    if explicit:
+        raise ValueError(f"V5.1 inference schema contains explicit cohort features: {sorted(explicit)}")
+
+
+def _detector_features(frame: pd.DataFrame) -> tuple[str, ...]:
+    candidates = (
+        "gfs_local_wind",
+        "ldaps_local_wind",
+        "nwp_disagreement",
+        "base_prediction",
+        "predicted_cf",
+        "stopped_probability",
+        "hour",
+        "month",
+        "pred_cf_g1",
+        "pred_cf_g2",
+        "pred_cf_g1_minus_g2",
+        "family_disagreement",
+    )
+    features = tuple(column for column in candidates if column in frame.columns)
+    if not features:
+        raise ValueError("No V5.1 inference-safe detector features are available")
+    validate_v51_inference_features(features)
+    return features
+
+
+def stable_hash_selection(frame: pd.DataFrame, budget: float) -> pd.Series:
+    if not 0.0 <= budget <= 1.0:
+        raise ValueError("budget must be between zero and one")
+    required = {"target", "forecast_kst_dtm"}
+    missing = required.difference(frame.columns)
+    if missing:
+        raise ValueError(f"Stable selection is missing keys: {sorted(missing)}")
+    selected = pd.Series(False, index=frame.index, dtype=bool)
+    if frame.empty or budget == 0.0:
+        return selected
+    take = min(len(frame), max(1, int(np.ceil(len(frame) * budget))))
+    timestamps = pd.to_datetime(frame["forecast_kst_dtm"])
+    hashes = pd.Series(
+        [
+            sha256(f"{target}|{timestamp.isoformat()}".encode("utf-8")).hexdigest()
+            for target, timestamp in zip(frame["target"].astype(str), timestamps, strict=True)
+        ],
+        index=frame.index,
+    )
+    chosen = hashes.sort_values(kind="stable").index[:take]
+    selected.loc[chosen] = True
+    return selected
+
+
+def inner_detector_scores(
+    train: pd.DataFrame,
+    features: Sequence[str],
+) -> pd.Series | None:
+    validate_v51_inference_features(features)
+    required = {"forecast_kst_dtm", "scada_wind_speed", *features}
+    missing = required.difference(train.columns)
+    if missing:
+        raise ValueError(f"Inner detector data is missing columns: {sorted(missing)}")
+    timestamps = pd.to_datetime(train["forecast_kst_dtm"])
+    dates = np.array(sorted(timestamps.dt.normalize().unique()))
+    if len(dates) < 4:
+        return None
+    splitter = TimeSeriesSplit(n_splits=3)
+    scores = pd.Series(np.nan, index=train.index, dtype=float)
+    valid_folds = 0
+    normalized_dates = timestamps.dt.normalize()
+    for train_positions, valid_positions in splitter.split(dates):
+        if len(valid_positions) < 30:
+            return None
+        inner_train = train.loc[normalized_dates.isin(dates[train_positions])].copy()
+        inner_valid = train.loc[normalized_dates.isin(dates[valid_positions])].copy()
+        threshold = float(inner_train["scada_wind_speed"].quantile(0.90))
+        label = inner_train["scada_wind_speed"].ge(threshold)
+        if label.nunique() < 2:
+            return None
+        detector = fit_operational_detector(inner_train, label, features)
+        scores.loc[inner_valid.index] = detector.predict_probability(inner_valid)
+        valid_folds += 1
+    return scores if valid_folds >= 2 else None
+
+
+def _score_selection(frame: pd.DataFrame, detector_score: pd.Series, budget: float) -> pd.Series:
+    aligned = pd.Series(detector_score, index=frame.index, dtype=float)
+    if aligned.isna().any():
+        raise ValueError("Detector score contains missing values on the policy population")
+    take = min(len(frame), max(1, int(np.ceil(len(frame) * budget)))) if len(frame) else 0
+    stable_rank = stable_hash_selection(frame, 1.0)
+    if not stable_rank.all():
+        raise AssertionError("Full-budget stable selection must include every row")
+    timestamps = pd.to_datetime(frame["forecast_kst_dtm"])
+    tie_break = [
+        sha256(f"{target}|{timestamp.isoformat()}".encode("utf-8")).hexdigest()
+        for target, timestamp in zip(frame["target"].astype(str), timestamps, strict=True)
+    ]
+    ranking = pd.DataFrame(
+        {"score": aligned, "tie_break": tie_break},
+        index=frame.index,
+    ).sort_values(["score", "tie_break"], ascending=[False, True], kind="stable")
+    selected = pd.Series(False, index=frame.index, dtype=bool)
+    selected.loc[ranking.index[:take]] = True
+    return selected
+
+
+def _apply_masked_correction(
+    frame: pd.DataFrame,
+    selected: pd.Series,
+    delta_fraction: float,
+) -> pd.DataFrame:
+    result = frame.copy()
+    aligned = pd.Series(selected, index=result.index).fillna(False).astype(bool)
+    if result["target"].nunique() != 1:
+        raise ValueError("Masked correction requires exactly one target")
+    target = str(result["target"].iloc[0])
+    capacity = float(CAPACITY_KWH[target])
+    raw_delta = aligned.to_numpy(dtype=float) * float(delta_fraction) * capacity
+    corrected, applied = apply_capped_correction(
+        target,
+        result["prediction"].to_numpy(dtype=float),
+        raw_delta,
+        abs(float(delta_fraction)),
+    )
+    result["base_prediction"] = result["prediction"]
+    result["prediction"] = corrected
+    result["applied_delta"] = applied
+    return result
+
+
+def _policy_metrics(
+    frame: pd.DataFrame,
+    selected: pd.Series,
+    delta_fraction: float,
+) -> tuple[pd.DataFrame, dict[str, float]]:
+    before = summarize_official_metrics(frame)
+    after = _apply_masked_correction(frame, selected, delta_fraction)
+    after_metrics = summarize_official_metrics(after)
+    return after, {
+        "official_score_gain": float(after_metrics["official_score"] - before["official_score"]),
+        "official_ficr_gain": float(after_metrics["official_ficr"] - before["official_ficr"]),
+        "one_minus_nmae_delta": float(
+            after_metrics["official_one_minus_nmae"] - before["official_one_minus_nmae"]
+        ),
+        "migration_net": float(reconcile_migration_delta(frame, after)),
+    }
+
+
+def _objective(metrics: dict[str, float], delta_fraction: float) -> tuple[float, float, float, float]:
+    return (
+        metrics["official_score_gain"],
+        metrics["official_ficr_gain"],
+        metrics["migration_net"],
+        -abs(delta_fraction),
+    )
+
+
+def select_gated_policy(
+    train: pd.DataFrame,
+    detector_score: pd.Series,
+) -> dict[str, object]:
+    score = pd.Series(detector_score, index=train.index, dtype=float)
+    usable = score.notna()
+    policy_rows = train.loc[usable].copy()
+    policy_scores = score.loc[usable]
+    if policy_rows.empty:
+        raise ValueError("No inner validation rows are available for policy selection")
+    best: tuple[tuple[float, float, float, float], dict[str, object]] | None = None
+    for budget in COVERAGE_BUDGETS:
+        selected = _score_selection(policy_rows, policy_scores, budget)
+        for delta_fraction in CORRECTION_GRID:
+            _, metrics = _policy_metrics(policy_rows, selected, delta_fraction)
+            key = _objective(metrics, delta_fraction)
+            policy = {
+                "coverage_budget": budget,
+                "delta_fraction": delta_fraction,
+                "selection_kind": "high_wind_detector",
+                "inference_feature_names": tuple(train.attrs.get("inference_feature_names", ())),
+            }
+            if best is None or key > best[0]:
+                best = (key, policy)
+    if best is None:
+        raise AssertionError("Frozen V5.1 policy grid is empty")
+    return best[1]
+
+
+def _select_global_policy(train: pd.DataFrame) -> dict[str, object]:
+    selected = pd.Series(True, index=train.index, dtype=bool)
+    best: tuple[tuple[float, float, float, float], float] | None = None
+    for delta_fraction in CORRECTION_GRID:
+        _, metrics = _policy_metrics(train, selected, delta_fraction)
+        key = _objective(metrics, delta_fraction)
+        if best is None or key > best[0]:
+            best = (key, delta_fraction)
+    if best is None:
+        raise AssertionError("Frozen V5.1 global policy grid is empty")
+    return {
+        "coverage_budget": 1.0,
+        "delta_fraction": best[1],
+        "selection_kind": "global_constant",
+        "inference_feature_names": (),
+    }
+
+
+def _action_guard(
+    before: pd.DataFrame,
+    after: pd.DataFrame,
+    action_catalog: pd.DataFrame,
+) -> tuple[int, float]:
+    target = str(before["target"].iloc[0])
+    timestamps = pd.to_datetime(before["forecast_kst_dtm"])
+    year_month = timestamps.dt.strftime("%Y-%m")
+    gains = []
+    for cohort in action_catalog.loc[action_catalog["target"].eq(target)].to_dict("records"):
+        mask = year_month.eq(str(cohort["year_month"]))
+        if not mask.any():
+            continue
+        before_metrics = summarize_official_metrics(before.loc[mask])
+        after_metrics = summarize_official_metrics(after.loc[mask])
+        gains.append(float(after_metrics["official_score"] - before_metrics["official_score"]))
+    return len(gains), min(gains) if gains else float("nan")
+
+
+def _nested_record(
+    valid: pd.DataFrame,
+    action_catalog: pd.DataFrame,
+    *,
+    target: str,
+    train_block: str,
+    valid_block: str,
+    evaluation_kind: str,
+    policy: dict[str, object],
+    selected: pd.Series,
+    feature_columns: Sequence[str],
+) -> dict[str, object]:
+    delta_fraction = float(policy["delta_fraction"])
+    after, metrics = _policy_metrics(valid, selected, delta_fraction)
+    action_count, worst_action = _action_guard(valid, after, action_catalog)
+    selected_rows = int(pd.Series(selected, index=valid.index).sum())
+    return {
+        "target": target,
+        "train_block": train_block,
+        "valid_block": valid_block,
+        "evaluation_kind": evaluation_kind,
+        "evaluable": True,
+        "coverage_budget": float(policy["coverage_budget"]),
+        "delta_fraction": delta_fraction,
+        "selection_kind": str(policy["selection_kind"]),
+        "feature_columns": "|".join(feature_columns),
+        "official_rows": int(len(valid)),
+        "selected_rows": selected_rows,
+        "selected_coverage": selected_rows / len(valid) if len(valid) else 0.0,
+        "correction_direction": "down" if delta_fraction < 0 else "up" if delta_fraction > 0 else "none",
+        **metrics,
+        "action_cohort_count": action_count,
+        "worst_action_cohort_score_gain": worst_action,
+        "not_evaluable_reason": "",
+    }
+
+
+def _not_evaluable_records(
+    target: str,
+    train_block: str,
+    valid_block: str,
+    reason: str,
+    features: Sequence[str],
+) -> list[dict[str, object]]:
+    rows = []
+    for kind in ("candidate", "global_constant", "random_budget", "no_correction"):
+        rows.append(
+            {
+                "target": target,
+                "train_block": train_block,
+                "valid_block": valid_block,
+                "evaluation_kind": kind,
+                "evaluable": False,
+                "coverage_budget": float("nan"),
+                "delta_fraction": float("nan"),
+                "selection_kind": kind,
+                "feature_columns": "|".join(features),
+                "official_rows": 0,
+                "selected_rows": 0,
+                "selected_coverage": float("nan"),
+                "correction_direction": "not_evaluable",
+                "official_score_gain": float("nan"),
+                "official_ficr_gain": float("nan"),
+                "one_minus_nmae_delta": float("nan"),
+                "migration_net": float("nan"),
+                "action_cohort_count": 0,
+                "worst_action_cohort_score_gain": float("nan"),
+                "not_evaluable_reason": reason,
+            }
+        )
+    return rows
+
+
+def evaluate_high_wind_nested(
+    context: pd.DataFrame,
+    action_catalog: pd.DataFrame,
+) -> pd.DataFrame:
+    required = {
+        "target",
+        "fold_id",
+        "forecast_kst_dtm",
+        "actual",
+        "prediction",
+        "scada_wind_speed",
+    }
+    missing = required.difference(context.columns)
+    if missing:
+        raise ValueError(f"Nested high-wind context is missing columns: {sorted(missing)}")
+    working = context.copy()
+    working["forecast_kst_dtm"] = pd.to_datetime(working["forecast_kst_dtm"])
+    if "is_official" not in working:
+        capacity = working["target"].map(CAPACITY_KWH).astype(float)
+        working["is_official"] = working["actual"] >= 0.10 * capacity
+    if "feature_ready" not in working:
+        working["feature_ready"] = True
+    working = working.loc[working["is_official"] & working["feature_ready"]].copy()
+    features = _detector_features(working)
+    rows: list[dict[str, object]] = []
+    for target, target_rows in working.groupby("target", sort=True):
+        for train_block, valid_block, train, valid in _forward_fold_splits(target_rows):
+            train = train.copy()
+            train.attrs["inference_feature_names"] = features
+            inner_scores = inner_detector_scores(train, features)
+            if inner_scores is None:
+                rows.extend(
+                    _not_evaluable_records(
+                        str(target), train_block, valid_block, "inner_detector_not_evaluable", features
+                    )
+                )
+                continue
+            usable = inner_scores.notna()
+            if not usable.any():
+                rows.extend(
+                    _not_evaluable_records(
+                        str(target), train_block, valid_block, "inner_detector_has_no_scores", features
+                    )
+                )
+                continue
+            policy_train = train.loc[usable].copy()
+            policy_train.attrs["inference_feature_names"] = features
+            policy = select_gated_policy(policy_train, inner_scores.loc[usable])
+            global_policy = _select_global_policy(policy_train)
+            threshold = float(train["scada_wind_speed"].quantile(0.90))
+            teacher_label = train["scada_wind_speed"].ge(threshold)
+            if teacher_label.nunique() < 2:
+                rows.extend(
+                    _not_evaluable_records(
+                        str(target), train_block, valid_block, "outer_teacher_has_one_class", features
+                    )
+                )
+                continue
+            detector = fit_operational_detector(train, teacher_label, features)
+            valid_score = pd.Series(detector.predict_probability(valid), index=valid.index, dtype=float)
+            candidate_selection = _score_selection(valid, valid_score, float(policy["coverage_budget"]))
+            random_selection = stable_hash_selection(valid, float(policy["coverage_budget"]))
+            all_selection = pd.Series(True, index=valid.index, dtype=bool)
+            no_selection = pd.Series(False, index=valid.index, dtype=bool)
+            rows.extend(
+                [
+                    _nested_record(
+                        valid,
+                        action_catalog,
+                        target=str(target),
+                        train_block=train_block,
+                        valid_block=valid_block,
+                        evaluation_kind="candidate",
+                        policy=policy,
+                        selected=candidate_selection,
+                        feature_columns=features,
+                    ),
+                    _nested_record(
+                        valid,
+                        action_catalog,
+                        target=str(target),
+                        train_block=train_block,
+                        valid_block=valid_block,
+                        evaluation_kind="global_constant",
+                        policy=global_policy,
+                        selected=all_selection,
+                        feature_columns=features,
+                    ),
+                    _nested_record(
+                        valid,
+                        action_catalog,
+                        target=str(target),
+                        train_block=train_block,
+                        valid_block=valid_block,
+                        evaluation_kind="random_budget",
+                        policy={**policy, "selection_kind": "random_budget"},
+                        selected=random_selection,
+                        feature_columns=features,
+                    ),
+                    _nested_record(
+                        valid,
+                        action_catalog,
+                        target=str(target),
+                        train_block=train_block,
+                        valid_block=valid_block,
+                        evaluation_kind="no_correction",
+                        policy={
+                            "coverage_budget": 0.0,
+                            "delta_fraction": 0.0,
+                            "selection_kind": "no_correction",
+                        },
+                        selected=no_selection,
+                        feature_columns=features,
+                    ),
+                ]
+            )
+    return pd.DataFrame(rows, columns=NESTED_POLICY_COLUMNS)
