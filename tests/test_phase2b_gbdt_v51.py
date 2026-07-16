@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from hashlib import sha256
+import json
 
 import numpy as np
 import pandas as pd
@@ -9,11 +11,14 @@ import pytest
 import phase2b_gbdt_v51 as phase2b
 from phase2b_gbdt_v51 import (
     action_cohort_catalog,
+    build_v51_freeze,
     derive_official_peak_catalog,
     evaluate_high_wind_nested,
     inner_detector_scores,
+    phase3_reopening_decision,
     stable_hash_selection,
     summarize_peak_actionability,
+    validate_v51_freeze,
     validate_v51_inference_features,
 )
 
@@ -283,3 +288,86 @@ def test_inner_detector_scores_only_fill_forward_validation_dates(
     assert scores is not None
     assert int(scores.notna().sum()) == 120
     assert scores.iloc[:40].isna().all()
+
+
+PASSING_REOPEN_RECORD = {
+    "evaluable_folds": 2,
+    "fold_directions": "down",
+    "mean_score_gain": 0.0004,
+    "mean_ficr_gain": 0.0007,
+    "worst_score_gain": -0.0004,
+    "mean_nmae_delta": -0.0004,
+    "migration_net": 0.0001,
+    "action_cohort_count": 1,
+    "worst_action_cohort_score_gain": -0.001,
+    "control_score_advantage": 0.0004,
+    "control_ficr_advantage": 0.0007,
+    "prior_detector_status": "strong_pass",
+}
+
+
+@pytest.mark.parametrize(
+    ("updates", "expected"),
+    [
+        ({"mean_score_gain": 0.00029, "mean_ficr_gain": 0.00059}, "diagnostic_only"),
+        ({"mean_score_gain": 0.00029, "mean_ficr_gain": 0.00061}, "open_for_phase3"),
+        ({"worst_score_gain": -0.00051}, "diagnostic_only"),
+        ({"mean_nmae_delta": -0.00051}, "diagnostic_only"),
+        ({"migration_net": 0.0}, "diagnostic_only"),
+        (
+            {"control_score_advantage": 0.00029, "control_ficr_advantage": 0.00059},
+            "diagnostic_only",
+        ),
+        ({"fold_directions": "down|up"}, "diagnostic_only"),
+        ({"evaluable_folds": 1}, "insufficient_temporal_evidence"),
+        ({"action_cohort_count": 0}, "insufficient_temporal_evidence"),
+        ({"prior_detector_status": "closed"}, "closed"),
+    ],
+)
+def test_phase3_reopening_gate(updates: dict[str, object], expected: str) -> None:
+    record = {**PASSING_REOPEN_RECORD, **updates}
+    assert phase3_reopening_decision(record)["status"] == expected
+
+
+def test_v51_freeze_references_but_does_not_modify_parent(tmp_path: Path) -> None:
+    parent = tmp_path / "parent.json"
+    parent.write_text(
+        json.dumps(
+            {
+                "freeze_version": "v5",
+                "actual_closures": [
+                    {"hypothesis_id": "one", "status": "CLOSED_BY_ACTUAL"},
+                    {"hypothesis_id": "two", "status": "CLOSED_BY_ACTUAL"},
+                    {"hypothesis_id": "three", "status": "CLOSED_BY_ACTUAL"},
+                ],
+            },
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+    peak = tmp_path / "peak.csv"
+    peak.write_text("target,criterion\nkpx_group_1,score_peak\n", encoding="utf-8")
+    nested = tmp_path / "nested.csv"
+    nested.write_text(
+        "target,feature_columns\nkpx_group_1,gfs_local_wind|month\n",
+        encoding="utf-8",
+    )
+    summary = pd.DataFrame(
+        [
+            {
+                "target": "kpx_group_1",
+                **PASSING_REOPEN_RECORD,
+                "selected_policies": "F2:0.1/-0.01|F3:0.1/-0.01",
+                "status": "open_for_phase3",
+                "reason": "all gates passed",
+            }
+        ]
+    )
+    before = parent.read_bytes()
+
+    payload = build_v51_freeze(parent, peak, nested, summary)
+
+    assert parent.read_bytes() == before
+    assert payload["parent_v5_freeze_sha256"] == sha256(before).hexdigest()
+    assert payload["actual_closures"] == json.loads(before)["actual_closures"]
+    validate_v51_freeze(payload)

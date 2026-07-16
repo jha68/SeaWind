@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from hashlib import sha256
+import json
+from pathlib import Path
 import re
 from typing import Final
 
@@ -102,6 +104,26 @@ NESTED_POLICY_COLUMNS: Final[tuple[str, ...]] = (
     "action_cohort_count",
     "worst_action_cohort_score_gain",
     "not_evaluable_reason",
+)
+ACTIONABILITY_SUMMARY_COLUMNS: Final[tuple[str, ...]] = (
+    "target",
+    "prior_detector_status",
+    "evaluable_folds",
+    "fold_directions",
+    "mean_score_gain",
+    "mean_ficr_gain",
+    "worst_score_gain",
+    "mean_nmae_delta",
+    "migration_net",
+    "action_cohort_count",
+    "worst_action_cohort_score_gain",
+    "global_mean_score_gain",
+    "global_mean_ficr_gain",
+    "control_score_advantage",
+    "control_ficr_advantage",
+    "selected_policies",
+    "status",
+    "reason",
 )
 
 
@@ -719,3 +741,222 @@ def evaluate_high_wind_nested(
                 ]
             )
     return pd.DataFrame(rows, columns=NESTED_POLICY_COLUMNS)
+
+
+def phase3_reopening_decision(record: Mapping[str, object]) -> dict[str, str]:
+    evaluable_folds = int(record.get("evaluable_folds", 0))
+    action_cohort_count = int(record.get("action_cohort_count", 0))
+    if evaluable_folds < 2:
+        return {
+            "status": "insufficient_temporal_evidence",
+            "reason": "both forward outer folds were not evaluable",
+        }
+    if action_cohort_count < 1:
+        return {
+            "status": "insufficient_temporal_evidence",
+            "reason": "no action cohort occurred in the outer validation evidence",
+        }
+    if str(record.get("prior_detector_status", "")) != "strong_pass":
+        return {"status": "closed", "reason": "prior high-wind detector strong gate was not retained"}
+
+    directions = {
+        value
+        for value in str(record.get("fold_directions", "")).split("|")
+        if value and value not in {"none", "not_evaluable"}
+    }
+    checks = {
+        "fold_direction": len(directions) == 1,
+        "material_gain": (
+            float(record.get("mean_score_gain", float("-inf"))) >= 0.0003
+            or float(record.get("mean_ficr_gain", float("-inf"))) >= 0.0006
+        ),
+        "worst_fold": float(record.get("worst_score_gain", float("-inf"))) >= -0.0005,
+        "nmae_guard": float(record.get("mean_nmae_delta", float("-inf"))) >= -0.0005,
+        "migration": float(record.get("migration_net", 0.0)) > 0.0,
+        "action_cohort_guard": (
+            float(record.get("worst_action_cohort_score_gain", float("-inf"))) >= -0.0020
+        ),
+        "matched_control": (
+            float(record.get("control_score_advantage", float("-inf"))) >= 0.0003
+            or float(record.get("control_ficr_advantage", float("-inf"))) >= 0.0006
+        ),
+    }
+    failed = [name for name, passed in checks.items() if not passed]
+    if failed:
+        return {
+            "status": "diagnostic_only",
+            "reason": "failed correction gates: " + ", ".join(failed),
+        }
+    return {"status": "open_for_phase3", "reason": "all frozen V5.1 reopening gates passed"}
+
+
+def summarize_high_wind_actionability(
+    nested: pd.DataFrame,
+    prior_detector: pd.DataFrame,
+) -> pd.DataFrame:
+    required = set(NESTED_POLICY_COLUMNS)
+    missing = required.difference(nested.columns)
+    if missing:
+        raise ValueError(f"Nested evidence is missing columns: {sorted(missing)}")
+    rows: list[dict[str, object]] = []
+    targets = sorted(set(nested["target"].astype(str)))
+    for target in targets:
+        target_rows = nested.loc[nested["target"].eq(target)]
+        candidate = target_rows.loc[
+            target_rows["evaluation_kind"].eq("candidate") & target_rows["evaluable"].astype(bool)
+        ].copy()
+        global_control = target_rows.loc[
+            target_rows["evaluation_kind"].eq("global_constant")
+            & target_rows["evaluable"].astype(bool)
+        ].copy()
+        candidate = candidate.sort_values("valid_block")
+        global_control = global_control.sort_values("valid_block")
+        prior = prior_detector.loc[prior_detector["target"].eq(target)] if "target" in prior_detector else pd.DataFrame()
+        prior_statuses = set(prior.get("gate_status", pd.Series(dtype=str)).dropna().astype(str))
+        prior_status = "strong_pass" if prior_statuses == {"strong_pass"} else (
+            "missing" if not prior_statuses else "|".join(sorted(prior_statuses))
+        )
+        action_values = pd.to_numeric(
+            candidate["worst_action_cohort_score_gain"], errors="coerce"
+        ).dropna()
+        fold_directions = "|".join(sorted(set(candidate["correction_direction"].astype(str))))
+        global_score = float(global_control["official_score_gain"].mean()) if len(global_control) else float("nan")
+        global_ficr = float(global_control["official_ficr_gain"].mean()) if len(global_control) else float("nan")
+        record: dict[str, object] = {
+            "target": target,
+            "prior_detector_status": prior_status,
+            "evaluable_folds": int(candidate["valid_block"].nunique()),
+            "fold_directions": fold_directions,
+            "mean_score_gain": float(candidate["official_score_gain"].mean()) if len(candidate) else float("nan"),
+            "mean_ficr_gain": float(candidate["official_ficr_gain"].mean()) if len(candidate) else float("nan"),
+            "worst_score_gain": float(candidate["official_score_gain"].min()) if len(candidate) else float("nan"),
+            "mean_nmae_delta": float(candidate["one_minus_nmae_delta"].mean()) if len(candidate) else float("nan"),
+            "migration_net": float(candidate["migration_net"].mean()) if len(candidate) else float("nan"),
+            "action_cohort_count": int(candidate["action_cohort_count"].sum()) if len(candidate) else 0,
+            "worst_action_cohort_score_gain": float(action_values.min()) if len(action_values) else float("nan"),
+            "global_mean_score_gain": global_score,
+            "global_mean_ficr_gain": global_ficr,
+            "control_score_advantage": (
+                float(candidate["official_score_gain"].mean()) - global_score
+                if len(candidate) and np.isfinite(global_score)
+                else float("nan")
+            ),
+            "control_ficr_advantage": (
+                float(candidate["official_ficr_gain"].mean()) - global_ficr
+                if len(candidate) and np.isfinite(global_ficr)
+                else float("nan")
+            ),
+            "selected_policies": " | ".join(
+                f"{row.valid_block}:budget={row.coverage_budget:.2f},delta={row.delta_fraction:+.3f}"
+                for row in candidate.itertuples()
+            ),
+        }
+        decision = phase3_reopening_decision(record)
+        record.update(decision)
+        rows.append(record)
+    return pd.DataFrame(rows, columns=ACTIONABILITY_SUMMARY_COLUMNS)
+
+
+def _json_safe(value: object) -> object:
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, (np.integer,)):
+        return int(value)
+    if isinstance(value, (np.floating, float)):
+        return None if not np.isfinite(float(value)) else float(value)
+    if isinstance(value, (np.bool_,)):
+        return bool(value)
+    if pd.isna(value):
+        return None
+    return value
+
+
+def _freeze_hash(payload: Mapping[str, object]) -> str:
+    without_self_hash = {key: value for key, value in payload.items() if key != "freeze_sha256"}
+    encoded = json.dumps(
+        _json_safe(without_self_hash),
+        ensure_ascii=False,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return sha256(encoded).hexdigest()
+
+
+def build_v51_freeze(
+    parent_freeze_path: Path,
+    peak_path: Path,
+    nested_path: Path,
+    summary: pd.DataFrame,
+) -> dict[str, object]:
+    parent_bytes = Path(parent_freeze_path).read_bytes()
+    parent = json.loads(parent_bytes)
+    nested = pd.read_csv(nested_path)
+    feature_allowlist: set[str] = set()
+    if "feature_columns" in nested:
+        for value in nested["feature_columns"].dropna().astype(str):
+            feature_allowlist.update(part for part in value.split("|") if part)
+    validate_v51_inference_features(sorted(feature_allowlist))
+    branches = [_json_safe(record) for record in summary.to_dict("records")]
+    open_slots = sum(record.get("status") == "open_for_phase3" for record in branches)
+    payload: dict[str, object] = {
+        "freeze_version": "gbdt-v5.1-phase2b",
+        "status": "frozen",
+        "parent_v5_freeze_sha256": sha256(parent_bytes).hexdigest(),
+        "source_evidence_sha256": {
+            Path(peak_path).name: sha256(Path(peak_path).read_bytes()).hexdigest(),
+            Path(nested_path).name: sha256(Path(nested_path).read_bytes()).hexdigest(),
+        },
+        "anchor": {
+            "run_id": "gbdt_weighted_ensemble_v3",
+            "canonical_oof_rows": 48_265,
+            "canonical_oof_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+            "official_eligibility": "actual >= 0.10 * capacity",
+        },
+        "inference_feature_allowlist": sorted(feature_allowlist),
+        "actual_closures": parent.get("actual_closures", []),
+        "branches": branches,
+        "phase3_authorized_slots": int(open_slots),
+        "run_budget": {
+            "forecast_training_runs": 0,
+            "submission_files": 0,
+            "public_submissions": 0,
+            "phase3_max_target_slots": 3,
+        },
+    }
+    payload["freeze_sha256"] = _freeze_hash(payload)
+    validate_v51_freeze(payload)
+    return payload
+
+
+def validate_v51_freeze(payload: Mapping[str, object]) -> None:
+    required = {
+        "freeze_version",
+        "parent_v5_freeze_sha256",
+        "source_evidence_sha256",
+        "anchor",
+        "actual_closures",
+        "branches",
+        "phase3_authorized_slots",
+        "freeze_sha256",
+    }
+    missing = required.difference(payload)
+    if missing:
+        raise ValueError(f"V5.1 freeze is missing fields: {sorted(missing)}")
+    if str(payload["freeze_version"]) != "gbdt-v5.1-phase2b":
+        raise ValueError("Unexpected V5.1 freeze version")
+    if str(payload["freeze_sha256"]) != _freeze_hash(payload):
+        raise ValueError("V5.1 freeze self-hash mismatch")
+    if len(str(payload["parent_v5_freeze_sha256"])) != 64:
+        raise ValueError("Parent V5 freeze hash is invalid")
+    branches = list(payload["branches"])
+    targets = [str(branch.get("target")) for branch in branches]
+    if len(targets) != len(set(targets)):
+        raise ValueError("V5.1 freeze contains duplicate target branches")
+    open_slots = sum(branch.get("status") == "open_for_phase3" for branch in branches)
+    if open_slots > 3 or int(payload["phase3_authorized_slots"]) != open_slots:
+        raise ValueError("V5.1 Phase 3 slot count is invalid")
+    validate_v51_inference_features(list(payload.get("inference_feature_allowlist", [])))
+    json.dumps(_json_safe(dict(payload)), ensure_ascii=False, allow_nan=False, sort_keys=True)
