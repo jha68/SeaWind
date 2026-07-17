@@ -787,6 +787,54 @@ def test_artifact_publisher_validates_complete_staged_bundle(tmp_path, corruptor
     assert not list(tmp_path.rglob("*.tmp"))
 
 
+def test_artifact_publisher_accepts_nonzero_near_tolerance_csv_round_trip(tmp_path):
+    replay = _module()
+    parity, blocks, masked = _artifact_frames()
+    anchor_prediction = 12_345.6789012345
+    replay_prediction = anchor_prediction + 8.99e-10
+    parity = parity.assign(
+        anchor_prediction=anchor_prediction,
+        replay_prediction=replay_prediction,
+        prediction_delta_kwh=replay_prediction - anchor_prediction,
+    )
+
+    destination = replay._publish_artifacts(tmp_path, parity, blocks, masked)
+
+    published = pd.read_csv(destination / "parity.csv")
+    assert published.loc[0, "prediction_delta_kwh"] != 0.0
+    assert abs(
+        published.loc[0, "replay_prediction"]
+        - published.loc[0, "anchor_prediction"]
+    ) <= published.loc[0, "atol_kwh"]
+
+
+@pytest.mark.parametrize(
+    ("evaluation_fold_id", "prototype_fold_id"),
+    [
+        ("G12-F1", "F1"),
+        ("G12-F2", "F2"),
+        ("G12-F4", "pre_oof"),
+    ],
+)
+def test_artifact_publisher_rejects_prototype_outside_evaluation_history(
+    tmp_path, evaluation_fold_id, prototype_fold_id
+):
+    replay = _module()
+    parity, blocks, masked = _artifact_frames()
+    parity = parity.assign(fold_id=evaluation_fold_id)
+    blocks = blocks.assign(
+        evaluation_fold_id=evaluation_fold_id,
+        prototype_fold_id=prototype_fold_id,
+    )
+    masked = masked.assign(fold_id=evaluation_fold_id)
+
+    with pytest.raises(ValueError, match="evaluation history"):
+        replay._publish_artifacts(tmp_path, parity, blocks, masked)
+
+    assert not (tmp_path / "reports/artifacts/gbdt_v7_lgb_masked_replay").exists()
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
 def test_artifact_publisher_rechecks_destination_after_validation(monkeypatch, tmp_path):
     replay = _module()
     destination = tmp_path / "reports/artifacts/gbdt_v7_lgb_masked_replay"

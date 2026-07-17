@@ -1173,8 +1173,12 @@ def _validate_staged_artifacts(staging: Path) -> None:
         parity["replay_prediction"].to_numpy(dtype=float)
         - parity["anchor_prediction"].to_numpy(dtype=float)
     )
-    if not np.array_equal(
-        observed_delta, parity["prediction_delta_kwh"].to_numpy(dtype=float)
+    stored_delta = parity["prediction_delta_kwh"].to_numpy(dtype=float)
+    if not np.allclose(
+        observed_delta,
+        stored_delta,
+        rtol=8.0 * np.finfo(float).eps,
+        atol=0.0,
     ):
         raise ValueError("staged parity prediction deltas do not reconcile")
     if (
@@ -1206,10 +1210,17 @@ def _validate_staged_artifacts(staging: Path) -> None:
         raise ValueError("staged mask blocks contain missing identity fields")
     if not blocks["source"].astype(str).str.upper().isin(("GFS", "LDAPS")).all():
         raise ValueError("staged mask blocks contain an invalid source")
-    if not blocks["prototype_fold_id"].astype(str).isin(
-        ("pre_oof", "F1", "F2")
-    ).all():
-        raise ValueError("staged mask blocks contain a future/arbitrary prototype fold")
+    for evaluation_fold_id, prototype_fold_id in blocks[
+        ["evaluation_fold_id", "prototype_fold_id"]
+    ].astype(str).itertuples(index=False, name=None):
+        evaluation_suffix = evaluation_fold_id.rsplit("-", 1)[-1]
+        allowed_history = REPLAY_HISTORY_FOLDS.get(evaluation_suffix)
+        if allowed_history is None or prototype_fold_id not in allowed_history:
+            raise ValueError(
+                "staged mask block prototype falls outside evaluation history: "
+                f"evaluation_fold_id={evaluation_fold_id!r}, "
+                f"prototype_fold_id={prototype_fold_id!r}"
+            )
 
     _require_finite_columns(
         masked, ("actual", "prediction", "capacity"), "masked predictions"
