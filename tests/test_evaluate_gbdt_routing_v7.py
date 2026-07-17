@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -12,8 +13,11 @@ from evaluate_gbdt_routing_v7 import (
     assert_same_evaluation_keys,
     build_forward_nested_decision,
     coverage_shift_guard,
+    hard_cohort_guard,
     missingness_promotion_decision,
+    main,
     official_metrics_on_keys,
+    passes_materiality_threshold,
     pooled_confirmatory_delta,
     prediction_volume_delta,
     select_policy,
@@ -45,20 +49,47 @@ def _rows(policy, fold, predictions, *, route="normal", actual=None, capacity=No
 
 @pytest.fixture
 def policy_metrics():
-    return pd.DataFrame(
-        [
-            {"policy": "anchor", "fold": fold, "official_delta": 0.0, "ficr_delta": 0.0}
-            for fold in ("F1", "F2", "F3")
-        ]
-        + [
-            {"policy": "safe", "fold": "F1", "official_delta": 0.0010, "ficr_delta": 0.0010},
-            {"policy": "safe", "fold": "F2", "official_delta": 0.0008, "ficr_delta": 0.0007},
-            {"policy": "safe", "fold": "F3", "official_delta": -0.0020, "ficr_delta": -0.0020},
-            {"policy": "leaky", "fold": "F1", "official_delta": 0.0005, "ficr_delta": 0.0007},
-            {"policy": "leaky", "fold": "F2", "official_delta": 0.1000, "ficr_delta": 0.1000},
-            {"policy": "leaky", "fold": "F3", "official_delta": 0.2000, "ficr_delta": 0.2000},
-        ]
-    )
+    rows = [
+        ("anchor", fold, 0.0, 0.0)
+        for fold in ("F1", "F2", "F3")
+    ] + [
+        ("safe", "F1", 0.0010, 0.0010),
+        ("safe", "F2", 0.0008, 0.0007),
+        ("safe", "F3", -0.0020, -0.0020),
+        ("leaky", "F1", 0.0005, 0.0007),
+        ("leaky", "F2", 0.1000, 0.1000),
+        ("leaky", "F3", 0.2000, 0.2000),
+    ]
+    output = []
+    for policy, fold, official_delta, ficr_delta in rows:
+        official_rows = 100
+        actual_mass = 1_000.0
+        anchor_abs_sum = 10.0
+        anchor_settlement = 2_000.0
+        one_minus_nmae_delta = 2.0 * official_delta - ficr_delta
+        output.append(
+            {
+                "policy": policy,
+                "fold": fold,
+                "official_delta": official_delta,
+                "ficr_delta": ficr_delta,
+                "official_rows": official_rows,
+                "official_actual_mass": actual_mass,
+                "candidate_absolute_error_rate_sum": (
+                    anchor_abs_sum - one_minus_nmae_delta * official_rows
+                ),
+                "anchor_absolute_error_rate_sum": anchor_abs_sum,
+                "candidate_settlement_value": (
+                    anchor_settlement + ficr_delta * 4.0 * actual_mass
+                ),
+                "anchor_settlement_value": anchor_settlement,
+                "migration_net": ficr_delta,
+                "intervention_coverage": 0.10,
+                "mean_absolute_prediction_delta": abs(official_delta),
+                "promotion_eligible": True,
+            }
+        )
+    return pd.DataFrame(output)
 
 
 def test_forward_nested_selection_uses_history_only(policy_metrics):
@@ -70,6 +101,38 @@ def test_forward_nested_selection_uses_history_only(policy_metrics):
     assert f2["selected_policy"] == "safe"
     assert f3["selected_policy"] == "leaky"
     assert "F3" not in f3["selection_metrics"]
+
+
+def test_forward_selection_rejects_incomplete_duplicate_and_ineligible_policy_history(
+    policy_metrics,
+):
+    incomplete = policy_metrics.loc[
+        ~(
+            policy_metrics["policy"].eq("leaky")
+            & policy_metrics["fold"].eq("F2")
+        )
+    ].copy()
+    incomplete.loc[
+        incomplete["policy"].eq("leaky"), "official_delta"
+    ] = 100.0
+    selected = select_policy(
+        incomplete, history_folds=("F1", "F2"), evaluation_fold="F3"
+    )
+    assert selected["selected_policy"] != "leaky"
+
+    duplicated = pd.concat([policy_metrics, policy_metrics.iloc[[0]]], ignore_index=True)
+    with pytest.raises(ValueError, match="duplicate policy/fold"):
+        select_policy(
+            duplicated, history_folds=("F1", "F2"), evaluation_fold="F3"
+        )
+
+    ineligible = policy_metrics.copy()
+    ineligible.loc[ineligible["policy"].eq("leaky"), "promotion_eligible"] = False
+    ineligible.loc[ineligible["policy"].eq("leaky"), "official_delta"] = 100.0
+    selected = select_policy(
+        ineligible, history_folds=("F1", "F2"), evaluation_fold="F3"
+    )
+    assert selected["selected_policy"] != "leaky"
 
 
 def test_candidate_anchor_require_exact_keys_actual_and_capacity_on_f2_f3():
@@ -129,20 +192,11 @@ def test_migration_delta_reconciles_actual_weighted_ficr():
 
 
 def test_pooled_confirmatory_gate_accepts_total_or_ficr_threshold():
-    anchor = pd.concat([_rows("anchor", "F2", [90]), _rows("anchor", "F3", [90])])
-    candidate = anchor.assign(policy="candidate", prediction=90.0)
-
-    by_total = pooled_confirmatory_delta(candidate, anchor, metric_overrides={"official_delta": 0.0003})
-    by_ficr = pooled_confirmatory_delta(candidate, anchor, metric_overrides={"ficr_delta": 0.0006})
-    below = pooled_confirmatory_delta(
-        candidate,
-        anchor,
-        metric_overrides={"official_delta": 0.000299, "ficr_delta": 0.000599},
-    )
-
-    assert by_total["passes_pooled_threshold"] is True
-    assert by_ficr["passes_pooled_threshold"] is True
-    assert below["passes_pooled_threshold"] is False
+    assert passes_materiality_threshold(0.0003, 0.0)
+    assert passes_materiality_threshold(0.0, 0.0006)
+    assert not passes_materiality_threshold(0.000299, 0.000599)
+    with pytest.raises(ValueError, match="finite"):
+        passes_materiality_threshold(np.nan, 0.001)
 
 
 def test_prediction_volume_delta_is_absolute_and_capped_at_five_percent():
@@ -155,7 +209,7 @@ def test_prediction_volume_delta_is_absolute_and_capped_at_five_percent():
 def test_missingness_requires_nonnegative_f2_and_f3_and_coverage_gate():
     passing = {
         "fold_metrics": {"F2": {"official_delta": 0.0}, "F3": {"official_delta": 0.0001}},
-        "pooled": {"passes_pooled_threshold": True},
+        "pooled": {"official_delta": 0.0003, "ficr_delta": 0.0},
         "natural_evidence_status": "PROMOTION_EVIDENCE_READY",
         "normal_prediction_parity": True,
         "synthetic_baseline_guard_pass": True,
@@ -169,6 +223,16 @@ def test_missingness_requires_nonnegative_f2_and_f3_and_coverage_gate():
     assert decision["promote"] is False
     assert "F3_NONNEGATIVE" in decision["failed_gates"]
 
+    nonfinite = json.loads(json.dumps(passing))
+    nonfinite["fold_metrics"]["F3"]["official_delta"] = float("nan")
+    assert missingness_promotion_decision(nonfinite, coverage)["promote"] is False
+    assert missingness_promotion_decision(passing, {})["promote"] is False
+    safety = missingness_promotion_decision(
+        {"natural_evidence_status": "SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE"},
+        {},
+    )
+    assert safety["status"] == SAFETY_ONLY
+
 
 def test_arbitration_frozen_worst_target_hard_cohort_and_volume_gates():
     stage = {
@@ -176,7 +240,7 @@ def test_arbitration_frozen_worst_target_hard_cohort_and_volume_gates():
             "F2": {"official_delta": 0.0001},
             "F3": {"official_delta": 0.0001},
         },
-        "pooled": {"passes_pooled_threshold": True},
+        "pooled": {"official_delta": 0.0003, "ficr_delta": 0.0},
         "normal_low_gap_parity": True,
     }
     guards = {
@@ -197,6 +261,11 @@ def test_arbitration_frozen_worst_target_hard_cohort_and_volume_gates():
         failed = dict(guards, **{field: value})
         assert arbitration_promotion_decision(stage, failed)["promote"] is False
 
+    nonfinite = dict(guards, worst_target_delta=float("nan"))
+    assert arbitration_promotion_decision(stage, nonfinite)["promote"] is False
+    non_boolean = dict(guards, correction_cap_pass=float("nan"))
+    assert arbitration_promotion_decision(stage, non_boolean)["promote"] is False
+
     assert arbitration_promotion_decision(
         {**stage, "normal_low_gap_parity": False}, guards
     )["promote"] is False
@@ -204,6 +273,28 @@ def test_arbitration_frozen_worst_target_hard_cohort_and_volume_gates():
     negative_f3 = json.loads(json.dumps(stage))
     negative_f3["fold_metrics"]["F3"]["official_delta"] = -1e-12
     assert arbitration_promotion_decision(negative_f3, guards)["promote"] is False
+
+
+def test_hard_cohort_guard_requires_anchor_owned_matching_evidence():
+    anchor = _rows("anchor", "F2", [95.0, 93.0]).assign(
+        is_hard_cohort=[True, False]
+    )
+    candidate = anchor.assign(policy="candidate", prediction=[96.0, 93.0])
+    result = hard_cohort_guard(candidate, anchor)
+    assert result["hard_cohort_evidence_ready"] is True
+    assert np.isfinite(result["hard_cohort_ficr_delta"])
+
+    missing = hard_cohort_guard(
+        candidate.drop(columns="is_hard_cohort"),
+        anchor.drop(columns="is_hard_cohort"),
+    )
+    assert missing["hard_cohort_evidence_ready"] is False
+    assert np.isnan(missing["hard_cohort_ficr_delta"])
+
+    changed = candidate.copy()
+    changed["is_hard_cohort"] = [False, True]
+    with pytest.raises(ValueError, match="frozen anchor"):
+        hard_cohort_guard(changed, anchor)
 
 
 def test_unavailable_consensus_is_a_normal_arbitration_closure():
@@ -223,14 +314,22 @@ def test_coverage_guard_uses_target_route_fold_month_reference_and_absolute_or_r
     dimensions = ["target", "route", "fold", "year_month"]
     oof = pd.DataFrame(
         [
+            ["A", "normal", "F1", "2023-01", 0.49],
             ["A", "normal", "F2", "2024-01", 0.50],
+            ["A", "normal", "F3", "2024-02", 0.51],
+            ["A", "low_gap", "F1", "2023-01", 0.004],
             ["A", "low_gap", "F2", "2024-01", 0.005],
+            ["A", "low_gap", "F3", "2024-02", 0.006],
         ],
         columns=dimensions + ["coverage"],
     )
-    test = oof.copy()
-    test.loc[0, "coverage"] = 0.61  # absolute warning/block
-    test.loc[1, "coverage"] = 0.02  # relative shift is reference-only below 1% OOF
+    test = pd.DataFrame(
+        [
+            ["A", "normal", "2025-01", 0.61],
+            ["A", "low_gap", "2025-01", 0.02],
+        ],
+        columns=["target", "route", "year_month", "coverage"],
+    )
 
     result = coverage_shift_guard(oof, test)
 
@@ -257,3 +356,139 @@ def test_build_decision_separates_natural_and_synthetic_and_hashes_inputs():
     assert decision["score_files"]["natural"] != decision["score_files"]["synthetic"]
     assert decision["natural"]["F1"]["status"] == SAFETY_ONLY
     assert decision["arbitration"]["status"] == INDEPENDENT_CONSENSUS_UNAVAILABLE
+
+
+def _write_closure_cli_inputs(root):
+    configs = root / "configs"
+    analysis = root / "reports/analysis_runs"
+    configs.mkdir(parents=True)
+    analysis.mkdir(parents=True)
+    contract = configs / "gbdt_v7_source_quality_contract.json"
+    contract.write_text(
+        json.dumps(
+            {
+                "version": "gbdt_v7_source_quality_contract_v1",
+                "external_consensus": {
+                    "kpx_group_1": {
+                        "state": INDEPENDENT_CONSENSUS_UNAVAILABLE,
+                        "independent_family_vote_count": 1,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    expert = configs / "gbdt_v7_expert_catalog.json"
+    expert.write_text(
+        json.dumps(
+            {
+                "version": "gbdt_v7_expert_catalog_v1",
+                "state": "READY",
+                "candidates": [],
+                "submission_output_allowed": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    routing = configs / "gbdt_v7_routing_catalog.json"
+    routing.write_text(
+        (Path("configs/gbdt_v7_routing_catalog.json")).read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    decision = analysis / "gbdt_v7_phase0_decision.json"
+    decision.write_text(
+        json.dumps(
+            {
+                "version": "gbdt_v7_phase0_decision_v1",
+                "target_route_evidence": [
+                    {
+                        "target": "kpx_group_1",
+                        "route": "ldaps_missing",
+                        "status": "SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE",
+                        "total_rows": 0,
+                        "total_days": 0,
+                        "total_actual_mass": 0.0,
+                        "F2": {"official_rows": 0, "distinct_days": 0, "actual_mass": 0.0},
+                        "F3": {"official_rows": 0, "distinct_days": 0, "actual_mass": 0.0},
+                    }
+                ],
+                "arbitration_readiness": {
+                    "kpx_group_1": {
+                        "state": INDEPENDENT_CONSENSUS_UNAVAILABLE,
+                        "independent_family_vote_count": 1,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    anchor = root / "anchor.csv"
+    _rows("anchor", "F1", [100.0]).to_csv(anchor, index=False)
+    anchor_lgb = root / "anchor_lgb.csv"
+    _rows("anchor", "F1", [100.0]).to_csv(anchor_lgb, index=False)
+    return contract, expert, routing, anchor, anchor_lgb, decision
+
+
+def test_cli_derives_closure_and_writes_separate_evidence_artifacts(tmp_path):
+    contract, expert, routing, anchor, anchor_lgb, _ = _write_closure_cli_inputs(
+        tmp_path
+    )
+    assert (
+        main(
+            [
+                "--contract",
+                str(contract),
+                "--expert-catalog",
+                str(expert),
+                "--routing-catalog",
+                str(routing),
+                "--anchor-ensemble",
+                str(anchor),
+                "--anchor-lgb",
+                str(anchor_lgb),
+                "--output-root",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+
+    analysis = tmp_path / "reports/analysis_runs"
+    natural = pd.read_csv(analysis / "gbdt_v7_natural_fallback_evaluation.csv")
+    synthetic = pd.read_csv(analysis / "gbdt_v7_synthetic_fallback_evaluation.csv")
+    arbitration = pd.read_parquet(analysis / "gbdt_v7_arbitration_row_audit.parquet")
+    decision = json.loads(
+        (analysis / "gbdt_v7_forward_nested_decisions.json").read_text()
+    )
+    assert natural.loc[0, "status"].startswith("SAFETY_ONLY")
+    assert synthetic.loc[0, "status"] == "SYNTHETIC_BASELINE_UNAVAILABLE"
+    assert set(arbitration["status"]) == {INDEPENDENT_CONSENSUS_UNAVAILABLE}
+    assert decision["natural"]["status"] == SAFETY_ONLY
+    assert decision["arbitration"]["status"] == INDEPENDENT_CONSENSUS_UNAVAILABLE
+
+
+def test_cli_fails_closed_when_phase0_opens_an_unevaluated_branch(tmp_path):
+    contract, expert, routing, anchor, anchor_lgb, decision_path = (
+        _write_closure_cli_inputs(tmp_path)
+    )
+    decision = json.loads(decision_path.read_text())
+    decision["target_route_evidence"][0]["status"] = "PROMOTION_EVIDENCE_READY"
+    decision_path.write_text(json.dumps(decision), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="routed prediction evidence"):
+        main(
+            [
+                "--contract",
+                str(contract),
+                "--expert-catalog",
+                str(expert),
+                "--routing-catalog",
+                str(routing),
+                "--anchor-ensemble",
+                str(anchor),
+                "--anchor-lgb",
+                str(anchor_lgb),
+                "--output-root",
+                str(tmp_path),
+            ]
+        )
