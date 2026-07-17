@@ -9,6 +9,7 @@ clip.
 from __future__ import annotations
 
 from collections.abc import Mapping
+import json
 from types import MappingProxyType
 from typing import Any
 
@@ -20,6 +21,7 @@ from evaluate_gbdt_external_candidates_v6 import (
     fixed_slot_predictions,
 )
 from features_gbdt_v2 import CAPACITY_KWH
+from replay_gbdt_lgb_masking_v7 import REPLAY_HISTORY_FOLDS
 
 
 OOF_KEYS = ("target", "fold_id", "forecast_kst_dtm")
@@ -38,6 +40,7 @@ LGB_ROLES = frozenset(
 EXPERT_ROLES = LGB_ROLES.difference({"P_both_lgb"})
 ANCHOR_ENSEMBLE_ROLE = "P_anchor"
 ANCHOR_LGB_ROLE = "P_both_lgb"
+REPLAY_PARITY_ROLE = "P_both_lgb_replay_parity"
 MAX_CAP_FRACTION = 0.03
 FROZEN_LGB_SLOT_WEIGHTS = MappingProxyType(
     {
@@ -298,33 +301,11 @@ def _aligned_expert_series(
     if missing_roles:
         raise ValueError(f"selected expert coverage is unavailable: {missing_roles}")
 
-    anchor_contract = anchor.loc[:, [*OOF_KEYS, "actual", "capacity"]]
     for role in sorted(selected):
         expert = _normalized_oof(expert_predictions[role], role)
-        merged = anchor_contract.merge(
-            expert.loc[:, [*OOF_KEYS, "actual", "prediction", "capacity"]],
-            on=list(OOF_KEYS),
-            how="left",
-            sort=False,
-            validate="one_to_one",
-            suffixes=("_anchor", "_expert"),
-        )
-        role_mask = route_roles.astype(str).eq(role).to_numpy()
-        if merged.loc[role_mask, "prediction"].isna().any():
-            raise ValueError(f"{role} has incomplete selected-row coverage")
-        overlap = merged["prediction"].notna().to_numpy()
-        if not np.array_equal(
-            merged.loc[overlap, "actual_anchor"].to_numpy(dtype=float),
-            merged.loc[overlap, "actual_expert"].to_numpy(dtype=float),
-        ):
-            raise ValueError(f"{role} actual values differ from the anchor")
-        if not np.array_equal(
-            merged.loc[overlap, "capacity_anchor"].to_numpy(dtype=float),
-            merged.loc[overlap, "capacity_expert"].to_numpy(dtype=float),
-        ):
-            raise ValueError(f"{role} capacity values differ from the anchor")
+        _assert_same_oof_contract(anchor, expert, role)
         aligned[role] = pd.Series(
-            merged["prediction"].to_numpy(dtype=float), index=anchor.index
+            expert["prediction"].to_numpy(dtype=float), index=anchor.index
         )
     routed = select_role_prediction(route_roles, aligned)
     return routed, aligned
@@ -364,7 +345,9 @@ def _natural_route_rows(
         rows["forecast_kst_dtm"], errors="raise"
     ).astype("datetime64[us]")
     rows["source"] = rows["source"].astype(str).str.upper()
-    rows = rows.loc[rows["source"].isin(("LDAPS", "GFS"))].copy()
+    unknown_sources = sorted(set(rows["source"]).difference({"LDAPS", "GFS"}))
+    if unknown_sources:
+        raise ValueError(f"availability contains an unknown source: {unknown_sources}")
     if rows.duplicated([*OOF_KEYS, "source"]).any():
         raise ValueError("availability contains duplicate primary-source rows")
     if rows.empty:
@@ -440,6 +423,99 @@ def build_natural_fallback_rows(
     return result
 
 
+def _validated_replay_parity(
+    anchors: Mapping[str, pd.DataFrame], anchor_lgb: pd.DataFrame
+) -> pd.DataFrame:
+    if REPLAY_PARITY_ROLE not in anchors:
+        raise ValueError("Task 6 replay parity evidence is unavailable")
+    parity = anchors[REPLAY_PARITY_ROLE]
+    if not isinstance(parity, pd.DataFrame) or parity.empty:
+        raise ValueError("Task 6 replay parity evidence is unavailable")
+    required = {
+        *OOF_KEYS,
+        "actual",
+        "anchor_prediction",
+        "replay_prediction",
+        "prediction_delta_kwh",
+        "atol_kwh",
+        "parity_status",
+    }
+    missing = required.difference(parity.columns)
+    if missing:
+        raise ValueError(f"Task 6 replay parity is missing columns: {sorted(missing)}")
+    result = parity.loc[:, list(required)].copy(deep=True)
+    result["forecast_kst_dtm"] = pd.to_datetime(
+        result["forecast_kst_dtm"], errors="raise"
+    ).astype("datetime64[us]")
+    if result.duplicated(list(OOF_KEYS)).any():
+        raise ValueError("Task 6 replay parity contains duplicate OOF keys")
+    numeric_columns = (
+        "actual",
+        "anchor_prediction",
+        "replay_prediction",
+        "prediction_delta_kwh",
+        "atol_kwh",
+    )
+    for column in numeric_columns:
+        values = pd.to_numeric(result[column], errors="coerce").to_numpy(dtype=float)
+        if not np.isfinite(values).all():
+            raise ValueError(f"Task 6 replay parity contains non-finite {column}")
+        result[column] = values
+    result.sort_values(list(OOF_KEYS), kind="stable", inplace=True)
+    result.reset_index(drop=True, inplace=True)
+    if not anchor_lgb.loc[:, OOF_KEYS].equals(result.loc[:, OOF_KEYS]):
+        raise ValueError("Task 6 replay parity OOF keys differ from the LGB anchor")
+    if not np.array_equal(
+        anchor_lgb["actual"].to_numpy(dtype=float),
+        result["actual"].to_numpy(dtype=float),
+    ):
+        raise ValueError("Task 6 replay parity actual values differ from the LGB anchor")
+    if not result["parity_status"].astype(str).eq("PASS").all():
+        raise ValueError("Task 6 replay parity contains a non-PASS status")
+    if not np.array_equal(
+        anchor_lgb["prediction"].to_numpy(dtype=float),
+        result["anchor_prediction"].to_numpy(dtype=float),
+    ):
+        raise ValueError("Task 6 replay parity anchor prediction differs from P_both_lgb")
+    atol = result["atol_kwh"].to_numpy(dtype=float)
+    if not np.array_equal(atol, np.full(len(result), 1e-9, dtype=float)):
+        raise ValueError("Task 6 replay parity tolerance differs from 1e-9 kWh")
+    observed_delta = (
+        result["replay_prediction"].to_numpy(dtype=float)
+        - result["anchor_prediction"].to_numpy(dtype=float)
+    )
+    stored_delta = result["prediction_delta_kwh"].to_numpy(dtype=float)
+    if not np.allclose(
+        observed_delta,
+        stored_delta,
+        rtol=8.0 * np.finfo(float).eps,
+        atol=0.0,
+    ):
+        raise ValueError("Task 6 replay parity prediction deltas do not reconcile")
+    if (np.abs(observed_delta) > atol).any():
+        raise ValueError("Task 6 replay parity exceeds its tolerance")
+    return result
+
+
+def _grid_pattern_tuple(value: object) -> tuple[tuple[str, ...], ...]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError as error:
+            raise ValueError("mask block grid_pattern is not valid JSON") from error
+    if not isinstance(value, (tuple, list)):
+        raise ValueError("mask block grid_pattern must be a nested sequence")
+    pattern: list[tuple[str, ...]] = []
+    for grids in value:
+        if not isinstance(grids, (tuple, list)) or not grids:
+            raise ValueError("mask block grid_pattern contains an empty hour")
+        normalized = tuple(str(grid) for grid in grids)
+        if any(not grid for grid in normalized) or len(set(normalized)) != len(normalized):
+            raise ValueError("mask block grid_pattern contains invalid grid ids")
+        pattern.append(normalized)
+    return tuple(pattern)
+
+
 def _expanded_mask_rows(mask_blocks: pd.DataFrame) -> pd.DataFrame:
     if not isinstance(mask_blocks, pd.DataFrame):
         raise TypeError("mask_blocks must be a DataFrame")
@@ -447,13 +523,24 @@ def _expanded_mask_rows(mask_blocks: pd.DataFrame) -> pd.DataFrame:
     required = {
         "target",
         "source",
+        "prototype_fold_id",
+        "block_start",
+        "block_end",
         "apply_start",
         "evaluation_fold_id",
         "block_length_hours",
+        "grid_pattern",
     }
     missing = required.difference(mask_blocks.columns)
     if missing:
         raise ValueError(f"mask blocks are missing routing columns: {sorted(missing)}")
+    normalized_sources = mask_blocks["source"].astype(str).str.upper()
+    if not normalized_sources.isin(("GFS", "LDAPS")).all():
+        unknown = sorted(set(normalized_sources).difference({"GFS", "LDAPS"}))
+        raise ValueError(f"mask block has an unknown source: {unknown}")
+    if normalized_sources.nunique() != 1:
+        raise ValueError("synthetic payload must contain exactly one masked source")
+
     expanded: list[dict[str, Any]] = []
     for row in mask_blocks.itertuples(index=False):
         values = row._asdict()
@@ -469,6 +556,22 @@ def _expanded_mask_rows(mask_blocks: pd.DataFrame) -> pd.DataFrame:
             raise ValueError("mask block length must be a positive integer") from error
         if length <= 0 or float(raw_length) != float(length):
             raise ValueError("mask block length must be a positive integer")
+        block_start = pd.Timestamp(values["block_start"])
+        block_end = pd.Timestamp(values["block_end"])
+        if pd.isna(block_start) or pd.isna(block_end):
+            raise ValueError("mask block contains an invalid history timestamp")
+        elapsed_hours = (block_end - block_start).total_seconds() / 3600.0 + 1.0
+        if elapsed_hours != float(length):
+            raise ValueError("mask block history timestamps differ from block length")
+        grid_pattern = _grid_pattern_tuple(values["grid_pattern"])
+        if len(grid_pattern) != length:
+            raise ValueError("mask block grid_pattern differs from block length")
+        prototype_fold_id = str(values["prototype_fold_id"])
+        evaluation_fold_id = str(values["evaluation_fold_id"])
+        evaluation_suffix = evaluation_fold_id.rsplit("-", 1)[-1]
+        allowed_history = REPLAY_HISTORY_FOLDS.get(evaluation_suffix)
+        if allowed_history is None or prototype_fold_id not in allowed_history:
+            raise ValueError("mask block prototype falls outside evaluation history")
         external = values.get("external_fallback_usable", False)
         if not isinstance(external, (bool, np.bool_)):
             raise TypeError("external_fallback_usable must be a boolean")
@@ -479,10 +582,16 @@ def _expanded_mask_rows(mask_blocks: pd.DataFrame) -> pd.DataFrame:
             expanded.append(
                 {
                     "target": str(values["target"]),
-                    "fold_id": str(values["evaluation_fold_id"]),
+                    "fold_id": evaluation_fold_id,
                     "forecast_kst_dtm": start + pd.Timedelta(hours=offset),
                     "masked_source": source,
                     "external_fallback_usable": bool(external),
+                    "prototype_fold_id": prototype_fold_id,
+                    "block_start": block_start,
+                    "block_end": block_end,
+                    "block_length_hours": length,
+                    "grid_pattern": grid_pattern,
+                    "evaluation_fold_id": evaluation_fold_id,
                 }
             )
     result = pd.DataFrame(expanded)
@@ -524,6 +633,7 @@ def build_synthetic_fallback_rows(
     ensemble, anchor_lgb = _normalized_anchors(anchors)
     masks = _expanded_mask_rows(mask_blocks)
     try:
+        _validated_replay_parity(anchors, anchor_lgb)
         replay = _normalized_oof(replay_predictions, "masked LGB replay")
         _assert_same_oof_contract(ensemble, replay, "masked LGB replay")
     except (TypeError, ValueError) as error:
@@ -533,6 +643,11 @@ def build_synthetic_fallback_rows(
     replay["masked_source"] = replay["masked_source"].astype(str).str.upper()
     if not replay["masked_source"].isin(("GFS", "LDAPS")).all():
         raise ValueError(f"{SYNTHETIC_BASELINE_UNAVAILABLE}: invalid masked source")
+    if replay["masked_source"].nunique() != 1:
+        raise ValueError(
+            f"{SYNTHETIC_BASELINE_UNAVAILABLE}: "
+            "synthetic payload must contain exactly one masked source"
+        )
     mask_source = masks.loc[:, [*OOF_KEYS, "masked_source"]].merge(
         replay.loc[:, [*OOF_KEYS, "masked_source"]],
         on=list(OOF_KEYS),
@@ -568,14 +683,40 @@ def build_synthetic_fallback_rows(
         ],
         name="route_role",
     )
+    selected_expert_roles = set(route_roles.astype(str)).difference(
+        {ANCHOR_LGB_ROLE}
+    )
+    if not isinstance(expert_predictions, Mapping):
+        raise TypeError("expert_predictions must be a role-to-DataFrame mapping")
+    missing_expert_roles = sorted(selected_expert_roles.difference(expert_predictions))
+    if missing_expert_roles:
+        raise ValueError(
+            f"selected expert coverage is unavailable: {missing_expert_roles}"
+        )
+    scoped_experts: dict[str, pd.DataFrame] = {}
+    for role in sorted(selected_expert_roles):
+        full_expert = _normalized_oof(expert_predictions[role], role)
+        _assert_same_oof_contract(anchor_lgb, full_expert, role)
+        scoped_experts[role] = _scope_oof(
+            full_expert, masks, f"synthetic {role}"
+        )
     routed_lgb = _routed_lgb_frame(
-        scoped_lgb, route_roles, expert_predictions
+        scoped_lgb, route_roles, scoped_experts
     )
     fallback = lgb_slot_prediction(scoped_ensemble, scoped_lgb, routed_lgb)
 
     result = scoped_ensemble.loc[:, [*OOF_KEYS, "actual", "capacity"]].copy()
     result["artifact_type"] = "synthetic_fallback"
     result["masked_source"] = masks["masked_source"].to_numpy()
+    for provenance_column in (
+        "prototype_fold_id",
+        "block_start",
+        "block_end",
+        "block_length_hours",
+        "grid_pattern",
+        "evaluation_fold_id",
+    ):
+        result[provenance_column] = masks[provenance_column].to_numpy()
     result["external_fallback_usable"] = masks[
         "external_fallback_usable"
     ].to_numpy(dtype=bool)

@@ -315,6 +315,56 @@ def _routing_inputs():
     return anchor, anchor_lgb, experts
 
 
+def _replay_parity(anchor_lgb: pd.DataFrame) -> pd.DataFrame:
+    replay_prediction = anchor_lgb["prediction"].to_numpy(dtype=float) + 5e-10
+    return pd.DataFrame(
+        {
+            **{
+                column: anchor_lgb[column].to_numpy()
+                for column in OOF_KEYS
+            },
+            "actual": anchor_lgb["actual"].to_numpy(dtype=float),
+            "anchor_prediction": anchor_lgb["prediction"].to_numpy(dtype=float),
+            "replay_prediction": replay_prediction,
+            "prediction_delta_kwh": (
+                replay_prediction
+                - anchor_lgb["prediction"].to_numpy(dtype=float)
+            ),
+            "atol_kwh": 1e-9,
+            "parity_status": "PASS",
+        }
+    )
+
+
+def _anchors_with_parity(
+    anchor: pd.DataFrame, anchor_lgb: pd.DataFrame
+) -> dict[str, pd.DataFrame]:
+    return {
+        "P_anchor": anchor,
+        "P_both_lgb": anchor_lgb,
+        "P_both_lgb_replay_parity": _replay_parity(anchor_lgb),
+    }
+
+
+def _mask_block(
+    anchor_row,
+    source: str = "GFS",
+    *,
+    prototype_fold_id: str = "pre_oof",
+) -> dict[str, object]:
+    return {
+        "target": anchor_row.target,
+        "source": source,
+        "prototype_fold_id": prototype_fold_id,
+        "block_start": pd.Timestamp("2023-01-01"),
+        "block_end": pd.Timestamp("2023-01-01"),
+        "block_length_hours": 1,
+        "grid_pattern": (("g0",),),
+        "apply_start": anchor_row.forecast_kst_dtm,
+        "evaluation_fold_id": anchor_row.fold_id,
+    }
+
+
 def test_natural_missingness_rows_keep_all_anchor_coverage_and_normal_parity():
     anchor, anchor_lgb, experts = _routing_inputs()
 
@@ -344,9 +394,42 @@ def test_natural_missingness_fails_closed_without_selected_expert_coverage():
         experts["P_gfs_lgb"]["target"].ne("kpx_group_2")
     ]
 
-    with pytest.raises(ValueError, match="coverage"):
+    with pytest.raises(ValueError, match="OOF keys"):
         build_natural_fallback_rows(
             _availability(anchor),
+            experts,
+            {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+        )
+
+
+def test_selected_expert_rejects_extra_oof_keys_instead_of_discarding_them():
+    anchor, anchor_lgb, experts = _routing_inputs()
+    extra = experts["P_gfs_lgb"].iloc[[1]].copy()
+    extra["forecast_kst_dtm"] = extra["forecast_kst_dtm"] + pd.Timedelta(days=1)
+    experts["P_gfs_lgb"] = pd.concat(
+        [experts["P_gfs_lgb"], extra], ignore_index=True
+    )
+
+    with pytest.raises(ValueError, match="OOF keys"):
+        build_natural_fallback_rows(
+            _availability(anchor),
+            experts,
+            {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+        )
+
+
+def test_natural_missingness_rejects_mixed_unknown_sources_before_pivot():
+    anchor, anchor_lgb, experts = _routing_inputs()
+    availability = _availability(anchor)
+    bogus = availability.iloc[[0]].assign(
+        source="BOGUS",
+        source_state="unknown",
+        external_fallback_usable="not-a-boolean",
+    )
+
+    with pytest.raises(ValueError, match="unknown source"):
+        build_natural_fallback_rows(
+            pd.concat([availability, bogus], ignore_index=True),
             experts,
             {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
         )
@@ -374,31 +457,16 @@ def test_natural_and_synthetic_fallback_artifacts_are_distinct():
         experts,
         {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
     )
-    selected_anchor = anchor.iloc[[0]].reset_index(drop=True)
-    selected_lgb = anchor_lgb.iloc[[0]].reset_index(drop=True)
-    selected_experts = {
-        role: frame.iloc[[0]].reset_index(drop=True) for role, frame in experts.items()
-    }
-    replay = selected_lgb.assign(prediction=500.0, masked_source="GFS")
+    replay = anchor_lgb.assign(prediction=500.0, masked_source="GFS")
     blocks = pd.DataFrame(
-        {
-            "target": ["kpx_group_1"],
-            "source": ["GFS"],
-            "prototype_fold_id": ["pre_oof"],
-            "block_start": [pd.Timestamp("2023-01-01")],
-            "block_end": [pd.Timestamp("2023-01-01")],
-            "block_length_hours": [1],
-            "grid_pattern": [(('g0',),)],
-            "apply_start": [selected_anchor.loc[0, "forecast_kst_dtm"]],
-            "evaluation_fold_id": [selected_anchor.loc[0, "fold_id"]],
-        }
+        [_mask_block(anchor.itertuples(index=False).__next__())]
     )
 
     synthetic = build_synthetic_fallback_rows(
         blocks,
-        selected_experts,
+        experts,
         replay,
-        {"P_anchor": selected_anchor, "P_both_lgb": selected_lgb},
+        _anchors_with_parity(anchor, anchor_lgb),
     )
 
     assert natural["artifact_type"].eq("natural_fallback").all()
@@ -407,18 +475,80 @@ def test_natural_and_synthetic_fallback_artifacts_are_distinct():
     assert synthetic["route_role"].eq("P_ldaps_lgb").all()
     assert synthetic.loc[0, "masked_baseline_prediction"] == pytest.approx(1_080.0)
     assert synthetic.loc[0, "prediction"] == pytest.approx(1_140.0)
+    assert synthetic.loc[0, "prototype_fold_id"] == "pre_oof"
+    assert synthetic.loc[0, "block_start"] == pd.Timestamp("2023-01-01")
+    assert synthetic.loc[0, "block_end"] == pd.Timestamp("2023-01-01")
+    assert synthetic.loc[0, "block_length_hours"] == 1
+    assert synthetic.loc[0, "grid_pattern"] == (("g0",),)
+    assert synthetic.loc[0, "evaluation_fold_id"] == "G12-F1"
+
+
+def test_synthetic_fallback_requires_one_masked_source_per_payload():
+    anchor, anchor_lgb, experts = _routing_inputs()
+    blocks = pd.DataFrame(
+        [
+            _mask_block(anchor.iloc[[0]].itertuples(index=False).__next__(), "GFS"),
+            _mask_block(
+                anchor.iloc[[1]].itertuples(index=False).__next__(), "LDAPS"
+            ),
+        ]
+    )
+    replay = anchor_lgb.assign(masked_source=["GFS", "LDAPS", "GFS"])
+
+    with pytest.raises(ValueError, match="exactly one masked source"):
+        build_synthetic_fallback_rows(
+            blocks,
+            experts,
+            replay,
+            _anchors_with_parity(anchor, anchor_lgb),
+        )
+
+
+def test_synthetic_fallback_requires_task6_replay_parity_evidence():
+    anchor, anchor_lgb, experts = _routing_inputs()
+    blocks = pd.DataFrame(
+        [_mask_block(anchor.iloc[[0]].itertuples(index=False).__next__())]
+    )
+    replay = anchor_lgb.assign(masked_source="GFS")
+
+    with pytest.raises(ValueError, match="SYNTHETIC_BASELINE_UNAVAILABLE"):
+        build_synthetic_fallback_rows(
+            blocks,
+            experts,
+            replay,
+            {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+        )
+
+
+@pytest.mark.parametrize(
+    "mutator",
+    [
+        lambda frame: frame.assign(parity_status="FAIL"),
+        lambda frame: frame.assign(replay_prediction=frame["replay_prediction"] + 1.0),
+        lambda frame: frame.assign(prediction_delta_kwh=0.0),
+        lambda frame: frame.assign(atol_kwh=1e-6),
+        lambda frame: frame.iloc[:-1],
+    ],
+)
+def test_synthetic_fallback_rejects_unauthenticated_task6_parity(mutator):
+    anchor, anchor_lgb, experts = _routing_inputs()
+    blocks = pd.DataFrame(
+        [_mask_block(anchor.iloc[[0]].itertuples(index=False).__next__())]
+    )
+    replay = anchor_lgb.assign(masked_source="GFS")
+    anchors = _anchors_with_parity(anchor, anchor_lgb)
+    anchors["P_both_lgb_replay_parity"] = mutator(
+        anchors["P_both_lgb_replay_parity"].copy()
+    )
+
+    with pytest.raises(ValueError, match="SYNTHETIC_BASELINE_UNAVAILABLE"):
+        build_synthetic_fallback_rows(blocks, experts, replay, anchors)
 
 
 def test_synthetic_fallback_closes_when_replay_baseline_is_unavailable():
     anchor, anchor_lgb, experts = _routing_inputs()
     blocks = pd.DataFrame(
-        {
-            "target": ["kpx_group_1"],
-            "source": ["GFS"],
-            "apply_start": [anchor.loc[0, "forecast_kst_dtm"]],
-            "evaluation_fold_id": [anchor.loc[0, "fold_id"]],
-            "block_length_hours": [1],
-        }
+        [_mask_block(anchor.iloc[[0]].itertuples(index=False).__next__())]
     )
 
     with pytest.raises(ValueError, match="SYNTHETIC_BASELINE_UNAVAILABLE"):
@@ -426,7 +556,7 @@ def test_synthetic_fallback_closes_when_replay_baseline_is_unavailable():
             blocks,
             experts,
             pd.DataFrame(),
-            {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+            _anchors_with_parity(anchor, anchor_lgb),
         )
 
     with pytest.raises(ValueError, match="SYNTHETIC_BASELINE_UNAVAILABLE"):
@@ -434,5 +564,5 @@ def test_synthetic_fallback_closes_when_replay_baseline_is_unavailable():
             blocks,
             experts,
             anchor_lgb.drop(columns="actual"),
-            {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+            _anchors_with_parity(anchor, anchor_lgb),
         )
