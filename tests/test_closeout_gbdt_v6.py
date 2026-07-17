@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import copy
 import json
 import math
-from pathlib import Path
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pandas as pd
 import pytest
 
+import closeout_gbdt_v6
 from closeout_gbdt_v6 import (
     FROZEN_V3_ACTUAL,
+    build_v6_closeout_report,
     build_v6_closeout_state,
     file_sha256,
     resolve_v6_closeout_inputs,
@@ -410,6 +414,197 @@ def test_write_v6_closeout_rejects_non_finite_state_before_writing(
     assert v6_fixture["plan"].read_bytes() == original_plan
 
 
+@pytest.mark.parametrize(
+    ("field_path", "mutated_value"),
+    [
+        (("run_id",), "mutated_run"),
+        (("run_type",), "prediction"),
+        (("analysis_type",), "mutated_analysis"),
+        (("core_status",), "OPEN"),
+        (("promotion_decision",), "PROMOTE_V6"),
+        (("recommended_run_id",), "gbdt_weighted_ensemble_v6"),
+        (("recommended_actual", "total"), 0.0),
+        (("recommended_actual", "one_minus_nmae"), 0.0),
+        (("recommended_actual", "ficr"), 0.0),
+        (("survivor_counts", "phase2_direct"), 1),
+        (("survivor_counts", "phase3a_conditional"), 1),
+        (("survivor_counts", "phase4a_strong"), 1),
+        (("provenance_status",), "COMPLETE"),
+        (("submission_authorized",), True),
+        (("phase5_status",), "OPEN"),
+        (("phase6_status",), "AUTHORIZED"),
+        (("composition_status",), "CREATED"),
+        (("v6_prediction_status",), "CREATED"),
+        (("final_submission_path",), "open/v6.csv"),
+        (("weight_path",), "configs/v6.json"),
+        (("v7_handoff_hypotheses",), ["unapproved hypothesis"]),
+    ],
+    ids=lambda value: ".".join(value) if isinstance(value, tuple) else None,
+)
+def test_closeout_render_and_writer_reject_every_frozen_state_mutation(
+    v6_fixture: dict[str, Path],
+    field_path: tuple[str, ...],
+    mutated_value: object,
+) -> None:
+    state = copy.deepcopy(
+        build_v6_closeout_state(
+            v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
+        )
+    )
+    target: dict[str, object] = state
+    for part in field_path[:-1]:
+        nested = target[part]
+        assert isinstance(nested, dict)
+        target = nested
+    target[field_path[-1]] = mutated_value
+
+    with pytest.raises(ValueError, match=field_path[-1]):
+        build_v6_closeout_report(state)
+    with pytest.raises(ValueError, match=field_path[-1]):
+        write_v6_closeout(
+            v6_fixture["root"],
+            state,
+            v6_fixture["manifest"],
+            v6_fixture["plan"],
+        )
+
+    assert not (
+        v6_fixture["root"]
+        / "reports/analysis_runs/gbdt_v6_core_closeout.json"
+    ).exists()
+    assert not (
+        v6_fixture["root"] / "reports/gbdt_v6_core_closeout_report_ko.md"
+    ).exists()
+
+
+@pytest.mark.parametrize(
+    ("fixture_key", "error_pattern"),
+    [
+        ("manifest", "manifest"),
+        ("phase0", "phase0"),
+        ("phase2", "phase2"),
+        ("phase3a", "phase3a"),
+        ("phase4a", "phase4a"),
+        ("plan", "plan"),
+        ("anchor_registry", "anchor_registry"),
+        ("registry", "submission_registry"),
+    ],
+)
+def test_writer_revalidates_every_recorded_source_before_rendering(
+    v6_fixture: dict[str, Path],
+    fixture_key: str,
+    error_pattern: str,
+) -> None:
+    state = build_v6_closeout_state(
+        v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
+    )
+    source_path = v6_fixture[fixture_key]
+    source_path.write_bytes(source_path.read_bytes() + b" ")
+
+    with pytest.raises(ValueError, match=error_pattern):
+        write_v6_closeout(
+            v6_fixture["root"],
+            state,
+            v6_fixture["manifest"],
+            v6_fixture["plan"],
+        )
+
+    assert not (
+        v6_fixture["root"]
+        / "reports/analysis_runs/gbdt_v6_core_closeout.json"
+    ).exists()
+    assert not (
+        v6_fixture["root"] / "reports/gbdt_v6_core_closeout_report_ko.md"
+    ).exists()
+
+
+@pytest.mark.parametrize(
+    "role",
+    [
+        "manifest",
+        "phase0",
+        "phase2",
+        "phase3a",
+        "phase4a",
+        "v6_plan",
+        "anchor_registry",
+        "submission_registry",
+    ],
+)
+def test_writer_rejects_mutated_derived_input_hashes(
+    v6_fixture: dict[str, Path], role: str
+) -> None:
+    state = build_v6_closeout_state(
+        v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
+    )
+    state["input_artifacts"][role]["sha256"] = "0" * 64
+
+    with pytest.raises(ValueError, match=role):
+        write_v6_closeout(
+            v6_fixture["root"],
+            state,
+            v6_fixture["manifest"],
+            v6_fixture["plan"],
+        )
+
+
+@pytest.mark.parametrize("fail_on_replace", [2, 3, 4])
+@pytest.mark.parametrize("preexisting_outputs", [False, True])
+def test_write_v6_closeout_rolls_back_every_destination_on_commit_failure(
+    v6_fixture: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    fail_on_replace: int,
+    preexisting_outputs: bool,
+) -> None:
+    state = build_v6_closeout_state(
+        v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
+    )
+    destinations = [
+        v6_fixture["root"]
+        / "reports/analysis_runs/gbdt_v6_core_closeout.json",
+        v6_fixture["root"] / "reports/gbdt_v6_core_closeout_report_ko.md",
+        v6_fixture["manifest"],
+        v6_fixture["plan"],
+    ]
+    if preexisting_outputs:
+        destinations[0].write_bytes(b"preexisting analysis\n")
+        destinations[1].write_bytes(b"preexisting report\n")
+    before = {
+        path: path.read_bytes() if path.exists() else None for path in destinations
+    }
+
+    replace_calls = 0
+
+    def injected_replace(source: Path, destination: Path) -> None:
+        nonlocal replace_calls
+        replace_calls += 1
+        if replace_calls == fail_on_replace:
+            raise OSError("injected closeout commit failure")
+        os.replace(source, destination)
+
+    monkeypatch.setattr(
+        closeout_gbdt_v6,
+        "_replace_staged_file",
+        injected_replace,
+        raising=False,
+    )
+
+    with pytest.raises(OSError, match="injected closeout commit failure"):
+        write_v6_closeout(
+            v6_fixture["root"],
+            state,
+            v6_fixture["manifest"],
+            v6_fixture["plan"],
+        )
+
+    assert replace_calls >= fail_on_replace
+    for path, original_bytes in before.items():
+        if original_bytes is None:
+            assert not path.exists()
+        else:
+            assert path.read_bytes() == original_bytes
+
+
 def test_closeout_cli_prints_one_line_summary_with_relative_output_paths(
     v6_fixture: dict[str, Path],
 ) -> None:
@@ -488,3 +683,27 @@ def test_update_v6_plan_closeout_is_byte_idempotent(
     plan = first.decode("utf-8")
     assert plan.count("<!-- GBDT_V6_CORE_CLOSEOUT_START -->") == 1
     assert plan.count("<!-- GBDT_V6_CORE_CLOSEOUT_END -->") == 1
+
+
+def test_update_v6_plan_closeout_preserves_marker_absent_trailing_bytes(
+    v6_fixture: dict[str, Path],
+) -> None:
+    original = (
+        b"# GBDT V6 plan  \n"
+        b"\n"
+        b"Keep this Markdown hard break.  \n"
+        b"Keep trailing spaces here too.   \n"
+        b"\n\n"
+    )
+    v6_fixture["plan"].write_bytes(original)
+    state = build_v6_closeout_state(
+        v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
+    )
+
+    update_v6_plan_closeout(v6_fixture["plan"], state)
+    first = v6_fixture["plan"].read_bytes()
+    marker_index = first.index(b"<!-- GBDT_V6_CORE_CLOSEOUT_START -->")
+
+    assert first[:marker_index] == original
+    update_v6_plan_closeout(v6_fixture["plan"], state)
+    assert v6_fixture["plan"].read_bytes() == first

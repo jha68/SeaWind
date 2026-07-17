@@ -4,6 +4,9 @@ import argparse
 import hashlib
 import json
 import math
+import os
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Mapping, Sequence, cast
 
@@ -44,10 +47,38 @@ CLOSEOUT_PLAN_START = "<!-- GBDT_V6_CORE_CLOSEOUT_START -->"
 CLOSEOUT_PLAN_END = "<!-- GBDT_V6_CORE_CLOSEOUT_END -->"
 
 _MANIFEST_PHASE_ROLES = ("phase0", "phase2", "phase3a", "phase4a")
+_INPUT_ARTIFACT_ROLES = (
+    "manifest",
+    *_MANIFEST_PHASE_ROLES,
+    "v6_plan",
+    "anchor_registry",
+    "submission_registry",
+)
 _V3_REGISTRY_COLUMNS = {
     "actual_total_score": "total",
     "actual_one_minus_nmae": "one_minus_nmae",
     "actual_ficr": "ficr",
+}
+_FROZEN_CLOSEOUT_VALUES = {
+    "run_id": "gbdt_v6_core_closeout",
+    "run_type": "analysis",
+    "analysis_type": "gbdt_v6_core_closeout",
+    "core_status": "COMPLETE",
+    "promotion_decision": "RETAIN_V3",
+    "recommended_run_id": "gbdt_weighted_ensemble_v3",
+    "provenance_status": "BLOCKED_PROVENANCE",
+    "submission_authorized": False,
+    "phase5_status": "NOT_OPENED_BY_GATE",
+    "phase6_status": "BLOCKED_NO_SURVIVOR_AND_PROVENANCE",
+    "composition_status": "SKIPPED_NO_STRONG_EXTERNAL_REGIME",
+    "v6_prediction_status": "NOT_CREATED_BY_GATE",
+    "final_submission_path": None,
+    "weight_path": None,
+}
+_FROZEN_SURVIVOR_COUNTS = {
+    "phase2_direct": 0,
+    "phase3a_conditional": 2,
+    "phase4a_strong": 0,
 }
 
 
@@ -309,13 +340,64 @@ def _require_null_state_path(state: Mapping[str, object], field: str) -> None:
         raise ValueError(f"closeout state {field} must be null")
 
 
+def _state_value_matches(actual: object, expected: object) -> bool:
+    if expected is None or isinstance(expected, bool):
+        return actual is expected
+    return type(actual) is type(expected) and actual == expected
+
+
+def _require_frozen_mapping(
+    state: Mapping[str, object],
+    field: str,
+    expected: Mapping[str, object],
+) -> None:
+    actual = state.get(field)
+    if not isinstance(actual, Mapping):
+        raise ValueError(f"closeout state {field} must be an object")
+    if set(actual) != set(expected):
+        raise ValueError(
+            f"closeout state {field} fields must be {sorted(expected)!r}"
+        )
+    for nested_field, expected_value in expected.items():
+        actual_value = actual[nested_field]
+        if not _state_value_matches(actual_value, expected_value):
+            raise ValueError(
+                f"closeout state {field} {nested_field} must be "
+                f"{expected_value!r}, got {actual_value!r}"
+            )
+
+
+def _validate_frozen_closeout_state(state: Mapping[str, object]) -> None:
+    for field, expected in _FROZEN_CLOSEOUT_VALUES.items():
+        if field not in state:
+            raise ValueError(f"closeout state is missing {field}")
+        actual = state[field]
+        if not _state_value_matches(actual, expected):
+            raise ValueError(
+                f"closeout state {field} must be {expected!r}, got {actual!r}"
+            )
+
+    _require_frozen_mapping(state, "recommended_actual", FROZEN_V3_ACTUAL)
+    _require_frozen_mapping(state, "survivor_counts", _FROZEN_SURVIVOR_COUNTS)
+    expected_hypotheses = list(V7_HANDOFF_HYPOTHESES)
+    hypotheses = state.get("v7_handoff_hypotheses")
+    if hypotheses != expected_hypotheses:
+        raise ValueError(
+            "closeout state v7_handoff_hypotheses must equal the approved list"
+        )
+
+
 def build_v6_closeout_report(state: Mapping[str, object]) -> str:
+    _validate_frozen_closeout_state(state)
     core_status = _state_text(state, "core_status")
     promotion_decision = _state_text(state, "promotion_decision")
     recommended_run_id = _state_text(state, "recommended_run_id")
     provenance_status = _state_text(state, "provenance_status")
     phase5_status = _state_text(state, "phase5_status")
     phase6_status = _state_text(state, "phase6_status")
+    composition_status = _state_text(state, "composition_status")
+    v6_prediction_status = _state_text(state, "v6_prediction_status")
+    submission_authorized = str(state["submission_authorized"]).lower()
     phase2_direct = _state_count(state, "phase2_direct")
     phase3a_conditional = _state_count(state, "phase3a_conditional")
     phase4a_strong = _state_count(state, "phase4a_strong")
@@ -349,7 +431,9 @@ def build_v6_closeout_report(state: Mapping[str, object]) -> str:
 
 - Core status: `{core_status} / {promotion_decision}`
 - Recommended run: `{recommended_run_id}`
-- V6 prediction: `NOT_CREATED_BY_GATE`
+- V6 prediction: `{v6_prediction_status}`
+- Composition: `{composition_status}`
+- Submission authorized: `{submission_authorized}`
 - Final submission: `null`
 - Final weights: `null`
 
@@ -393,6 +477,89 @@ def _text_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _stage_text(destination: Path, text: str) -> Path:
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=destination.parent,
+        prefix=f".{destination.name}.",
+        suffix=".tmp",
+        delete=False,
+    ) as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+        return Path(handle.name)
+
+
+def _stage_backup(destination: Path) -> Path:
+    descriptor, name = tempfile.mkstemp(
+        dir=destination.parent,
+        prefix=f".{destination.name}.",
+        suffix=".bak",
+    )
+    os.close(descriptor)
+    backup = Path(name)
+    try:
+        shutil.copy2(destination, backup)
+    except BaseException:
+        backup.unlink(missing_ok=True)
+        raise
+    return backup
+
+
+def _replace_staged_file(source: Path, destination: Path) -> None:
+    os.replace(source, destination)
+
+
+def _write_text_transaction(updates: Sequence[tuple[Path, str]]) -> None:
+    destinations = [destination for destination, _ in updates]
+    if len(set(destinations)) != len(destinations):
+        raise ValueError("closeout transaction destinations must be unique")
+
+    staged: dict[Path, Path] = {}
+    backups: dict[Path, Path] = {}
+    originally_present: set[Path] = set()
+    committed: list[Path] = []
+    temporary_paths: set[Path] = set()
+    try:
+        for destination, text in updates:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            staged[destination] = _stage_text(destination, text)
+            temporary_paths.add(staged[destination])
+            if destination.exists():
+                originally_present.add(destination)
+                backups[destination] = _stage_backup(destination)
+                temporary_paths.add(backups[destination])
+
+        for destination in destinations:
+            _replace_staged_file(staged[destination], destination)
+            temporary_paths.discard(staged[destination])
+            committed.append(destination)
+    except BaseException as commit_error:
+        rollback_errors: list[OSError] = []
+        for destination in reversed(committed):
+            try:
+                if destination in originally_present:
+                    os.replace(backups[destination], destination)
+                    temporary_paths.discard(backups[destination])
+                else:
+                    destination.unlink(missing_ok=True)
+            except OSError as rollback_error:
+                rollback_errors.append(rollback_error)
+        if rollback_errors:
+            raise RuntimeError(
+                "closeout transaction failed and rollback was incomplete"
+            ) from commit_error
+        raise
+    finally:
+        for temporary_path in temporary_paths:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def _updated_manifest_text(
     manifest_path: Path, analysis_sha256: str, report_sha256: str
 ) -> str:
@@ -425,6 +592,7 @@ def update_v6_manifest(
 
 
 def _plan_closeout_block(state: Mapping[str, object]) -> str:
+    _validate_frozen_closeout_state(state)
     core_status = _state_text(state, "core_status")
     promotion_decision = _state_text(state, "promotion_decision")
     recommended_run_id = _state_text(state, "recommended_run_id")
@@ -460,10 +628,15 @@ def _updated_plan_text(plan_path: Path, state: Mapping[str, object]) -> str:
         end_index += len(CLOSEOUT_PLAN_END)
         return plan_text[:start_index] + block + plan_text[end_index:]
 
-    prefix = plan_text.rstrip()
-    if not prefix:
+    if not plan_text:
         return block + "\n"
-    return prefix + "\n\n" + block + "\n"
+    if plan_text.endswith("\n\n"):
+        separator = ""
+    elif plan_text.endswith("\n"):
+        separator = "\n"
+    else:
+        separator = "\n\n"
+    return plan_text + separator + block + "\n"
 
 
 def update_v6_plan_closeout(
@@ -472,19 +645,67 @@ def update_v6_plan_closeout(
     plan_path.write_text(_updated_plan_text(plan_path, state), encoding="utf-8")
 
 
-def _input_artifact_sha256(
-    state: Mapping[str, object], role: str
-) -> str:
+def _validate_writer_input_artifacts(
+    root: Path,
+    state: Mapping[str, object],
+    manifest_path: Path,
+    plan_path: Path,
+) -> None:
     input_artifacts = state.get("input_artifacts")
     if not isinstance(input_artifacts, Mapping):
         raise ValueError("closeout state input_artifacts must be an object")
-    artifact = input_artifacts.get(role)
-    if not isinstance(artifact, Mapping):
-        raise ValueError(f"closeout state is missing {role} input artifact")
-    sha256 = artifact.get("sha256")
-    if not isinstance(sha256, str) or len(sha256) != 64:
-        raise ValueError(f"closeout state {role} SHA256 is invalid")
-    return sha256
+    if set(input_artifacts) != set(_INPUT_ARTIFACT_ROLES):
+        raise ValueError(
+            "closeout state input_artifacts roles must be "
+            f"{sorted(_INPUT_ARTIFACT_ROLES)!r}"
+        )
+
+    expected_paths = {
+        "manifest": _relative_path(root, manifest_path),
+        **{
+            role: CANONICAL_INPUT_ROLES[role]
+            for role in _MANIFEST_PHASE_ROLES
+        },
+        "v6_plan": _relative_path(root, plan_path),
+        "anchor_registry": CANONICAL_INPUT_ROLES["anchor_registry"],
+    }
+    recorded_hashes: dict[str, str] = {}
+    for role in _INPUT_ARTIFACT_ROLES:
+        artifact = input_artifacts[role]
+        if not isinstance(artifact, Mapping) or set(artifact) != {"path", "sha256"}:
+            raise ValueError(
+                f"closeout state {role} input artifact must contain path and sha256"
+            )
+        relative_path = artifact["path"]
+        if not isinstance(relative_path, str) or not relative_path:
+            raise ValueError(f"closeout state {role} input path is invalid")
+        if role in expected_paths and relative_path != expected_paths[role]:
+            raise ValueError(
+                f"closeout state {role} input path must be "
+                f"{expected_paths[role]!r}, got {relative_path!r}"
+            )
+        artifact_path = root / relative_path
+        try:
+            _relative_path(root, artifact_path)
+        except ValueError as exc:
+            raise ValueError(
+                f"closeout state {role} input path is outside closeout root"
+            ) from exc
+        if not artifact_path.is_file():
+            raise ValueError(f"missing recorded {role} input: {relative_path}")
+
+        sha256 = artifact["sha256"]
+        if not isinstance(sha256, str) or len(sha256) != 64 or any(
+            character not in "0123456789abcdef" for character in sha256
+        ):
+            raise ValueError(f"closeout state {role} SHA256 is invalid")
+        recorded_hashes[role] = sha256
+        if file_sha256(artifact_path) != sha256:
+            raise ValueError(f"{role} changed after closeout state was built")
+
+    input_manifest_sha256 = state.get("input_manifest_sha256")
+    if input_manifest_sha256 != recorded_hashes["manifest"]:
+        raise ValueError("closeout state manifest SHA256 values disagree")
 
 
 def _validate_writer_inputs(
@@ -493,6 +714,7 @@ def _validate_writer_inputs(
     manifest_path: Path,
     plan_path: Path,
 ) -> None:
+    _validate_frozen_closeout_state(state)
     forbidden = [
         relative_path
         for relative_path in FORBIDDEN_FINAL_ARTIFACTS
@@ -508,31 +730,7 @@ def _validate_writer_inputs(
     if not plan_path.is_file():
         raise ValueError(f"missing V6 plan input: {plan_path}")
 
-    expected_manifest_sha256 = state.get("input_manifest_sha256")
-    if not isinstance(expected_manifest_sha256, str):
-        raise ValueError("closeout state input_manifest_sha256 is invalid")
-    if expected_manifest_sha256 != _input_artifact_sha256(state, "manifest"):
-        raise ValueError("closeout state manifest SHA256 values disagree")
-    if file_sha256(manifest_path) != expected_manifest_sha256:
-        raise ValueError("manifest changed after closeout state was built")
-    if file_sha256(plan_path) != _input_artifact_sha256(state, "v6_plan"):
-        raise ValueError("V6 plan changed after closeout state was built")
-
-    expected_values = {
-        "core_status": "COMPLETE",
-        "promotion_decision": "RETAIN_V3",
-        "recommended_run_id": "gbdt_weighted_ensemble_v3",
-        "phase5_status": "NOT_OPENED_BY_GATE",
-        "phase6_status": "BLOCKED_NO_SURVIVOR_AND_PROVENANCE",
-    }
-    for field, expected in expected_values.items():
-        actual = state.get(field)
-        if actual != expected:
-            raise ValueError(
-                f"closeout state {field} must be {expected!r}, got {actual!r}"
-            )
-    _require_null_state_path(state, "final_submission_path")
-    _require_null_state_path(state, "weight_path")
+    _validate_writer_input_artifacts(root, state, manifest_path, plan_path)
 
 
 def write_v6_closeout(
@@ -557,12 +755,14 @@ def write_v6_closeout(
     )
     plan_text = _updated_plan_text(plan_path, state)
 
-    analysis_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    analysis_path.write_text(analysis_text, encoding="utf-8")
-    report_path.write_text(report_text, encoding="utf-8")
-    manifest_path.write_text(manifest_text, encoding="utf-8")
-    plan_path.write_text(plan_text, encoding="utf-8")
+    _write_text_transaction(
+        (
+            (analysis_path, analysis_text),
+            (report_path, report_text),
+            (manifest_path, manifest_text),
+            (plan_path, plan_text),
+        )
+    )
     return {"analysis": analysis_path, "report": report_path}
 
 
