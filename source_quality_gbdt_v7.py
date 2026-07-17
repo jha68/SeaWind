@@ -71,6 +71,29 @@ SOURCE_SELECTION_COLUMNS = (
     "cutoff_state",
     "coverage_state",
 )
+AVAILABILITY_ARTIFACT_COLUMNS = frozenset(
+    {
+        "split",
+        "target",
+        "source",
+        FORECAST_TIMESTAMP_COLUMN,
+        "operational_cutoff_kst_dtm",
+        "cutoff_ok",
+        "required_grid_count",
+        "required_set_complete_grid_counts",
+        "required_set_fractions",
+        "minimum_required_set_fraction",
+        "usable_grid_fraction",
+        "raw_mask_state",
+        "raw_mask_unavailable_reason",
+        "source_state",
+        "state",
+        "consecutive_unusable_hours",
+    }
+)
+AVAILABILITY_REQUIRED_COLUMNS = frozenset(
+    {"target", "source", FORECAST_TIMESTAMP_COLUMN, "source_state"}
+)
 INDEPENDENT_CONSENSUS_UNAVAILABLE = "INDEPENDENT_CONSENSUS_UNAVAILABLE"
 FROZEN_TASK2_SEED_FRAGMENT = {
     "physical_gap": {
@@ -1010,6 +1033,7 @@ def fit_stage_gap_contract(
         "uv_gap",
         "speed_gap",
         "dispersion_gap",
+        "arbitration_eligible",
     }
     missing = required_columns.difference(rows.columns)
     if missing:
@@ -1017,18 +1041,32 @@ def fit_stage_gap_contract(
     history = rows.loc[rows["fold"].astype(str).isin(requested_history)].copy()
     if history.empty:
         raise ValueError("gap history has no rows in history_folds")
-    observed_folds = set(history["fold"].astype(str))
-    if observed_folds != set(requested_history):
-        raise ValueError("gap history does not contain every requested history_folds value")
+    observed_targets = set(history["target"].astype(str))
+    expected_targets = set(TARGET_COLS)
+    if observed_targets != expected_targets:
+        missing_targets = sorted(expected_targets.difference(observed_targets))
+        extra_targets = sorted(observed_targets.difference(expected_targets))
+        raise ValueError(
+            f"gap history target coverage mismatch for folds {list(requested_history)}; "
+            f"missing={missing_targets}, extra={extra_targets}"
+        )
 
     targets: dict[str, dict[str, float]] = {}
     for target, target_rows in history.groupby("target", sort=True, dropna=False):
+        target_fold_set = set(target_rows["fold"].astype(str))
+        missing_folds = sorted(set(requested_history).difference(target_fold_set))
+        extra_folds = sorted(target_fold_set.difference(requested_history))
+        if missing_folds or extra_folds:
+            raise ValueError(
+                f"gap history for target {target} does not contain every requested "
+                f"history fold; missing={missing_folds}, extra={extra_folds}"
+            )
+        arbitration_eligible = target_rows["arbitration_eligible"].eq(True)
         if "gap_available" in target_rows:
-            scale_rows = target_rows.loc[target_rows["gap_available"].eq(True)]
+            gap_available = target_rows["gap_available"].eq(True)
         else:
-            scale_rows = target_rows.loc[
-                target_rows[["uv_gap", "speed_gap"]].notna().all(axis=1)
-            ]
+            gap_available = target_rows[["uv_gap", "speed_gap"]].notna().all(axis=1)
+        scale_rows = target_rows.loc[arbitration_eligible & gap_available]
         scales: dict[str, float] = {}
         for component, column in (
             ("uv", "uv_gap"),
@@ -1051,7 +1089,7 @@ def fit_stage_gap_contract(
                 }
             }
         }
-        scored = score_physical_gap(target_rows, provisional)
+        scored = score_physical_gap(scale_rows, provisional)
         finite_scores = scored.loc[
             np.isfinite(scored["physical_gap_score"]), "physical_gap_score"
         ]
@@ -1133,6 +1171,22 @@ def build_family_votes(
         result = pd.DataFrame(columns=output_columns)
         result.attrs["consensus_state"] = INDEPENDENT_CONSENSUS_UNAVAILABLE
         return result
+
+    product_key = [*identifiers, "source_id"]
+    product_value_columns = ["u10", "v10"]
+    if "spatial_sd_ws10" in working:
+        product_value_columns.append("spatial_sd_ws10")
+    duplicated_products = working.duplicated(product_key, keep=False)
+    if duplicated_products.any():
+        for key, duplicate_rows in working.loc[duplicated_products].groupby(
+            product_key, sort=False, dropna=False
+        ):
+            if len(duplicate_rows[product_value_columns].drop_duplicates()) > 1:
+                source_id = key[-1] if isinstance(key, tuple) else key
+                raise ValueError(
+                    f"conflicting duplicate source product rows: {source_id}"
+                )
+        working = working.drop_duplicates(product_key, keep="first")
 
     group_columns = [*identifiers, "independence_family"]
     aggregations: dict[str, tuple[str, object]] = {
@@ -1329,6 +1383,41 @@ def _canonical_artifact_frame(frame: pd.DataFrame, role: str) -> pd.DataFrame:
             raise ValueError("Open-Meteo is forbidden from V7 source selection")
         sort_columns = ["target", "source_id"]
     elif role == "availability":
+        forbidden = sorted(
+            str(column)
+            for column in canonical.columns
+            if any(
+                token in str(column).strip().lower()
+                for token in (
+                    "actual",
+                    "label",
+                    "residual",
+                    "prediction",
+                    "official",
+                    "metric",
+                    "score",
+                    "winner",
+                    "ficr",
+                    "settlement",
+                )
+            )
+        )
+        if forbidden:
+            raise ValueError(
+                "Phase 0A availability is teacher-blind; forbidden columns: "
+                + ", ".join(forbidden)
+            )
+        unknown = sorted(set(canonical.columns).difference(AVAILABILITY_ARTIFACT_COLUMNS))
+        if unknown:
+            raise ValueError(
+                "Phase 0A availability contains columns outside its frozen schema: "
+                + ", ".join(unknown)
+            )
+        missing = sorted(AVAILABILITY_REQUIRED_COLUMNS.difference(canonical.columns))
+        if missing:
+            raise ValueError(
+                "Phase 0A availability is missing columns: " + ", ".join(missing)
+            )
         sort_columns = [
             column
             for column in ("split", "target", "source", FORECAST_TIMESTAMP_COLUMN)
@@ -1480,7 +1569,7 @@ def build_phase0a_contract(
     return payload
 
 
-def _atomic_write_bytes(path: Path, content: bytes) -> None:
+def _stage_artifact_bytes(path: Path, content: bytes, suffix: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path: Path | None = None
     try:
@@ -1488,17 +1577,54 @@ def _atomic_write_bytes(path: Path, content: bytes) -> None:
             mode="wb",
             dir=path.parent,
             prefix=f".{path.name}.",
-            suffix=".tmp",
+            suffix=suffix,
             delete=False,
         ) as handle:
             temporary_path = Path(handle.name)
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary_path, path)
-        temporary_path = None
-    finally:
+        return temporary_path
+    except BaseException:
         if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+        raise
+
+
+def _publish_artifact_bundle(updates: Sequence[tuple[Path, bytes]]) -> None:
+    staged: dict[Path, Path] = {}
+    backups: dict[Path, Path | None] = {}
+    committed: list[Path] = []
+    temporary_paths: set[Path] = set()
+    try:
+        for destination, content in updates:
+            staged_path = _stage_artifact_bytes(destination, content, ".tmp")
+            staged[destination] = staged_path
+            temporary_paths.add(staged_path)
+            if destination.exists():
+                backup_path = _stage_artifact_bytes(
+                    destination, destination.read_bytes(), ".bak"
+                )
+                backups[destination] = backup_path
+                temporary_paths.add(backup_path)
+            else:
+                backups[destination] = None
+
+        for destination, _ in updates:
+            os.replace(staged[destination], destination)
+            temporary_paths.discard(staged[destination])
+            committed.append(destination)
+    except BaseException:
+        for destination in reversed(committed):
+            backup_path = backups[destination]
+            if backup_path is None:
+                destination.unlink(missing_ok=True)
+            else:
+                os.replace(backup_path, destination)
+                temporary_paths.discard(backup_path)
+        raise
+    finally:
+        for temporary_path in temporary_paths:
             temporary_path.unlink(missing_ok=True)
 
 
@@ -1545,9 +1671,14 @@ def write_phase0a_artifacts(
         / "analysis_runs"
         / "gbdt_v7_physical_gap_audit.csv",
     }
-    _atomic_write_bytes(paths["contract"], contract_bytes)
-    for role in ("source_selection", "availability", "physical_gap_audit"):
-        _atomic_write_bytes(paths[role], csv_bytes[role])
+    _publish_artifact_bundle(
+        [
+            (paths["source_selection"], csv_bytes["source_selection"]),
+            (paths["availability"], csv_bytes["availability"]),
+            (paths["physical_gap_audit"], csv_bytes["physical_gap_audit"]),
+            (paths["contract"], contract_bytes),
+        ]
+    )
     return paths
 
 
@@ -1633,6 +1764,60 @@ def _assign_oof_fold(gap_rows: pd.DataFrame) -> pd.DataFrame:
     return result
 
 
+def _attach_arbitration_eligibility(
+    gap_rows: pd.DataFrame,
+    availability: pd.DataFrame,
+) -> pd.DataFrame:
+    """Attach the forecast-only GFS+LDAPS routing eligibility used to fit gap rules."""
+
+    keys = ["split", "target", FORECAST_TIMESTAMP_COLUMN]
+    required_availability = {
+        *keys,
+        "source",
+        "source_state",
+        "cutoff_ok",
+    }
+    missing = required_availability.difference(availability.columns)
+    if missing:
+        raise ValueError(
+            "availability is missing arbitration columns: "
+            + ", ".join(sorted(missing))
+        )
+    gap_missing = set(keys).difference(gap_rows.columns)
+    if gap_missing:
+        raise ValueError(
+            "gap rows are missing arbitration keys: " + ", ".join(sorted(gap_missing))
+        )
+
+    states = availability.loc[
+        availability["source"].astype(str).str.upper().isin(("GFS", "LDAPS")),
+        [*keys, "source", "source_state", "cutoff_ok"],
+    ].copy()
+    states["source"] = states["source"].astype(str).str.upper()
+    duplicate_keys = [*keys, "source"]
+    if states.duplicated(duplicate_keys, keep=False).any():
+        raise ValueError("availability contains duplicate arbitration source rows")
+    states["eligible"] = states["source_state"].eq("usable") & states[
+        "cutoff_ok"
+    ].eq(True)
+    eligibility = states.pivot(index=keys, columns="source", values="eligible")
+    eligibility = eligibility.reindex(columns=["GFS", "LDAPS"], fill_value=False)
+    eligibility["arbitration_eligible"] = (
+        eligibility["GFS"].fillna(False) & eligibility["LDAPS"].fillna(False)
+    )
+    eligibility = eligibility[["arbitration_eligible"]].reset_index()
+
+    result = gap_rows.drop(columns=["arbitration_eligible"], errors="ignore").merge(
+        eligibility,
+        on=keys,
+        how="left",
+        sort=False,
+        validate="one_to_one",
+    )
+    result["arbitration_eligible"] = result["arbitration_eligible"].eq(True)
+    return result
+
+
 def _load_strict_json_object(path: Path) -> dict[str, object]:
     def reject_constant(value: str) -> object:
         raise ValueError(f"non-finite JSON constant {value}")
@@ -1687,6 +1872,7 @@ def run_phase0a(
         "test",
     ).assign(fold="test")
     gap_rows = pd.concat([train_gap, test_gap], ignore_index=True)
+    gap_rows = _attach_arbitration_eligibility(gap_rows, availability)
     contract = build_phase0a_contract(seed, availability, gap_rows, source_selection)
     return write_phase0a_artifacts(
         root,

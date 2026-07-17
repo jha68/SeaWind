@@ -677,6 +677,7 @@ def _gap_history_rows() -> pd.DataFrame:
                         "dispersion_gap": multiplier * value / 4.0,
                         "minimum_wind_speed": 5.0,
                         "gap_available": True,
+                        "arbitration_eligible": True,
                     }
                 )
     return pd.DataFrame(records)
@@ -738,6 +739,110 @@ def test_stage_scalers_exclude_rows_whose_physical_gap_is_unavailable():
     )
 
     assert poisoned == baseline
+
+
+def test_stage_scalers_exclude_rows_outside_arbitration_eligible_population():
+    rows = _gap_history_rows()
+    baseline = source_quality.fit_stage_gap_contract(
+        rows, history_folds=("F1",), evaluation_fold="F2"
+    )
+    poisoned = pd.concat(
+        [
+            rows,
+            pd.DataFrame(
+                [
+                    {
+                        "target": "kpx_group_1",
+                        "fold": "F1",
+                        "uv_gap": 1000.0,
+                        "speed_gap": 1000.0,
+                        "direction_term": 1.0,
+                        "dispersion_gap": 1000.0,
+                        "minimum_wind_speed": 10.0,
+                        "gap_available": True,
+                        "arbitration_eligible": False,
+                    }
+                ]
+            ),
+        ],
+        ignore_index=True,
+    )
+
+    fitted = source_quality.fit_stage_gap_contract(
+        poisoned, history_folds=("F1",), evaluation_fold="F2"
+    )
+
+    assert fitted == baseline
+
+
+def test_stage_gap_contract_requires_every_history_fold_for_every_target():
+    incomplete = _gap_history_rows().loc[
+        lambda frame: ~(
+            frame["target"].eq("kpx_group_3") & frame["fold"].eq("F1")
+        )
+    ]
+
+    with pytest.raises(ValueError, match="kpx_group_3.*F1|F1.*kpx_group_3"):
+        source_quality.fit_stage_gap_contract(
+            incomplete, history_folds=("F1",), evaluation_fold="F2"
+        )
+
+
+def test_arbitration_eligibility_requires_both_sources_usable_and_cutoff_safe():
+    timestamps = pd.date_range("2024-01-01", periods=3, freq="h")
+    gap_rows = pd.DataFrame(
+        {
+            "split": ["train"] * 3,
+            "target": ["kpx_group_1"] * 3,
+            "forecast_kst_dtm": timestamps,
+        }
+    )
+    availability = pd.DataFrame(
+        {
+            "split": ["train"] * 6,
+            "target": ["kpx_group_1"] * 6,
+            "forecast_kst_dtm": timestamps.repeat(2),
+            "source": ["GFS", "LDAPS"] * 3,
+            "source_state": [
+                "usable",
+                "usable",
+                "usable",
+                "degraded",
+                "usable",
+                "usable",
+            ],
+            "cutoff_ok": [True, True, True, True, False, True],
+        }
+    )
+
+    attached = source_quality._attach_arbitration_eligibility(
+        gap_rows, availability
+    )
+
+    assert attached["arbitration_eligible"].tolist() == [True, False, False]
+
+
+def test_arbitration_eligibility_rejects_duplicate_source_state_rows():
+    gap_rows = pd.DataFrame(
+        {
+            "split": ["train"],
+            "target": ["kpx_group_1"],
+            "forecast_kst_dtm": ["2024-01-01 00:00:00"],
+        }
+    )
+    availability = pd.DataFrame(
+        {
+            "split": ["train", "train", "train"],
+            "target": ["kpx_group_1"] * 3,
+            "forecast_kst_dtm": ["2024-01-01 00:00:00"] * 3,
+            "source": ["GFS", "GFS", "LDAPS"],
+            "source_state": ["usable"] * 3,
+            "cutoff_ok": [True] * 3,
+        }
+    )
+
+    with pytest.raises(ValueError, match="duplicate arbitration"):
+        source_quality._attach_arbitration_eligibility(gap_rows, availability)
 
 
 @pytest.mark.parametrize(
@@ -869,6 +974,41 @@ def test_independence_family_deduplicates_ecmwf_products_to_one_robust_vote():
     assert votes.iloc[0]["family_product_count"] == 3
     assert votes.iloc[0]["consensus_state"] == "INDEPENDENT_CONSENSUS_UNAVAILABLE"
     assert votes.attrs["consensus_state"] == "INDEPENDENT_CONSENSUS_UNAVAILABLE"
+
+
+def test_family_vote_deduplicates_identical_product_rows_before_family_median():
+    base = pd.DataFrame(
+        {
+            "target": ["kpx_group_1", "kpx_group_1"],
+            "forecast_kst_dtm": ["2025-01-02 01:00:00"] * 2,
+            "source_id": ["ecmwf_det", "ecmwf_enfo"],
+            "u10": [0.0, 10.0],
+            "v10": [0.0, 10.0],
+        }
+    )
+    duplicated = pd.concat([base, base.iloc[[0]]], ignore_index=True)
+
+    expected = source_quality.build_family_votes(base, source_quality.SOURCE_FAMILIES)
+    actual = source_quality.build_family_votes(
+        duplicated, source_quality.SOURCE_FAMILIES
+    )
+
+    pd.testing.assert_frame_equal(actual, expected)
+
+
+def test_family_vote_rejects_conflicting_duplicate_product_rows():
+    rows = pd.DataFrame(
+        {
+            "target": ["kpx_group_1"] * 3,
+            "forecast_kst_dtm": ["2025-01-02 01:00:00"] * 3,
+            "source_id": ["ecmwf_det", "ecmwf_det", "ecmwf_enfo"],
+            "u10": [0.0, 4.0, 10.0],
+            "v10": [0.0, 4.0, 10.0],
+        }
+    )
+
+    with pytest.raises(ValueError, match="conflicting duplicate.*ecmwf_det"):
+        source_quality.build_family_votes(rows, source_quality.SOURCE_FAMILIES)
 
 
 def test_gefs_and_kma_family_are_excluded_from_primary_arbitration_vote():
@@ -1071,6 +1211,72 @@ def test_phase0a_writers_are_strict_atomic_and_hash_the_exact_csv_bytes(tmp_path
     )
     assert parsed == contract_payload
     assert not list(tmp_path.rglob("*.tmp"))
+
+
+@pytest.mark.parametrize("preexisting", [False, True])
+def test_phase0a_artifact_bundle_rolls_back_every_path_on_publish_failure(
+    monkeypatch, tmp_path, preexisting
+):
+    availability, gap_rows, source_selection = _phase0a_inputs()
+    contract_payload = source_quality.build_phase0a_contract(
+        _seed_contract(), availability, gap_rows, source_selection
+    )
+    paths = {
+        "contract": tmp_path / "configs/gbdt_v7_source_quality_contract.json",
+        "source_selection": tmp_path
+        / "reports/analysis_runs/gbdt_v7_external_source_selection.csv",
+        "availability": tmp_path
+        / "reports/analysis_runs/gbdt_v7_source_availability.csv",
+        "physical_gap_audit": tmp_path
+        / "reports/analysis_runs/gbdt_v7_physical_gap_audit.csv",
+    }
+    if preexisting:
+        for name, path in paths.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(f"old-{name}".encode())
+    before = {name: path.read_bytes() if path.exists() else None for name, path in paths.items()}
+    real_replace = source_quality.os.replace
+    replace_calls = 0
+
+    def injected_replace(source, destination):
+        nonlocal replace_calls
+        replace_calls += 1
+        if replace_calls == 2:
+            raise OSError("injected Phase0A bundle publish failure")
+        return real_replace(source, destination)
+
+    monkeypatch.setattr(source_quality.os, "replace", injected_replace)
+
+    with pytest.raises(OSError, match="injected Phase0A bundle publish failure"):
+        source_quality.write_phase0a_artifacts(
+            tmp_path,
+            contract_payload,
+            availability,
+            gap_rows,
+            source_selection,
+        )
+
+    assert {
+        name: path.read_bytes() if path.exists() else None for name, path in paths.items()
+    } == before
+    assert not list(tmp_path.rglob("*.tmp"))
+    assert not list(tmp_path.rglob("*.bak"))
+
+
+@pytest.mark.parametrize(
+    "forbidden_column",
+    ["actual", "train_label", "residual", "prediction", "official_metric", "ficr_score"],
+)
+def test_phase0a_availability_artifact_rejects_teacher_columns(
+    tmp_path, forbidden_column
+):
+    availability, gap_rows, source_selection = _phase0a_inputs()
+    poisoned = availability.assign(**{forbidden_column: 1.0})
+
+    with pytest.raises(ValueError, match="teacher-blind|forbidden"):
+        source_quality.build_phase0a_contract(
+            _seed_contract(), poisoned, gap_rows, source_selection
+        )
 
 
 def test_phase0a_writer_validates_every_payload_before_creating_outputs(tmp_path):
