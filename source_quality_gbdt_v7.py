@@ -442,7 +442,15 @@ def raw_source_availability(
     if reason is not None:
         return _blocked_availability(weather, source, target_grid_map, reason)
 
-    expected_grid_count = int(contract.get("target_local_grid_count", 4))
+    configured_grid_count = contract.get("target_local_grid_count")
+    if type(configured_grid_count) is not int or configured_grid_count != 4:
+        return _blocked_availability(
+            weather,
+            source,
+            target_grid_map,
+            "target_local_grid_count must be the integer 4",
+        )
+    expected_grid_count = 4
     source_map, reason = _validated_target_grid_map(
         target_grid_map,
         source,

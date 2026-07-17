@@ -82,6 +82,34 @@ def _grid_map() -> pd.DataFrame:
     )
 
 
+def _weather_with_grid_count(grid_count: int) -> pd.DataFrame:
+    weather = _weather()
+    if grid_count <= 4:
+        return _attach_raw_mask(weather.iloc[:grid_count].reset_index(drop=True))
+
+    extra = weather.iloc[[-1]].assign(
+        grid_id="g4",
+        latitude=33.4,
+        longitude=126.4,
+    )
+    return _attach_raw_mask(pd.concat([weather, extra], ignore_index=True))
+
+
+def _grid_map_with_grid_count(grid_count: int) -> pd.DataFrame:
+    grid_map = _grid_map()
+    if grid_count <= 4:
+        return grid_map.loc[grid_map["rank"].le(grid_count)].reset_index(drop=True)
+
+    extra = grid_map.loc[grid_map["rank"].eq(4)].assign(
+        grid_id="g4",
+        latitude=33.4,
+        longitude=126.4,
+        distance_km=4.0,
+        rank=5,
+    )
+    return pd.concat([grid_map, extra], ignore_index=True)
+
+
 def _many_timestamp_weather(timestamp_count: int = 200, grid_count: int = 9) -> pd.DataFrame:
     forecast_times = pd.date_range("2025-01-02 01:00:00", periods=timestamp_count, freq="h")
     repeated_forecasts = forecast_times.repeat(grid_count)
@@ -432,6 +460,40 @@ def test_duplicate_rank_blocks_grid_map_even_with_four_unique_grids(contract):
 
     assert set(result["raw_mask_state"]) == {BLOCKED_RAW_MASK_UNAVAILABLE}
     assert result["raw_mask_unavailable_reason"].str.contains("rank").all()
+
+
+@pytest.mark.parametrize(
+    ("mutated_count", "matching_grid_count"),
+    [
+        (0, 4),
+        (3, 3),
+        (5, 5),
+        (True, 1),
+        ("4", 4),
+    ],
+    ids=["zero", "three", "five", "bool", "string_four"],
+)
+def test_raw_availability_requires_frozen_integer_four_grid_contract(
+    contract, mutated_count, matching_grid_count
+):
+    contract["target_local_grid_count"] = mutated_count
+    result = raw_source_availability(
+        _weather_with_grid_count(matching_grid_count),
+        "GFS",
+        _grid_map_with_grid_count(matching_grid_count),
+        contract,
+    )
+
+    assert set(result["raw_mask_state"]) == {BLOCKED_RAW_MASK_UNAVAILABLE}
+    assert set(result["source_state"]) == {BLOCKED_RAW_MASK_UNAVAILABLE}
+    assert set(result["state"]) == {BLOCKED_RAW_MASK_UNAVAILABLE}
+    assert set(result["raw_mask_unavailable_reason"]) == {
+        "target_local_grid_count must be the integer 4"
+    }
+    assert result["required_set_complete_grid_counts"].map(lambda value: value == tuple()).all()
+    assert result["required_set_fractions"].map(lambda value: value == tuple()).all()
+    assert result["minimum_required_set_fraction"].isna().all()
+    assert result["usable_grid_fraction"].isna().all()
 
 
 def test_raw_availability_vectorizes_large_target_timestamp_grid_work(monkeypatch, contract):
