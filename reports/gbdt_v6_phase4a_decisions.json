@@ -1,0 +1,188 @@
+{
+  "version": "gbdt_v6_phase4a_decisions_v1",
+  "generated_at_utc": "2026-07-17T04:58:32.827379+00:00",
+  "catalog_sha256": "2a1d33148392c50654c9cfceb96172bd498a29bfc5c4b11c17327f8e5f66a50f",
+  "source_audit_sha256": "111e1a670c06f48c04fa296d487dea8fe166dc3b98196944174e9d29e8f50345",
+  "phase3_decisions_sha256": "b0ae586eb3b551d1c72f833161b352f9d6bf081574dbf4ee4bee56e9bdf7ad96",
+  "local_experiment_only": true,
+  "submission_authorized": false,
+  "branch_count": 4,
+  "strong_pass_count": 0,
+  "phase5_status": "CLOSED_NO_DETECTABLE_REGIME",
+  "base_feature_columns": [
+    "gfs_local_wind",
+    "ldaps_local_wind",
+    "nwp_disagreement",
+    "base_prediction",
+    "predicted_cf",
+    "stopped_probability",
+    "hour",
+    "month",
+    "pred_cf_g1",
+    "pred_cf_g2",
+    "pred_cf_g1_minus_g2",
+    "family_disagreement"
+  ],
+  "decisions": [
+    {
+      "branch_id": "g3_enfo_over_cap2",
+      "block_id": "ecmwf_enfo_g3",
+      "source_id": "ecmwf_enfo",
+      "candidate_run_id": "gbdt_v6_xgb_g3_ecmwf_enfo",
+      "target": "kpx_group_3",
+      "cap_fraction": 0.02,
+      "direction": "over",
+      "primary_operating_budget": 0.1,
+      "external_mean_roc_auc": 0.46811055522405015,
+      "external_min_roc_auc": 0.4332503733200598,
+      "external_min_pr_auc_lift": 0.8145148079981347,
+      "base_mean_roc_auc": 0.444332316732583,
+      "mean_auc_delta": 0.02377823849146718,
+      "external_capture_by_fold": {
+        "G3-F2": 0.08684836607003556,
+        "G3-F3": 0.03320728929969428
+      },
+      "base_capture_by_fold": {
+        "G3-F2": 0.08946716841382323,
+        "G3-F3": 0.013050784974899922
+      },
+      "capture_delta_by_fold": {
+        "G3-F2": -0.0026188023437876684,
+        "G3-F3": 0.020156504324794357
+      },
+      "mean_capture_delta": 0.008768850990503344,
+      "paired_bootstrap": {
+        "requested_repetitions": 1000,
+        "valid_repetitions": 1000,
+        "mean_delta": -0.015055823077178798,
+        "lower_95": -0.0479818678259944,
+        "upper_95": 0.01860010093615729
+      },
+      "eligible_oof_rows": 6877,
+      "external_feature_schema_sha256": "251b194150ece5fab1224e9cc4f124e95835a740c529d427d33a7392c5864aa7",
+      "decision": "CLOSED",
+      "local_experiment_only": true,
+      "submission_authorized": false
+    },
+    {
+      "branch_id": "g3_enfo_under_cap2",
+      "block_id": "ecmwf_enfo_g3",
+      "source_id": "ecmwf_enfo",
+      "candidate_run_id": "gbdt_v6_xgb_g3_ecmwf_enfo",
+      "target": "kpx_group_3",
+      "cap_fraction": 0.02,
+      "direction": "under",
+      "primary_operating_budget": 0.1,
+      "external_mean_roc_auc": 0.5866183653300783,
+      "external_min_roc_auc": 0.57350274021212,
+      "external_min_pr_auc_lift": 1.559562786104173,
+      "base_mean_roc_auc": 0.6073286043028356,
+      "mean_auc_delta": -0.020710238972757256,
+      "external_capture_by_fold": {
+        "G3-F2": 0.08745439751228991,
+        "G3-F3": 0.0767684466821656
+      },
+      "base_capture_by_fold": {
+        "G3-F2": 0.10674020186057842,
+        "G3-F3": 0.06111799919865256
+      },
+      "capture_delta_by_fold": {
+        "G3-F2": -0.019285804348288513,
+        "G3-F3": 0.015650447483513047
+      },
+      "mean_capture_delta": -0.001817678432387733,
+      "paired_bootstrap": {
+        "requested_repetitions": 1000,
+        "valid_repetitions": 1000,
+        "mean_delta": -0.0080603387597938,
+        "lower_95": -0.030818198820524417,
+        "upper_95": 0.01345750686513449
+      },
+      "eligible_oof_rows": 6877,
+      "external_feature_schema_sha256": "251b194150ece5fab1224e9cc4f124e95835a740c529d427d33a7392c5864aa7",
+      "decision": "CLOSED",
+      "local_experiment_only": true,
+      "submission_authorized": false
+    },
+    {
+      "branch_id": "g3_det_over_cap2",
+      "block_id": "ecmwf_det_g3",
+      "source_id": "ecmwf_det",
+      "candidate_run_id": "gbdt_v6_xgb_g3_ecmwf_det",
+      "target": "kpx_group_3",
+      "cap_fraction": 0.02,
+      "direction": "over",
+      "primary_operating_budget": 0.1,
+      "external_mean_roc_auc": 0.5332816127483943,
+      "external_min_roc_auc": 0.5197179359548697,
+      "external_min_pr_auc_lift": 1.0099346093769865,
+      "base_mean_roc_auc": 0.444332316732583,
+      "mean_auc_delta": 0.08894929601581128,
+      "external_capture_by_fold": {
+        "G3-F2": 0.0678435099192433,
+        "G3-F3": 0.0859461160366361
+      },
+      "base_capture_by_fold": {
+        "G3-F2": 0.08946716841382323,
+        "G3-F3": 0.013050784974899922
+      },
+      "capture_delta_by_fold": {
+        "G3-F2": -0.021623658494579923,
+        "G3-F3": 0.07289533106173618
+      },
+      "mean_capture_delta": 0.02563583628357813,
+      "paired_bootstrap": {
+        "requested_repetitions": 1000,
+        "valid_repetitions": 1000,
+        "mean_delta": -0.029040952937095802,
+        "lower_95": -0.0838190817758176,
+        "upper_95": 0.021542470014664777
+      },
+      "eligible_oof_rows": 6877,
+      "external_feature_schema_sha256": "f7f523fb1fc7af0e263c7d75143b7a0f106bfc42a931b846fa229441debcc272",
+      "decision": "CLOSED",
+      "local_experiment_only": true,
+      "submission_authorized": false
+    },
+    {
+      "branch_id": "g3_det_under_cap2",
+      "block_id": "ecmwf_det_g3",
+      "source_id": "ecmwf_det",
+      "candidate_run_id": "gbdt_v6_xgb_g3_ecmwf_det",
+      "target": "kpx_group_3",
+      "cap_fraction": 0.02,
+      "direction": "under",
+      "primary_operating_budget": 0.1,
+      "external_mean_roc_auc": 0.604906065002595,
+      "external_min_roc_auc": 0.58059722824587,
+      "external_min_pr_auc_lift": 1.691012207915871,
+      "base_mean_roc_auc": 0.6073286043028356,
+      "mean_auc_delta": -0.0024225393002405005,
+      "external_capture_by_fold": {
+        "G3-F2": 0.07333401227334527,
+        "G3-F3": 0.05887465144710344
+      },
+      "base_capture_by_fold": {
+        "G3-F2": 0.10674020186057842,
+        "G3-F3": 0.06111799919865256
+      },
+      "capture_delta_by_fold": {
+        "G3-F2": -0.033406189587233154,
+        "G3-F3": -0.0022433477515491212
+      },
+      "mean_capture_delta": -0.017824768669391138,
+      "paired_bootstrap": {
+        "requested_repetitions": 1000,
+        "valid_repetitions": 1000,
+        "mean_delta": -0.01964446946119459,
+        "lower_95": -0.04020319490033304,
+        "upper_95": -0.002240935181278415
+      },
+      "eligible_oof_rows": 6877,
+      "external_feature_schema_sha256": "f7f523fb1fc7af0e263c7d75143b7a0f106bfc42a931b846fa229441debcc272",
+      "decision": "CLOSED",
+      "local_experiment_only": true,
+      "submission_authorized": false
+    }
+  ]
+}

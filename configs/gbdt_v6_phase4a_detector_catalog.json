@@ -1,0 +1,63 @@
+{
+  "version": "gbdt_v6_phase4a_detector_catalog_v1",
+  "local_experiment_only": true,
+  "submission_authorized": false,
+  "target": "kpx_group_3",
+  "anchor_run_id": "gbdt_weighted_ensemble_v3",
+  "cap_fraction": 0.02,
+  "operating_budgets": [0.05, 0.1],
+  "primary_operating_budget": 0.1,
+  "bootstrap_repetitions": 1000,
+  "bootstrap_seed": 20260716,
+  "bootstrap_confidence": 0.95,
+  "minimum_valid_bootstrap_repetitions": 900,
+  "base_feature_contract": "evaluate_gbdt_regime_detectability_v5._detector_features",
+  "excluded_external_features": ["v6_ecmwf_available"],
+  "forward_splits": [
+    {"train_folds": ["G3-F1"], "valid_fold": "G3-F2"},
+    {"train_folds": ["G3-F1", "G3-F2"], "valid_fold": "G3-F3"}
+  ],
+  "strong_gate": {
+    "mean_roc_auc_min": 0.75,
+    "held_out_roc_auc_min": 0.65,
+    "held_out_pr_auc_lift_min": 1.5,
+    "held_out_capture_at_primary_budget_min": 0.25,
+    "paired_bootstrap_lower_bound_min_exclusive": 0.0,
+    "require_positive_capture_delta_each_fold": true
+  },
+  "branches": [
+    {
+      "branch_id": "g3_enfo_over_cap2",
+      "block_id": "ecmwf_enfo_g3",
+      "source_id": "ecmwf_enfo",
+      "candidate_run_id": "gbdt_v6_xgb_g3_ecmwf_enfo",
+      "direction": "over",
+      "priority": 1
+    },
+    {
+      "branch_id": "g3_enfo_under_cap2",
+      "block_id": "ecmwf_enfo_g3",
+      "source_id": "ecmwf_enfo",
+      "candidate_run_id": "gbdt_v6_xgb_g3_ecmwf_enfo",
+      "direction": "under",
+      "priority": 2
+    },
+    {
+      "branch_id": "g3_det_over_cap2",
+      "block_id": "ecmwf_det_g3",
+      "source_id": "ecmwf_det",
+      "candidate_run_id": "gbdt_v6_xgb_g3_ecmwf_det",
+      "direction": "over",
+      "priority": 3
+    },
+    {
+      "branch_id": "g3_det_under_cap2",
+      "block_id": "ecmwf_det_g3",
+      "source_id": "ecmwf_det",
+      "candidate_run_id": "gbdt_v6_xgb_g3_ecmwf_det",
+      "direction": "under",
+      "priority": 4
+    }
+  ],
+  "catalog_sha256": "2a1d33148392c50654c9cfceb96172bd498a29bfc5c4b11c17327f8e5f66a50f"
+}

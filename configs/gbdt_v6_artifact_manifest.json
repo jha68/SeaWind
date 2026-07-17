@@ -27,5 +27,23 @@
     "decision": "reports/gbdt_v6_candidate_decisions.json",
     "report": "reports/gbdt_v6_phase2_report_ko.md",
     "dashboard_analysis": "reports/analysis_runs/gbdt_v6_phase2_review.json"
+  },
+  "phase3a": {
+    "execution_catalog": "configs/gbdt_v6_phase3a_execution_catalog.json",
+    "atomic_metrics": "reports/analysis_runs/gbdt_v6_phase3a_family_atomic_metrics.csv",
+    "matched_sensitivity": "reports/analysis_runs/gbdt_v6_phase3a_matched_sensitivity.csv",
+    "fixed_slot_metrics": "reports/analysis_runs/gbdt_v6_phase3a_fixed_slot_metrics.csv",
+    "decision": "reports/gbdt_v6_phase3a_decisions.json",
+    "report": "reports/gbdt_v6_phase3a_report_ko.md",
+    "dashboard_analysis": "reports/analysis_runs/gbdt_v6_phase3a_review.json"
+  },
+  "phase4a": {
+    "detector_catalog": "configs/gbdt_v6_phase4a_detector_catalog.json",
+    "operating_points": "reports/analysis_runs/gbdt_v6_phase4a_paired_operating_points.csv",
+    "row_scores": "reports/analysis_runs/gbdt_v6_phase4a_paired_row_scores.csv",
+    "paired_bootstrap": "reports/analysis_runs/gbdt_v6_phase4a_paired_bootstrap.csv",
+    "decision": "reports/gbdt_v6_phase4a_decisions.json",
+    "report": "reports/gbdt_v6_phase4a_report_ko.md",
+    "dashboard_analysis": "reports/analysis_runs/gbdt_v6_phase4a_review.json"
   }
 }

@@ -249,6 +249,7 @@ def _recoverable_values(
         )
         positions = frame.index.get_indexer(index)
         values[positions] = rows["actual"].to_numpy(dtype=float) * (after - before[positions])
+    values[~label.to_numpy(dtype=bool)] = 0.0
     return label, pd.Series(values, index=frame.index)
 
 

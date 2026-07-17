@@ -1,7 +1,7 @@
 # GBDT Weighted Ensemble Upgrade Plan V6 — External Forecast and Terrain
 
 작성일: 2026-07-16
-상태: 검토 반영 완료, 실행 전
+상태: Phase 4A 완료, Phase 5 gate 종료 (`CLOSED_NO_DETECTABLE_REGIME`)
 외부 데이터 계획: `docs/external_data_modeling_plan.md`
 Open-Meteo: V6 전면 제외
 
@@ -30,7 +30,7 @@ Team benchmark는 exact artifact가 없으므로 문맥에만 사용하고 승�
 | G2 | `lgb_spatial_l1_mixed_a225_b025_v3` | 0.50 | `cat_group3_target_composed_v3` | `xgb_group3_target_composed_v3` |
 | G3 | `lgb_spatial_l1_mixed_a225_b025_v3` | 0.05 | `cat_group3_target_composed_v3` | `xgb_group3_target_composed_v3` |
 
-> 이 문서는 V6 실행 순서·run budget·승격 기준·정보획득형 제출 질문을 정의한다. 코드 개발, 학습, 제출 파일 생성, 실제 제출은 아직 시작하지 않는다.
+> 이 문서는 V6 실행 순서·run budget·승격 기준·정보획득형 제출 질문과 실제 실행 결과를 함께 기록한다. Phase 0~4A까지 local-only 실행했으며 외부데이터 provenance 승인 전 제출 파일 생성과 실제 제출은 금지한다.
 
 ## 1. V6 핵심 가설
 
@@ -339,10 +339,27 @@ Paired uncertainty는 동일 held-out 날짜를 block으로 하는 `1,000`회 pa
 
 `+0.02 AUC`, `+5%p capture` 같은 숫자를 결과 확인 후 추가하지 않는다. Material incremental threshold를 사용할 경우 Phase 1 metric contract에서 근거와 함께 동결한다. Strong gate와 oracle-gap 조건을 모두 통과한 target만 capped residual candidate 1개를 학습한다. 최대 G1/G2/G3 각 1개다. V5.1에서 실패한 high-wind constant correction을 external feature 없이 다시 실행하지 않는다.
 
+### Phase 4A 실행 결과 — G3 ECMWF paired detector
+
+Phase 3A의 `CONDITIONAL_ONLY` XGBoost ENFO/deterministic 두 후보만 사용해 cap 2%의 over/under 네 branch를 실행했다. Detector A는 V5 inference-safe feature, Detector B는 같은 feature에 해당 ECMWF raw block을 추가했다. 평가 population은 G3 official row이면서 ECMWF가 실제 가용한 6,877행이고, `F1 -> F2`, `F1+F2 -> F3`로 평가했다.
+
+| Branch | External mean AUC | Mean AUC Δ | F2 capture Δ | F3 capture Δ | Paired bootstrap 95% CI | Decision |
+|---|---:|---:|---:|---:|---:|---|
+| `g3_enfo_over_cap2` | 0.4681 | +0.0238 | -0.0026 | +0.0202 | [-0.0480, +0.0186] | CLOSED |
+| `g3_enfo_under_cap2` | 0.5866 | -0.0207 | -0.0193 | +0.0157 | [-0.0308, +0.0135] | CLOSED |
+| `g3_det_over_cap2` | 0.5333 | +0.0889 | -0.0216 | +0.0729 | [-0.0838, +0.0215] | CLOSED |
+| `g3_det_under_cap2` | 0.6049 | -0.0024 | -0.0334 | -0.0022 | [-0.0402, -0.0022] | CLOSED |
+
+Strong pass는 `0/4`다. 가장 높은 평균 AUC도 0.6049로 0.75 기준과 거리가 있고, 모든 branch에서 held-out capture delta가 두 fold에 걸쳐 같은 방향을 유지하지 못했으며 bootstrap lower bound도 0 이하였다. ECMWF candidate의 standalone 개선은 확인됐지만, 현재 linear detector와 frozen inference feature로 “언제 교체할지”를 안정적으로 식별하지 못했다. 따라서 결과를 보고 cap·label·feature를 추가하지 않고 Phase 5를 닫는다.
+
+실행 중 V5 공용 `_recoverable_values`가 direction label에는 over/under mask를 적용하면서 actual-weighted recoverable value에는 mask를 적용하지 않는 계약 오류를 발견했다. 공용 함수에서 반대 방향 loss value를 0으로 만드는 회귀 테스트와 수정을 적용했고, Phase 4A 산출물은 수정 후 전부 재계산했다. 최종 row score에서 `(loss_value > 0) == direction_label` 불일치는 0행이다.
+
 ## 9. Phase 5 — Forward-nested composition and confirmation
 
 신규 confirmation 학습: **최대 6개**
 Deterministic composition: **16~30개**
+
+현재 상태: **실행하지 않음**. Phase 4A strong pass가 0개이므로 `configs/gbdt_v6_composition_catalog.json`과 stage catalog를 새로 열지 않는다. 아래 내용은 향후 독립 가설이 strong gate를 통과할 때만 사용하는 동결 절차다.
 
 모든 outer 결과 전에 `configs/gbdt_v6_composition_catalog.json`에 허용 template와 selection rule을 고정한다. Resolved component set은 F2 평가 전 `configs/gbdt_v6_stage_f2_catalog.json`, F3 평가 전 `configs/gbdt_v6_stage_f3_catalog.json`에 각각 고정한다.
 
@@ -455,9 +472,14 @@ reports/analysis_runs/gbdt_v6_external_stage_selections.csv
 reports/analysis_runs/gbdt_v6_external_ecmwf_training_sensitivity.csv
 reports/analysis_runs/gbdt_v6_external_family_confirmation.csv
 reports/analysis_runs/gbdt_v6_external_regime_detectability.csv
+reports/analysis_runs/gbdt_v6_phase4a_paired_operating_points.csv
+reports/analysis_runs/gbdt_v6_phase4a_paired_row_scores.csv
+reports/analysis_runs/gbdt_v6_phase4a_paired_bootstrap.csv
 reports/analysis_runs/gbdt_v6_external_nested_composition.csv
 reports/analysis_runs/gbdt_v6_external_confirmatory_results.csv
 reports/gbdt_v6_candidate_decisions.json
+reports/gbdt_v6_phase4a_decisions.json
+reports/gbdt_v6_phase4a_report_ko.md
 reports/gbdt_v6_composition_decisions.json
 reports/submissions/gbdt_v6_submission_registry.csv
 reports/submissions/gbdt_v6_submission_registry.json

@@ -6,6 +6,7 @@ import pytest
 from pathlib import Path
 
 from evaluate_gbdt_regime_detectability_v5 import (
+    _recoverable_values,
     SHARED_BLOCKS,
     PHASE2_OUTPUT_SCHEMAS,
     WINTER_BLOCKS,
@@ -115,6 +116,13 @@ def test_operating_point_loss_capture_denominator_matches_cap_and_direction() ->
     assert set(cap3["cap_fraction"]) == {0.03}
     assert cap3["recoverable_loss_denominator"].iloc[0] >= cap1["recoverable_loss_denominator"].iloc[0]
     assert set(cap1["coverage_budget"]) == {0.05, 0.10}
+
+
+def test_recoverable_loss_values_are_masked_to_the_requested_direction() -> None:
+    frame = boundary_fixture()
+    for direction in ("over", "under"):
+        label, recoverable_value = _recoverable_values(frame, 0.02, direction)
+        assert (recoverable_value > 0).equals(label)
 
 
 def test_temporal_blocks_are_exactly_frozen() -> None:

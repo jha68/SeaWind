@@ -3333,9 +3333,90 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtV6Phase4A(run) {{
+      showRunView('analysis');
+      const decisions = run.decisions || [];
+      const summary = run.summary || {{}};
+      setAnalysisSectionText({{
+        analysisChart1Title: 'External detector mean ROC-AUC',
+        analysisChart1Tip: '동일 label·fold에서 V5 feature + ECMWF detector의 held-out 평균 AUC입니다.',
+        analysisChart2Title: 'Paired Capture Delta',
+        analysisChart2Tip: '상위 10% correction budget에서 external detector와 base detector의 actual-weighted FiCR loss capture 차이입니다.',
+        analysisChart3Title: 'Bootstrap lower bound',
+        analysisChart3Tip: '동일 held-out 날짜를 1,000회 block bootstrap한 paired capture delta의 95% 하한입니다.',
+        analysisChart4Title: 'Phase 4A branch gate',
+        analysisChart4Tip: 'AUC, PR lift, fold별 capture, paired uncertainty를 모두 적용한 동결 판정입니다.',
+        analysisTable1Title: 'Paired detector 상세',
+        analysisTable1Tip: 'ENFO/deterministic × over/under cap2 네 branch의 핵심 지표입니다.',
+        analysisTable2Title: 'Bootstrap 95% CI',
+        analysisTable2Tip: '유효 반복 수와 평균·하한·상한을 확인합니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML = 'G3 FiCR 회복 가능 실패를 외부 ECMWF feature로 안정적으로 탐지할 수 있는지 paired forward OOF로 검증한 V6 Phase 4A 결과입니다.';
+      document.getElementById('analysisCards').innerHTML = [
+        ['Branches', num(summary.branch_count, 0), 'frozen detector pairs'],
+        ['Strong pass', num(summary.strong_pass_count, 0), 'all operational gates'],
+        ['Phase 5', esc(summary.phase5_status), 'conditional composition permission'],
+        ['Submission', summary.submission_authorized ? 'OPEN' : 'BLOCKED', 'external provenance gate']
+      ].map(card => `<div class="card"><div class="label">${{card[0]}}</div><div class="value">${{card[1]}}</div><div class="sub">${{card[2]}}</div></div>`).join('');
+
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        decisions,
+        row => row.branch_id,
+        row => row.external_mean_roc_auc,
+        row => row.decision === 'STRONG_PASS' ? '#0f766e' : '#b42318',
+        value => num(value, 4),
+        'external detector mean ROC-AUC'
+      );
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        decisions,
+        row => row.branch_id,
+        row => row.mean_capture_delta,
+        row => Number(row.mean_capture_delta || 0) > 0 ? '#0f766e' : '#b42318',
+        value => num(value, 4),
+        'Paired Capture Delta'
+      );
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        decisions,
+        row => row.branch_id,
+        row => row.paired_bootstrap?.lower_95,
+        row => Number(row.paired_bootstrap?.lower_95 || 0) > 0 ? '#0f766e' : '#b42318',
+        value => num(value, 4),
+        'paired bootstrap 95% lower bound'
+      );
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Branch', 'Source', 'Direction', 'Cap', 'Decision', 'Phase 5'],
+        decisions.map(row => [
+          esc(row.branch_id), esc(row.source_id), esc(row.direction), pct(row.cap_fraction, 0),
+          esc(row.decision), row.decision === 'STRONG_PASS' ? 'OPEN' : 'CLOSED'
+        ])
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Branch', 'Ext AUC', 'Base AUC', 'Δ AUC', 'F2 Δ capture', 'F3 Δ capture', 'Rows', 'Decision'],
+        decisions.map(row => [
+          esc(row.branch_id), num(row.external_mean_roc_auc, 4), num(row.base_mean_roc_auc, 4),
+          num(row.mean_auc_delta, 4), num(row.capture_delta_by_fold?.['G3-F2'], 4),
+          num(row.capture_delta_by_fold?.['G3-F3'], 4), num(row.eligible_oof_rows, 0), esc(row.decision)
+        ])
+      );
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Branch', 'Valid draws', 'Mean Δ', 'Lower 95%', 'Upper 95%', 'External min PR lift'],
+        decisions.map(row => [
+          esc(row.branch_id), num(row.paired_bootstrap?.valid_repetitions, 0),
+          num(row.paired_bootstrap?.mean_delta, 4), num(row.paired_bootstrap?.lower_95, 4),
+          num(row.paired_bootstrap?.upper_95, 4), num(row.external_min_pr_auc_lift, 3)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'gbdt_v3_ensemble_diagnostics') {{
         renderGbdtV3EnsembleDiagnostics(run);
+      }} else if (run.analysis_type === 'gbdt_v6_phase4a_review') {{
+        renderGbdtV6Phase4A(run);
       }} else if (run.analysis_type === 'gbdt_v5_phase0_2_review') {{
         renderGbdtV5Phase02Review(run);
       }} else if (run.analysis_type === 'gbdt_v51_phase2b_review') {{
