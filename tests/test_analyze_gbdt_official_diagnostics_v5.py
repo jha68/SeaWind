@@ -17,11 +17,11 @@ ROOT = Path(__file__).resolve().parents[1]
 ANALYSIS_DIR = ROOT / "reports/analysis_runs"
 
 
-def test_real_inventory_discovers_sixty_and_reports_two_missing_oof_artifacts() -> None:
+def test_real_inventory_discovers_current_compatible_oof_artifacts() -> None:
     anchor = load_anchor_oof(ROOT, "gbdt_weighted_ensemble_v3")
     inventory = discover_compatible_runs(ROOT, anchor)
-    assert len(inventory) == 60
-    assert inventory["status"].eq("compatible").sum() == 58
+    assert len(inventory) == 71
+    assert inventory["status"].eq("compatible").sum() == 65
     missing = inventory.loc[inventory["status"].eq("missing_artifact"), "run_id"].tolist()
     assert sorted(missing) == [
         "cat_spatial_core_genw_a185_v4_control",

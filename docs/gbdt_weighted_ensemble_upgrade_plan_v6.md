@@ -265,6 +265,12 @@ F2가 F3 선택에 사용된 뒤 같은 block의 F2+F3 평균을 독립 confirma
 
 신규 forecast 학습: **최대 15개**
 
+### 현재 실행 wave: Phase 3A reduced family transfer
+
+Phase 2 결과에 따라 첫 실행 wave는 G3 ECMWF deterministic/ENFO의 CatBoost·XGBoost 이전성만 확인한다. 주 가설 6개와 내부 matched-history sensitivity fit 4개, 총 fit artifact 최대 10개로 동결했다. GEFS, KMA, station, terrain, ECMWF 조합과 alpha/objective 변경은 이번 wave에서 닫는다. 상세 계약은 `docs/superpowers/specs/2026-07-17-gbdt-v6-phase3a-family-transfer-design.md`와 `configs/gbdt_v6_phase3a_execution_catalog.json`을 따른다.
+
+실행 결과는 direct family transfer `0/4`, conditional-only `2/4`였다. CatBoost det/ENFO는 matched feature-only delta가 양수였지만 full-history와 hard cohort가 크게 악화해 direct branch를 닫았다. XGBoost det/ENFO는 matched F2/F3와 full F3가 양수였으나 fixed global slot이 음수였고 hard-cohort guard가 실패해 Phase 4 conditional detector 입력으로만 유지한다. 우선순위는 fixed-slot 손실이 가장 작은 XGB ENFO, 다음 XGB deterministic이다.
+
 해당 outer stage의 earlier-history selection에서 생존한 target×block만 사용한다.
 
 ### Family confirmation: 최대 8개 + ECMWF matched controls 최대 2개

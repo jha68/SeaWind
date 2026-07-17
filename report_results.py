@@ -3591,11 +3591,22 @@ def build_dashboard() -> None:
     runs = [*prediction_runs, *analysis_runs]
     runs.sort(key=lambda run: run.get("created_at_utc", ""), reverse=True)
 
+    # Markdown is already persisted as a standalone report. Keeping duplicate
+    # prediction markdown in the embedded manifest adds hundreds of kilobytes
+    # without powering any chart, so only analysis markdown remains inline.
+    dashboard_runs: list[dict[str, Any]] = []
+    for run in runs:
+        compact = dict(run)
+        compact.pop("report_markdown", None)
+        if compact.get("run_type") == "prediction":
+            compact.pop("report_markdown_ko", None)
+        dashboard_runs.append(compact)
+
     data = {
         "generated_at_utc": utc_now().strftime("%Y-%m-%d %H:%M:%S UTC"),
         "dacon_evaluation_url": DACON_EVAL_URL,
         "official_scores_path": str(OFFICIAL_SCORES_PATH),
-        "runs": runs,
+        "runs": dashboard_runs,
     }
     data = json_safe(data)
     MANIFEST_PATH.write_text(
