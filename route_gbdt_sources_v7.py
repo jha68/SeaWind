@@ -1506,11 +1506,12 @@ def apply_arbitration(
         )
     routed_lgb = anchor_lgb.copy()
     routed_lgb["prediction"] = routed_prediction.to_numpy(dtype=float)
-    uncapped = fixed_slot_predictions(
-        ensemble,
-        anchor_lgb,
-        routed_lgb,
-        slot_weights=FROZEN_LGB_SLOT_WEIGHTS,
+    raw_slot_weight = anchor_lgb["target"].map(FROZEN_LGB_SLOT_WEIGHTS).to_numpy(
+        dtype=float
+    )
+    raw_uncapped_delta = raw_slot_weight * (
+        routed_lgb["prediction"].to_numpy(dtype=float)
+        - anchor_lgb["prediction"].to_numpy(dtype=float)
     )
     final = lgb_slot_prediction(
         ensemble,
@@ -1549,10 +1550,7 @@ def apply_arbitration(
     result["anchor_prediction"] = ensemble["prediction"].to_numpy(dtype=float)
     result["anchor_lgb_prediction"] = anchor_lgb["prediction"].to_numpy(dtype=float)
     result["routed_lgb_prediction"] = routed_lgb["prediction"].to_numpy(dtype=float)
-    result["uncapped_prediction_delta_kwh"] = (
-        uncapped["prediction"].to_numpy(dtype=float)
-        - ensemble["prediction"].to_numpy(dtype=float)
-    )
+    result["uncapped_prediction_delta_kwh"] = raw_uncapped_delta
     result["prediction"] = final["prediction"].to_numpy(dtype=float)
     result["prediction_delta_kwh"] = (
         result["prediction"] - result["anchor_prediction"]

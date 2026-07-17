@@ -984,6 +984,35 @@ def test_apply_arbitration_reports_post_cap_effective_weights():
     )
 
 
+def test_apply_arbitration_final_weights_include_capacity_boundary_clipping():
+    anchor, anchor_lgb, experts = _routing_inputs()
+    anchor.loc[anchor["target"].eq("kpx_group_2"), "prediction"] = (
+        CAPACITY_KWH["kpx_group_2"] - 1.0
+    )
+    anchor.loc[anchor["target"].eq("kpx_group_3"), "prediction"] = 1.0
+    for role in ("P_ldaps_lgb", "P_gfs_lgb"):
+        experts[role].loc[
+            experts[role]["target"].eq("kpx_group_2"), "prediction"
+        ] = 100_000.0
+        experts[role].loc[
+            experts[role]["target"].eq("kpx_group_3"), "prediction"
+        ] = -100_000.0
+
+    result = router.apply_arbitration(
+        _arbitration_rows(anchor),
+        _catalog_option(),
+        {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+        experts,
+    ).set_index("target")
+
+    assert result.loc["kpx_group_2", "prediction_delta_kwh"] == pytest.approx(1.0)
+    assert result.loc["kpx_group_3", "prediction_delta_kwh"] == pytest.approx(-1.0)
+    assert abs(result.loc["kpx_group_2", "uncapped_prediction_delta_kwh"]) > 10_000
+    assert abs(result.loc["kpx_group_3", "uncapped_prediction_delta_kwh"]) > 1_000
+    assert result.loc["kpx_group_2", "final_intervention_scale"] < 0.001
+    assert result.loc["kpx_group_3", "final_intervention_scale"] < 0.001
+
+
 @pytest.mark.parametrize(
     "policy_family, weighted_roles, zero_roles",
     [
