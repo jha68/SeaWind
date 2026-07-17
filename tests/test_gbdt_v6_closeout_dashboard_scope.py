@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import copy
 from html.parser import HTMLParser
+import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -180,23 +182,142 @@ def _parse_fragment(fragment: str) -> _FragmentParser:
 
 
 def _node_binary() -> str:
-    candidates = [os.environ.get("SEAWIND_NODE_BINARY")]
-    candidates.extend(shutil.which(name) for name in ("node", "nodejs"))
+    candidates: list[tuple[str, str | None]] = []
+    env_candidate = os.environ.get("SEAWIND_NODE_BINARY")
+    if env_candidate:
+        candidates.append(("SEAWIND_NODE_BINARY", env_candidate))
     candidates.extend(
-        str(path)
-        for path in sorted(
-            (Path.home() / ".cache" / "uv" / "archive-v0").glob(
-                "*/lib/python*/site-packages/playwright/driver/node"
+        (f"PATH {name}", shutil.which(name)) for name in ("node", "nodejs")
+    )
+
+    playwright_spec = importlib.util.find_spec("playwright")
+    if playwright_spec is not None:
+        if playwright_spec.submodule_search_locations:
+            package_path = Path(next(iter(playwright_spec.submodule_search_locations)))
+        elif playwright_spec.origin:
+            package_path = Path(playwright_spec.origin).parent
+        else:
+            package_path = None
+        if package_path is not None:
+            node_name = "node.exe" if os.name == "nt" else "node"
+            candidates.append(
+                ("playwright test dependency", str(package_path / "driver" / node_name))
             )
-        )
-    )
-    for candidate in candidates:
-        if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
-            return candidate
+
+    diagnostics: list[str] = []
+    for source, candidate in candidates:
+        if not candidate:
+            continue
+        path = Path(candidate)
+        if not path.is_file():
+            diagnostics.append(f"{source}: not a file ({path})")
+            continue
+        if not os.access(path, os.X_OK):
+            diagnostics.append(f"{source}: not executable ({path})")
+            continue
+        try:
+            version_result = subprocess.run(
+                [str(path), "--version"],
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            diagnostics.append(f"{source}: --version failed ({exc})")
+            continue
+        version = version_result.stdout.strip()
+        if version_result.returncode != 0 or not re.fullmatch(
+            r"v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", version
+        ):
+            diagnostics.append(
+                f"{source}: invalid --version response "
+                f"({version_result.returncode}, {version!r})"
+            )
+            continue
+        return str(path)
+
+    detail = "; ".join(diagnostics) or "no candidates were installed"
     pytest.fail(
-        "Node.js is required for the dashboard DOM regression test; set "
-        "SEAWIND_NODE_BINARY or install Node/Playwright in the test environment"
+        "Node.js is required for the dashboard DOM regression test. Set "
+        "SEAWIND_NODE_BINARY, provide node/nodejs on PATH, or install the declared "
+        f"test runtime with `uv sync --extra test`. Checked: {detail}"
     )
+
+
+def _write_node_stub(path: Path, version: str, returncode: int = 0) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' '{version}'\n"
+        f"exit {returncode}\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
+def test_node_resolver_ignores_invalid_env_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path_node = _write_node_stub(tmp_path / "path-node", "v20.11.1")
+    monkeypatch.setenv("SEAWIND_NODE_BINARY", str(tmp_path / "missing-node"))
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name: str(path_node) if name == "node" else None,
+    )
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+
+    assert _node_binary() == str(path_node)
+
+
+def test_node_resolver_uses_declared_playwright_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    package = tmp_path / "site-packages" / "playwright"
+    package.mkdir(parents=True)
+    package_init = package / "__init__.py"
+    package_init.write_text("", encoding="utf-8")
+    playwright_node = _write_node_stub(package / "driver" / "node", "v24.17.0")
+    spec = importlib.util.spec_from_file_location("playwright", package_init)
+    assert spec is not None
+
+    monkeypatch.delenv("SEAWIND_NODE_BINARY", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: spec)
+
+    assert _node_binary() == str(playwright_node)
+
+
+def test_node_resolver_rejects_candidate_with_invalid_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invalid_env_node = _write_node_stub(tmp_path / "invalid-node", "not-node")
+    path_node = _write_node_stub(tmp_path / "path-node", "v22.14.0")
+    monkeypatch.setenv("SEAWIND_NODE_BINARY", str(invalid_env_node))
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name: str(path_node) if name == "node" else None,
+    )
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+
+    assert _node_binary() == str(path_node)
+
+
+def test_node_resolver_fails_with_clear_setup_instructions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SEAWIND_NODE_BINARY", str(tmp_path / "missing-node"))
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+
+    with pytest.raises(
+        pytest.fail.Exception,
+        match=r"Node\.js.*uv sync --extra test",
+    ):
+        _node_binary()
 
 
 def _execute_dashboard_dom(fixtures: list[dict[str, object]]) -> dict[str, object]:
@@ -455,9 +576,33 @@ def test_closeout_renderer_executes_in_dom_and_dispatches_before_generic() -> No
 
     optional = rendered["optional"]
     assert isinstance(optional, dict)
-    assert _parse_fragment(str(optional["cards"])).card_count == 6
-    assert "COMPLETE / RETAIN_V3" in str(optional["cards"])
-    assert "N/A" in str(optional["cards"])
+    optional_cards_html = str(optional["cards"])
+    assert _parse_fragment(optional_cards_html).card_count == 6
+    assert (
+        '<div class="label">Core</div><div class="value">'
+        "COMPLETE / RETAIN_V3</div>"
+    ) in optional_cards_html
+    assert (
+        '<div class="label">Phase 5</div><div class="value">N/A</div>'
+    ) in optional_cards_html
+    assert (
+        '<div class="label">Provenance / V6 submit</div>'
+        '<div class="value">BLOCKED / NOT_CREATED</div>'
+    ) in optional_cards_html
+
+    optional_timeline = _parse_fragment(str(optional["timeline"]))
+    assert optional_timeline.rows[6] == ["5", "N/A", "not opened by gate"]
+    assert optional_timeline.rows[7] == [
+        "6",
+        "N/A",
+        "no survivor and provenance blocked",
+    ]
+
+    optional_scores = _parse_fragment(str(optional["scores"]))
+    assert optional_scores.rows == [
+        ["Recommended run", "Total", "1-nMAE", "FiCR"],
+        ["N/A", "N/A", "N/A", "N/A"],
+    ]
     assert "context-only" in str(optional["benchmark"])
     assert "artifact unavailable" in str(optional["benchmark"])
     assert _parse_fragment(str(optional["links"])).links == [
