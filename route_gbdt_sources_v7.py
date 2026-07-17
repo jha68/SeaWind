@@ -1487,7 +1487,7 @@ def apply_arbitration(
                     float(catalog["r_max"][str(row["target"])]),
                 )
             )
-            supports.loc[position] = support
+        supports.loc[position] = support
         row_weights = _arbitration_component_weights(policy, support, fraction)
         weights.loc[position] = row_weights
         intervention.loc[position] = fraction
@@ -1538,11 +1538,13 @@ def apply_arbitration(
         result[f"lgb_component_weight_{role}"] = weights[role]
     result["direct_ext_only_weight"] = weights["P_ext_only_lgb"]
     slot_weight = result["target"].map(FROZEN_LGB_SLOT_WEIGHTS).astype(float)
-    result["full_anchor_retention_weight"] = (
+    result["nominal_full_anchor_retention_weight"] = (
         1.0 - slot_weight * (1.0 - weights[ANCHOR_LGB_ROLE])
     )
     for role in sorted(EXPERT_ROLES):
-        result[f"full_effective_weight_{role}"] = slot_weight * weights[role]
+        result[f"nominal_full_effective_weight_{role}"] = (
+            slot_weight * weights[role]
+        )
     result["capacity"] = ensemble["capacity"].to_numpy(dtype=float)
     result["anchor_prediction"] = ensemble["prediction"].to_numpy(dtype=float)
     result["anchor_lgb_prediction"] = anchor_lgb["prediction"].to_numpy(dtype=float)
@@ -1555,6 +1557,39 @@ def apply_arbitration(
     result["prediction_delta_kwh"] = (
         result["prediction"] - result["anchor_prediction"]
     )
+    uncapped_delta = result["uncapped_prediction_delta_kwh"].to_numpy(dtype=float)
+    final_delta = result["prediction_delta_kwh"].to_numpy(dtype=float)
+    zero_uncapped = uncapped_delta == 0.0
+    if (np.abs(final_delta[zero_uncapped]) > 1e-9).any():
+        raise ValueError("final arbitration delta cannot reconcile with zero uncapped delta")
+    final_scale = np.divide(
+        final_delta,
+        uncapped_delta,
+        out=np.zeros_like(final_delta),
+        where=~zero_uncapped,
+    )
+    if ((final_scale < -1e-12) | (final_scale > 1.0 + 1e-12)).any():
+        raise ValueError("final arbitration scale lies outside [0, 1]")
+    final_scale = np.clip(final_scale, 0.0, 1.0)
+    if not np.allclose(
+        final_delta,
+        uncapped_delta * final_scale,
+        rtol=0.0,
+        atol=1e-9,
+    ):
+        raise ValueError("final arbitration delta does not reconcile after clipping")
+    result["final_intervention_scale"] = final_scale
+    nominal_anchor = result["nominal_full_anchor_retention_weight"].to_numpy(
+        dtype=float
+    )
+    result["full_anchor_retention_weight"] = (
+        1.0 - final_scale * (1.0 - nominal_anchor)
+    )
+    for role in sorted(EXPERT_ROLES):
+        nominal_role = result[
+            f"nominal_full_effective_weight_{role}"
+        ].to_numpy(dtype=float)
+        result[f"full_effective_weight_{role}"] = final_scale * nominal_role
     if not result.loc[~applied, "prediction"].equals(
         result.loc[~applied, "anchor_prediction"]
     ):

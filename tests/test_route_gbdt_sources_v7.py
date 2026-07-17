@@ -946,6 +946,44 @@ def test_apply_arbitration_enforces_r_ceiling_and_full_anchor_retention():
     ).all()
 
 
+def test_apply_arbitration_reports_post_cap_effective_weights():
+    anchor, anchor_lgb, experts = _routing_inputs()
+    experts["P_ldaps_lgb"] = experts["P_ldaps_lgb"].assign(prediction=100_000.0)
+    experts["P_gfs_lgb"] = experts["P_gfs_lgb"].assign(prediction=100_000.0)
+
+    result = router.apply_arbitration(
+        _arbitration_rows(anchor),
+        _catalog_option(),
+        {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+        experts,
+    )
+
+    assert result["final_intervention_scale"].between(0.0, 1.0).all()
+    assert result["final_intervention_scale"].lt(1.0).all()
+    nominal_expert = result.filter(regex=r"^nominal_full_effective_weight_").sum(
+        axis=1
+    )
+    final_expert = result.filter(regex=r"^full_effective_weight_").sum(axis=1)
+    assert final_expert.lt(nominal_expert).all()
+    assert (
+        result["full_anchor_retention_weight"]
+        > result["nominal_full_anchor_retention_weight"]
+    ).all()
+    np.testing.assert_allclose(
+        result["full_anchor_retention_weight"] + final_expert,
+        1.0,
+        rtol=0.0,
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        result["prediction_delta_kwh"],
+        result["uncapped_prediction_delta_kwh"]
+        * result["final_intervention_scale"],
+        rtol=0.0,
+        atol=1e-9,
+    )
+
+
 @pytest.mark.parametrize(
     "policy_family, weighted_roles, zero_roles",
     [
@@ -984,6 +1022,9 @@ def test_policy_families_do_not_double_count_external_or_source_experts(
         assert result[f"lgb_component_weight_{role}"].eq(0.0).all()
     if policy_family == "EXTERNAL_ASSISTED_ARBITRATION":
         assert result["direct_ext_only_weight"].eq(0.0).all()
+    if policy_family == "FIXED_EXTERNAL_BLEND_CONTROL":
+        assert result["support_ldaps"].eq(0.5).all()
+        assert result["support_gfs"].eq(0.5).all()
 
 
 def test_hard_switch_is_never_promotion_or_submission_eligible():
