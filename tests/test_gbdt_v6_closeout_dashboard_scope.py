@@ -1,14 +1,215 @@
 from __future__ import annotations
 
+import copy
+from html.parser import HTMLParser
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 
+import pytest
 import report_results
 from report_results import build_dashboard_html
 
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORT_RESULTS = (ROOT / "report_results.py").read_text(encoding="utf-8")
+
+
+NODE_DOM_HARNESS = r"""
+const vm = require('vm');
+
+const html = require('fs').readFileSync(0, 'utf8');
+const scripts = html.match(
+  /<script id="dashboard-data" type="application\/json">([\s\S]*?)<\/script>\s*<script>([\s\S]*?)<\/script>/
+);
+if (!scripts) throw new Error('dashboard data or executable script was not found');
+
+class Element {
+  constructor(tagName = 'div', id = '') {
+    this.tagName = tagName.toUpperCase();
+    this.id = id;
+    this.hidden = false;
+    this.value = '';
+    this.selected = false;
+    this.disabled = false;
+    this.children = [];
+    this.listeners = new Map();
+    this.attributes = new Map();
+    this._innerHTML = '';
+    this.textContent = '';
+  }
+
+  get innerHTML() {
+    return this._innerHTML;
+  }
+
+  set innerHTML(value) {
+    this._innerHTML = String(value);
+    this.children = [];
+  }
+
+  appendChild(child) {
+    this.children.push(child);
+    return child;
+  }
+
+  addEventListener(type, listener) {
+    this.listeners.set(type, listener);
+  }
+
+  setAttribute(name, value) {
+    this.attributes.set(name, String(value));
+  }
+}
+
+const elements = new Map();
+for (const match of html.matchAll(/\bid="([^"]+)"/g)) {
+  elements.set(match[1], new Element('div', match[1]));
+}
+elements.get('dashboard-data').textContent = scripts[1];
+elements.set('runSelect', new Element('select', 'runSelect'));
+
+const document = {
+  getElementById(id) {
+    return elements.get(id) || null;
+  },
+  createElement(tagName) {
+    return new Element(tagName);
+  },
+  querySelectorAll() {
+    return [];
+  },
+};
+
+const context = vm.createContext({
+  console,
+  document,
+  fetch: async () => {
+    throw new Error('static dashboard mode');
+  },
+});
+vm.runInContext(scripts[2], context, {filename: 'dashboard.html'});
+
+vm.runInContext(`
+  genericRendererCalls = [];
+  renderPrediction = () => {
+    genericRendererCalls.push('prediction');
+    throw new Error('closeout fell through to renderPrediction');
+  };
+  renderScadaRegimeAnalysis = () => {
+    genericRendererCalls.push('analysis');
+    throw new Error('closeout fell through to renderScadaRegimeAnalysis');
+  };
+  selectedRunId = 'gbdt_v6_core_closeout';
+  renderRunOptions();
+  renderSelectedRun();
+`, context);
+
+function snapshot() {
+  const innerHTML = id => document.getElementById(id).innerHTML;
+  return {
+    cards: innerHTML('analysisCards'),
+    timeline: innerHTML('analysisRegimeDistributionChart'),
+    scores: innerHTML('analysisGenerationByRegimeChart'),
+    benchmark: innerHTML('analysisCorrelationChart'),
+    hypotheses: innerHTML('analysisPowerCurveChart'),
+    links: innerHTML('analysisGroupRelationSummary'),
+    artifacts: innerHTML('analysisRegimeSummary'),
+    predictionHidden: document.getElementById('predictionView').hidden,
+    analysisHidden: document.getElementById('analysisView').hidden,
+  };
+}
+
+const result = {full: snapshot()};
+vm.runInContext(`
+  renderAnalysis(data.runs.find(run => run.run_id === 'gbdt_v6_core_closeout_malicious'));
+`, context);
+result.malicious = snapshot();
+vm.runInContext(`
+  renderAnalysis(data.runs.find(run => run.run_id === 'gbdt_v6_core_closeout_optional'));
+`, context);
+result.optional = snapshot();
+result.genericRendererCalls = vm.runInContext('genericRendererCalls', context);
+process.stdout.write(JSON.stringify(result));
+"""
+
+
+class _FragmentParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.card_count = 0
+        self.links: list[str] = []
+        self.rows: list[list[str]] = []
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
+
+    def handle_starttag(
+        self, tag: str, attrs: list[tuple[str, str | None]],
+    ) -> None:
+        attributes = dict(attrs)
+        if tag == "div" and "card" in (attributes.get("class") or "").split():
+            self.card_count += 1
+        if tag == "a" and attributes.get("href"):
+            self.links.append(str(attributes["href"]))
+        if tag == "tr":
+            self._row = []
+        elif tag in {"th", "td"}:
+            self._cell = []
+
+    def handle_data(self, data: str) -> None:
+        if self._cell is not None:
+            self._cell.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in {"th", "td"} and self._cell is not None:
+            assert self._row is not None
+            self._row.append("".join(self._cell).strip())
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            self.rows.append(self._row)
+            self._row = None
+
+
+def _parse_fragment(fragment: str) -> _FragmentParser:
+    parser = _FragmentParser()
+    parser.feed(fragment)
+    parser.close()
+    return parser
+
+
+def _node_binary() -> str:
+    candidates = [os.environ.get("SEAWIND_NODE_BINARY")]
+    candidates.extend(shutil.which(name) for name in ("node", "nodejs"))
+    candidates.extend(
+        str(path)
+        for path in sorted(
+            (Path.home() / ".cache" / "uv" / "archive-v0").glob(
+                "*/lib/python*/site-packages/playwright/driver/node"
+            )
+        )
+    )
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    pytest.fail(
+        "Node.js is required for the dashboard DOM regression test; set "
+        "SEAWIND_NODE_BINARY or install Node/Playwright in the test environment"
+    )
+
+
+def _execute_dashboard_dom(fixtures: list[dict[str, object]]) -> dict[str, object]:
+    html = build_dashboard_html({"runs": fixtures})
+    result = subprocess.run(
+        [_node_binary(), "-e", NODE_DOM_HARNESS],
+        input=html,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
 
 
 def _closeout_fixture() -> dict[str, object]:
@@ -157,3 +358,114 @@ def test_closeout_renderer_escapes_fields_and_tolerates_optional_context() -> No
     assert "esc(coreDecision)" in renderer
     assert "hypotheses.map((hypothesis" in renderer
     assert "esc(hypothesis)" in renderer
+
+
+def test_closeout_renderer_executes_in_dom_and_dispatches_before_generic() -> None:
+    full_fixture = _closeout_fixture()
+    # analysis_type must win dispatch even when stale embedded metadata labels the
+    # closeout as a prediction run.
+    full_fixture["run_type"] = "prediction"
+    full_fixture["dashboard_context"] = {
+        "team_benchmark": {
+            "run_id": "team_benchmark_context",
+            "public_total": 0.6412345678,
+        },
+        "analysis_links": {
+            "phase2": "../reports/analysis_runs/gbdt_v6_phase2_review.json",
+            "phase3a": "reports/analysis_runs/gbdt_v6_phase3a_review.json",
+            "phase4a": "analysis_runs/gbdt_v6_phase4a_review.json",
+        },
+    }
+    full_fixture["v7_handoff_hypotheses"] = [
+        '<img data-v6-sentinel="escaped">',
+        "LDAPS/GFS source arbitration",
+        "bounded residual correction",
+        "must not render a fourth hypothesis",
+    ]
+
+    malicious_fixture = copy.deepcopy(full_fixture)
+    malicious_fixture["run_id"] = "gbdt_v6_core_closeout_malicious"
+    malicious_fixture["run_type"] = "analysis"
+    malicious_fixture["dashboard_context"]["analysis_links"]["phase3a"] = (
+        "reports/analysis_runs/../outside.json"
+    )
+
+    optional_fixture: dict[str, object] = {
+        "run_id": "gbdt_v6_core_closeout_optional",
+        "run_type": "analysis",
+        "analysis_type": "gbdt_v6_core_closeout",
+    }
+
+    rendered = _execute_dashboard_dom(
+        [full_fixture, malicious_fixture, optional_fixture]
+    )
+    full = rendered["full"]
+    assert isinstance(full, dict)
+
+    cards = _parse_fragment(str(full["cards"]))
+    assert cards.card_count == 6
+
+    timeline = _parse_fragment(str(full["timeline"]))
+    assert [row[0] for row in timeline.rows[1:]] == [
+        "0",
+        "1",
+        "2",
+        "3A",
+        "4A",
+        "5",
+        "6",
+    ]
+
+    scores = _parse_fragment(str(full["scores"]))
+    assert scores.rows[1] == [
+        "gbdt_weighted_ensemble_v3",
+        "0.6291529638",
+        "0.8698336600",
+        "0.3884722676",
+    ]
+
+    benchmark_html = str(full["benchmark"])
+    assert "context-only" in benchmark_html
+    assert "artifact unavailable" in benchmark_html
+
+    hypotheses_html = str(full["hypotheses"])
+    hypotheses = _parse_fragment(hypotheses_html)
+    assert len(hypotheses.rows[1:]) == 3
+    assert "must not render a fourth hypothesis" not in hypotheses_html
+    assert '&lt;img data-v6-sentinel=&quot;escaped&quot;&gt;' in hypotheses_html
+    assert '<img data-v6-sentinel="escaped">' not in hypotheses_html
+
+    links = _parse_fragment(str(full["links"]))
+    assert links.links == [
+        "analysis_runs/gbdt_v6_phase2_review.json",
+        "analysis_runs/gbdt_v6_phase3a_review.json",
+        "analysis_runs/gbdt_v6_phase4a_review.json",
+    ]
+
+    malicious = rendered["malicious"]
+    assert isinstance(malicious, dict)
+    malicious_links_html = str(malicious["links"])
+    malicious_links = _parse_fragment(malicious_links_html)
+    assert malicious_links.links == [
+        "analysis_runs/gbdt_v6_phase2_review.json",
+        "analysis_runs/gbdt_v6_phase4a_review.json",
+    ]
+    assert "../outside.json" not in malicious_links_html
+    assert "artifact unavailable" in malicious_links_html
+
+    optional = rendered["optional"]
+    assert isinstance(optional, dict)
+    assert _parse_fragment(str(optional["cards"])).card_count == 6
+    assert "COMPLETE / RETAIN_V3" in str(optional["cards"])
+    assert "N/A" in str(optional["cards"])
+    assert "context-only" in str(optional["benchmark"])
+    assert "artifact unavailable" in str(optional["benchmark"])
+    assert _parse_fragment(str(optional["links"])).links == [
+        "analysis_runs/gbdt_v6_phase2_review.json",
+        "analysis_runs/gbdt_v6_phase3a_review.json",
+        "analysis_runs/gbdt_v6_phase4a_review.json",
+    ]
+    assert "NOT_CREATED" in str(optional["artifacts"])
+    assert rendered["genericRendererCalls"] == []
+    assert full["predictionHidden"] is True
+    assert full["analysisHidden"] is False

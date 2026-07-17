@@ -3692,7 +3692,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       const select = document.getElementById('runSelect');
       const idx = data.runs.findIndex(run => run.run_id === selectedRunId);
       if (idx >= 0) select.value = String(idx);
-      if (selected.run_type === 'analysis') {{
+      if (selected.analysis_type === 'gbdt_v6_core_closeout' || selected.run_type === 'analysis') {{
         renderAnalysis(selected);
       }} else {{
         renderPrediction(selected);
