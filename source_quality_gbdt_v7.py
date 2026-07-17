@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import argparse
 import hashlib
+import json
+import os
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from features_gbdt_v2 import TARGET_COLS, grid_distance_table, load_turbine_info
-from validation_gbdt_v3 import canonical_sha256
+from validation_gbdt_v3 import canonical_sha256, rolling_fold_definitions
 
 
 KST_TIMEZONE = "Asia/Seoul"
@@ -25,6 +29,99 @@ BLOCKED_RAW_MASK_UNAVAILABLE = "BLOCKED_RAW_MASK_UNAVAILABLE"
 
 USABLE_MIN_FRACTION = 0.75
 DEGRADED_MIN_FRACTION = 0.25
+
+PHYSICAL_GAP_WEIGHTS = {
+    "uv": 0.50,
+    "speed": 0.20,
+    "direction": 0.15,
+    "dispersion": 0.15,
+}
+PHYSICAL_GAP_SCALE_FLOORS = {
+    "uv": 1.0,
+    "speed": 0.5,
+    "dispersion": 0.5,
+}
+DIRECTION_MIN_WIND_MPS = 2.0
+MATERIAL_UV_GAP_MPS = 3.0
+MATERIAL_SPEED_GAP_MPS = 2.0
+MATERIAL_DIRECTION_GAP_DEG = 60.0
+MATERIAL_DIRECTION_MIN_WIND_MPS = 4.0
+STAGE_HISTORY_FOLDS = {
+    "F2": ("F1",),
+    "F3": ("F1", "F2"),
+    "test": ("F1", "F2", "F3"),
+}
+SOURCE_FAMILIES = {
+    "NOAA_GFS_FAMILY": ("gfs", "gefs"),
+    "KMA_FAMILY": ("ldaps", "kma_safe"),
+    "ECMWF_FAMILY": ("ecmwf_det", "ecmwf_enfo", "ecmwf_thermo"),
+}
+EXCLUDED_PRIMARY_VOTE_FAMILIES = frozenset(
+    {"NOAA_GFS_FAMILY", "KMA_FAMILY"}
+)
+SOURCE_SELECTION_COLUMNS = (
+    "target",
+    "source_id",
+    "provider",
+    "independence_family",
+    "canonical_height",
+    "eligible_for_fallback",
+    "eligible_for_consensus",
+    "exclusion_reason",
+    "cutoff_state",
+    "coverage_state",
+)
+INDEPENDENT_CONSENSUS_UNAVAILABLE = "INDEPENDENT_CONSENSUS_UNAVAILABLE"
+FROZEN_TASK2_SEED_FRAGMENT = {
+    "physical_gap": {
+        "q": 0.75,
+        "high_gap_quantile": 0.90,
+        "weights": {
+            "uv": 0.50,
+            "speed": 0.20,
+            "direction": 0.15,
+            "dispersion": 0.15,
+        },
+        "scale_floor": {
+            "uv_mps": 1.0,
+            "speed_mps": 0.5,
+            "dispersion_mps": 0.5,
+        },
+        "direction_min_wind_mps": 2.0,
+        "absolute_floor": {
+            "uv_mps": 3.0,
+            "speed_mps": 2.0,
+            "direction_deg": 60.0,
+            "direction_min_wind_mps": 4.0,
+        },
+    },
+    "independence_families": {
+        "NOAA_GFS_FAMILY": ["gfs", "gefs"],
+        "KMA_FAMILY": ["ldaps", "kma_safe"],
+        "ECMWF_FAMILY": ["ecmwf_det", "ecmwf_enfo", "ecmwf_thermo"],
+    },
+    "allowed_external_fallback_sources": [
+        "gefs",
+        "kma_safe",
+        "ecmwf_det",
+        "ecmwf_enfo",
+        "ecmwf_thermo",
+    ],
+    "forbidden_v7_sources": [
+        "station_d2",
+        "station_mos",
+        "open_meteo_history",
+    ],
+    "consensus": {
+        "minimum_independent_family_votes": 2,
+        "excluded_primary_vote_families": [
+            "NOAA_GFS_FAMILY",
+            "KMA_FAMILY",
+        ],
+        "canonical_height": "10m_uv",
+    },
+    "open_meteo_forbidden": True,
+}
 
 
 @dataclass(frozen=True)
@@ -610,3 +707,1035 @@ def raw_source_availability(
         unusable.astype("int64").groupby(run_id, sort=False).cumsum().astype("int64")
     )
     return result
+
+
+def wrapped_angle_difference_deg(first: float, second: float) -> float:
+    """Return the shortest nonnegative separation between two directions."""
+
+    if not np.isfinite(first) or not np.isfinite(second):
+        return float("nan")
+    return float(abs((float(first) - float(second) + 180.0) % 360.0 - 180.0))
+
+
+def physical_gap_components(
+    u_gfs: float,
+    v_gfs: float,
+    u_ldaps: float,
+    v_ldaps: float,
+    sd_gfs: float | None,
+    sd_ldaps: float | None,
+) -> dict[str, object]:
+    """Compute the frozen common-10m physical disagreement components."""
+
+    vector_values = np.asarray((u_gfs, v_gfs, u_ldaps, v_ldaps), dtype=float)
+    vector_available = bool(np.isfinite(vector_values).all())
+    if not vector_available:
+        return {
+            "uv_gap": float("nan"),
+            "speed_gap": float("nan"),
+            "direction_gap_deg": float("nan"),
+            "direction_term": float("nan"),
+            "direction_on": False,
+            "dispersion_gap": (
+                float(abs(float(sd_gfs) - float(sd_ldaps)))
+                if sd_gfs is not None
+                and sd_ldaps is not None
+                and np.isfinite(sd_gfs)
+                and np.isfinite(sd_ldaps)
+                else float("nan")
+            ),
+            "minimum_wind_speed": float("nan"),
+            "gap_available": False,
+            "missing_components": ("uv", "speed", "direction"),
+        }
+
+    speed_gfs = float(np.hypot(u_gfs, v_gfs))
+    speed_ldaps = float(np.hypot(u_ldaps, v_ldaps))
+    minimum_wind_speed = min(speed_gfs, speed_ldaps)
+    direction_gfs = float(np.degrees(np.arctan2(v_gfs, u_gfs)) % 360.0)
+    direction_ldaps = float(np.degrees(np.arctan2(v_ldaps, u_ldaps)) % 360.0)
+    direction_gap = wrapped_angle_difference_deg(direction_gfs, direction_ldaps)
+    direction_on = minimum_wind_speed >= DIRECTION_MIN_WIND_MPS
+    dispersion_available = (
+        sd_gfs is not None
+        and sd_ldaps is not None
+        and np.isfinite(sd_gfs)
+        and np.isfinite(sd_ldaps)
+    )
+    missing_components = tuple(() if dispersion_available else ("dispersion",))
+    return {
+        "uv_gap": float(np.hypot(u_gfs - u_ldaps, v_gfs - v_ldaps)),
+        "speed_gap": abs(speed_gfs - speed_ldaps),
+        "direction_gap_deg": direction_gap,
+        "direction_term": direction_gap / 180.0 if direction_on else 0.0,
+        "direction_on": bool(direction_on),
+        "dispersion_gap": (
+            float(abs(float(sd_gfs) - float(sd_ldaps)))
+            if dispersion_available
+            else float("nan")
+        ),
+        "minimum_wind_speed": minimum_wind_speed,
+        "gap_available": True,
+        "missing_components": missing_components,
+    }
+
+
+def target_local_u10_v10(
+    weather: pd.DataFrame,
+    source: str,
+    target_grid_map: pd.DataFrame,
+) -> pd.DataFrame:
+    """Aggregate only common 10m U/V and target-local grid speed dispersion."""
+
+    required_weather = {
+        FORECAST_TIMESTAMP_COLUMN,
+        "grid_id",
+        "heightAboveGround_10_10u",
+        "heightAboveGround_10_10v",
+    }
+    missing_weather = required_weather.difference(weather.columns)
+    if missing_weather:
+        raise ValueError("weather is missing common 10m columns: " + ", ".join(sorted(missing_weather)))
+    required_map = {"target", "source", "grid_id"}
+    missing_map = required_map.difference(target_grid_map.columns)
+    if missing_map:
+        raise ValueError("target_grid_map is missing columns: " + ", ".join(sorted(missing_map)))
+
+    source = str(source).upper()
+    source_map = target_grid_map.loc[
+        target_grid_map["source"].astype(str).str.upper().eq(source),
+        ["target", "grid_id"],
+    ].drop_duplicates()
+    if source_map.empty:
+        raise ValueError(f"target_grid_map has no rows for source {source}")
+    duplicate_weather = weather.duplicated(
+        [FORECAST_TIMESTAMP_COLUMN, "grid_id"], keep=False
+    )
+    if duplicate_weather.any():
+        raise ValueError("weather has duplicate forecast timestamp/grid rows")
+
+    aligned = source_map.merge(
+        weather.loc[
+            :,
+            [
+                FORECAST_TIMESTAMP_COLUMN,
+                "grid_id",
+                "heightAboveGround_10_10u",
+                "heightAboveGround_10_10v",
+            ],
+        ],
+        on="grid_id",
+        how="inner",
+        validate="many_to_many",
+    )
+    u_column = "heightAboveGround_10_10u"
+    v_column = "heightAboveGround_10_10v"
+    complete_vector = aligned[[u_column, v_column]].notna().all(axis=1)
+    aligned["__u10"] = pd.to_numeric(aligned[u_column], errors="coerce").where(complete_vector)
+    aligned["__v10"] = pd.to_numeric(aligned[v_column], errors="coerce").where(complete_vector)
+    aligned["__grid_ws10"] = np.hypot(aligned["__u10"], aligned["__v10"])
+    group_columns = ["target", FORECAST_TIMESTAMP_COLUMN]
+    result = (
+        aligned.groupby(group_columns, sort=False, as_index=False, dropna=False)
+        .agg(
+            u10=("__u10", "mean"),
+            v10=("__v10", "mean"),
+            spatial_sd_ws10=(
+                "__grid_ws10",
+                lambda values: float(np.nanstd(values.to_numpy(dtype=float), ddof=0))
+                if values.notna().any()
+                else float("nan"),
+            ),
+            complete_grid_count=("__grid_ws10", "count"),
+        )
+        .sort_values(group_columns, kind="stable")
+        .reset_index(drop=True)
+    )
+    result.insert(1, "source", source)
+    result["ws10"] = np.hypot(result["u10"], result["v10"])
+    return result[
+        [
+            "target",
+            "source",
+            FORECAST_TIMESTAMP_COLUMN,
+            "u10",
+            "v10",
+            "ws10",
+            "spatial_sd_ws10",
+            "complete_grid_count",
+        ]
+    ]
+
+
+def _target_stage_parameters(
+    stage_contract: Mapping[str, Any], target: object
+) -> Mapping[str, Any]:
+    targets = stage_contract.get("targets")
+    if not isinstance(targets, Mapping) or str(target) not in targets:
+        raise KeyError(f"No physical gap stage contract for target {target}")
+    parameters = targets[str(target)]
+    if not isinstance(parameters, Mapping):
+        raise TypeError(f"Physical gap stage contract for target {target} must be a mapping")
+    return parameters
+
+
+def material_physical_gap(rows: pd.DataFrame) -> pd.Series:
+    """Apply the frozen material floor; direction requires the stronger wind gate."""
+
+    index = rows.index
+    uv_gap = pd.to_numeric(rows.get("uv_gap", pd.Series(np.nan, index=index)), errors="coerce")
+    speed_gap = pd.to_numeric(
+        rows.get("speed_gap", pd.Series(np.nan, index=index)), errors="coerce"
+    )
+    direction_gap = pd.to_numeric(
+        rows.get("direction_gap_deg", pd.Series(np.nan, index=index)), errors="coerce"
+    )
+    minimum_wind = pd.to_numeric(
+        rows.get("minimum_wind_speed", pd.Series(np.nan, index=index)), errors="coerce"
+    )
+    result = (
+        uv_gap.ge(MATERIAL_UV_GAP_MPS)
+        | speed_gap.ge(MATERIAL_SPEED_GAP_MPS)
+        | (
+            minimum_wind.ge(MATERIAL_DIRECTION_MIN_WIND_MPS)
+            & direction_gap.ge(MATERIAL_DIRECTION_GAP_DEG)
+        )
+    )
+    result.name = "material_physical_gap"
+    return result.astype(bool)
+
+
+def score_physical_gap(
+    rows: pd.DataFrame,
+    stage_contract: Mapping[str, Any],
+) -> pd.DataFrame:
+    """Score only frozen physical components with missing-weight renormalization."""
+
+    if "target" not in rows:
+        raise ValueError("physical gap rows require target")
+    result = rows.copy()
+    index = result.index
+    uv_gap = pd.to_numeric(result.get("uv_gap", pd.Series(np.nan, index=index)), errors="coerce")
+    speed_gap = pd.to_numeric(
+        result.get("speed_gap", pd.Series(np.nan, index=index)), errors="coerce"
+    )
+    direction_term = pd.to_numeric(
+        result.get("direction_term", pd.Series(np.nan, index=index)), errors="coerce"
+    )
+    dispersion_gap = pd.to_numeric(
+        result.get("dispersion_gap", pd.Series(np.nan, index=index)), errors="coerce"
+    )
+    available = result.get("gap_available", uv_gap.notna() & speed_gap.notna())
+    available = pd.Series(available, index=index).eq(True) & uv_gap.notna() & speed_gap.notna()
+
+    scale_uv = result["target"].map(
+        lambda target: float(_target_stage_parameters(stage_contract, target)["scale_uv"])
+    )
+    scale_speed = result["target"].map(
+        lambda target: float(_target_stage_parameters(stage_contract, target)["scale_speed"])
+    )
+    scale_dispersion = result["target"].map(
+        lambda target: float(
+            _target_stage_parameters(stage_contract, target)["scale_dispersion"]
+        )
+    )
+    if (
+        (~np.isfinite(scale_uv) | scale_uv.le(0)).any()
+        or (~np.isfinite(scale_speed) | scale_speed.le(0)).any()
+        or (~np.isfinite(scale_dispersion) | scale_dispersion.le(0)).any()
+    ):
+        raise ValueError("physical gap scales must be finite and positive")
+
+    result["scaled_uv"] = (uv_gap / scale_uv).clip(lower=0.0, upper=5.0)
+    result["scaled_speed"] = (speed_gap / scale_speed).clip(lower=0.0, upper=5.0)
+    result["scaled_direction"] = direction_term.clip(lower=0.0, upper=5.0)
+    result["scaled_dispersion"] = (dispersion_gap / scale_dispersion).clip(
+        lower=0.0, upper=5.0
+    )
+    component_columns = {
+        "uv": "scaled_uv",
+        "speed": "scaled_speed",
+        "direction": "scaled_direction",
+        "dispersion": "scaled_dispersion",
+    }
+    weighted_sum = pd.Series(0.0, index=index)
+    active_weight_sum = pd.Series(0.0, index=index)
+    for component, column in component_columns.items():
+        active = available & result[column].notna()
+        weight = PHYSICAL_GAP_WEIGHTS[component]
+        result[f"active_{component}"] = active
+        result[f"effective_weight_{component}"] = 0.0
+        weighted_sum = weighted_sum.add(result[column].fillna(0.0) * weight)
+        active_weight_sum = active_weight_sum.add(active.astype(float) * weight)
+    result["active_weight_sum"] = active_weight_sum
+    result["physical_gap_score"] = weighted_sum.div(active_weight_sum).where(available)
+    for component, column in component_columns.items():
+        active = result[f"active_{component}"]
+        result.loc[active, f"effective_weight_{component}"] = (
+            PHYSICAL_GAP_WEIGHTS[component] / active_weight_sum.loc[active]
+        )
+    q90 = result["target"].map(
+        lambda target: float(
+            _target_stage_parameters(stage_contract, target)["high_gap_q90"]
+        )
+    )
+    result["material_physical_gap"] = material_physical_gap(result)
+    result["high_gap_trigger"] = (
+        available
+        & result["physical_gap_score"].gt(q90)
+        & result["material_physical_gap"]
+    )
+    return result
+
+
+def fit_stage_gap_contract(
+    rows: pd.DataFrame,
+    history_folds: Sequence[str],
+    evaluation_fold: str,
+) -> dict[str, object]:
+    """Fit target-specific Q75 scales and Q90 threshold from prior folds only."""
+
+    evaluation_fold = str(evaluation_fold)
+    requested_history = tuple(str(fold) for fold in history_folds)
+    expected_history = STAGE_HISTORY_FOLDS.get(evaluation_fold)
+    if expected_history is None:
+        raise ValueError(f"Unknown evaluation_fold: {evaluation_fold}")
+    if requested_history != expected_history:
+        raise ValueError(
+            f"history_folds for {evaluation_fold} must be {expected_history}, got {requested_history}"
+        )
+    required_columns = {
+        "target",
+        "fold",
+        "uv_gap",
+        "speed_gap",
+        "dispersion_gap",
+    }
+    missing = required_columns.difference(rows.columns)
+    if missing:
+        raise ValueError("gap history is missing columns: " + ", ".join(sorted(missing)))
+    history = rows.loc[rows["fold"].astype(str).isin(requested_history)].copy()
+    if history.empty:
+        raise ValueError("gap history has no rows in history_folds")
+    observed_folds = set(history["fold"].astype(str))
+    if observed_folds != set(requested_history):
+        raise ValueError("gap history does not contain every requested history_folds value")
+
+    targets: dict[str, dict[str, float]] = {}
+    for target, target_rows in history.groupby("target", sort=True, dropna=False):
+        if "gap_available" in target_rows:
+            scale_rows = target_rows.loc[target_rows["gap_available"].eq(True)]
+        else:
+            scale_rows = target_rows.loc[
+                target_rows[["uv_gap", "speed_gap"]].notna().all(axis=1)
+            ]
+        scales: dict[str, float] = {}
+        for component, column in (
+            ("uv", "uv_gap"),
+            ("speed", "speed_gap"),
+            ("dispersion", "dispersion_gap"),
+        ):
+            values = pd.to_numeric(scale_rows[column], errors="coerce")
+            finite_values = values[np.isfinite(values)]
+            quantile = (
+                float(finite_values.quantile(0.75)) if not finite_values.empty else 0.0
+            )
+            scales[f"scale_{component}"] = max(
+                quantile, PHYSICAL_GAP_SCALE_FLOORS[component]
+            )
+        provisional = {
+            "targets": {
+                str(target): {
+                    **scales,
+                    "high_gap_q90": float("inf"),
+                }
+            }
+        }
+        scored = score_physical_gap(target_rows, provisional)
+        finite_scores = scored.loc[
+            np.isfinite(scored["physical_gap_score"]), "physical_gap_score"
+        ]
+        if finite_scores.empty:
+            raise ValueError(f"gap history has no available physical scores for target {target}")
+        targets[str(target)] = {
+            **scales,
+            "high_gap_q90": float(finite_scores.quantile(0.90)),
+        }
+    return {
+        "evaluation_fold": evaluation_fold,
+        "fit_folds": list(requested_history),
+        "scale_quantile": 0.75,
+        "high_gap_quantile": 0.90,
+        "targets": targets,
+    }
+
+
+def _source_family_lookup(
+    source_families: Mapping[str, Sequence[str]],
+) -> dict[str, str]:
+    lookup: dict[str, str] = {}
+    for family, source_ids in source_families.items():
+        for source_id in source_ids:
+            normalized = str(source_id).strip().lower()
+            if normalized in lookup and lookup[normalized] != str(family):
+                raise ValueError(f"source_id {normalized} belongs to multiple independence families")
+            lookup[normalized] = str(family)
+    return lookup
+
+
+def build_family_votes(
+    rows: pd.DataFrame,
+    source_families: Mapping[str, Sequence[str]],
+) -> pd.DataFrame:
+    """Deduplicate products to robust family votes after excluding GFS/KMA lineages."""
+
+    required = {"source_id", "u10", "v10"}
+    missing = required.difference(rows.columns)
+    if missing:
+        raise ValueError("family vote rows are missing columns: " + ", ".join(sorted(missing)))
+    working = rows.copy()
+    working["source_id"] = working["source_id"].astype(str).str.strip().str.lower()
+    lookup = _source_family_lookup(source_families)
+    working["independence_family"] = working["source_id"].map(lookup)
+    if "eligible_for_consensus" in working:
+        working = working.loc[working["eligible_for_consensus"].eq(True)]
+    working = working.loc[
+        working["independence_family"].notna()
+        & ~working["independence_family"].isin(EXCLUDED_PRIMARY_VOTE_FAMILIES)
+    ].copy()
+    working["u10"] = pd.to_numeric(working["u10"], errors="coerce")
+    working["v10"] = pd.to_numeric(working["v10"], errors="coerce")
+    working = working.loc[working[["u10", "v10"]].notna().all(axis=1)]
+
+    identifier_candidates = (
+        "target",
+        FORECAST_TIMESTAMP_COLUMN,
+        "valid_time",
+        "fold",
+    )
+    identifiers = [column for column in identifier_candidates if column in working]
+    output_columns = [
+        *identifiers,
+        "independence_family",
+        "u10",
+        "v10",
+        "source_ids",
+        "family_product_count",
+        "independent_family_vote_count",
+        "consensus_state",
+    ]
+    if "spatial_sd_ws10" in working:
+        working["spatial_sd_ws10"] = pd.to_numeric(
+            working["spatial_sd_ws10"], errors="coerce"
+        )
+        output_columns.insert(output_columns.index("source_ids"), "spatial_sd_ws10")
+    if working.empty:
+        result = pd.DataFrame(columns=output_columns)
+        result.attrs["consensus_state"] = INDEPENDENT_CONSENSUS_UNAVAILABLE
+        return result
+
+    group_columns = [*identifiers, "independence_family"]
+    aggregations: dict[str, tuple[str, object]] = {
+        "u10": ("u10", "median"),
+        "v10": ("v10", "median"),
+        "source_ids": (
+            "source_id",
+            lambda values: "|".join(sorted(set(values.astype(str)))),
+        ),
+        "family_product_count": ("source_id", "nunique"),
+    }
+    if "spatial_sd_ws10" in working:
+        aggregations["spatial_sd_ws10"] = ("spatial_sd_ws10", "median")
+    votes = (
+        working.groupby(group_columns, sort=True, as_index=False, dropna=False)
+        .agg(**aggregations)
+        .sort_values(group_columns, kind="stable")
+        .reset_index(drop=True)
+    )
+    if identifiers:
+        vote_counts = votes.groupby(identifiers, sort=False)[
+            "independence_family"
+        ].transform("nunique")
+    else:
+        vote_counts = pd.Series(votes["independence_family"].nunique(), index=votes.index)
+    votes["independent_family_vote_count"] = vote_counts.astype("int64")
+    votes["consensus_state"] = np.where(
+        votes["independent_family_vote_count"].ge(2),
+        "READY",
+        INDEPENDENT_CONSENSUS_UNAVAILABLE,
+    )
+    states = set(votes["consensus_state"])
+    votes.attrs["consensus_state"] = (
+        next(iter(states)) if len(states) == 1 else "MIXED"
+    )
+    return votes.loc[:, output_columns]
+
+
+def _reject_target_metric_columns(columns: Sequence[object]) -> None:
+    forbidden_tokens = (
+        "actual",
+        "residual",
+        "prediction",
+        "metric",
+        "score",
+        "winner",
+        "ficr",
+    )
+    forbidden = sorted(
+        str(column)
+        for column in columns
+        if str(column).strip().lower() == "target"
+        or any(token in str(column).strip().lower() for token in forbidden_tokens)
+    )
+    if forbidden:
+        raise ValueError(
+            "Phase 0A source selection must remain teacher-blind; forbidden columns: "
+            + ", ".join(forbidden)
+        )
+
+
+def _provider_for_family(family: str, audit_family: object) -> str:
+    providers = {
+        "NOAA_GFS_FAMILY": "NOAA",
+        "KMA_FAMILY": "KMA",
+        "ECMWF_FAMILY": "ECMWF",
+    }
+    return providers.get(family, str(audit_family).strip().upper())
+
+
+def _is_explicit_audit_pass(value: object) -> bool:
+    if value is None or pd.isna(value):
+        return False
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, (int, np.integer)) and not isinstance(value, bool):
+        return int(value) == 1
+    return False
+
+
+def select_external_sources(
+    v6_source_audit: pd.DataFrame,
+    seed_contract: Mapping[str, Any],
+) -> pd.DataFrame:
+    """Select forecast sources using only V6 cutoff, integrity, and local-state evidence."""
+
+    _reject_target_metric_columns(v6_source_audit.columns)
+    required_columns = {
+        "source_id",
+        "source_family",
+        "strict_cutoff_pass",
+        "integrity_pass",
+        "local_state",
+    }
+    missing = required_columns.difference(v6_source_audit.columns)
+    if missing:
+        raise ValueError("V6 source audit is missing columns: " + ", ".join(sorted(missing)))
+    if v6_source_audit["source_id"].astype(str).str.lower().duplicated().any():
+        raise ValueError("V6 source audit contains duplicate source_id rows")
+
+    configured_families = seed_contract.get("independence_families")
+    if not isinstance(configured_families, Mapping):
+        raise ValueError("seed contract lacks independence_families")
+    family_lookup = _source_family_lookup(configured_families)
+    allowed = {
+        str(value).strip().lower()
+        for value in seed_contract.get("allowed_external_fallback_sources", ())
+    }
+    forbidden = {
+        str(value).strip().lower()
+        for value in seed_contract.get("forbidden_v7_sources", ())
+    }
+    consensus = seed_contract.get("consensus")
+    if not isinstance(consensus, Mapping):
+        raise ValueError("seed contract lacks consensus settings")
+    excluded_families = {
+        str(value) for value in consensus.get("excluded_primary_vote_families", ())
+    }
+    canonical_height = str(consensus.get("canonical_height", ""))
+
+    records: list[dict[str, object]] = []
+    for audit_row in v6_source_audit.itertuples(index=False):
+        row = audit_row._asdict()
+        source_id = str(row["source_id"]).strip().lower()
+        normalized_source = source_id.replace("-", "_")
+        if "open_meteo" in normalized_source:
+            continue
+        family = family_lookup.get(source_id, "UNMAPPED_FAMILY")
+        semantic_forbidden = any(
+            token in normalized_source
+            for token in ("station", "residual", "terrain")
+        )
+        forecast_allowlisted = (
+            source_id in allowed
+            and source_id not in forbidden
+            and not semantic_forbidden
+            and family != "UNMAPPED_FAMILY"
+        )
+        cutoff_pass = _is_explicit_audit_pass(row["strict_cutoff_pass"])
+        coverage_pass = _is_explicit_audit_pass(row["integrity_pass"])
+        local_pass = str(row["local_state"]) == "ELIGIBLE_FOR_LOCAL_EXPERIMENT"
+        eligible_for_fallback = bool(
+            forecast_allowlisted and cutoff_pass and coverage_pass and local_pass
+        )
+        eligible_for_consensus = bool(
+            eligible_for_fallback and family not in excluded_families
+        )
+        if not forecast_allowlisted:
+            exclusion_reason = "NOT_FORECAST_SOURCE_V7"
+        elif not cutoff_pass:
+            exclusion_reason = "CUTOFF_BLOCKED"
+        elif not coverage_pass:
+            exclusion_reason = "COVERAGE_BLOCKED"
+        elif not local_pass:
+            exclusion_reason = str(row["local_state"])
+        elif family in excluded_families:
+            exclusion_reason = "PRIMARY_VOTE_FAMILY_EXCLUDED"
+        else:
+            exclusion_reason = ""
+        for target in TARGET_COLS:
+            records.append(
+                {
+                    "target": target,
+                    "source_id": source_id,
+                    "provider": _provider_for_family(family, row["source_family"]),
+                    "independence_family": family,
+                    "canonical_height": canonical_height,
+                    "eligible_for_fallback": eligible_for_fallback,
+                    "eligible_for_consensus": eligible_for_consensus,
+                    "exclusion_reason": exclusion_reason,
+                    "cutoff_state": "PASS" if cutoff_pass else "BLOCKED",
+                    "coverage_state": "PASS" if coverage_pass else "BLOCKED",
+                }
+            )
+    return (
+        pd.DataFrame(records, columns=SOURCE_SELECTION_COLUMNS)
+        .sort_values(["target", "source_id"], kind="stable")
+        .reset_index(drop=True)
+    )
+
+
+def _canonical_artifact_frame(frame: pd.DataFrame, role: str) -> pd.DataFrame:
+    canonical = frame.copy()
+    if role == "source_selection":
+        missing = set(SOURCE_SELECTION_COLUMNS).difference(canonical.columns)
+        if missing:
+            raise ValueError(
+                "source selection is missing columns: " + ", ".join(sorted(missing))
+            )
+        canonical = canonical.loc[:, SOURCE_SELECTION_COLUMNS]
+        if canonical["source_id"].astype(str).str.contains(
+            r"open.?meteo", case=False, regex=True
+        ).any():
+            raise ValueError("Open-Meteo is forbidden from V7 source selection")
+        sort_columns = ["target", "source_id"]
+    elif role == "availability":
+        sort_columns = [
+            column
+            for column in ("split", "target", "source", FORECAST_TIMESTAMP_COLUMN)
+            if column in canonical
+        ]
+    elif role == "physical_gap_audit":
+        forbidden = sorted(
+            str(column)
+            for column in canonical.columns
+            if any(
+                token in str(column).strip().lower()
+                for token in (
+                    "actual",
+                    "residual",
+                    "prediction",
+                    "winner",
+                    "ficr",
+                )
+            )
+        )
+        if forbidden:
+            raise ValueError(
+                "Phase 0A physical gap audit is teacher-blind; forbidden columns: "
+                + ", ".join(forbidden)
+            )
+        sort_columns = [
+            column
+            for column in (
+                "split",
+                "target",
+                "fold",
+                FORECAST_TIMESTAMP_COLUMN,
+            )
+            if column in canonical
+        ]
+    else:
+        raise ValueError(f"Unknown Phase 0A artifact frame role: {role}")
+    if sort_columns:
+        canonical = canonical.sort_values(sort_columns, kind="stable")
+    return canonical.reset_index(drop=True)
+
+
+def _frame_csv_bytes(frame: pd.DataFrame, role: str) -> bytes:
+    canonical = _canonical_artifact_frame(frame, role)
+    return canonical.to_csv(index=False, lineterminator="\n").encode("utf-8")
+
+
+def _strict_json_bytes(payload: Mapping[str, Any]) -> bytes:
+    try:
+        serialized = json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            indent=2,
+            allow_nan=False,
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Phase 0A contract is not strict JSON: {error}") from error
+    return (serialized + "\n").encode("utf-8")
+
+
+def _consensus_readiness(
+    source_selection: pd.DataFrame,
+    minimum_votes: int,
+) -> dict[str, dict[str, object]]:
+    result: dict[str, dict[str, object]] = {}
+    for target in TARGET_COLS:
+        target_rows = source_selection.loc[
+            source_selection["target"].astype(str).eq(target)
+            & source_selection["eligible_for_consensus"].eq(True)
+        ]
+        family_count = int(target_rows["independence_family"].nunique())
+        result[target] = {
+            "independent_family_vote_count": family_count,
+            "state": "READY" if family_count >= minimum_votes else INDEPENDENT_CONSENSUS_UNAVAILABLE,
+        }
+    return result
+
+
+def _validate_frozen_task2_seed(seed: Mapping[str, Any]) -> None:
+    drifted = [
+        key
+        for key, expected in FROZEN_TASK2_SEED_FRAGMENT.items()
+        if seed.get(key) != expected
+    ]
+    if drifted:
+        raise ValueError(
+            "seed differs from the frozen Task 2 contract: " + ", ".join(drifted)
+        )
+
+
+def build_phase0a_contract(
+    seed: Mapping[str, Any],
+    availability: pd.DataFrame,
+    gap_rows: pd.DataFrame,
+    source_selection: pd.DataFrame,
+) -> dict[str, object]:
+    """Freeze the teacher-blind Phase 0A contract and deterministic artifact hashes."""
+
+    _validate_frozen_task2_seed(seed)
+    try:
+        payload = json.loads(json.dumps(seed, allow_nan=False))
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Phase 0A seed is not strict JSON: {error}") from error
+    if not isinstance(payload, dict):
+        raise ValueError("Phase 0A seed must be a JSON object")
+    source_selection = _canonical_artifact_frame(source_selection, "source_selection")
+    availability = _canonical_artifact_frame(availability, "availability")
+    gap_rows = _canonical_artifact_frame(gap_rows, "physical_gap_audit")
+
+    stage_contracts = {
+        evaluation_fold: fit_stage_gap_contract(
+            gap_rows,
+            history_folds=history_folds,
+            evaluation_fold=evaluation_fold,
+        )
+        for evaluation_fold, history_folds in STAGE_HISTORY_FOLDS.items()
+    }
+    physical_gap = payload.get("physical_gap")
+    if not isinstance(physical_gap, dict):
+        raise ValueError("Phase 0A seed lacks physical_gap contract")
+    physical_gap["stage_contracts"] = stage_contracts
+
+    consensus = payload.get("consensus")
+    if not isinstance(consensus, Mapping):
+        raise ValueError("Phase 0A seed lacks consensus contract")
+    minimum_votes = consensus.get("minimum_independent_family_votes")
+    if type(minimum_votes) is not int or minimum_votes < 1:
+        raise ValueError("minimum_independent_family_votes must be a positive integer")
+
+    seed_version = str(payload.get("version", ""))
+    payload["seed_version"] = seed_version
+    payload["version"] = "gbdt_v7_source_quality_contract_v1"
+    payload["seed_config_sha256"] = canonical_sha256(seed)
+    payload["source_selection_sha256"] = hashlib.sha256(
+        _frame_csv_bytes(source_selection, "source_selection")
+    ).hexdigest()
+    payload["availability_sha256"] = hashlib.sha256(
+        _frame_csv_bytes(availability, "availability")
+    ).hexdigest()
+    payload["physical_gap_audit_sha256"] = hashlib.sha256(
+        _frame_csv_bytes(gap_rows, "physical_gap_audit")
+    ).hexdigest()
+    payload["external_consensus"] = _consensus_readiness(
+        source_selection, minimum_votes
+    )
+    payload["config_sha256"] = contract_config_sha256(payload)
+    _strict_json_bytes(payload)
+    return payload
+
+
+def _atomic_write_bytes(path: Path, content: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary_path = Path(handle.name)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, path)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
+def write_phase0a_artifacts(
+    root: Path,
+    contract: Mapping[str, Any],
+    availability: pd.DataFrame,
+    gap_rows: pd.DataFrame,
+    source_selection: pd.DataFrame,
+) -> dict[str, Path]:
+    """Atomically write validated Phase 0A artifacts after validating the full set."""
+
+    root = Path(root)
+    contract_bytes = _strict_json_bytes(contract)
+    if contract.get("config_sha256") != contract_config_sha256(contract):
+        raise ValueError("Phase 0A contract config_sha256 does not match its content")
+    csv_bytes = {
+        "source_selection": _frame_csv_bytes(source_selection, "source_selection"),
+        "availability": _frame_csv_bytes(availability, "availability"),
+        "physical_gap_audit": _frame_csv_bytes(gap_rows, "physical_gap_audit"),
+    }
+    expected_hash_fields = {
+        "source_selection": "source_selection_sha256",
+        "availability": "availability_sha256",
+        "physical_gap_audit": "physical_gap_audit_sha256",
+    }
+    for role, hash_field in expected_hash_fields.items():
+        actual_hash = hashlib.sha256(csv_bytes[role]).hexdigest()
+        if contract.get(hash_field) != actual_hash:
+            raise ValueError(f"Phase 0A {hash_field} does not match {role} bytes")
+
+    paths = {
+        "contract": root / "configs" / "gbdt_v7_source_quality_contract.json",
+        "source_selection": root
+        / "reports"
+        / "analysis_runs"
+        / "gbdt_v7_external_source_selection.csv",
+        "availability": root
+        / "reports"
+        / "analysis_runs"
+        / "gbdt_v7_source_availability.csv",
+        "physical_gap_audit": root
+        / "reports"
+        / "analysis_runs"
+        / "gbdt_v7_physical_gap_audit.csv",
+    }
+    _atomic_write_bytes(paths["contract"], contract_bytes)
+    for role in ("source_selection", "availability", "physical_gap_audit"):
+        _atomic_write_bytes(paths[role], csv_bytes[role])
+    return paths
+
+
+def _load_v6_source_audit_teacher_blind(path: Path) -> pd.DataFrame:
+    """Read only the V6 source audit fields authorized for Phase 0A selection."""
+
+    path = Path(path)
+    columns = pd.read_csv(path, nrows=0, encoding="utf-8-sig").columns.tolist()
+    _reject_target_metric_columns(columns)
+    safe_columns = [
+        "source_id",
+        "source_family",
+        "strict_cutoff_pass",
+        "integrity_pass",
+        "local_state",
+    ]
+    missing = set(safe_columns).difference(columns)
+    if missing:
+        raise ValueError("V6 source audit is missing columns: " + ", ".join(sorted(missing)))
+    return pd.read_csv(path, usecols=safe_columns, encoding="utf-8-sig")
+
+
+def _gap_rows_from_local_vectors(
+    gfs: pd.DataFrame,
+    ldaps: pd.DataFrame,
+    split: str,
+) -> pd.DataFrame:
+    keys = ["target", FORECAST_TIMESTAMP_COLUMN]
+    gfs_columns = gfs.loc[
+        :, [*keys, "u10", "v10", "spatial_sd_ws10"]
+    ].rename(
+        columns={
+            "u10": "u_gfs",
+            "v10": "v_gfs",
+            "spatial_sd_ws10": "sd_gfs",
+        }
+    )
+    ldaps_columns = ldaps.loc[
+        :, [*keys, "u10", "v10", "spatial_sd_ws10"]
+    ].rename(
+        columns={
+            "u10": "u_ldaps",
+            "v10": "v_ldaps",
+            "spatial_sd_ws10": "sd_ldaps",
+        }
+    )
+    aligned = gfs_columns.merge(
+        ldaps_columns,
+        on=keys,
+        how="outer",
+        sort=False,
+        validate="one_to_one",
+    )
+    component_rows = [
+        physical_gap_components(
+            row.u_gfs,
+            row.v_gfs,
+            row.u_ldaps,
+            row.v_ldaps,
+            row.sd_gfs,
+            row.sd_ldaps,
+        )
+        for row in aligned.itertuples(index=False)
+    ]
+    components = pd.DataFrame(component_rows, index=aligned.index)
+    result = pd.concat([aligned, components], axis=1)
+    result.insert(0, "split", str(split))
+    return result
+
+
+def _assign_oof_fold(gap_rows: pd.DataFrame) -> pd.DataFrame:
+    result = gap_rows.copy()
+    result["fold"] = "pre_oof"
+    forecast = _kst_aware(result[FORECAST_TIMESTAMP_COLUMN]).dt.tz_localize(None)
+    for definition in rolling_fold_definitions():
+        suffix = definition.fold_id.rsplit("-", 1)[-1]
+        mask = (
+            result["target"].astype(str).eq(definition.target)
+            & forecast.ge(definition.valid_start)
+            & forecast.lt(definition.valid_end)
+        )
+        result.loc[mask, "fold"] = suffix
+    return result
+
+
+def _load_strict_json_object(path: Path) -> dict[str, object]:
+    def reject_constant(value: str) -> object:
+        raise ValueError(f"non-finite JSON constant {value}")
+
+    payload = json.loads(
+        Path(path).read_text(encoding="utf-8"), parse_constant=reject_constant
+    )
+    if not isinstance(payload, dict):
+        raise ValueError(f"JSON input must be an object: {path}")
+    return payload
+
+
+def run_phase0a(
+    *,
+    root: Path,
+    seed_path: Path,
+    data_dir: Path,
+    v6_source_audit_path: Path,
+) -> dict[str, Path]:
+    """Build Phase 0A from forecast-only inputs; callers control whether it is executed."""
+
+    root = Path(root).resolve()
+    seed = _load_strict_json_object(seed_path)
+    v6_audit = _load_v6_source_audit_teacher_blind(v6_source_audit_path)
+    source_selection = select_external_sources(v6_audit, seed)
+    inputs = load_forecast_only_inputs(data_dir)
+
+    availability_parts: list[pd.DataFrame] = []
+    local_vectors: dict[tuple[str, str], pd.DataFrame] = {}
+    for split, source_frames in (("train", inputs.train), ("test", inputs.test)):
+        for source, weather in source_frames.items():
+            grid_map = target_local_grid_map(
+                weather, source, inputs.turbine_info, top_n=int(seed["target_local_grid_count"])
+            )
+            availability_parts.append(
+                raw_source_availability(weather, source, grid_map, seed).assign(split=split)
+            )
+            local_vectors[(split, source)] = target_local_u10_v10(
+                weather, source, grid_map
+            )
+    availability = pd.concat(availability_parts, ignore_index=True)
+    train_gap = _assign_oof_fold(
+        _gap_rows_from_local_vectors(
+            local_vectors[("train", "GFS")],
+            local_vectors[("train", "LDAPS")],
+            "train",
+        )
+    )
+    test_gap = _gap_rows_from_local_vectors(
+        local_vectors[("test", "GFS")],
+        local_vectors[("test", "LDAPS")],
+        "test",
+    ).assign(fold="test")
+    gap_rows = pd.concat([train_gap, test_gap], ignore_index=True)
+    contract = build_phase0a_contract(seed, availability, gap_rows, source_selection)
+    return write_phase0a_artifacts(
+        root,
+        contract,
+        availability,
+        gap_rows,
+        source_selection,
+    )
+
+
+def _resolve_cli_path(root: Path, value: str) -> Path:
+    path = Path(value)
+    return path.resolve() if path.is_absolute() else (root / path).resolve()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="GBDT V7 teacher-blind source-quality contract")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    phase0a = subparsers.add_parser("phase0a", help="build forecast-only Phase 0A artifacts")
+    phase0a.add_argument("--root", default=".")
+    phase0a.add_argument(
+        "--seed", default="configs/gbdt_v7_source_quality_contract_seed.json"
+    )
+    phase0a.add_argument("--data-dir", default="open")
+    phase0a.add_argument(
+        "--v6-source-audit",
+        default="reports/analysis_runs/gbdt_v6_external_source_audit.csv",
+    )
+    args = parser.parse_args(argv)
+    root = Path(args.root).resolve()
+    outputs = run_phase0a(
+        root=root,
+        seed_path=_resolve_cli_path(root, args.seed),
+        data_dir=_resolve_cli_path(root, args.data_dir),
+        v6_source_audit_path=_resolve_cli_path(root, args.v6_source_audit),
+    )
+    print(
+        json.dumps(
+            {
+                "phase": "phase0a",
+                "outputs": {key: str(path) for key, path in outputs.items()},
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            allow_nan=False,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

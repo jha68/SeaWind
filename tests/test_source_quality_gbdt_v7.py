@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -545,3 +546,612 @@ def test_target_local_grid_map_selects_nearest_four_grids_per_target():
     }
     assert "far" not in set(result["grid_id"])
     assert set(result["source"]) == {"GFS"}
+
+
+def test_wrapped_direction_and_low_wind_gate_use_only_10m_vector():
+    assert source_quality.wrapped_angle_difference_deg(350.0, 10.0) == pytest.approx(20.0)
+
+    low = source_quality.physical_gap_components(
+        u_gfs=1.0,
+        v_gfs=0.0,
+        u_ldaps=0.0,
+        v_ldaps=1.0,
+        sd_gfs=0.2,
+        sd_ldaps=0.3,
+    )
+    assert low["direction_on"] is False
+    assert low["direction_term"] == 0.0
+    assert low["uv_gap"] == pytest.approx(np.sqrt(2.0))
+    assert low["speed_gap"] == pytest.approx(0.0)
+    assert low["dispersion_gap"] == pytest.approx(0.1)
+
+    angle_gfs = np.deg2rad(350.0)
+    angle_ldaps = np.deg2rad(10.0)
+    high = source_quality.physical_gap_components(
+        u_gfs=5.0 * np.cos(angle_gfs),
+        v_gfs=5.0 * np.sin(angle_gfs),
+        u_ldaps=5.0 * np.cos(angle_ldaps),
+        v_ldaps=5.0 * np.sin(angle_ldaps),
+        sd_gfs=0.2,
+        sd_ldaps=0.3,
+    )
+    assert high["direction_on"] is True
+    assert high["direction_gap_deg"] == pytest.approx(20.0)
+    assert high["direction_term"] == pytest.approx(20.0 / 180.0)
+
+
+def test_target_local_u10_v10_aggregates_common_10m_vector_and_spatial_dispersion():
+    weather = pd.DataFrame(
+        {
+            "forecast_kst_dtm": ["2025-01-02 01:00:00"] * 4,
+            "grid_id": ["g0", "g1", "g2", "g3"],
+            "heightAboveGround_10_10u": [0.0, 3.0, 0.0, 3.0],
+            "heightAboveGround_10_10v": [0.0, 4.0, 4.0, 0.0],
+            "heightAboveGround_100_100u": [999.0] * 4,
+            "heightAboveGround_100_100v": [-999.0] * 4,
+            "predicted_cf": [0.1, 0.2, 0.3, 0.4],
+        }
+    )
+
+    result = source_quality.target_local_u10_v10(weather, "GFS", _grid_map())
+
+    assert len(result) == len(TARGET_COLS)
+    assert set(result["source"]) == {"GFS"}
+    assert result.iloc[0]["u10"] == pytest.approx(1.5)
+    assert result.iloc[0]["v10"] == pytest.approx(2.0)
+    assert result.iloc[0]["ws10"] == pytest.approx(2.5)
+    assert result.iloc[0]["spatial_sd_ws10"] == pytest.approx(np.std([0.0, 5.0, 4.0, 3.0]))
+    assert "predicted_cf" not in result.columns
+    assert not any("100" in column for column in result.columns)
+
+
+def _manual_stage_contract(*, high_gap_q90: float = 3.0) -> dict[str, object]:
+    return {
+        "evaluation_fold": "F2",
+        "fit_folds": ["F1"],
+        "targets": {
+            "kpx_group_1": {
+                "scale_uv": 1.0,
+                "scale_speed": 0.5,
+                "scale_dispersion": 0.5,
+                "high_gap_q90": high_gap_q90,
+            }
+        },
+    }
+
+
+def test_physical_gap_score_clips_scaled_terms_and_renormalizes_missing_fixed_weights():
+    rows = pd.DataFrame(
+        {
+            "target": ["kpx_group_1", "kpx_group_1"],
+            "uv_gap": [100.0, 5.0],
+            "speed_gap": [100.0, 1.0],
+            "direction_term": [np.nan, 0.5],
+            "dispersion_gap": [np.nan, np.nan],
+            "minimum_wind_speed": [5.0, 5.0],
+            "gap_available": [True, True],
+        }
+    )
+
+    scored = source_quality.score_physical_gap(rows, _manual_stage_contract())
+
+    assert scored.iloc[0]["scaled_uv"] == pytest.approx(5.0)
+    assert scored.iloc[0]["scaled_speed"] == pytest.approx(5.0)
+    assert scored.iloc[0]["physical_gap_score"] == pytest.approx(5.0)
+    assert scored.iloc[0]["active_weight_sum"] == pytest.approx(0.70)
+    expected = (0.50 * 5.0 + 0.20 * 2.0 + 0.15 * 0.5) / 0.85
+    assert scored.iloc[1]["physical_gap_score"] == pytest.approx(expected)
+    assert scored.iloc[1]["active_weight_sum"] == pytest.approx(0.85)
+
+
+def test_physical_gap_is_unavailable_when_uv_and_speed_are_both_missing():
+    components = source_quality.physical_gap_components(
+        u_gfs=np.nan,
+        v_gfs=np.nan,
+        u_ldaps=3.0,
+        v_ldaps=4.0,
+        sd_gfs=0.2,
+        sd_ldaps=0.3,
+    )
+    rows = pd.DataFrame([{"target": "kpx_group_1", **components}])
+
+    scored = source_quality.score_physical_gap(rows, _manual_stage_contract())
+
+    assert components["gap_available"] is False
+    assert np.isnan(scored.iloc[0]["physical_gap_score"])
+    assert bool(scored.iloc[0]["high_gap_trigger"]) is False
+
+
+def _gap_history_rows() -> pd.DataFrame:
+    records: list[dict[str, object]] = []
+    for fold, multiplier in (("F1", 1.0), ("F2", 2.0), ("F3", 4.0)):
+        for target in TARGET_COLS:
+            for value in (0.0, 2.0, 4.0, 6.0):
+                records.append(
+                    {
+                        "target": target,
+                        "fold": fold,
+                        "uv_gap": multiplier * value,
+                        "speed_gap": multiplier * value / 2.0,
+                        "direction_term": 0.25,
+                        "dispersion_gap": multiplier * value / 4.0,
+                        "minimum_wind_speed": 5.0,
+                        "gap_available": True,
+                    }
+                )
+    return pd.DataFrame(records)
+
+
+def test_stage_history_scalers_and_q90_never_see_evaluation_fold():
+    rows = _gap_history_rows()
+    poisoned = rows.copy()
+    poisoned.loc[poisoned["fold"].eq("F2"), ["uv_gap", "speed_gap", "dispersion_gap"]] = 1e9
+
+    f2 = source_quality.fit_stage_gap_contract(
+        rows, history_folds=("F1",), evaluation_fold="F2"
+    )
+    poisoned_f2 = source_quality.fit_stage_gap_contract(
+        poisoned, history_folds=("F1",), evaluation_fold="F2"
+    )
+    f3 = source_quality.fit_stage_gap_contract(
+        rows, history_folds=("F1", "F2"), evaluation_fold="F3"
+    )
+    test_contract = source_quality.fit_stage_gap_contract(
+        rows, history_folds=("F1", "F2", "F3"), evaluation_fold="test"
+    )
+
+    assert f2 == poisoned_f2
+    assert f2["fit_folds"] == ["F1"]
+    assert f3["fit_folds"] == ["F1", "F2"]
+    assert test_contract["fit_folds"] == ["F1", "F2", "F3"]
+    assert f2["targets"]["kpx_group_1"]["scale_uv"] == pytest.approx(4.5)
+    assert f2["targets"]["kpx_group_1"]["scale_speed"] == pytest.approx(2.25)
+    assert f2["targets"]["kpx_group_1"]["scale_dispersion"] == pytest.approx(1.125)
+    assert f3["targets"]["kpx_group_1"]["scale_uv"] > f2["targets"]["kpx_group_1"]["scale_uv"]
+    assert np.isfinite(f2["targets"]["kpx_group_1"]["high_gap_q90"])
+
+
+def test_stage_scalers_exclude_rows_whose_physical_gap_is_unavailable():
+    rows = _gap_history_rows()
+    baseline = source_quality.fit_stage_gap_contract(
+        rows, history_folds=("F1",), evaluation_fold="F2"
+    )
+    unavailable = pd.DataFrame(
+        [
+            {
+                "target": "kpx_group_1",
+                "fold": "F1",
+                "uv_gap": np.nan,
+                "speed_gap": np.nan,
+                "direction_term": np.nan,
+                "dispersion_gap": 1e9,
+                "minimum_wind_speed": np.nan,
+                "gap_available": False,
+            }
+        ]
+    )
+
+    poisoned = source_quality.fit_stage_gap_contract(
+        pd.concat([rows, unavailable], ignore_index=True),
+        history_folds=("F1",),
+        evaluation_fold="F2",
+    )
+
+    assert poisoned == baseline
+
+
+@pytest.mark.parametrize(
+    ("history_folds", "evaluation_fold"),
+    [
+        (("F1", "F2"), "F2"),
+        (("F1",), "F3"),
+        (("F1", "F3"), "test"),
+    ],
+)
+def test_stage_gap_contract_rejects_non_forward_fit_fold_roles(history_folds, evaluation_fold):
+    with pytest.raises(ValueError, match="history_folds"):
+        source_quality.fit_stage_gap_contract(
+            _gap_history_rows(),
+            history_folds=history_folds,
+            evaluation_fold=evaluation_fold,
+        )
+
+
+def test_high_gap_trigger_requires_q90_and_material_floor_conjunction():
+    rows = pd.DataFrame(
+        {
+            "target": ["kpx_group_1"] * 3,
+            "uv_gap": [2.9, 3.0, 4.0],
+            "speed_gap": [1.9, 0.0, 0.0],
+            "direction_gap_deg": [59.0, 0.0, 0.0],
+            "direction_term": [59.0 / 180.0, 0.0, 0.0],
+            "dispersion_gap": [0.0, 0.0, 0.0],
+            "minimum_wind_speed": [5.0, 5.0, 5.0],
+            "gap_available": [True, True, True],
+        }
+    )
+
+    scored = source_quality.score_physical_gap(
+        rows, _manual_stage_contract(high_gap_q90=1.6)
+    )
+
+    assert source_quality.material_physical_gap(rows).tolist() == [False, True, True]
+    assert scored["physical_gap_score"].iloc[0] > 1.6
+    assert scored["physical_gap_score"].iloc[1] < 1.6
+    assert scored["physical_gap_score"].iloc[2] > 1.6
+    assert scored["high_gap_trigger"].tolist() == [False, False, True]
+
+
+def test_predicted_cf_calendar_and_lead_fields_cannot_change_physical_score():
+    base = pd.DataFrame(
+        {
+            "target": ["kpx_group_1"],
+            "uv_gap": [4.0],
+            "speed_gap": [1.0],
+            "direction_gap_deg": [20.0],
+            "direction_term": [20.0 / 180.0],
+            "dispersion_gap": [0.25],
+            "minimum_wind_speed": [5.0],
+            "gap_available": [True],
+        }
+    )
+    poison_a = base.assign(predicted_cf=0.0, month=1, hour=1, lead_time=1)
+    poison_b = base.assign(predicted_cf=999.0, month=12, hour=23, lead_time=999)
+
+    score_a = source_quality.score_physical_gap(poison_a, _manual_stage_contract())
+    score_b = source_quality.score_physical_gap(poison_b, _manual_stage_contract())
+
+    assert score_a.iloc[0]["physical_gap_score"] == score_b.iloc[0]["physical_gap_score"]
+
+
+def _v6_source_audit() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "source_id": [
+                "gefs",
+                "kma_safe",
+                "ecmwf_det",
+                "ecmwf_enfo",
+                "station_d2",
+                "station_mos",
+                "terrain_direction",
+                "open_meteo_history",
+            ],
+            "source_family": [
+                "GEFS",
+                "KMA",
+                "ECMWF",
+                "ECMWF",
+                "station",
+                "station",
+                "terrain",
+                "Open-Meteo",
+            ],
+            "strict_cutoff_pass": [True, True, True, True, True, False, True, True],
+            "integrity_pass": [True, True, True, False, True, True, True, True],
+            "local_state": [
+                "ELIGIBLE_FOR_LOCAL_EXPERIMENT",
+                "ELIGIBLE_FOR_LOCAL_EXPERIMENT",
+                "ELIGIBLE_FOR_LOCAL_EXPERIMENT",
+                "BLOCKED_PROVENANCE",
+                "ELIGIBLE_FOR_LOCAL_EXPERIMENT",
+                "BLOCKED_MOS_CAUSALITY",
+                "ELIGIBLE_FOR_LOCAL_EXPERIMENT",
+                "ELIGIBLE_FOR_LOCAL_EXPERIMENT",
+            ],
+        }
+    )
+
+
+def _seed_contract() -> dict[str, object]:
+    return json.loads(
+        Path("configs/gbdt_v7_source_quality_contract_seed.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+
+def test_independence_family_deduplicates_ecmwf_products_to_one_robust_vote():
+    rows = pd.DataFrame(
+        {
+            "source_id": ["ecmwf_det", "ecmwf_enfo", "ecmwf_thermo"],
+            "u10": [2.0, 4.0, 100.0],
+            "v10": [1.0, 3.0, 5.0],
+        }
+    )
+
+    votes = source_quality.build_family_votes(rows, source_quality.SOURCE_FAMILIES)
+
+    assert len(votes) == 1
+    assert votes.iloc[0]["independence_family"] == "ECMWF_FAMILY"
+    assert votes.iloc[0]["u10"] == pytest.approx(4.0)
+    assert votes.iloc[0]["v10"] == pytest.approx(3.0)
+    assert votes.iloc[0]["family_product_count"] == 3
+    assert votes.iloc[0]["consensus_state"] == "INDEPENDENT_CONSENSUS_UNAVAILABLE"
+    assert votes.attrs["consensus_state"] == "INDEPENDENT_CONSENSUS_UNAVAILABLE"
+
+
+def test_gefs_and_kma_family_are_excluded_from_primary_arbitration_vote():
+    rows = pd.DataFrame(
+        {
+            "source_id": ["gefs", "kma_safe", "ecmwf_det", "ecmwf_enfo"],
+            "u10": [1.0, 2.0, 3.0, 5.0],
+            "v10": [1.0, 2.0, 4.0, 6.0],
+        }
+    )
+
+    votes = source_quality.build_family_votes(rows, source_quality.SOURCE_FAMILIES)
+
+    assert set(votes["independence_family"]) == {"ECMWF_FAMILY"}
+    assert set(votes["source_ids"].iloc[0].split("|")) == {"ecmwf_det", "ecmwf_enfo"}
+
+
+def test_two_nonprimary_independent_families_make_consensus_ready():
+    rows = pd.DataFrame(
+        {
+            "target": ["kpx_group_1"] * 3,
+            "forecast_kst_dtm": ["2025-01-02 01:00:00"] * 3,
+            "source_id": ["ecmwf_det", "ecmwf_enfo", "icon"],
+            "u10": [2.0, 4.0, 8.0],
+            "v10": [1.0, 3.0, 7.0],
+        }
+    )
+    families = {
+        **source_quality.SOURCE_FAMILIES,
+        "DWD_ICON_FAMILY": ["icon"],
+    }
+
+    votes = source_quality.build_family_votes(rows, families)
+
+    assert len(votes) == 2
+    assert set(votes["consensus_state"]) == {"READY"}
+    assert votes.attrs["consensus_state"] == "READY"
+
+
+def test_source_selection_uses_v6_cutoff_and_coverage_without_forbidden_sources():
+    selected = source_quality.select_external_sources(_v6_source_audit(), _seed_contract())
+
+    assert list(selected.columns) == [
+        "target",
+        "source_id",
+        "provider",
+        "independence_family",
+        "canonical_height",
+        "eligible_for_fallback",
+        "eligible_for_consensus",
+        "exclusion_reason",
+        "cutoff_state",
+        "coverage_state",
+    ]
+    assert set(selected["target"]) == set(TARGET_COLS)
+    assert not selected["source_id"].str.contains("open.?meteo", case=False, regex=True).any()
+
+    one_target = selected.loc[selected["target"].eq("kpx_group_1")].set_index("source_id")
+    assert bool(one_target.loc["gefs", "eligible_for_fallback"]) is True
+    assert bool(one_target.loc["gefs", "eligible_for_consensus"]) is False
+    assert bool(one_target.loc["kma_safe", "eligible_for_fallback"]) is True
+    assert bool(one_target.loc["kma_safe", "eligible_for_consensus"]) is False
+    assert one_target.loc["gefs", "exclusion_reason"] == "PRIMARY_VOTE_FAMILY_EXCLUDED"
+    assert bool(one_target.loc["ecmwf_det", "eligible_for_consensus"]) is True
+    assert one_target.loc["ecmwf_det", "provider"] == "ECMWF"
+    assert bool(one_target.loc["ecmwf_enfo", "eligible_for_fallback"]) is False
+    for forbidden in ("station_d2", "station_mos", "terrain_direction"):
+        assert bool(one_target.loc[forbidden, "eligible_for_fallback"]) is False
+        assert bool(one_target.loc[forbidden, "eligible_for_consensus"]) is False
+        assert one_target.loc[forbidden, "exclusion_reason"] == "NOT_FORECAST_SOURCE_V7"
+
+
+def test_source_selection_rejects_target_metric_columns():
+    audit = _v6_source_audit().assign(actual_total_score=0.9)
+
+    with pytest.raises(ValueError, match="teacher-blind"):
+        source_quality.select_external_sources(audit, _seed_contract())
+
+
+def test_source_selection_fails_closed_for_missing_cutoff_or_coverage_evidence():
+    audit = _v6_source_audit().loc[lambda frame: frame["source_id"].eq("ecmwf_det")].copy()
+    audit["strict_cutoff_pass"] = [pd.NA]
+    audit["integrity_pass"] = [pd.NA]
+
+    selected = source_quality.select_external_sources(audit, _seed_contract())
+
+    assert not selected["eligible_for_fallback"].any()
+    assert not selected["eligible_for_consensus"].any()
+    assert set(selected["cutoff_state"]) == {"BLOCKED"}
+    assert set(selected["coverage_state"]) == {"BLOCKED"}
+
+
+def _phase0a_inputs() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    availability = pd.DataFrame(
+        {
+            "target": ["kpx_group_1", "kpx_group_1"],
+            "source": ["GFS", "LDAPS"],
+            "forecast_kst_dtm": ["2025-01-02 01:00:00"] * 2,
+            "source_state": ["usable", "degraded"],
+        }
+    )
+    gap_rows = _gap_history_rows()
+    source_selection = source_quality.select_external_sources(
+        _v6_source_audit(), _seed_contract()
+    )
+    return availability, gap_rows, source_selection
+
+
+def test_phase0a_contract_is_deterministic_self_hashed_and_freezes_stage_contracts():
+    availability, gap_rows, source_selection = _phase0a_inputs()
+
+    first = source_quality.build_phase0a_contract(
+        _seed_contract(), availability, gap_rows, source_selection
+    )
+    second = source_quality.build_phase0a_contract(
+        _seed_contract(), availability.copy(), gap_rows.copy(), source_selection.copy()
+    )
+
+    assert first == second
+    assert first["config_sha256"] == contract_config_sha256(first)
+    assert first["physical_gap"]["stage_contracts"]["F2"]["fit_folds"] == ["F1"]
+    assert first["physical_gap"]["stage_contracts"]["F3"]["fit_folds"] == ["F1", "F2"]
+    assert first["physical_gap"]["stage_contracts"]["test"]["fit_folds"] == [
+        "F1",
+        "F2",
+        "F3",
+    ]
+    assert first["external_consensus"]["kpx_group_1"] == {
+        "independent_family_vote_count": 1,
+        "state": "INDEPENDENT_CONSENSUS_UNAVAILABLE",
+    }
+    assert len(first["source_selection_sha256"]) == 64
+    assert len(first["availability_sha256"]) == 64
+    assert len(first["physical_gap_audit_sha256"]) == 64
+    json.dumps(first, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda seed: seed["physical_gap"]["weights"].update({"uv": 0.49}),
+        lambda seed: seed["physical_gap"]["scale_floor"].update({"uv_mps": 0.9}),
+        lambda seed: seed["independence_families"].update(
+            {"ECMWF_FAMILY": ["ecmwf_det", "ecmwf_enfo"]}
+        ),
+        lambda seed: seed["consensus"].update({"minimum_independent_family_votes": 1}),
+    ],
+)
+def test_phase0a_builder_rejects_drift_from_frozen_task2_contract(mutate):
+    availability, gap_rows, source_selection = _phase0a_inputs()
+    seed = _seed_contract()
+    mutate(seed)
+
+    with pytest.raises(ValueError, match="frozen Task 2"):
+        source_quality.build_phase0a_contract(
+            seed, availability, gap_rows, source_selection
+        )
+
+
+def test_phase0a_writers_are_strict_atomic_and_hash_the_exact_csv_bytes(tmp_path):
+    availability, gap_rows, source_selection = _phase0a_inputs()
+    contract_payload = source_quality.build_phase0a_contract(
+        _seed_contract(), availability, gap_rows, source_selection
+    )
+
+    paths = source_quality.write_phase0a_artifacts(
+        tmp_path,
+        contract_payload,
+        availability,
+        gap_rows,
+        source_selection,
+    )
+    first_bytes = {name: path.read_bytes() for name, path in paths.items()}
+    rewritten = source_quality.write_phase0a_artifacts(
+        tmp_path,
+        contract_payload,
+        availability.copy(),
+        gap_rows.copy(),
+        source_selection.copy(),
+    )
+
+    assert paths == rewritten
+    assert {name: path.read_bytes() for name, path in paths.items()} == first_bytes
+    assert paths["contract"] == tmp_path / "configs/gbdt_v7_source_quality_contract.json"
+    assert paths["source_selection"] == (
+        tmp_path / "reports/analysis_runs/gbdt_v7_external_source_selection.csv"
+    )
+    assert hashlib.sha256(paths["source_selection"].read_bytes()).hexdigest() == contract_payload[
+        "source_selection_sha256"
+    ]
+    assert hashlib.sha256(paths["availability"].read_bytes()).hexdigest() == contract_payload[
+        "availability_sha256"
+    ]
+    assert hashlib.sha256(paths["physical_gap_audit"].read_bytes()).hexdigest() == contract_payload[
+        "physical_gap_audit_sha256"
+    ]
+    parsed = json.loads(
+        paths["contract"].read_text(encoding="utf-8"),
+        parse_constant=lambda value: pytest.fail(f"non-finite JSON constant {value}"),
+    )
+    assert parsed == contract_payload
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
+def test_phase0a_writer_validates_every_payload_before_creating_outputs(tmp_path):
+    availability, gap_rows, source_selection = _phase0a_inputs()
+    contract_payload = source_quality.build_phase0a_contract(
+        _seed_contract(), availability, gap_rows, source_selection
+    )
+    invalid = {**contract_payload, "nonfinite": np.nan}
+    invalid["config_sha256"] = contract_config_sha256(invalid)
+
+    with pytest.raises(ValueError, match="strict JSON"):
+        source_quality.write_phase0a_artifacts(
+            tmp_path,
+            invalid,
+            availability,
+            gap_rows,
+            source_selection,
+        )
+
+    assert not (tmp_path / "configs/gbdt_v7_source_quality_contract.json").exists()
+    assert not (tmp_path / "reports/analysis_runs").exists()
+
+
+def test_phase0a_v6_audit_loader_rejects_teacher_columns_before_selection(tmp_path):
+    path = tmp_path / "gbdt_v6_external_source_audit.csv"
+    _v6_source_audit().assign(residual_metric=0.1).to_csv(path, index=False)
+
+    with pytest.raises(ValueError, match="teacher-blind"):
+        source_quality._load_v6_source_audit_teacher_blind(path)
+
+
+def test_phase0a_cli_dispatches_teacher_blind_builder_without_canonical_side_effects(
+    monkeypatch, tmp_path, capsys
+):
+    seed_path = tmp_path / "seed.json"
+    audit_path = tmp_path / "audit.csv"
+    data_dir = tmp_path / "open"
+    seed_path.write_text("{}", encoding="utf-8")
+    audit_path.write_text("source_id\n", encoding="utf-8")
+    data_dir.mkdir()
+    expected = {
+        "contract": tmp_path / "configs/gbdt_v7_source_quality_contract.json",
+    }
+    calls: list[dict[str, Path]] = []
+
+    def fake_run_phase0a(*, root, seed_path, data_dir, v6_source_audit_path):
+        calls.append(
+            {
+                "root": root,
+                "seed_path": seed_path,
+                "data_dir": data_dir,
+                "v6_source_audit_path": v6_source_audit_path,
+            }
+        )
+        return expected
+
+    monkeypatch.setattr(source_quality, "run_phase0a", fake_run_phase0a)
+
+    exit_code = source_quality.main(
+        [
+            "phase0a",
+            "--root",
+            str(tmp_path),
+            "--seed",
+            str(seed_path),
+            "--data-dir",
+            str(data_dir),
+            "--v6-source-audit",
+            str(audit_path),
+        ]
+    )
+
+    assert exit_code == 0
+    assert calls == [
+        {
+            "root": tmp_path.resolve(),
+            "seed_path": seed_path.resolve(),
+            "data_dir": data_dir.resolve(),
+            "v6_source_audit_path": audit_path.resolve(),
+        }
+    ]
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["phase"] == "phase0a"
+    assert printed["outputs"]["contract"] == str(expected["contract"])
