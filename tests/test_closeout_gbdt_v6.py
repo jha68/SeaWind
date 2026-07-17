@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
+import subprocess
+import sys
 
 import pandas as pd
 import pytest
@@ -11,7 +14,10 @@ from closeout_gbdt_v6 import (
     build_v6_closeout_state,
     file_sha256,
     resolve_v6_closeout_inputs,
+    update_v6_manifest,
+    update_v6_plan_closeout,
     validate_strict_json,
+    write_v6_closeout,
 )
 
 
@@ -248,3 +254,237 @@ def test_closeout_rejects_forbidden_final_artifact(
         build_v6_closeout_state(
             v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
         )
+
+
+def test_write_v6_closeout_updates_manifest_without_prediction_duplicate(
+    v6_fixture: dict[str, Path],
+) -> None:
+    input_manifest_sha256 = file_sha256(v6_fixture["manifest"])
+    state = build_v6_closeout_state(
+        v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
+    )
+
+    outputs = write_v6_closeout(
+        root=v6_fixture["root"],
+        state=state,
+        manifest_path=v6_fixture["manifest"],
+        plan_path=v6_fixture["plan"],
+    )
+
+    assert outputs == {
+        "analysis": v6_fixture["root"]
+        / "reports/analysis_runs/gbdt_v6_core_closeout.json",
+        "report": v6_fixture["root"] / "reports/gbdt_v6_core_closeout_report_ko.md",
+    }
+    payload = validate_strict_json(outputs["analysis"])
+    assert payload["input_manifest_sha256"] == input_manifest_sha256
+    assert payload["final_submission_path"] is None
+    assert payload["weight_path"] is None
+    assert not (
+        v6_fixture["root"] / "reports/runs/gbdt_v6_core_closeout.json"
+    ).exists()
+
+    manifest = validate_strict_json(v6_fixture["manifest"])
+    assert manifest["closeout"] == {
+        "analysis": "reports/analysis_runs/gbdt_v6_core_closeout.json",
+        "analysis_sha256": file_sha256(outputs["analysis"]),
+        "report": "reports/gbdt_v6_core_closeout_report_ko.md",
+        "report_sha256": file_sha256(outputs["report"]),
+        "prediction": None,
+        "final_submission": None,
+        "final_weights": None,
+    }
+
+    report = outputs["report"].read_text(encoding="utf-8")
+    assert "| Phase | 질문 | 종료 상태 | 생존 수 | 해석 |" in report
+    assert (
+        "| 0 | 외부데이터 local/submission 적격성 | "
+        "COMPLETE/BLOCKED_PROVENANCE | - |" in report
+    )
+    assert "| 2 | direct model promotion | CLOSED | 0 |" in report
+    assert "| 3A | conditional family candidates | COMPLETE | 2 |" in report
+    assert "| 4A | detectable correction regime | CLOSED | 0 |" in report
+    assert "| 5 | forward-nested composition | NOT_OPENED_BY_GATE | - |" in report
+    assert (
+        "| 6 | information submission | "
+        "BLOCKED_NO_SURVIVOR_AND_PROVENANCE | - |" in report
+    )
+
+    plan = v6_fixture["plan"].read_text(encoding="utf-8")
+    assert plan.count("<!-- GBDT_V6_CORE_CLOSEOUT_START -->") == 1
+    assert plan.count("<!-- GBDT_V6_CORE_CLOSEOUT_END -->") == 1
+    assert "Core status: `COMPLETE / RETAIN_V3`" in plan
+
+
+def test_write_v6_closeout_replaces_plan_block_on_second_run(
+    v6_fixture: dict[str, Path],
+) -> None:
+    first_state = build_v6_closeout_state(
+        v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
+    )
+    write_v6_closeout(
+        v6_fixture["root"],
+        first_state,
+        v6_fixture["manifest"],
+        v6_fixture["plan"],
+    )
+    manifest_sha256_before_second_run = file_sha256(v6_fixture["manifest"])
+
+    second_state = build_v6_closeout_state(
+        v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
+    )
+    outputs = write_v6_closeout(
+        v6_fixture["root"],
+        second_state,
+        v6_fixture["manifest"],
+        v6_fixture["plan"],
+    )
+
+    plan = v6_fixture["plan"].read_text(encoding="utf-8")
+    assert plan.count("<!-- GBDT_V6_CORE_CLOSEOUT_START -->") == 1
+    assert plan.count("<!-- GBDT_V6_CORE_CLOSEOUT_END -->") == 1
+    assert plan.count("## Core closeout") == 1
+    payload = validate_strict_json(outputs["analysis"])
+    assert (
+        payload["input_manifest_sha256"]
+        == manifest_sha256_before_second_run
+    )
+
+
+def test_write_v6_closeout_rechecks_forbidden_final_artifacts_before_writing(
+    v6_fixture: dict[str, Path],
+) -> None:
+    state = build_v6_closeout_state(
+        v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
+    )
+    forbidden = v6_fixture["root"] / "configs/gbdt_v6_final_weights.json"
+    forbidden.write_text("{}", encoding="utf-8")
+    original_manifest = v6_fixture["manifest"].read_bytes()
+    original_plan = v6_fixture["plan"].read_bytes()
+
+    with pytest.raises(ValueError, match="forbidden final artifact"):
+        write_v6_closeout(
+            v6_fixture["root"],
+            state,
+            v6_fixture["manifest"],
+            v6_fixture["plan"],
+        )
+
+    assert not (
+        v6_fixture["root"]
+        / "reports/analysis_runs/gbdt_v6_core_closeout.json"
+    ).exists()
+    assert not (
+        v6_fixture["root"] / "reports/gbdt_v6_core_closeout_report_ko.md"
+    ).exists()
+    assert v6_fixture["manifest"].read_bytes() == original_manifest
+    assert v6_fixture["plan"].read_bytes() == original_plan
+
+
+def test_write_v6_closeout_rejects_non_finite_state_before_writing(
+    v6_fixture: dict[str, Path],
+) -> None:
+    state = build_v6_closeout_state(
+        v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
+    )
+    state["non_finite_test_value"] = math.nan
+    original_manifest = v6_fixture["manifest"].read_bytes()
+    original_plan = v6_fixture["plan"].read_bytes()
+
+    with pytest.raises(ValueError, match="Out of range float values"):
+        write_v6_closeout(
+            v6_fixture["root"],
+            state,
+            v6_fixture["manifest"],
+            v6_fixture["plan"],
+        )
+
+    assert not (
+        v6_fixture["root"]
+        / "reports/analysis_runs/gbdt_v6_core_closeout.json"
+    ).exists()
+    assert not (
+        v6_fixture["root"] / "reports/gbdt_v6_core_closeout_report_ko.md"
+    ).exists()
+    assert v6_fixture["manifest"].read_bytes() == original_manifest
+    assert v6_fixture["plan"].read_bytes() == original_plan
+
+
+def test_closeout_cli_prints_one_line_summary_with_relative_output_paths(
+    v6_fixture: dict[str, Path],
+) -> None:
+    script_path = Path(__file__).resolve().parents[1] / "closeout_gbdt_v6.py"
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(script_path),
+            "--manifest",
+            "configs/gbdt_v6_artifact_manifest.json",
+            "--registry",
+            "reports/submissions/gbdt_v4_submission_registry.csv",
+            "--plan",
+            "docs/gbdt_weighted_ensemble_upgrade_plan_v6.md",
+        ],
+        cwd=v6_fixture["root"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    stdout_lines = completed.stdout.splitlines()
+    assert len(stdout_lines) == 1
+    summary = json.loads(stdout_lines[0])
+    assert summary == {
+        "core_status": "COMPLETE",
+        "promotion_decision": "RETAIN_V3",
+        "analysis_path": "reports/analysis_runs/gbdt_v6_core_closeout.json",
+        "report_path": "reports/gbdt_v6_core_closeout_report_ko.md",
+    }
+    assert completed.stderr == ""
+
+
+def test_update_v6_manifest_preserves_existing_sections_and_records_hashes(
+    v6_fixture: dict[str, Path],
+) -> None:
+    analysis_path = (
+        v6_fixture["root"]
+        / "reports/analysis_runs/gbdt_v6_core_closeout.json"
+    )
+    report_path = (
+        v6_fixture["root"] / "reports/gbdt_v6_core_closeout_report_ko.md"
+    )
+    analysis_path.write_text('{"core_status":"COMPLETE"}\n', encoding="utf-8")
+    report_path.write_text("# 종료 보고서\n", encoding="utf-8")
+
+    update_v6_manifest(v6_fixture["manifest"], analysis_path, report_path)
+
+    manifest = validate_strict_json(v6_fixture["manifest"])
+    assert "phase0" in manifest
+    assert manifest["closeout"] == {
+        "analysis": "reports/analysis_runs/gbdt_v6_core_closeout.json",
+        "analysis_sha256": file_sha256(analysis_path),
+        "report": "reports/gbdt_v6_core_closeout_report_ko.md",
+        "report_sha256": file_sha256(report_path),
+        "prediction": None,
+        "final_submission": None,
+        "final_weights": None,
+    }
+
+
+def test_update_v6_plan_closeout_is_byte_idempotent(
+    v6_fixture: dict[str, Path],
+) -> None:
+    state = build_v6_closeout_state(
+        v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
+    )
+
+    update_v6_plan_closeout(v6_fixture["plan"], state)
+    first = v6_fixture["plan"].read_bytes()
+    update_v6_plan_closeout(v6_fixture["plan"], state)
+
+    assert v6_fixture["plan"].read_bytes() == first
+    plan = first.decode("utf-8")
+    assert plan.count("<!-- GBDT_V6_CORE_CLOSEOUT_START -->") == 1
+    assert plan.count("<!-- GBDT_V6_CORE_CLOSEOUT_END -->") == 1
