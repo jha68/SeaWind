@@ -605,6 +605,100 @@ def test_write_v6_closeout_rolls_back_every_destination_on_commit_failure(
             assert path.read_bytes() == original_bytes
 
 
+@pytest.mark.parametrize("failure_stage", ["write", "flush", "fsync"])
+def test_write_v6_closeout_cleans_every_temp_on_staging_failure(
+    v6_fixture: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    failure_stage: str,
+) -> None:
+    state = build_v6_closeout_state(
+        v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
+    )
+    destinations = [
+        v6_fixture["root"]
+        / "reports/analysis_runs/gbdt_v6_core_closeout.json",
+        v6_fixture["root"] / "reports/gbdt_v6_core_closeout_report_ko.md",
+        v6_fixture["manifest"],
+        v6_fixture["plan"],
+    ]
+    destinations[0].write_bytes(b"preexisting analysis\n")
+    destinations[1].write_bytes(b"preexisting report\n")
+    before = {path: path.read_bytes() for path in destinations}
+
+    real_named_temporary_file = closeout_gbdt_v6.tempfile.NamedTemporaryFile
+    stage_calls = 0
+
+    class FaultInjectedTemporaryFile:
+        def __init__(self, handle: object, inject_failure: bool) -> None:
+            self.handle = handle
+            self.inject_failure = inject_failure
+
+        @property
+        def name(self) -> str:
+            return self.handle.name
+
+        def __enter__(self) -> "FaultInjectedTemporaryFile":
+            self.handle.__enter__()
+            return self
+
+        def __exit__(self, *args: object) -> object:
+            return self.handle.__exit__(*args)
+
+        def write(self, text: str) -> int:
+            if self.inject_failure and failure_stage == "write":
+                raise OSError("injected closeout staging write failure")
+            return self.handle.write(text)
+
+        def flush(self) -> None:
+            if self.inject_failure and failure_stage == "flush":
+                raise OSError("injected closeout staging flush failure")
+            self.handle.flush()
+
+        def fileno(self) -> int:
+            return self.handle.fileno()
+
+    def injected_named_temporary_file(*args: object, **kwargs: object) -> object:
+        nonlocal stage_calls
+        stage_calls += 1
+        return FaultInjectedTemporaryFile(
+            real_named_temporary_file(*args, **kwargs),
+            inject_failure=stage_calls == 3,
+        )
+
+    monkeypatch.setattr(
+        closeout_gbdt_v6.tempfile,
+        "NamedTemporaryFile",
+        injected_named_temporary_file,
+    )
+    if failure_stage == "fsync":
+        real_fsync = closeout_gbdt_v6.os.fsync
+        fsync_calls = 0
+
+        def injected_fsync(descriptor: int) -> None:
+            nonlocal fsync_calls
+            fsync_calls += 1
+            if fsync_calls == 3:
+                raise OSError("injected closeout staging fsync failure")
+            real_fsync(descriptor)
+
+        monkeypatch.setattr(closeout_gbdt_v6.os, "fsync", injected_fsync)
+
+    with pytest.raises(
+        OSError, match=f"injected closeout staging {failure_stage} failure"
+    ):
+        write_v6_closeout(
+            v6_fixture["root"],
+            state,
+            v6_fixture["manifest"],
+            v6_fixture["plan"],
+        )
+
+    assert stage_calls == 3
+    assert not list(v6_fixture["root"].rglob("*.tmp"))
+    assert not list(v6_fixture["root"].rglob("*.bak"))
+    assert {path: path.read_bytes() for path in destinations} == before
+
+
 def test_closeout_cli_prints_one_line_summary_with_relative_output_paths(
     v6_fixture: dict[str, Path],
 ) -> None:
@@ -705,5 +799,60 @@ def test_update_v6_plan_closeout_preserves_marker_absent_trailing_bytes(
     marker_index = first.index(b"<!-- GBDT_V6_CORE_CLOSEOUT_START -->")
 
     assert first[:marker_index] == original
+    update_v6_plan_closeout(v6_fixture["plan"], state)
+    assert v6_fixture["plan"].read_bytes() == first
+
+
+def test_update_v6_plan_closeout_preserves_crlf_when_marker_is_absent(
+    v6_fixture: dict[str, Path],
+) -> None:
+    original = (
+        b"# GBDT V6 plan\r\n"
+        b"\r\n"
+        b"Keep this unrelated line.  \r\n"
+        b"Keep these trailing bytes:\t  "
+    )
+    v6_fixture["plan"].write_bytes(original)
+    state = build_v6_closeout_state(
+        v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
+    )
+
+    update_v6_plan_closeout(v6_fixture["plan"], state)
+    first = v6_fixture["plan"].read_bytes()
+    marker_index = first.index(b"<!-- GBDT_V6_CORE_CLOSEOUT_START -->")
+    inserted = first[marker_index:]
+
+    assert first[:marker_index] == original + b"\r\n\r\n"
+    assert b"\n" not in inserted.replace(b"\r\n", b"")
+    update_v6_plan_closeout(v6_fixture["plan"], state)
+    assert v6_fixture["plan"].read_bytes() == first
+
+
+def test_update_v6_plan_closeout_preserves_mixed_bytes_when_replacing_marker(
+    v6_fixture: dict[str, Path],
+) -> None:
+    prefix = b"# GBDT V6 plan\r\nUnrelated CRLF prefix.  \r\n"
+    old_block = (
+        b"<!-- GBDT_V6_CORE_CLOSEOUT_START -->\n"
+        b"stale closeout block\n"
+        b"<!-- GBDT_V6_CORE_CLOSEOUT_END -->"
+    )
+    suffix = b"\nUnrelated LF suffix.  \nCRLF tail.\r\nTrailing bytes:\t  "
+    v6_fixture["plan"].write_bytes(prefix + old_block + suffix)
+    state = build_v6_closeout_state(
+        v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
+    )
+
+    update_v6_plan_closeout(v6_fixture["plan"], state)
+    first = v6_fixture["plan"].read_bytes()
+    marker_start = first.index(b"<!-- GBDT_V6_CORE_CLOSEOUT_START -->")
+    marker_end = first.index(b"<!-- GBDT_V6_CORE_CLOSEOUT_END -->")
+    marker_end += len(b"<!-- GBDT_V6_CORE_CLOSEOUT_END -->")
+    replacement = first[marker_start:marker_end]
+
+    assert first[:marker_start] == prefix
+    assert first[marker_end:] == suffix
+    assert b"stale closeout block" not in replacement
+    assert b"\n" not in replacement.replace(b"\r\n", b"")
     update_v6_plan_closeout(v6_fixture["plan"], state)
     assert v6_fixture["plan"].read_bytes() == first

@@ -477,19 +477,24 @@ def _text_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _stage_text(destination: Path, text: str) -> Path:
+def _stage_text(
+    destination: Path, text: str, temporary_paths: set[Path]
+) -> Path:
     with tempfile.NamedTemporaryFile(
         mode="w",
         encoding="utf-8",
+        newline="",
         dir=destination.parent,
         prefix=f".{destination.name}.",
         suffix=".tmp",
         delete=False,
     ) as handle:
+        temporary_path = Path(handle.name)
+        temporary_paths.add(temporary_path)
         handle.write(text)
         handle.flush()
         os.fsync(handle.fileno())
-        return Path(handle.name)
+        return temporary_path
 
 
 def _stage_backup(destination: Path) -> Path:
@@ -525,8 +530,9 @@ def _write_text_transaction(updates: Sequence[tuple[Path, str]]) -> None:
     try:
         for destination, text in updates:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            staged[destination] = _stage_text(destination, text)
-            temporary_paths.add(staged[destination])
+            staged[destination] = _stage_text(
+                destination, text, temporary_paths
+            )
             if destination.exists():
                 originally_present.add(destination)
                 backups[destination] = _stage_backup(destination)
@@ -614,14 +620,45 @@ def _plan_closeout_block(state: Mapping[str, object]) -> str:
 {CLOSEOUT_PLAN_END}"""
 
 
+def _read_plan_text(plan_path: Path) -> str:
+    with plan_path.open("r", encoding="utf-8", newline="") as handle:
+        return handle.read()
+
+
+def _plan_newline(plan_text: str) -> str:
+    for index, character in enumerate(plan_text):
+        if character == "\r":
+            if index + 1 < len(plan_text) and plan_text[index + 1] == "\n":
+                return "\r\n"
+            return "\r"
+        if character == "\n":
+            return "\n"
+    return "\n"
+
+
+def _trailing_newline_count(plan_text: str) -> int:
+    count = 0
+    index = len(plan_text)
+    while index:
+        if index >= 2 and plan_text[index - 2 : index] == "\r\n":
+            index -= 2
+        elif plan_text[index - 1] in "\r\n":
+            index -= 1
+        else:
+            break
+        count += 1
+    return count
+
+
 def _updated_plan_text(plan_path: Path, state: Mapping[str, object]) -> str:
-    plan_text = plan_path.read_text(encoding="utf-8")
+    plan_text = _read_plan_text(plan_path)
     start_count = plan_text.count(CLOSEOUT_PLAN_START)
     end_count = plan_text.count(CLOSEOUT_PLAN_END)
     if start_count != end_count or start_count > 1:
         raise ValueError("V6 plan has malformed closeout markers")
 
-    block = _plan_closeout_block(state)
+    newline = _plan_newline(plan_text)
+    block = _plan_closeout_block(state).replace("\n", newline)
     if start_count == 1:
         start_index = plan_text.index(CLOSEOUT_PLAN_START)
         end_index = plan_text.index(CLOSEOUT_PLAN_END, start_index)
@@ -629,20 +666,18 @@ def _updated_plan_text(plan_path: Path, state: Mapping[str, object]) -> str:
         return plan_text[:start_index] + block + plan_text[end_index:]
 
     if not plan_text:
-        return block + "\n"
-    if plan_text.endswith("\n\n"):
-        separator = ""
-    elif plan_text.endswith("\n"):
-        separator = "\n"
-    else:
-        separator = "\n\n"
-    return plan_text + separator + block + "\n"
+        return block + newline
+    trailing_newlines = _trailing_newline_count(plan_text)
+    separator = newline * max(0, 2 - trailing_newlines)
+    return plan_text + separator + block + newline
 
 
 def update_v6_plan_closeout(
     plan_path: Path, state: Mapping[str, object]
 ) -> None:
-    plan_path.write_text(_updated_plan_text(plan_path, state), encoding="utf-8")
+    plan_text = _updated_plan_text(plan_path, state)
+    with plan_path.open("w", encoding="utf-8", newline="") as handle:
+        handle.write(plan_text)
 
 
 def _validate_writer_input_artifacts(
