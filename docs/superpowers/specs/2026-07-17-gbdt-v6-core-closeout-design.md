@@ -82,7 +82,6 @@ Closeout 실행은 다음 파일만 새로 만든다.
 
 - `reports/analysis_runs/gbdt_v6_core_closeout.json`
 - `reports/gbdt_v6_core_closeout_report_ko.md`
-- `reports/runs/gbdt_v6_core_closeout.json`
 - 갱신된 `reports/results_manifest.json`
 - 갱신된 self-contained dashboard HTML
 - 갱신된 `configs/gbdt_v6_artifact_manifest.json`
@@ -109,7 +108,7 @@ V7 실험 결과나 미래 run ID를 V6 closeout에 선반영하지 않는다.
 
 ## 대시보드 표현
 
-별도 analysis run `gbdt_v6_core_closeout`을 게시한다. 화면은 다음 질문에 한 번에 답해야 한다.
+별도 analysis run `gbdt_v6_core_closeout`을 `reports/analysis_runs`에만 게시한다. 같은 JSON을 `reports/runs`에 중복 생성하지 않는다. 화면은 다음 질문에 한 번에 답해야 한다.
 
 - V6는 어느 단계까지 실행됐는가?
 - 직접 승격 후보와 conditional 후보는 몇 개였는가?
