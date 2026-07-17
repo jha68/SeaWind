@@ -55,6 +55,7 @@ ALLOWED_ROOT_PYTHON = {
     "validation_gbdt_v2.py",
     "validation_gbdt_v3.py",
     "selection_gbdt_v4.py",
+    "source_quality_gbdt_v7.py",
     "weights_gbdt_v4.py",
     "weights_gbdt_v3.py",
 }

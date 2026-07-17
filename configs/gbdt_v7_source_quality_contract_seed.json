@@ -1,0 +1,98 @@
+{
+  "version": "gbdt_v7_source_quality_contract_seed_v1",
+  "operational_cutoff": "D-1 14:00 Asia/Seoul",
+  "strict_cutoff": true,
+  "target_local_grid_count": 4,
+  "availability_thresholds": {
+    "usable_min_fraction": 0.75,
+    "degraded_min_fraction": 0.25
+  },
+  "required_vector_sets": {
+    "GFS": [
+      [
+        "heightAboveGround_10_10u",
+        "heightAboveGround_10_10v"
+      ],
+      [
+        "heightAboveGround_100_100u",
+        "heightAboveGround_100_100v"
+      ]
+    ],
+    "LDAPS": [
+      [
+        "heightAboveGround_10_10u",
+        "heightAboveGround_10_10v"
+      ],
+      [
+        "heightAboveGround_50_50MUmax",
+        "heightAboveGround_50_50MUmin",
+        "heightAboveGround_50_50MVmax",
+        "heightAboveGround_50_50MVmin"
+      ]
+    ]
+  },
+  "physical_gap": {
+    "q": 0.75,
+    "high_gap_quantile": 0.9,
+    "weights": {
+      "uv": 0.5,
+      "speed": 0.2,
+      "direction": 0.15,
+      "dispersion": 0.15
+    },
+    "scale_floor": {
+      "uv_mps": 1.0,
+      "speed_mps": 0.5,
+      "dispersion_mps": 0.5
+    },
+    "direction_min_wind_mps": 2.0,
+    "absolute_floor": {
+      "uv_mps": 3.0,
+      "speed_mps": 2.0,
+      "direction_deg": 60.0,
+      "direction_min_wind_mps": 4.0
+    }
+  },
+  "independence_families": {
+    "NOAA_GFS_FAMILY": [
+      "gfs",
+      "gefs"
+    ],
+    "KMA_FAMILY": [
+      "ldaps",
+      "kma_safe"
+    ],
+    "ECMWF_FAMILY": [
+      "ecmwf_det",
+      "ecmwf_enfo",
+      "ecmwf_thermo"
+    ]
+  },
+  "allowed_external_fallback_sources": [
+    "gefs",
+    "kma_safe",
+    "ecmwf_det",
+    "ecmwf_enfo",
+    "ecmwf_thermo"
+  ],
+  "forbidden_v7_sources": [
+    "station_d2",
+    "station_mos",
+    "open_meteo_history"
+  ],
+  "consensus": {
+    "minimum_independent_family_votes": 2,
+    "excluded_primary_vote_families": [
+      "NOAA_GFS_FAMILY",
+      "KMA_FAMILY"
+    ],
+    "canonical_height": "10m_uv"
+  },
+  "lgb_slot_weights": {
+    "kpx_group_1": 0.2,
+    "kpx_group_2": 0.5,
+    "kpx_group_3": 0.05
+  },
+  "final_delta_cap_capacity_fraction": 0.03,
+  "open_meteo_forbidden": true
+}
