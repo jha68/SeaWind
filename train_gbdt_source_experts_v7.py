@@ -3,7 +3,10 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
+import shutil
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from pathlib import Path
@@ -19,6 +22,7 @@ from features_gbdt_v7 import (
     ROLE_ALLOWLISTS,
     V7FeatureBundle,
     feature_schema_hash,
+    validate_role_allowlist,
 )
 from train_gbdt_backbone_v3 import actual_model_objective, objective_matches
 from train_gbdt_candidates_v2 import best_iteration, clip_kwh, coerce_numeric_frame
@@ -119,7 +123,9 @@ def _anchor_paths(run_id: str) -> tuple[Path, Path]:
     return model_dir / "candidate_config.json", model_dir / "oof_predictions.csv"
 
 
-def _validate_anchor_contract(seed: Mapping[str, Any]) -> str:
+def _validate_anchor_contract(
+    seed: Mapping[str, Any],
+) -> tuple[str, pd.DataFrame]:
     run_id = str(seed["anchor_lgb_run_id"])
     config_path, oof_path = _anchor_paths(run_id)
     if not config_path.is_file() or not oof_path.is_file():
@@ -159,7 +165,7 @@ def _validate_anchor_contract(seed: Mapping[str, Any]) -> str:
     actual = oof_key_fingerprint(oof)
     if actual != declared:
         raise ValueError("V3 anchor OOF key fingerprint does not match artifact bytes")
-    return actual
+    return actual, oof.loc[:, required].copy()
 
 
 def _planned_fit_budget(role_count: int) -> dict[str, int]:
@@ -437,7 +443,7 @@ def finalize_expert_catalog(
         raise ValueError("phase0_decision must be a mapping")
     _reject_open_meteo(phase0_decision, "Phase 0 decision")
     planned_budget = _validate_phase0_budget(phase0_decision, seed)
-    anchor_oof_fingerprint = _validate_anchor_contract(seed)
+    anchor_oof_fingerprint, anchor_oof_keys = _validate_anchor_contract(seed)
     selection = _validated_selection(source_selection)
     eligible_by_target = {
         target: set(
@@ -470,6 +476,10 @@ def finalize_expert_catalog(
                     raise ValueError(f"{role}/{target} READY without schema hash")
                 target_scope.append(target)
                 feature_hashes[target] = schema_hash
+        scope_oof_keys = anchor_oof_keys.loc[
+            anchor_oof_keys["target"].astype(str).isin(target_scope)
+        ]
+        scope_oof_fingerprint = oof_key_fingerprint(scope_oof_keys)
         candidates.append(
             {
                 "run_id": run_id,
@@ -488,7 +498,8 @@ def finalize_expert_catalog(
                 ],
                 "feature_schema_hashes": feature_hashes,
                 "external_sources": external_sources,
-                "oof_key_fingerprint": anchor_oof_fingerprint,
+                "anchor_oof_key_fingerprint": anchor_oof_fingerprint,
+                "scope_oof_key_fingerprint": scope_oof_fingerprint,
                 "local_test_artifact_name": seed["local_test_artifact_name"],
                 "submission_output_allowed": False,
                 "artifact_paths": _artifact_paths(run_id),
@@ -625,10 +636,113 @@ def _write_local_test_predictions_with(
     parquet_writer_fn(normalized, path)
 
 
+def _manifest_external_provenance(
+    tokens: frozenset[str],
+) -> tuple[str, str]:
+    external_tokens = sorted(
+        token for token in tokens if token.startswith("EXTERNAL:")
+    )
+    if not external_tokens and "EXTERNAL" not in tokens:
+        return "", ""
+    if (
+        "EXTERNAL" not in tokens
+        or len(external_tokens) != 1
+        or tokens != frozenset({"EXTERNAL", external_tokens[0]})
+    ):
+        raise ValueError("bundle has ambiguous external lineage")
+    source_id = external_tokens[0].split(":", 1)[1].strip().lower()
+    family = INDEPENDENCE_FAMILY_BY_SOURCE.get(source_id)
+    if family is None:
+        raise ValueError(f"bundle has unknown external source lineage: {source_id}")
+    return source_id, family
+
+
+def _reconcile_manifest_pair(
+    *,
+    role: str,
+    target: str,
+    train: pd.DataFrame,
+    test: pd.DataFrame,
+    role_frames: Any,
+    bundle_lineage: Mapping[str, Any],
+    manifest: pd.DataFrame,
+    catalog_row: Mapping[str, Any],
+    schema_hash: str,
+) -> None:
+    columns = tuple(train.columns)
+    if role_frames.columns.get(target) != columns:
+        raise ValueError(f"{role}/{target} declared feature column order mismatch")
+    pair = manifest.loc[
+        manifest["role"].astype(str).eq(role)
+        & manifest["target"].astype(str).eq(target)
+    ].copy()
+    if pair["feature"].astype(str).duplicated().any():
+        raise ValueError(f"{role}/{target} lineage manifest has duplicate features")
+    if set(pair["feature"].astype(str)) != set(columns) or len(pair) != len(columns):
+        raise ValueError(f"{role}/{target} lineage manifest feature set mismatch")
+
+    actual_lineage: dict[str, frozenset[str]] = {}
+    for column in columns:
+        raw_tokens = bundle_lineage.get(column)
+        if raw_tokens is None:
+            raise ValueError(f"{role}/{target}/{column} lacks bundle lineage")
+        tokens = frozenset(str(token) for token in raw_tokens)
+        if not tokens:
+            raise ValueError(f"{role}/{target}/{column} has empty bundle lineage")
+        actual_lineage[column] = tokens
+
+    declared_external = catalog_row.get("external_sources", {})
+    if declared_external is not None and not isinstance(declared_external, Mapping):
+        raise ValueError("catalog external source contract must be a mapping")
+    eligible_sources = set(
+        str(source).strip().lower()
+        for source in (declared_external or {}).get(target, [])
+    )
+    validate_role_allowlist(
+        list(columns),
+        actual_lineage,
+        ROLE_ALLOWLISTS[role],
+        eligible_external_sources=(
+            eligible_sources if "EXTERNAL" in ROLE_ALLOWLISTS[role] else None
+        ),
+    )
+
+    actual_external_sources: set[str] = set()
+    indexed = pair.set_index(pair["feature"].astype(str), drop=False)
+    for column in columns:
+        row = indexed.loc[column]
+        if isinstance(row, pd.DataFrame):
+            raise ValueError(f"{role}/{target}/{column} has duplicate manifest rows")
+        tokens = actual_lineage[column]
+        expected_lineage = "|".join(sorted(tokens))
+        if str(row["source_lineage"]) != expected_lineage:
+            raise ValueError(f"{role}/{target}/{column} manifest lineage mismatch")
+        if str(row["dtype"]) != str(train.dtypes[column]) or str(
+            train.dtypes[column]
+        ) != str(test.dtypes[column]):
+            raise ValueError(f"{role}/{target}/{column} manifest dtype mismatch")
+        if str(row["schema_hash"]) != schema_hash:
+            raise ValueError(f"{role}/{target}/{column} manifest schema hash mismatch")
+        source_id, family = _manifest_external_provenance(tokens)
+        if source_id:
+            actual_external_sources.add(source_id)
+            if family == "ECMWF_FAMILY" and target != "kpx_group_3":
+                raise ValueError("ECMWF features are restricted to kpx_group_3")
+        if (
+            _clean_optional_text(row["external_source_id"]).lower() != source_id
+            or _clean_optional_text(row["independence_family"]) != family
+        ):
+            raise ValueError(
+                f"{role}/{target}/{column} manifest source/family provenance mismatch"
+            )
+    if declared_external and actual_external_sources != eligible_sources:
+        raise ValueError(f"{role}/{target} catalog/manifest external provenance mismatch")
+
+
 def _validated_training_context(
     catalog_row: Mapping[str, Any],
     feature_bundle: V7FeatureBundle,
-    expected_oof_fingerprint: str,
+    expected_anchor_oof_fingerprint: str,
 ) -> tuple[
     WeightSweepSpec,
     list[str],
@@ -638,7 +752,10 @@ def _validated_training_context(
     pd.DataFrame,
 ]:
     spec = source_expert_spec(catalog_row)
-    if catalog_row.get("oof_key_fingerprint") != expected_oof_fingerprint:
+    if (
+        catalog_row.get("anchor_oof_key_fingerprint")
+        != expected_anchor_oof_fingerprint
+    ):
         raise ValueError("source expert catalog does not use the expected anchor OOF keys")
     declared_paths = catalog_row.get("artifact_paths")
     if declared_paths is not None and declared_paths != _artifact_paths(spec.run_id):
@@ -675,6 +792,12 @@ def _validated_training_context(
         raise ValueError("feature bundle sample keys have invalid schema")
     if not isinstance(lineage, Mapping) or not isinstance(manifest, pd.DataFrame):
         raise ValueError("feature bundle lacks lineage contracts")
+    missing_manifest_columns = set(MANIFEST_COLUMNS).difference(manifest.columns)
+    if missing_manifest_columns:
+        raise ValueError(
+            "feature bundle manifest is missing columns: "
+            + ", ".join(sorted(missing_manifest_columns))
+        )
     labels = labels.loc[:, [FORECAST_TIME_COLUMN, *TARGET_COLS]].copy()
     labels[FORECAST_TIME_COLUMN] = pd.to_datetime(
         labels[FORECAST_TIME_COLUMN], errors="raise"
@@ -711,32 +834,42 @@ def _validated_training_context(
         bundle_hash = role_frames.schema_hash.get(target)
         if actual_hash != bundle_hash or actual_hash != declared_hashes.get(target):
             raise ValueError(f"{role}/{target} feature schema hash mismatch")
-        pair = manifest.loc[
-            manifest["role"].astype(str).eq(role)
-            & manifest["target"].astype(str).eq(target)
-        ]
-        if set(pair["feature"].astype(str)) != set(train.columns) or set(
-            pair["schema_hash"].astype(str)
-        ) != {actual_hash}:
-            raise ValueError(f"{role}/{target} lineage manifest mismatch")
-    expected = expected_oof_keys(labels)
-    expected = expected.loc[expected["target"].isin(target_scope)].reset_index(drop=True)
-    expected_fingerprint = oof_key_fingerprint(expected)
-    if expected_oof_fingerprint != expected_fingerprint:
+        _reconcile_manifest_pair(
+            role=role,
+            target=target,
+            train=train,
+            test=test,
+            role_frames=role_frames,
+            bundle_lineage=lineage,
+            manifest=manifest,
+            catalog_row=catalog_row,
+            schema_hash=actual_hash,
+        )
+    full_expected = expected_oof_keys(labels)
+    if oof_key_fingerprint(full_expected) != expected_anchor_oof_fingerprint:
+        raise ValueError("feature bundle full OOF keys differ from anchor contract")
+    expected = full_expected.loc[
+        full_expected["target"].isin(target_scope)
+    ].reset_index(drop=True)
+    expected_scope_fingerprint = oof_key_fingerprint(expected)
+    if (
+        catalog_row.get("scope_oof_key_fingerprint")
+        != expected_scope_fingerprint
+    ):
         raise ValueError("source expert OOF key fingerprint differs from anchor contract")
     return spec, target_scope, labels, role_frames, sample, expected
 
 
-def train_source_expert(
+def _train_source_expert_in_directory(
     catalog_row: Mapping[str, Any],
     feature_bundle: V7FeatureBundle,
-    output_root: Path,
+    run_dir: Path,
     *,
     fit_model_fn: Callable[..., Any] = fit_weighted_model,
     fit_weights_fn: Callable[..., tuple[np.ndarray, np.ndarray, float]] = fit_fold_weights,
     model_saver_fn: Callable[[Any, Path], None] = _save_lightgbm_model,
     parquet_writer_fn: Callable[[pd.DataFrame, Path], None] = _default_parquet_writer,
-    expected_oof_fingerprint: str = V3_ANCHOR_OOF_KEY_FINGERPRINT,
+    expected_anchor_oof_fingerprint: str = V3_ANCHOR_OOF_KEY_FINGERPRINT,
 ) -> dict[str, Any]:
     """Train one catalog row with injectable compute/serialization boundaries.
 
@@ -752,7 +885,7 @@ def train_source_expert(
         sample,
         expected_keys,
     ) = _validated_training_context(
-        catalog_row, feature_bundle, expected_oof_fingerprint
+        catalog_row, feature_bundle, expected_anchor_oof_fingerprint
     )
     if not all(
         callable(fn)
@@ -764,9 +897,7 @@ def train_source_expert(
         )
     ):
         raise TypeError("trainer injection points must be callable")
-    output_root = Path(output_root)
-    _reject_open_meteo(output_root, "training output root")
-    run_dir = output_root / "reports/artifacts" / spec.run_id
+    run_dir = Path(run_dir)
     if run_dir.exists() and any(run_dir.iterdir()):
         raise FileExistsError(f"source expert run directory is not empty: {run_dir}")
     paths = {
@@ -922,7 +1053,7 @@ def train_source_expert(
     ).reset_index(drop=True)
     assert_oof_keys(oof, expected_keys)
     actual_fingerprint = oof_key_fingerprint(oof)
-    if actual_fingerprint != catalog_row["oof_key_fingerprint"]:
+    if actual_fingerprint != catalog_row["scope_oof_key_fingerprint"]:
         raise ValueError("trained source expert OOF key fingerprint mismatch")
     parquet_writer_fn(oof, paths["oof"])
     pd.DataFrame(metric_rows).to_csv(paths["metrics"], index=False)
@@ -948,7 +1079,10 @@ def train_source_expert(
         "target_scope": target_scope,
         "feature_schema_hashes": deepcopy(catalog_row["feature_schema_hashes"]),
         "fold_schema": FOLD_SCHEMA_VERSION,
-        "oof_key_fingerprint": actual_fingerprint,
+        "anchor_oof_key_fingerprint": catalog_row[
+            "anchor_oof_key_fingerprint"
+        ],
+        "scope_oof_key_fingerprint": actual_fingerprint,
         "actual_model_objectives": actual_objectives,
         "final_n_estimators": final_iterations,
         "fit_budget": {
@@ -969,6 +1103,140 @@ def train_source_expert(
         "paths": {key: str(value) for key, value in paths.items()},
         "fit_budget": config["fit_budget"],
     }
+
+
+def _run_artifact_paths(run_dir: Path) -> dict[str, Path]:
+    return {
+        "oof": run_dir / "oof_predictions.parquet",
+        "metrics": run_dir / "fold_metrics.csv",
+        "lineage": run_dir / "feature_lineage.csv",
+        "config": run_dir / "candidate_config.json",
+        "test": run_dir / "test_predictions.parquet",
+        "models": run_dir / "models",
+    }
+
+
+def _validate_staged_run(
+    run_dir: Path,
+    catalog_row: Mapping[str, Any],
+    target_scope: Sequence[str],
+) -> None:
+    paths = _run_artifact_paths(run_dir)
+    expected_entries = {path.name for path in paths.values()}
+    actual_entries = {path.name for path in run_dir.iterdir()}
+    if actual_entries != expected_entries:
+        raise ValueError("staged source expert has an invalid artifact set")
+    for key in ("oof", "metrics", "lineage", "config", "test"):
+        if not paths[key].is_file() or paths[key].stat().st_size == 0:
+            raise ValueError(f"staged source expert lacks a valid {key} artifact")
+    if not paths["models"].is_dir():
+        raise ValueError("staged source expert lacks models directory")
+    expected_models = {
+        fold_model_path(paths["models"], target, fold.fold_id).name
+        for target in target_scope
+        for fold in rolling_fold_definitions()
+        if fold.target == target
+    } | {
+        final_model_path(paths["models"], target).name for target in target_scope
+    }
+    actual_models = {
+        path.name for path in paths["models"].iterdir() if path.is_file()
+    }
+    if actual_models != expected_models:
+        raise ValueError("staged source expert model artifact set mismatch")
+    if any(not path.stat().st_size for path in paths["models"].iterdir()):
+        raise ValueError("staged source expert contains an empty model")
+    metrics = pd.read_csv(paths["metrics"], encoding="utf-8-sig")
+    if len(metrics) != len(target_scope) * 3:
+        raise ValueError("staged source expert fold metric count mismatch")
+    lineage = pd.read_csv(paths["lineage"], encoding="utf-8-sig")
+    if lineage.empty or not set(MANIFEST_COLUMNS).issubset(lineage.columns):
+        raise ValueError("staged source expert lineage artifact mismatch")
+    config = _read_json(paths["config"])
+    if (
+        config.get("run_id") != catalog_row.get("run_id")
+        or config.get("role") != catalog_row.get("role")
+        or config.get("target_scope") != list(target_scope)
+        or config.get("anchor_oof_key_fingerprint")
+        != catalog_row.get("anchor_oof_key_fingerprint")
+        or config.get("scope_oof_key_fingerprint")
+        != catalog_row.get("scope_oof_key_fingerprint")
+    ):
+        raise ValueError("staged source expert config contract mismatch")
+    forbidden = [
+        path
+        for path in run_dir.rglob("*.csv")
+        if path.name == "submission.csv" or path.name.endswith("_submit.csv")
+    ]
+    if forbidden:
+        raise ValueError("staged source expert contains submission output")
+
+
+def train_source_expert(
+    catalog_row: Mapping[str, Any],
+    feature_bundle: V7FeatureBundle,
+    output_root: Path,
+    *,
+    fit_model_fn: Callable[..., Any] = fit_weighted_model,
+    fit_weights_fn: Callable[..., tuple[np.ndarray, np.ndarray, float]] = fit_fold_weights,
+    model_saver_fn: Callable[[Any, Path], None] = _save_lightgbm_model,
+    parquet_writer_fn: Callable[[pd.DataFrame, Path], None] = _default_parquet_writer,
+    expected_anchor_oof_fingerprint: str = V3_ANCHOR_OOF_KEY_FINGERPRINT,
+) -> dict[str, Any]:
+    """Stage one complete source-expert run and atomically publish it."""
+
+    spec, target_scope, *_ = _validated_training_context(
+        catalog_row, feature_bundle, expected_anchor_oof_fingerprint
+    )
+    if not all(
+        callable(fn)
+        for fn in (
+            fit_model_fn,
+            fit_weights_fn,
+            model_saver_fn,
+            parquet_writer_fn,
+        )
+    ):
+        raise TypeError("trainer injection points must be callable")
+    output_root = Path(output_root)
+    _reject_open_meteo(output_root, "training output root")
+    artifact_root = output_root / "reports/artifacts"
+    canonical_run_dir = artifact_root / spec.run_id
+    if canonical_run_dir.exists():
+        raise FileExistsError(
+            f"source expert run directory already exists: {canonical_run_dir}"
+        )
+    artifact_root.mkdir(parents=True, exist_ok=True)
+    staging_run_dir = Path(
+        tempfile.mkdtemp(
+            prefix=f".{spec.run_id}.", suffix=".tmp", dir=artifact_root
+        )
+    )
+    try:
+        result = _train_source_expert_in_directory(
+            catalog_row,
+            feature_bundle,
+            staging_run_dir,
+            fit_model_fn=fit_model_fn,
+            fit_weights_fn=fit_weights_fn,
+            model_saver_fn=model_saver_fn,
+            parquet_writer_fn=parquet_writer_fn,
+            expected_anchor_oof_fingerprint=expected_anchor_oof_fingerprint,
+        )
+        _validate_staged_run(staging_run_dir, catalog_row, target_scope)
+        if canonical_run_dir.exists():
+            raise FileExistsError(
+                f"source expert run directory appeared during staging: {canonical_run_dir}"
+            )
+        os.replace(staging_run_dir, canonical_run_dir)
+    except BaseException:
+        shutil.rmtree(staging_run_dir, ignore_errors=True)
+        raise
+    canonical_paths = _run_artifact_paths(canonical_run_dir)
+    result["paths"] = {
+        key: str(value) for key, value in canonical_paths.items()
+    }
+    return result
 
 
 def _write_catalog(catalog: Mapping[str, Any], path: Path) -> None:

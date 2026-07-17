@@ -198,6 +198,8 @@ def test_catalog_finalizer_preserves_safety_only_fallbacks_and_exact_budget() ->
     assert catalog["fit_budget"] == _phase0_decision()["fit_budget"]
     assert catalog["anchor_oof_key_fingerprint"] == ANCHOR_OOF_KEY_FINGERPRINT
     for row in catalog["candidates"]:
+        assert row["anchor_oof_key_fingerprint"] == ANCHOR_OOF_KEY_FINGERPRINT
+        assert row["scope_oof_key_fingerprint"] == ANCHOR_OOF_KEY_FINGERPRINT
         assert row["target_scope"] == TARGET_COLS
         assert set(row["feature_schema_hashes"]) == set(TARGET_COLS)
         assert set(row["target_status"].values()) == {"READY"}
@@ -209,6 +211,41 @@ def test_catalog_finalizer_preserves_safety_only_fallbacks_and_exact_budget() ->
         assert spec.policy.kind == "mixed"
         assert spec.policy.alpha == pytest.approx(2.25)
         assert spec.policy.beta == pytest.approx(0.25)
+
+
+def test_partial_target_catalog_keeps_full_anchor_and_derives_scope_fingerprint() -> None:
+    trainer = _trainer()
+    manifest = _manifest()
+    manifest = manifest.loc[
+        ~(
+            manifest["role"].eq("P_gfs_lgb")
+            & manifest["target"].eq("kpx_group_3")
+        )
+    ].reset_index(drop=True)
+
+    catalog = trainer.finalize_expert_catalog(
+        trainer.load_expert_catalog_seed(SEED_PATH),
+        _phase0_decision(),
+        _source_selection(),
+        manifest,
+    )
+    row = next(
+        candidate
+        for candidate in catalog["candidates"]
+        if candidate["role"] == "P_gfs_lgb"
+    )
+    anchor = pd.read_csv(
+        ROOT
+        / "open/lgb_spatial_l1_mixed_a225_b025_v3_models/oof_predictions.csv",
+        encoding="utf-8-sig",
+    )
+    scoped = anchor.loc[anchor["target"].isin(TARGET_COLS[:2])]
+
+    assert catalog["anchor_oof_key_fingerprint"] == ANCHOR_OOF_KEY_FINGERPRINT
+    assert row["anchor_oof_key_fingerprint"] == ANCHOR_OOF_KEY_FINGERPRINT
+    assert row["scope_oof_key_fingerprint"] == oof_key_fingerprint(scoped)
+    assert row["target_scope"] == TARGET_COLS[:2]
+    assert row["target_status"]["kpx_group_3"] == "BLOCKED_SOURCE_UNAVAILABLE"
 
 
 def test_finalizer_excludes_only_blocked_target_roles_from_budget() -> None:
@@ -406,6 +443,7 @@ def _tiny_bundle() -> features.V7FeatureBundle:
 
 def _tiny_catalog_row(bundle: features.V7FeatureBundle) -> dict[str, object]:
     expected = expected_oof_keys(bundle.labels)
+    fingerprint = oof_key_fingerprint(expected)
     return {
         "run_id": "gbdt_v7_gfs_lgb",
         "role": "P_gfs_lgb",
@@ -419,7 +457,9 @@ def _tiny_catalog_row(bundle: features.V7FeatureBundle) -> dict[str, object]:
         "feature_schema_hashes": dict(
             bundle.roles["P_gfs_lgb"].schema_hash
         ),
-        "oof_key_fingerprint": oof_key_fingerprint(expected),
+        "anchor_oof_key_fingerprint": fingerprint,
+        "scope_oof_key_fingerprint": fingerprint,
+        "external_sources": {target: [] for target in TARGET_COLS},
         "local_test_artifact_name": "test_predictions.parquet",
         "submission_output_allowed": False,
     }
@@ -460,7 +500,7 @@ def test_lightweight_injected_trainer_writes_only_contract_artifacts(tmp_path: P
         fit_model_fn=fake_fit_model,
         fit_weights_fn=trainer.fit_fold_weights,
         parquet_writer_fn=pickle_parquet,
-        expected_oof_fingerprint=row["oof_key_fingerprint"],
+        expected_anchor_oof_fingerprint=row["anchor_oof_key_fingerprint"],
     )
 
     run_dir = tmp_path / "reports/artifacts/gbdt_v7_gfs_lgb"
@@ -483,7 +523,7 @@ def test_lightweight_injected_trainer_writes_only_contract_artifacts(tmp_path: P
         "capacity",
     ]
     assert_oof_keys(oof, expected_oof_keys(bundle.labels))
-    assert oof_key_fingerprint(oof) == row["oof_key_fingerprint"]
+    assert oof_key_fingerprint(oof) == row["scope_oof_key_fingerprint"]
     test = pd.read_pickle(run_dir / "test_predictions.parquet")
     assert list(test.columns) == ["forecast_kst_dtm", *TARGET_COLS]
     assert "actual" not in test
@@ -496,7 +536,8 @@ def test_lightweight_injected_trainer_writes_only_contract_artifacts(tmp_path: P
     } | {f"{target}_final.txt" for target in TARGET_COLS}
     assert {path.name for path in (run_dir / "models").iterdir()} == expected_models
     config = json.loads((run_dir / "candidate_config.json").read_text())
-    assert config["oof_key_fingerprint"] == row["oof_key_fingerprint"]
+    assert config["anchor_oof_key_fingerprint"] == row["anchor_oof_key_fingerprint"]
+    assert config["scope_oof_key_fingerprint"] == row["scope_oof_key_fingerprint"]
     assert config["fit_budget"] == {
         "artifact_runs": 1,
         "outer_fold_fits": 9,
@@ -520,7 +561,7 @@ def test_trainer_rejects_bundle_schema_drift_before_fitting(tmp_path: Path) -> N
             bundle,
             tmp_path,
             fit_model_fn=lambda **_kwargs: pytest.fail("fit must not start"),
-            expected_oof_fingerprint=row["oof_key_fingerprint"],
+            expected_anchor_oof_fingerprint=row["anchor_oof_key_fingerprint"],
         )
     assert not (tmp_path / "reports/artifacts").exists()
 
@@ -549,6 +590,214 @@ def test_local_test_writer_enforces_parquet_name_and_schema(tmp_path: Path) -> N
         trainer.write_local_test_predictions(
             valid, tmp_path / "submission.csv", parquet_writer_fn=writer
         )
+
+
+def test_local_test_writer_real_parquet_round_trip(tmp_path: Path) -> None:
+    trainer = _trainer()
+    frame = pd.DataFrame(
+        {
+            "forecast_kst_dtm": pd.to_datetime(["2025-01-01 01:00:00"]),
+            **{target: [float(index)] for index, target in enumerate(TARGET_COLS)},
+        }
+    )
+    path = tmp_path / "test_predictions.parquet"
+
+    trainer.write_local_test_predictions(frame, path)
+
+    actual = pd.read_parquet(path)
+    pd.testing.assert_frame_equal(actual, frame)
+
+
+def test_partial_target_scope_trains_with_scope_fingerprint(tmp_path: Path) -> None:
+    trainer = _trainer()
+    bundle = _tiny_bundle()
+    row = _tiny_catalog_row(bundle)
+    row["target_scope"] = list(TARGET_COLS[:2])
+    row["target_status"]["kpx_group_3"] = "BLOCKED_SOURCE_UNAVAILABLE"
+    row["feature_schema_hashes"].pop("kpx_group_3")
+    scoped_keys = expected_oof_keys(bundle.labels)
+    scoped_keys = scoped_keys.loc[scoped_keys["target"].isin(TARGET_COLS[:2])]
+    row["scope_oof_key_fingerprint"] = oof_key_fingerprint(scoped_keys)
+    fit_calls: list[str] = []
+
+    def fake_fit(**kwargs):
+        fit_calls.append(str(kwargs["target"]))
+        return _FakeModel()
+
+    result = trainer.train_source_expert(
+        row,
+        bundle,
+        tmp_path,
+        fit_model_fn=fake_fit,
+        parquet_writer_fn=lambda frame, path: frame.to_pickle(path),
+        expected_anchor_oof_fingerprint=row["anchor_oof_key_fingerprint"],
+    )
+
+    assert len(fit_calls) == 8
+    assert result["target_scope"] == TARGET_COLS[:2]
+    test = pd.read_pickle(
+        tmp_path / "reports/artifacts/gbdt_v7_gfs_lgb/test_predictions.parquet"
+    )
+    assert test["kpx_group_3"].isna().all()
+
+
+@pytest.mark.parametrize(
+    ("field", "forged", "message"),
+    [
+        ("source_lineage", "LDAPS", "lineage"),
+        ("dtype", "float32", "dtype"),
+        ("external_source_id", "gefs", "provenance"),
+        ("independence_family", "NOAA_GFS_FAMILY", "provenance"),
+    ],
+)
+def test_trainer_reconciles_every_manifest_row_before_fit(
+    field: str,
+    forged: str,
+    message: str,
+    tmp_path: Path,
+) -> None:
+    trainer = _trainer()
+    bundle = _tiny_bundle()
+    poisoned_manifest = bundle.lineage_manifest.copy()
+    mask = poisoned_manifest["feature"].eq("gfs_wind")
+    poisoned_manifest.loc[mask, field] = forged
+    poisoned = features.V7FeatureBundle(
+        labels=bundle.labels,
+        sample_keys=bundle.sample_keys,
+        roles=bundle.roles,
+        lineage=bundle.lineage,
+        lineage_manifest=poisoned_manifest,
+    )
+    row = _tiny_catalog_row(bundle)
+
+    with pytest.raises(ValueError, match=message):
+        trainer.train_source_expert(
+            row,
+            poisoned,
+            tmp_path,
+            fit_model_fn=lambda **_kwargs: pytest.fail("fit must not start"),
+            parquet_writer_fn=lambda frame, path: frame.to_pickle(path),
+            expected_anchor_oof_fingerprint=row["anchor_oof_key_fingerprint"],
+        )
+
+    assert not (tmp_path / "reports/artifacts").exists()
+
+
+def _tiny_ecmwf_bundle() -> features.V7FeatureBundle:
+    base = _tiny_bundle()
+    train = {
+        target: frame.rename(columns={"gfs_wind": "ecmwf_wind"})
+        for target, frame in base.roles["P_gfs_lgb"].train.items()
+    }
+    test = {
+        target: frame.rename(columns={"gfs_wind": "ecmwf_wind"})
+        for target, frame in base.roles["P_gfs_lgb"].test.items()
+    }
+    lineage = {
+        "ecmwf_wind": frozenset({"EXTERNAL", "EXTERNAL:ecmwf_det"}),
+        "hour": frozenset({"TIME"}),
+    }
+    hashes = {
+        target: features.feature_schema_hash(frame, lineage)
+        for target, frame in train.items()
+    }
+    role_frames = features.RoleFeatureFrames(
+        train=train,
+        test=test,
+        columns={target: tuple(frame.columns) for target, frame in train.items()},
+        schema_hash=hashes,
+    )
+    manifest = features.build_lineage_manifest(
+        {"P_ext_only_lgb": role_frames},
+        lineage,
+        {
+            "ecmwf_wind": {
+                "source_id": "ecmwf_det",
+                "independence_family": "ECMWF_FAMILY",
+            }
+        },
+    )
+    return features.V7FeatureBundle(
+        labels=base.labels,
+        sample_keys=base.sample_keys,
+        roles={"P_ext_only_lgb": role_frames},
+        lineage=lineage,
+        lineage_manifest=manifest,
+    )
+
+
+def test_trainer_rejects_ecmwf_outside_g3_before_fit(tmp_path: Path) -> None:
+    trainer = _trainer()
+    bundle = _tiny_ecmwf_bundle()
+    expected = expected_oof_keys(bundle.labels)
+    fingerprint = oof_key_fingerprint(expected)
+    row = {
+        **_tiny_catalog_row(_tiny_bundle()),
+        "run_id": "gbdt_v7_ext_only_lgb",
+        "role": "P_ext_only_lgb",
+        "feature_schema_hashes": dict(
+            bundle.roles["P_ext_only_lgb"].schema_hash
+        ),
+        "anchor_oof_key_fingerprint": fingerprint,
+        "scope_oof_key_fingerprint": fingerprint,
+        "external_sources": {
+            target: ["ecmwf_det"] for target in TARGET_COLS
+        },
+    }
+
+    with pytest.raises(ValueError, match="ECMWF.*kpx_group_3"):
+        trainer.train_source_expert(
+            row,
+            bundle,
+            tmp_path,
+            fit_model_fn=lambda **_kwargs: pytest.fail("fit must not start"),
+            parquet_writer_fn=lambda frame, path: frame.to_pickle(path),
+            expected_anchor_oof_fingerprint=fingerprint,
+        )
+
+    assert not (tmp_path / "reports/artifacts").exists()
+
+
+def test_late_artifact_failure_cleans_staging_and_retry_succeeds(
+    tmp_path: Path,
+) -> None:
+    trainer = _trainer()
+    bundle = _tiny_bundle()
+    row = _tiny_catalog_row(bundle)
+    writes = 0
+
+    def fail_second_write(frame: pd.DataFrame, path: Path) -> None:
+        nonlocal writes
+        writes += 1
+        if writes == 2:
+            raise RuntimeError("late parquet failure")
+        frame.to_pickle(path)
+
+    with pytest.raises(RuntimeError, match="late parquet failure"):
+        trainer.train_source_expert(
+            row,
+            bundle,
+            tmp_path,
+            fit_model_fn=lambda **_kwargs: _FakeModel(),
+            parquet_writer_fn=fail_second_write,
+            expected_anchor_oof_fingerprint=row["anchor_oof_key_fingerprint"],
+        )
+
+    artifact_root = tmp_path / "reports/artifacts"
+    canonical = artifact_root / "gbdt_v7_gfs_lgb"
+    assert not canonical.exists()
+    assert not list(artifact_root.glob(".gbdt_v7_gfs_lgb.*.tmp"))
+
+    result = trainer.train_source_expert(
+        row,
+        bundle,
+        tmp_path,
+        fit_model_fn=lambda **_kwargs: _FakeModel(),
+        parquet_writer_fn=lambda frame, path: frame.to_pickle(path),
+        expected_anchor_oof_fingerprint=row["anchor_oof_key_fingerprint"],
+    )
+    assert canonical.is_dir()
+    assert result["paths"]["config"] == str(canonical / "candidate_config.json")
 
 
 def test_dry_run_finalizes_without_writing_catalog(
