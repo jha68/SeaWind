@@ -30,6 +30,7 @@ ALLOWED_ROOT_PYTHON = {
     "evaluate_gbdt_external_family_v6.py",
     "evaluate_gbdt_external_regime_v6.py",
     "external_features_gbdt_v6.py",
+    "features_gbdt_v7.py",
     "fixtures_gbdt_v5.py",
     "freeze_gbdt_hypotheses_v5.py",
     "metrics_gbdt_v5.py",
