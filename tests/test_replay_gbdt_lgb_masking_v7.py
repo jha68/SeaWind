@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
+import source_quality_gbdt_v7 as source_quality
 from features_gbdt_v2 import CAPACITY_KWH, TARGET_COLS
 from validation_gbdt_v3 import rolling_fold_definitions
 
@@ -230,6 +230,7 @@ def test_replay_parity_requires_exact_oof_keys_and_1e9_kwh_tolerance():
             "target": ["kpx_group_1"],
             "fold_id": ["G12-F1"],
             "forecast_kst_dtm": ["2023-01-01"],
+            "actual": [50.0],
             "prediction": [100.0],
         }
     )
@@ -241,6 +242,30 @@ def test_replay_parity_requires_exact_oof_keys_and_1e9_kwh_tolerance():
             anchor,
             anchor.assign(forecast_kst_dtm="2023-01-01 01:00"),
         )
+
+
+@pytest.mark.parametrize(
+    ("mutator", "message"),
+    [
+        (lambda frame: frame.drop(columns="actual"), "actual"),
+        (lambda frame: frame.assign(actual=np.nan), "finite actual"),
+        (lambda frame: frame.assign(actual=50.0 + 1e-12), "actual parity"),
+    ],
+)
+def test_replay_parity_requires_finite_exact_actuals(mutator, message):
+    replay = _module()
+    anchor = pd.DataFrame(
+        {
+            "target": ["kpx_group_1"],
+            "fold_id": ["G12-F1"],
+            "forecast_kst_dtm": ["2023-01-01"],
+            "actual": [50.0],
+            "prediction": [100.0],
+        }
+    )
+
+    with pytest.raises(ValueError, match=message):
+        replay.assert_replay_parity(anchor, mutator(anchor.copy()))
 
 
 def _oof(values):
@@ -286,6 +311,37 @@ def test_masked_baseline_replaces_only_lgb_slot_and_clips_capacity():
     )
 
 
+@pytest.mark.parametrize("input_name", ["ensemble", "anchor_lgb", "masked_lgb"])
+def test_masked_baseline_requires_actual_in_every_input(input_name):
+    replay = _module()
+    frames = {
+        "ensemble": _oof({"kpx_group_1": 100.0}),
+        "anchor_lgb": _oof({"kpx_group_1": 100.0}),
+        "masked_lgb": _oof({"kpx_group_1": 100.0}),
+    }
+    frames[input_name] = frames[input_name].drop(columns="actual")
+
+    with pytest.raises(ValueError, match="actual"):
+        replay.build_masked_slot_baseline(
+            frames["ensemble"], frames["anchor_lgb"], frames["masked_lgb"]
+        )
+
+
+def test_masked_baseline_requires_finite_exact_actuals():
+    replay = _module()
+    ensemble = _oof({"kpx_group_1": 100.0})
+    anchor_lgb = _oof({"kpx_group_1": 100.0})
+    masked_lgb = _oof({"kpx_group_1": 100.0})
+    with pytest.raises(ValueError, match="finite actual"):
+        replay.build_masked_slot_baseline(
+            ensemble, anchor_lgb.assign(actual=np.inf), masked_lgb
+        )
+    with pytest.raises(ValueError, match="actual values differ"):
+        replay.build_masked_slot_baseline(
+            ensemble, anchor_lgb.assign(actual=100.0 + 1e-12), masked_lgb
+        )
+
+
 def test_parity_failure_emits_no_masked_fold_or_artifact(tmp_path):
     replay = _module()
     fold = rolling_fold_definitions()[0]
@@ -315,7 +371,7 @@ def test_parity_failure_emits_no_masked_fold_or_artifact(tmp_path):
         {
             "target": [fold.target],
             "source": ["GFS"],
-            "fold_id": ["history"],
+            "fold_id": ["pre_oof"],
             "forecast_kst_dtm": [fold.valid_start - pd.Timedelta(days=1)],
             "missing_grid_ids": [("g0",)],
         }
@@ -329,7 +385,7 @@ def test_parity_failure_emits_no_masked_fold_or_artifact(tmp_path):
             output_root=tmp_path,
             source="GFS",
             fold_definitions=[fold],
-            history_folds_by_fold={fold.fold_id: ("history",)},
+            history_folds_by_fold=replay.REPLAY_HISTORY_FOLDS,
             fit_model_fn=lambda **_kwargs: _SignalModel(),
         )
 
@@ -344,7 +400,6 @@ def test_successful_control_has_nine_fits_zero_refits_and_atomic_split_artifacts
     folds = rolling_fold_definitions()
     anchor_rows = []
     natural_rows = []
-    history = {}
     for index, fold in enumerate(folds):
         signal = 0.10 + index * 0.01
         anchor_rows.append(
@@ -356,17 +411,18 @@ def test_successful_control_has_nine_fits_zero_refits_and_atomic_split_artifacts
                 "prediction": signal * CAPACITY_KWH[fold.target],
             }
         )
-        history_id = f"history-{index}"
-        history[(fold.target, fold.fold_id)] = (history_id,)
-        natural_rows.append(
-            {
-                "target": fold.target,
-                "source": "GFS",
-                "fold_id": history_id,
-                "forecast_kst_dtm": fold.valid_start - pd.Timedelta(days=1),
-                "missing_grid_ids": ("g0",),
-            }
-        )
+    for target in TARGET_COLS:
+        for index, history_id in enumerate(("pre_oof", "F1", "F2")):
+            natural_rows.append(
+                {
+                    "target": target,
+                    "source": "GFS",
+                    "fold_id": history_id,
+                    "forecast_kst_dtm": pd.Timestamp("2022-01-01")
+                    + pd.Timedelta(days=index),
+                    "missing_grid_ids": ("g0",),
+                }
+            )
     fit_calls = []
 
     def feature_builder(*, fold, target, mask_blocks=None, source=None):
@@ -389,7 +445,7 @@ def test_successful_control_has_nine_fits_zero_refits_and_atomic_split_artifacts
         output_root=tmp_path,
         source="GFS",
         fold_definitions=folds,
-        history_folds_by_fold=history,
+        history_folds_by_fold=replay.REPLAY_HISTORY_FOLDS,
         fit_model_fn=lambda **kwargs: fit_calls.append(kwargs) or _SignalModel(),
     )
 
@@ -404,3 +460,346 @@ def test_successful_control_has_nine_fits_zero_refits_and_atomic_split_artifacts
     ]
     assert not list(tmp_path.rglob("*submit*.csv"))
     assert not list(tmp_path.rglob("submission.csv"))
+
+
+def test_last_fold_parity_failure_runs_nine_fits_but_zero_masked_builds(tmp_path):
+    replay = _module()
+    folds = rolling_fold_definitions()
+    anchor_rows = []
+    natural_rows = []
+    for index, fold in enumerate(folds):
+        signal = 0.10 + index * 0.01
+        anchor_rows.append(
+            {
+                "target": fold.target,
+                "fold_id": fold.fold_id,
+                "forecast_kst_dtm": fold.valid_start,
+                "actual": signal * CAPACITY_KWH[fold.target],
+                "prediction": signal * CAPACITY_KWH[fold.target]
+                + (1.0 if index == len(folds) - 1 else 0.0),
+            }
+        )
+    for target in TARGET_COLS:
+        for index, history_id in enumerate(("pre_oof", "F1", "F2")):
+            natural_rows.append(
+                {
+                    "target": target,
+                    "source": "GFS",
+                    "fold_id": history_id,
+                    "forecast_kst_dtm": pd.Timestamp("2022-01-01")
+                    + pd.Timedelta(days=index),
+                    "missing_grid_ids": ("g0",),
+                }
+            )
+    fit_calls = []
+    masked_calls = []
+
+    def feature_builder(*, fold, target, mask_blocks=None, source=None):
+        index = folds.index(fold)
+        masked_calls.append(mask_blocks is not None)
+        signal = 0.10 + index * 0.01
+        return replay.ReplayFoldFeatures(
+            x_fit=pd.DataFrame({"signal": [0.05]}),
+            y_fit_kwh=pd.Series([0.05 * CAPACITY_KWH[target]]),
+            x_valid=pd.DataFrame({"signal": [signal]}),
+            y_valid_kwh=pd.Series([signal * CAPACITY_KWH[target]]),
+            valid_keys=pd.DataFrame({"forecast_kst_dtm": [fold.valid_start]}),
+        )
+
+    with pytest.raises(ValueError, match="prediction parity"):
+        replay.run_masked_replay_control(
+            pd.DataFrame(anchor_rows),
+            _spec_without_schema_contract(),
+            pd.DataFrame(natural_rows),
+            feature_builder,
+            output_root=tmp_path,
+            source="GFS",
+            fold_definitions=folds,
+            history_folds_by_fold=replay.REPLAY_HISTORY_FOLDS,
+            fit_model_fn=lambda **kwargs: fit_calls.append(kwargs) or _SignalModel(),
+        )
+
+    assert len(fit_calls) == 9
+    assert masked_calls == [False] * 9
+    assert not (tmp_path / "reports/artifacts/gbdt_v7_lgb_masked_replay").exists()
+
+
+def _forecast_frame(source: str) -> pd.DataFrame:
+    timestamps = pd.to_datetime(
+        [
+            "2022-12-31 23:00",
+            "2023-01-01 00:00",
+            "2023-07-01 00:00",
+            "2024-01-01 00:00",
+            "2024-07-01 00:00",
+        ]
+    )
+    rows = []
+    for timestamp in timestamps:
+        for index, grid_id in enumerate(("g0", "g1", "g2", "g3")):
+            rows.append(
+                {
+                    "forecast_kst_dtm": timestamp,
+                    "data_available_kst_dtm": pd.Timestamp("2020-01-01 00:00"),
+                    "grid_id": grid_id,
+                    "latitude": 33.0 + index * 0.01,
+                    "longitude": 126.0 + index * 0.01,
+                    "heightAboveGround_10_10u": 1.0,
+                    "heightAboveGround_10_10v": 2.0,
+                    "heightAboveGround_100_100u": 3.0,
+                    "heightAboveGround_100_100v": 4.0,
+                    "heightAboveGround_50_50MUmax": 5.0,
+                    "heightAboveGround_50_50MUmin": 4.0,
+                    "heightAboveGround_50_50MVmax": 3.0,
+                    "heightAboveGround_50_50MVmin": 2.0,
+                }
+            )
+    frame = pd.DataFrame(rows)
+    if source == "GFS":
+        frame.loc[
+            frame["forecast_kst_dtm"].eq(timestamps[0])
+            & frame["grid_id"].eq("g0"),
+            "heightAboveGround_100_100v",
+        ] = np.nan
+    return source_quality._capture_raw_provenance(frame)
+
+
+def _phase0a_inputs():
+    turbine_info = pd.DataFrame(
+        {
+            "target": TARGET_COLS,
+            "turbine_latitude": [33.0, 33.0, 33.0],
+            "turbine_longitude": [126.0, 126.0, 126.0],
+        }
+    )
+    return source_quality.ForecastOnlyInputs(
+        train={"GFS": _forecast_frame("GFS"), "LDAPS": _forecast_frame("LDAPS")},
+        test={"GFS": _forecast_frame("GFS"), "LDAPS": _forecast_frame("LDAPS")},
+        turbine_info=turbine_info,
+    )
+
+
+def _phase0a_contract():
+    seed = json.loads(
+        Path("configs/gbdt_v7_source_quality_contract_seed.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    seed["availability_sha256"] = "a" * 64
+    seed["config_sha256"] = "b" * 64
+    return seed
+
+
+def test_teacher_blind_adapter_reconstructs_raw_grid_evidence_and_frozen_folds():
+    replay = _module()
+    loader_calls = []
+
+    evidence = replay.load_teacher_blind_replay_availability(
+        Path("unused-open"),
+        Path("unused-contract.json"),
+        forecast_loader_fn=lambda path: loader_calls.append(path) or _phase0a_inputs(),
+        contract_loader_fn=lambda _path: _phase0a_contract(),
+    )
+
+    assert loader_calls == [Path("unused-open")]
+    assert len(evidence) == len(TARGET_COLS) * 2 * 5 * 4
+    assert set(
+        [
+            "target",
+            "source",
+            "fold_id",
+            "forecast_kst_dtm",
+            "grid_id",
+            "raw_available",
+            "cutoff_ok",
+            "required_vector_complete",
+        ]
+    ).issubset(evidence.columns)
+    assert not any(
+        token in column.lower()
+        for column in evidence.columns
+        for token in ("actual", "label", "residual", "prediction")
+    )
+    missing = evidence.loc[
+        evidence["target"].eq("kpx_group_1")
+        & evidence["source"].eq("GFS")
+        & evidence["grid_id"].eq("g0")
+        & evidence["forecast_kst_dtm"].dt.tz_localize(None).eq(
+            pd.Timestamp("2022-12-31 23:00")
+        )
+    ].iloc[0]
+    assert missing["required_vector_complete"] == (True, False)
+    assert bool(missing["cutoff_ok"]) is True
+    assert bool(missing["raw_available"]) is False
+    assert set(
+        evidence.loc[evidence["target"].eq("kpx_group_1"), "fold_id"]
+    ) == {"pre_oof", "F1", "F2", "F3"}
+    assert set(
+        evidence.loc[evidence["target"].eq("kpx_group_3"), "fold_id"]
+    ) == {"pre_oof", "F1", "F2", "F3"}
+
+
+def test_teacher_blind_adapter_and_history_contract_are_public():
+    replay = _module()
+    assert "load_teacher_blind_replay_availability" in replay.__all__
+    assert "REPLAY_HISTORY_FOLDS" in replay.__all__
+
+
+@pytest.mark.parametrize(
+    "drifted",
+    [
+        {"F1": ("pre_oof",), "F2": ("F1", "F2"), "F3": ("F1", "F2")},
+        {"F1": ("pre_oof",), "F2": ("F1",), "F3": ("F2",)},
+        {"F1": ("pre_oof",), "F2": ("F1",), "F3": ("F1", "F2", "F4")},
+    ],
+)
+def test_teacher_blind_adapter_rejects_replay_history_drift(drifted):
+    replay = _module()
+    with pytest.raises(ValueError, match="history.*frozen"):
+        replay.load_teacher_blind_replay_availability(
+            Path("unused-open"),
+            Path("unused-contract.json"),
+            history_folds_by_fold=drifted,
+            forecast_loader_fn=lambda _path: pytest.fail("loader must not run"),
+            contract_loader_fn=lambda _path: pytest.fail("loader must not run"),
+        )
+
+
+def test_teacher_blind_adapter_rejects_raw_mask_provenance_drift():
+    replay = _module()
+    inputs = _phase0a_inputs()
+    inputs.train["GFS"].loc[0, "grid_id"] = "mutated"
+    with pytest.raises(ValueError, match="provenance"):
+        replay.load_teacher_blind_replay_availability(
+            Path("unused-open"),
+            Path("unused-contract.json"),
+            forecast_loader_fn=lambda _path: inputs,
+            contract_loader_fn=lambda _path: _phase0a_contract(),
+        )
+
+
+def test_teacher_blind_adapter_rejects_missing_requested_history_fold():
+    replay = _module()
+    inputs = _phase0a_inputs()
+    for source in ("GFS", "LDAPS"):
+        shortened = inputs.train[source].loc[
+            inputs.train[source]["forecast_kst_dtm"].lt(pd.Timestamp("2023-07-01"))
+        ].reset_index(drop=True)
+        shortened.attrs.clear()
+        inputs.train[source] = source_quality._capture_raw_provenance(shortened)
+
+    with pytest.raises(ValueError, match="missing requested history folds"):
+        replay.load_teacher_blind_replay_availability(
+            Path("unused-open"),
+            Path("unused-contract.json"),
+            forecast_loader_fn=lambda _path: inputs,
+            contract_loader_fn=lambda _path: _phase0a_contract(),
+        )
+
+
+def test_teacher_blind_adapter_excludes_frozen_oof_terminal_boundary_row():
+    replay = _module()
+    inputs = _phase0a_inputs()
+    terminal = pd.Timestamp("2025-01-01 00:00")
+    for source in ("GFS", "LDAPS"):
+        boundary = inputs.train[source].tail(4).copy()
+        boundary["forecast_kst_dtm"] = terminal
+        combined = pd.concat([inputs.train[source], boundary], ignore_index=True)
+        inputs.train[source] = source_quality._capture_raw_provenance(combined)
+
+    evidence = replay.load_teacher_blind_replay_availability(
+        Path("unused-open"),
+        Path("unused-contract.json"),
+        forecast_loader_fn=lambda _path: inputs,
+        contract_loader_fn=lambda _path: _phase0a_contract(),
+    )
+
+    assert evidence["forecast_kst_dtm"].dt.tz_localize(None).lt(terminal).all()
+
+
+def test_derive_mask_blocks_rejects_missing_requested_history_fold():
+    replay = _module()
+    rows = _natural_grid_rows().assign(fold_id="F1")
+    with pytest.raises(ValueError, match="missing requested history folds"):
+        replay.derive_mask_blocks(rows, ("F1", "F2"))
+
+
+def _artifact_frames():
+    parity = pd.DataFrame(
+        {
+            "target": ["kpx_group_1"],
+            "fold_id": ["G12-F1"],
+            "forecast_kst_dtm": [pd.Timestamp("2023-01-01")],
+            "actual": [100.0],
+            "anchor_prediction": [110.0],
+            "replay_prediction": [110.0],
+            "prediction_delta_kwh": [0.0],
+            "atol_kwh": [1e-9],
+            "parity_status": ["PASS"],
+        }
+    )
+    blocks = pd.DataFrame(
+        {
+            "target": ["kpx_group_1"],
+            "source": ["GFS"],
+            "prototype_fold_id": ["pre_oof"],
+            "block_start": [pd.Timestamp("2022-01-01")],
+            "block_end": [pd.Timestamp("2022-01-01")],
+            "block_length_hours": [1],
+            "grid_pattern": [(('g0',),)],
+            "apply_start": [pd.Timestamp("2023-01-01")],
+            "evaluation_fold_id": ["G12-F1"],
+        }
+    )
+    masked = pd.DataFrame(
+        {
+            "target": ["kpx_group_1"],
+            "fold_id": ["G12-F1"],
+            "forecast_kst_dtm": [pd.Timestamp("2023-01-01")],
+            "actual": [100.0],
+            "prediction": [120.0],
+            "capacity": [21600.0],
+            "masked_source": ["GFS"],
+        }
+    )
+    return parity, blocks, masked
+
+
+@pytest.mark.parametrize(
+    "corruptor",
+    [
+        lambda parity, blocks, masked: (parity.assign(parity_status="FAIL"), blocks, masked),
+        lambda parity, blocks, masked: (parity, blocks.assign(block_length_hours=2), masked),
+        lambda parity, blocks, masked: (parity, blocks, masked.assign(prediction=np.nan)),
+        lambda parity, blocks, masked: (
+            pd.concat([parity, parity], ignore_index=True),
+            blocks,
+            masked,
+        ),
+    ],
+)
+def test_artifact_publisher_validates_complete_staged_bundle(tmp_path, corruptor):
+    replay = _module()
+    frames = corruptor(*_artifact_frames())
+    with pytest.raises(ValueError):
+        replay._publish_artifacts(tmp_path, *frames)
+    assert not (tmp_path / "reports/artifacts/gbdt_v7_lgb_masked_replay").exists()
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
+def test_artifact_publisher_rechecks_destination_after_validation(monkeypatch, tmp_path):
+    replay = _module()
+    destination = tmp_path / "reports/artifacts/gbdt_v7_lgb_masked_replay"
+    original_validate = replay._validate_staged_artifacts
+
+    def racing_validate(staging):
+        original_validate(staging)
+        destination.mkdir(parents=True)
+        (destination / "rival.txt").write_text("keep", encoding="utf-8")
+
+    monkeypatch.setattr(replay, "_validate_staged_artifacts", racing_validate)
+    with pytest.raises(FileExistsError, match="appeared during staging"):
+        replay._publish_artifacts(tmp_path, *_artifact_frames())
+
+    assert (destination / "rival.txt").read_text(encoding="utf-8") == "keep"
+    assert not list(destination.parent.glob(".*.tmp"))

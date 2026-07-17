@@ -14,6 +14,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+import source_quality_gbdt_v7 as source_quality
+from evaluate_source_quality_gbdt_v7 import load_frozen_phase0a_contract
 from evaluate_gbdt_external_candidates_v6 import LGB_SLOT_WEIGHTS
 from features_gbdt_v2 import (
     CAPACITY_KWH,
@@ -99,6 +101,47 @@ MASK_BLOCK_COLUMNS = (
     "block_end",
     "block_length_hours",
     "grid_pattern",
+)
+REPLAY_HISTORY_FOLDS = {
+    "F1": ("pre_oof",),
+    "F2": ("F1",),
+    "F3": ("F1", "F2"),
+}
+EXPECTED_REQUIRED_VECTOR_SETS = {
+    "GFS": (
+        ("heightAboveGround_10_10u", "heightAboveGround_10_10v"),
+        ("heightAboveGround_100_100u", "heightAboveGround_100_100v"),
+    ),
+    "LDAPS": (
+        ("heightAboveGround_10_10u", "heightAboveGround_10_10v"),
+        (
+            "heightAboveGround_50_50MUmax",
+            "heightAboveGround_50_50MUmin",
+            "heightAboveGround_50_50MVmax",
+            "heightAboveGround_50_50MVmin",
+        ),
+    ),
+}
+PARITY_ARTIFACT_COLUMNS = (
+    *OOF_KEYS,
+    "actual",
+    "anchor_prediction",
+    "replay_prediction",
+    "prediction_delta_kwh",
+    "atol_kwh",
+    "parity_status",
+)
+MASK_ARTIFACT_COLUMNS = (
+    *MASK_BLOCK_COLUMNS,
+    "apply_start",
+    "evaluation_fold_id",
+)
+MASKED_ARTIFACT_COLUMNS = (
+    *OOF_KEYS,
+    "actual",
+    "prediction",
+    "capacity",
+    "masked_source",
 )
 
 
@@ -286,6 +329,29 @@ def _hourly_patterns(rows: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def _validated_replay_histories(
+    history_folds_by_fold: Mapping[str, Sequence[str]] | None,
+) -> dict[str, tuple[str, ...]]:
+    supplied = REPLAY_HISTORY_FOLDS if history_folds_by_fold is None else history_folds_by_fold
+    normalized = {
+        str(evaluation): tuple(str(fold) for fold in histories)
+        for evaluation, histories in supplied.items()
+    }
+    if normalized != REPLAY_HISTORY_FOLDS:
+        raise ValueError(
+            f"replay history contract differs from frozen histories: {normalized!r}"
+        )
+    for evaluation in ("F2", "F3"):
+        if tuple(source_quality.STAGE_HISTORY_FOLDS[evaluation]) != normalized[evaluation]:
+            raise ValueError(
+                f"replay history {evaluation} differs from frozen Phase0A stage history"
+            )
+    for evaluation, histories in normalized.items():
+        if evaluation in histories:
+            raise ValueError(f"replay history {evaluation} includes its evaluation fold")
+    return dict(normalized)
+
+
 def derive_mask_blocks(
     natural_availability_rows: pd.DataFrame,
     history_folds: Sequence[str],
@@ -310,6 +376,13 @@ def derive_mask_blocks(
     rows = rows.loc[rows["fold_id"].astype(str).isin(requested)].copy()
     if rows.empty:
         raise ValueError("natural availability has no rows in history_folds")
+    observed_folds = set(rows["fold_id"].astype(str))
+    missing_history = sorted(set(requested).difference(observed_folds))
+    if missing_history:
+        raise ValueError(
+            "natural availability is missing requested history folds: "
+            + ", ".join(missing_history)
+        )
     rows[FORECAST_TIME_COLUMN] = pd.to_datetime(
         rows[FORECAST_TIME_COLUMN], errors="raise"
     )
@@ -352,6 +425,232 @@ def derive_mask_blocks(
             )
             start = position
     return pd.DataFrame(blocks, columns=MASK_BLOCK_COLUMNS)
+
+
+def _validate_phase0a_replay_contract(contract: Mapping[str, Any]) -> None:
+    expected_scalars = {
+        "operational_cutoff": "D-1 14:00 Asia/Seoul",
+        "strict_cutoff": True,
+        "target_local_grid_count": 4,
+        "open_meteo_forbidden": True,
+    }
+    mismatches = {
+        key: (contract.get(key), expected)
+        for key, expected in expected_scalars.items()
+        if contract.get(key) != expected
+    }
+    configured_sets = contract.get("required_vector_sets")
+    if not isinstance(configured_sets, Mapping):
+        mismatches["required_vector_sets"] = (configured_sets, EXPECTED_REQUIRED_VECTOR_SETS)
+    else:
+        normalized_sets = {
+            str(source).upper(): tuple(
+                tuple(str(column) for column in vector_set)
+                for vector_set in vector_sets
+            )
+            for source, vector_sets in configured_sets.items()
+        }
+        if normalized_sets != EXPECTED_REQUIRED_VECTOR_SETS:
+            mismatches["required_vector_sets"] = (
+                normalized_sets,
+                EXPECTED_REQUIRED_VECTOR_SETS,
+            )
+    if mismatches:
+        raise ValueError(f"Phase0A replay contract differs from frozen semantics: {mismatches}")
+
+
+def _assign_replay_fold_ids(rows: pd.DataFrame) -> pd.DataFrame:
+    result = rows.copy()
+    forecast = source_quality._kst_aware(result[FORECAST_TIME_COLUMN])
+    forecast_naive = forecast.dt.tz_localize(None)
+    result[FORECAST_TIME_COLUMN] = forecast
+    result["fold_id"] = pd.Series(pd.NA, index=result.index, dtype="object")
+    terminal_boundary = pd.Series(False, index=result.index, dtype=bool)
+    for target in TARGET_COLS:
+        target_mask = result["target"].astype(str).eq(target)
+        definitions = [
+            fold for fold in rolling_fold_definitions() if fold.target == target
+        ]
+        if len(definitions) != 3:
+            raise ValueError(f"frozen replay requires three folds for {target}")
+        result.loc[
+            target_mask & forecast_naive.lt(definitions[0].valid_start), "fold_id"
+        ] = "pre_oof"
+        for definition in definitions:
+            suffix = definition.fold_id.rsplit("-", 1)[-1]
+            fold_mask = (
+                target_mask
+                & forecast_naive.ge(definition.valid_start)
+                & forecast_naive.lt(definition.valid_end)
+            )
+            if result.loc[fold_mask, "fold_id"].notna().any():
+                raise ValueError("frozen replay fold windows overlap")
+            result.loc[fold_mask, "fold_id"] = suffix
+        terminal_boundary |= target_mask & forecast_naive.eq(
+            definitions[-1].valid_end
+        )
+    invalid_unassigned = result["fold_id"].isna() & ~terminal_boundary
+    if invalid_unassigned.any():
+        raise ValueError("raw forecast evidence falls outside frozen pre_oof/F1/F2/F3 windows")
+    return result.loc[~terminal_boundary].copy()
+
+
+def _granular_raw_availability(
+    weather: pd.DataFrame,
+    source: str,
+    target_grid_map: pd.DataFrame,
+    contract: Mapping[str, Any],
+) -> pd.DataFrame:
+    source = str(source).upper()
+    aggregate = source_quality.raw_source_availability(
+        weather, source, target_grid_map, contract
+    )
+    if aggregate.empty or not aggregate["raw_mask_state"].eq(
+        source_quality.RAW_MASK_AVAILABLE
+    ).all():
+        reasons = sorted(
+            set(
+                aggregate.get(
+                    "raw_mask_unavailable_reason", pd.Series(["unknown provenance failure"])
+                )
+                .astype(str)
+                .loc[lambda values: values.ne("")]
+            )
+        )
+        raise ValueError(
+            f"{source} raw-mask provenance validation failed: "
+            + ("; ".join(reasons) if reasons else "unknown reason")
+        )
+    raw_mask = weather.attrs.get(source_quality.RAW_NAN_MASK_ATTR)
+    if not isinstance(raw_mask, source_quality.PackedRawNanMask):
+        raise ValueError(f"{source} raw-mask provenance is unavailable")
+    vector_sets = EXPECTED_REQUIRED_VECTOR_SETS[source]
+    weather_rows = weather.loc[
+        :,
+        [
+            FORECAST_TIME_COLUMN,
+            "data_available_kst_dtm",
+            "grid_id",
+        ],
+    ].copy()
+    weather_rows[FORECAST_TIME_COLUMN] = source_quality._kst_aware(
+        weather_rows[FORECAST_TIME_COLUMN]
+    )
+    weather_rows["data_available_kst_dtm"] = source_quality._kst_aware(
+        weather_rows["data_available_kst_dtm"]
+    )
+    weather_rows["__raw_position"] = np.arange(len(weather_rows), dtype="int64")
+    weather_rows["operational_cutoff_kst_dtm"] = source_quality.operational_cutoff(
+        weather_rows[FORECAST_TIME_COLUMN]
+    )
+    weather_rows["cutoff_ok"] = weather_rows["data_available_kst_dtm"].lt(
+        weather_rows["operational_cutoff_kst_dtm"]
+    )
+    if weather_rows.duplicated([FORECAST_TIME_COLUMN, "grid_id"]).any():
+        raise ValueError(f"{source} raw forecast contains duplicate timestamp/grid rows")
+
+    selected_map = target_grid_map.loc[
+        target_grid_map["source"].astype(str).str.upper().eq(source),
+        ["target", "source", "grid_id", "rank"],
+    ].copy()
+    expected_counts = selected_map.groupby("target", sort=False)["grid_id"].nunique()
+    if expected_counts.to_dict() != {target: 4 for target in TARGET_COLS}:
+        raise ValueError(f"{source} target-local grid map must contain exactly four grids")
+    aligned = selected_map.merge(
+        weather_rows,
+        on="grid_id",
+        how="inner",
+        validate="many_to_many",
+    )
+    positions = aligned["__raw_position"].to_numpy(dtype="int64")
+    complete_sets: list[np.ndarray] = []
+    for vector_set in vector_sets:
+        complete = np.ones(len(aligned), dtype=bool)
+        for component in vector_set:
+            complete &= ~raw_mask.to_numpy(component)[positions]
+        complete_sets.append(complete)
+    aligned["required_vector_complete"] = [
+        tuple(bool(complete[position]) for complete in complete_sets)
+        for position in range(len(aligned))
+    ]
+    aligned["raw_available"] = aligned["cutoff_ok"].astype(bool) & np.logical_and.reduce(
+        complete_sets
+    )
+    aligned = _assign_replay_fold_ids(aligned)
+    output = aligned.loc[
+        :,
+        [
+            "target",
+            "source",
+            "fold_id",
+            FORECAST_TIME_COLUMN,
+            "grid_id",
+            "raw_available",
+            "cutoff_ok",
+            "required_vector_complete",
+        ],
+    ].copy()
+    if output.duplicated(
+        ["target", "source", FORECAST_TIME_COLUMN, "grid_id"]
+    ).any():
+        raise ValueError(f"{source} granular replay availability contains duplicate keys")
+    return output
+
+
+def load_teacher_blind_replay_availability(
+    data_dir: Path,
+    phase0a_contract_path: Path,
+    *,
+    history_folds_by_fold: Mapping[str, Sequence[str]] | None = None,
+    forecast_loader_fn: Callable[[Path], source_quality.ForecastOnlyInputs] | None = None,
+    contract_loader_fn: Callable[[Path], Mapping[str, Any]] | None = None,
+) -> pd.DataFrame:
+    """Reconstruct per-grid natural availability solely from saved raw forecasts."""
+
+    history_contract = _validated_replay_histories(history_folds_by_fold)
+    forecast_loader = forecast_loader_fn or source_quality.load_forecast_only_inputs
+    contract_loader = contract_loader_fn or load_frozen_phase0a_contract
+    contract = contract_loader(Path(phase0a_contract_path))
+    if not isinstance(contract, Mapping):
+        raise TypeError("Phase0A contract loader must return a mapping")
+    _validate_phase0a_replay_contract(contract)
+    inputs = forecast_loader(Path(data_dir))
+    if not isinstance(inputs, source_quality.ForecastOnlyInputs):
+        raise TypeError("forecast loader must return ForecastOnlyInputs")
+    if set(inputs.train) != {"GFS", "LDAPS"}:
+        raise ValueError("teacher-blind replay requires saved GFS and LDAPS train forecasts")
+    evidence_parts: list[pd.DataFrame] = []
+    for source in ("GFS", "LDAPS"):
+        weather = inputs.train[source]
+        grid_map = source_quality.target_local_grid_map(
+            weather, source, inputs.turbine_info, top_n=4
+        )
+        evidence_parts.append(
+            _granular_raw_availability(weather, source, grid_map, contract)
+        )
+    evidence = pd.concat(evidence_parts, ignore_index=True)
+    _reject_teacher_columns(evidence, "teacher-blind replay availability")
+    requested_history_folds = {
+        fold_id
+        for history_folds in history_contract.values()
+        for fold_id in history_folds
+    }
+    missing_history: list[str] = []
+    for (target, source), part in evidence.groupby(
+        ["target", "source"], sort=True, dropna=False
+    ):
+        observed = set(part["fold_id"].astype(str))
+        missing = sorted(requested_history_folds.difference(observed))
+        if missing:
+            missing_history.append(f"{target}/{source}: {','.join(missing)}")
+    if missing_history:
+        raise ValueError(
+            "teacher-blind replay availability is missing requested history folds: "
+            + "; ".join(missing_history)
+        )
+    return evidence.sort_values(
+        ["target", "source", FORECAST_TIME_COLUMN, "grid_id"], kind="stable"
+    ).reset_index(drop=True)
 
 
 def _pattern_tuple(value: object) -> tuple[tuple[str, ...], ...]:
@@ -634,7 +933,7 @@ def train_unmasked_replay(
 
 
 def _normalized_oof(frame: pd.DataFrame, label: str) -> pd.DataFrame:
-    missing = set((*OOF_KEYS, "prediction")).difference(frame.columns)
+    missing = set((*OOF_KEYS, "actual", "prediction")).difference(frame.columns)
     if missing:
         raise ValueError(f"{label} is missing OOF columns: {sorted(missing)}")
     normalized = frame.copy()
@@ -650,6 +949,11 @@ def _normalized_oof(frame: pd.DataFrame, label: str) -> pd.DataFrame:
     )
     if not np.isfinite(prediction).all():
         raise ValueError(f"{label} contains non-finite predictions")
+    actual = pd.to_numeric(normalized["actual"], errors="coerce").to_numpy(
+        dtype=float
+    )
+    if not np.isfinite(actual).all():
+        raise ValueError(f"{label} contains non-finite actual values")
     return normalized
 
 
@@ -666,6 +970,11 @@ def assert_replay_parity(
     replay = _normalized_oof(replay_oof, "replay")
     if not anchor.loc[:, OOF_KEYS].equals(replay.loc[:, OOF_KEYS]):
         raise ValueError("replay OOF key mismatch")
+    if not np.array_equal(
+        anchor["actual"].to_numpy(dtype=float),
+        replay["actual"].to_numpy(dtype=float),
+    ):
+        raise ValueError("replay actual parity failed")
     delta = np.abs(
         replay["prediction"].to_numpy(dtype=float)
         - anchor["prediction"].to_numpy(dtype=float)
@@ -679,13 +988,9 @@ def assert_replay_parity(
 
 
 def _assert_same_actual(first: pd.DataFrame, second: pd.DataFrame, label: str) -> None:
-    if "actual" not in first or "actual" not in second:
-        return
-    if not np.allclose(
+    if not np.array_equal(
         first["actual"].to_numpy(dtype=float),
         second["actual"].to_numpy(dtype=float),
-        rtol=0.0,
-        atol=1e-12,
     ):
         raise ValueError(f"{label} actual values differ")
 
@@ -782,6 +1087,174 @@ def _csv_artifact_frame(frame: pd.DataFrame) -> pd.DataFrame:
     return output
 
 
+def _require_exact_columns(
+    frame: pd.DataFrame, expected: Sequence[str], label: str
+) -> None:
+    if tuple(frame.columns) != tuple(expected):
+        raise ValueError(
+            f"staged {label} schema mismatch: expected={tuple(expected)!r}, "
+            f"actual={tuple(frame.columns)!r}"
+        )
+
+
+def _require_finite_columns(
+    frame: pd.DataFrame, columns: Sequence[str], label: str
+) -> None:
+    for column in columns:
+        values = pd.to_numeric(frame[column], errors="coerce").to_numpy(dtype=float)
+        if not np.isfinite(values).all():
+            raise ValueError(f"staged {label} contains non-finite {column}")
+
+
+def _validate_staged_artifacts(staging: Path) -> None:
+    staging = Path(staging)
+    expected_files = {
+        "parity.csv",
+        "mask_blocks.csv",
+        "masked_predictions.csv",
+    }
+    actual_entries = {path.name for path in staging.iterdir()}
+    if actual_entries != expected_files or any(
+        not (staging / name).is_file() for name in expected_files
+    ):
+        raise ValueError(
+            f"staged masked replay file set mismatch: {sorted(actual_entries)}"
+        )
+    if any((staging / name).stat().st_size <= 0 for name in expected_files):
+        raise ValueError("staged masked replay contains an empty artifact file")
+    forbidden = [
+        path
+        for path in staging.rglob("*")
+        if path.is_file()
+        and (path.name == "submission.csv" or path.name.endswith("_submit.csv"))
+    ]
+    if forbidden:
+        raise ValueError("staged masked replay contains a submission artifact")
+
+    parity = pd.read_csv(staging / "parity.csv", encoding="utf-8-sig")
+    blocks = pd.read_csv(staging / "mask_blocks.csv", encoding="utf-8-sig")
+    masked = pd.read_csv(
+        staging / "masked_predictions.csv", encoding="utf-8-sig"
+    )
+    if parity.empty or blocks.empty or masked.empty:
+        raise ValueError("staged masked replay artifacts must be nonempty")
+    _require_exact_columns(parity, PARITY_ARTIFACT_COLUMNS, "parity")
+    _require_exact_columns(blocks, MASK_ARTIFACT_COLUMNS, "mask blocks")
+    _require_exact_columns(masked, MASKED_ARTIFACT_COLUMNS, "masked predictions")
+
+    parity[FORECAST_TIME_COLUMN] = pd.to_datetime(
+        parity[FORECAST_TIME_COLUMN], errors="raise"
+    )
+    masked[FORECAST_TIME_COLUMN] = pd.to_datetime(
+        masked[FORECAST_TIME_COLUMN], errors="raise"
+    )
+    for column in ("block_start", "block_end", "apply_start"):
+        blocks[column] = pd.to_datetime(blocks[column], errors="raise")
+    if parity.duplicated(list(OOF_KEYS)).any():
+        raise ValueError("staged parity contains duplicate OOF keys")
+    if masked.duplicated(list(OOF_KEYS)).any():
+        raise ValueError("staged masked predictions contain duplicate OOF keys")
+    if not parity["parity_status"].astype(str).eq("PASS").all():
+        raise ValueError("staged parity contains a non-PASS status")
+    _require_finite_columns(
+        parity,
+        (
+            "actual",
+            "anchor_prediction",
+            "replay_prediction",
+            "prediction_delta_kwh",
+            "atol_kwh",
+        ),
+        "parity",
+    )
+    if (parity["atol_kwh"].astype(float) < 0).any():
+        raise ValueError("staged parity has a negative tolerance")
+    observed_delta = (
+        parity["replay_prediction"].to_numpy(dtype=float)
+        - parity["anchor_prediction"].to_numpy(dtype=float)
+    )
+    if not np.array_equal(
+        observed_delta, parity["prediction_delta_kwh"].to_numpy(dtype=float)
+    ):
+        raise ValueError("staged parity prediction deltas do not reconcile")
+    if (
+        np.abs(observed_delta)
+        > parity["atol_kwh"].to_numpy(dtype=float)
+    ).any():
+        raise ValueError("staged parity exceeds its tolerance")
+
+    parsed_patterns = blocks["grid_pattern"].map(_pattern_tuple)
+    lengths = pd.to_numeric(
+        blocks["block_length_hours"], errors="coerce"
+    ).to_numpy(dtype=float)
+    if (
+        not np.isfinite(lengths).all()
+        or (lengths <= 0).any()
+        or not np.equal(lengths, np.floor(lengths)).all()
+    ):
+        raise ValueError("staged mask blocks have invalid block lengths")
+    for position, pattern in enumerate(parsed_patterns):
+        if len(pattern) != int(lengths[position]) or any(not grids for grids in pattern):
+            raise ValueError("staged mask block length/grid pattern mismatch")
+    elapsed_hours = (
+        (blocks["block_end"] - blocks["block_start"]).dt.total_seconds() / 3600.0
+        + 1.0
+    ).to_numpy(dtype=float)
+    if not np.array_equal(elapsed_hours, lengths):
+        raise ValueError("staged mask block timestamps do not match block lengths")
+    if blocks[["target", "source", "prototype_fold_id", "evaluation_fold_id"]].isna().any().any():
+        raise ValueError("staged mask blocks contain missing identity fields")
+    if not blocks["source"].astype(str).str.upper().isin(("GFS", "LDAPS")).all():
+        raise ValueError("staged mask blocks contain an invalid source")
+    if not blocks["prototype_fold_id"].astype(str).isin(
+        ("pre_oof", "F1", "F2")
+    ).all():
+        raise ValueError("staged mask blocks contain a future/arbitrary prototype fold")
+
+    _require_finite_columns(
+        masked, ("actual", "prediction", "capacity"), "masked predictions"
+    )
+    expected_capacity = masked["target"].map(CAPACITY_KWH)
+    if expected_capacity.isna().any() or not np.array_equal(
+        masked["capacity"].to_numpy(dtype=float),
+        expected_capacity.to_numpy(dtype=float),
+    ):
+        raise ValueError("staged masked prediction capacity differs from frozen capacity")
+    prediction = masked["prediction"].to_numpy(dtype=float)
+    capacity = masked["capacity"].to_numpy(dtype=float)
+    if ((prediction < 0.0) | (prediction > capacity)).any():
+        raise ValueError("staged masked prediction lies outside capacity")
+    if not masked["masked_source"].astype(str).str.upper().isin(("GFS", "LDAPS")).all():
+        raise ValueError("staged masked predictions contain an invalid source")
+
+    parity_replay = parity.loc[:, [*OOF_KEYS, "actual"]].copy()
+    parity_replay["prediction"] = parity["replay_prediction"].to_numpy(dtype=float)
+    masked_keys = masked.loc[:, [*OOF_KEYS, "actual", "prediction"]].copy()
+    normalized_parity = _normalized_oof(parity_replay, "staged parity")
+    normalized_masked = _normalized_oof(masked_keys, "staged masked predictions")
+    if not normalized_parity.loc[:, OOF_KEYS].equals(
+        normalized_masked.loc[:, OOF_KEYS]
+    ):
+        raise ValueError("staged parity/masked OOF keys differ")
+    if not np.array_equal(
+        normalized_parity["actual"].to_numpy(dtype=float),
+        normalized_masked["actual"].to_numpy(dtype=float),
+    ):
+        raise ValueError("staged parity/masked actual values differ")
+    block_scope = set(
+        blocks[["target", "evaluation_fold_id", "source"]].itertuples(
+            index=False, name=None
+        )
+    )
+    masked_scope = set(
+        masked[["target", "fold_id", "masked_source"]].itertuples(
+            index=False, name=None
+        )
+    )
+    if masked_scope != block_scope:
+        raise ValueError("staged mask block and prediction scopes differ")
+
+
 def _publish_artifacts(
     output_root: Path,
     parity: pd.DataFrame,
@@ -801,13 +1274,11 @@ def _publish_artifacts(
         _csv_artifact_frame(masked_predictions).to_csv(
             staging / "masked_predictions.csv", index=False
         )
-        forbidden = [
-            path
-            for path in staging.rglob("*.csv")
-            if path.name == "submission.csv" or path.name.endswith("_submit.csv")
-        ]
-        if forbidden:
-            raise ValueError("masked replay staging contains a submission artifact")
+        _validate_staged_artifacts(staging)
+        if destination.exists():
+            raise FileExistsError(
+                f"masked replay artifact appeared during staging: {destination}"
+            )
         os.replace(staging, destination)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
@@ -824,7 +1295,7 @@ def run_masked_replay_control(
     output_root: Path,
     source: str,
     fold_definitions: Sequence[FoldDefinition] | None = None,
-    history_folds_by_fold: Mapping[object, Sequence[str]],
+    history_folds_by_fold: Mapping[str, Sequence[str]] | None = None,
     fit_model_fn: Callable[..., Any] = fit_weighted_model,
     fit_weights_fn: Callable[..., tuple[np.ndarray, np.ndarray, float]] = fit_fold_weights,
     atol_kwh: float = 1e-9,
@@ -837,31 +1308,31 @@ def run_masked_replay_control(
     if fold_definitions is None and len(folds) != 9:
         raise ValueError("production masked replay requires exactly nine outer folds")
     source = str(source).upper()
+    history_contract = _validated_replay_histories(history_folds_by_fold)
     normalized_anchor = _normalized_oof(anchor_oof, "anchor")
-    parity_rows: list[dict[str, Any]] = []
-    all_blocks: list[pd.DataFrame] = []
-    masked_parts: list[pd.DataFrame] = []
-    fit_count = 0
-
+    projected_by_fold: dict[tuple[str, str], pd.DataFrame] = {}
+    source_rows = natural_availability_rows.loc[
+        natural_availability_rows["source"].astype(str).str.upper().eq(source)
+    ].copy()
     for fold in folds:
-        history_folds = history_folds_by_fold.get((fold.target, fold.fold_id))
-        if history_folds is None:
-            history_folds = history_folds_by_fold.get(fold.fold_id)
-        if history_folds is None:
-            raise ValueError(f"missing history-fold contract for {fold.fold_id}")
-        if fold.fold_id in {str(value) for value in history_folds}:
-            raise ValueError(f"mask history for {fold.fold_id} includes its evaluation fold")
-        prototypes = derive_mask_blocks(natural_availability_rows, history_folds)
-        prototypes = prototypes.loc[
-            prototypes["target"].eq(fold.target)
-            & prototypes["source"].eq(source)
-        ].reset_index(drop=True)
+        evaluation_suffix = fold.fold_id.rsplit("-", 1)[-1]
+        if evaluation_suffix not in history_contract:
+            raise ValueError(f"unknown normalized evaluation fold: {fold.fold_id}")
+        history_folds = history_contract[evaluation_suffix]
+        target_rows = source_rows.loc[source_rows["target"].astype(str).eq(fold.target)]
+        prototypes = derive_mask_blocks(target_rows, history_folds)
         if prototypes.empty:
             raise ValueError(
                 f"no teacher-blind natural mask prototype for {fold.target}/{fold.fold_id}/{source}"
             )
-        projected = _project_blocks(prototypes, fold)
+        projected_by_fold[(fold.target, fold.fold_id)] = _project_blocks(
+            prototypes.reset_index(drop=True), fold
+        )
 
+    untouched_cache: list[
+        tuple[FoldDefinition, pd.DataFrame, Any, ReplayFoldFeatures]
+    ] = []
+    for fold in folds:
         unmasked_oof, model, unmasked_features = _fit_unmasked_replay(
             fold,
             fold.target,
@@ -870,29 +1341,31 @@ def run_masked_replay_control(
             fit_model_fn=fit_model_fn,
             fit_weights_fn=fit_weights_fn,
         )
-        fit_count += 1
-        anchor_fold = normalized_anchor.loc[
-            normalized_anchor["target"].eq(fold.target)
-            & normalized_anchor["fold_id"].eq(fold.fold_id)
-        ]
-        assert_replay_parity(anchor_fold, unmasked_oof, atol_kwh=atol_kwh)
-        maximum_delta = float(
-            np.abs(
-                _normalized_oof(anchor_fold, "anchor fold")["prediction"].to_numpy(dtype=float)
-                - _normalized_oof(unmasked_oof, "replay fold")["prediction"].to_numpy(dtype=float)
-            ).max(initial=0.0)
-        )
-        parity_rows.append(
-            {
-                "target": fold.target,
-                "fold_id": fold.fold_id,
-                "row_count": len(unmasked_oof),
-                "max_abs_prediction_delta_kwh": maximum_delta,
-                "atol_kwh": atol_kwh,
-                "parity_status": "PASS",
-            }
-        )
+        untouched_cache.append((fold, unmasked_oof, model, unmasked_features))
 
+    untouched_oof = pd.concat(
+        [item[1] for item in untouched_cache], ignore_index=True
+    )
+    assert_replay_parity(normalized_anchor, untouched_oof, atol_kwh=atol_kwh)
+    normalized_replay = _normalized_oof(untouched_oof, "complete replay")
+    prediction_delta = (
+        normalized_replay["prediction"].to_numpy(dtype=float)
+        - normalized_anchor["prediction"].to_numpy(dtype=float)
+    )
+    parity = normalized_anchor.loc[:, OOF_KEYS].copy()
+    parity["actual"] = normalized_anchor["actual"].to_numpy(dtype=float)
+    parity["anchor_prediction"] = normalized_anchor["prediction"].to_numpy(dtype=float)
+    parity["replay_prediction"] = normalized_replay["prediction"].to_numpy(dtype=float)
+    parity["prediction_delta_kwh"] = prediction_delta
+    parity["atol_kwh"] = float(atol_kwh)
+    parity["parity_status"] = "PASS"
+
+    all_blocks = [
+        projected_by_fold[(fold.target, fold.fold_id)] for fold in folds
+    ]
+    masked_parts: list[pd.DataFrame] = []
+    for fold, _unmasked_oof, model, unmasked_features in untouched_cache:
+        projected = projected_by_fold[(fold.target, fold.fold_id)]
         masked_features = _build_features(
             feature_builder,
             fold,
@@ -932,16 +1405,13 @@ def run_masked_replay_control(
                 }
             )
         )
-        all_blocks.append(projected)
-
-    parity = pd.DataFrame(parity_rows)
     blocks = pd.concat(all_blocks, ignore_index=True)
     masked_predictions = pd.concat(masked_parts, ignore_index=True)
     artifact_root = _publish_artifacts(
         output_root, parity, blocks, masked_predictions
     )
     return {
-        "fit_count": fit_count,
+        "fit_count": len(untouched_cache),
         "final_refit_count": 0,
         "parity": parity,
         "mask_blocks": blocks,
@@ -1091,6 +1561,7 @@ __all__ = [
     "ARTIFACT_RUN_ID",
     "FrozenLGBReplaySpec",
     "LGB_SLOT_WEIGHTS",
+    "REPLAY_HISTORY_FOLDS",
     "ReplayFoldFeatures",
     "V3RawReplayFeatureBuilder",
     "apply_source_mask",
@@ -1098,6 +1569,7 @@ __all__ = [
     "build_masked_slot_baseline",
     "derive_mask_blocks",
     "load_frozen_lgb_spec",
+    "load_teacher_blind_replay_availability",
     "run_masked_replay_control",
     "train_unmasked_replay",
 ]
