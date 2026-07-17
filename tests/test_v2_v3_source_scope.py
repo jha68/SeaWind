@@ -38,6 +38,7 @@ ALLOWED_ROOT_PYTHON = {
     "prepare_gbdt_v4_phase4.py",
     "record_gbdt_submission_v4.py",
     "regime_context_gbdt_v5.py",
+    "replay_gbdt_lgb_masking_v7.py",
     "report_results.py",
     "serve_dashboard.py",
     "stopped_probability_v3.py",
