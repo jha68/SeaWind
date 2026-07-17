@@ -1234,6 +1234,17 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       color: #134e4a;
       margin-bottom: 14px;
     }}
+    .context-badge {{
+      display: inline-block;
+      padding: 2px 7px;
+      border: 1px solid #cbd5e1;
+      border-radius: 999px;
+      background: #f8fafc;
+      color: #475569;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .02em;
+    }}
     table {{
       width: 100%;
       border-collapse: collapse;
@@ -3412,7 +3423,146 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtV6CoreCloseout(run) {{
+      showRunView('analysis');
+      const counts = run.survivor_counts || {{}};
+      const actual = run.recommended_actual || {{}};
+      const context = run.dashboard_context || {{}};
+      const teamBenchmark = context.team_benchmark || {{}};
+      const analysisLinks = context.analysis_links || {{}};
+      const hypotheses = Array.isArray(run.v7_handoff_hypotheses)
+        ? run.v7_handoff_hypotheses.slice(0, 3)
+        : [];
+      const displayText = (value, fallback = 'N/A') =>
+        value === null || value === undefined || value === '' ? fallback : String(value);
+      const coreDecision = run.core_status && run.promotion_decision
+        ? `${{displayText(run.core_status)}} / ${{displayText(run.promotion_decision)}}`
+        : 'COMPLETE / RETAIN_V3';
+      const provenanceStatus = displayText(run.provenance_status, 'BLOCKED');
+      const predictionStatus = displayText(run.v6_prediction_status, 'NOT_CREATED');
+      const provenanceBadge = provenanceStatus.startsWith('BLOCKED')
+        ? 'BLOCKED'
+        : provenanceStatus;
+      const submitBadge = predictionStatus.startsWith('NOT_CREATED')
+        ? 'NOT_CREATED'
+        : predictionStatus;
+
+      setAnalysisSectionText({{
+        analysisChart1Title: 'Phase 0~6 timeline',
+        analysisChart1Tip: 'Phase 0~4A는 실행 완료 상태이며 Phase 5~6은 gate에 의해 열리지 않은 상태입니다.',
+        analysisChart2Title: 'V3 actual score',
+        analysisChart2Tip: '최종 추천 anchor의 실제 제출 total, 1-nMAE, FiCR입니다.',
+        analysisChart3Title: 'Team benchmark context',
+        analysisChart3Tip: 'Team benchmark는 승격 gate가 아닌 context-only metadata입니다.',
+        analysisChart4Title: 'V7 handoff hypotheses',
+        analysisChart4Tip: 'V6 closeout이 허용한 세 가지 후속 검증 가설만 표시합니다.',
+        analysisTable1Title: 'Phase 2~4A analysis links',
+        analysisTable1Tip: '후보별 상세 evidence는 기존 analysis run에서 확인하며 closeout에 중복하지 않습니다.',
+        analysisTable2Title: 'V6 final artifact state',
+        analysisTable2Tip: 'Gate에 따라 생성하지 않은 prediction, submission, weights를 명시합니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML =
+        `GBDT V6 core closeout: <strong>${{esc(coreDecision)}}</strong>. ` +
+        `Phase 5와 V6 제출은 strong external regime과 provenance gate에 의해 열리지 않았습니다.`;
+
+      const cards = [
+        {{label: 'Core', value: coreDecision, note: 'terminal decision'}},
+        {{label: 'Recommendation', value: displayText(run.recommended_run_id), note: 'retained V3 anchor'}},
+        {{label: 'Phase 2 direct', value: num(counts.phase2_direct, 0), note: 'promotion survivors'}},
+        {{label: 'Phase 4A strong pass', value: num(counts.phase4a_strong, 0), note: 'detector branches'}},
+        {{label: 'Phase 5', value: displayText(run.phase5_status), note: 'composition gate'}},
+        {{label: 'Provenance / V6 submit', value: `${{provenanceBadge}} / ${{submitBadge}}`, note: 'submission eligibility'}}
+      ];
+      document.getElementById('analysisCards').innerHTML = cards.map(card =>
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{esc(card.value)}}</div><div class="sub">${{esc(card.note)}}</div></div>`
+      ).join('');
+
+      const timeline = [
+        {{phase: '0', status: `${{displayText(run.core_status)}} / ${{provenanceStatus}}`, evidence: 'local analysis complete; submission provenance blocked'}},
+        {{phase: '1', status: 'COMPLETE', evidence: 'integration and control parity complete'}},
+        {{phase: '2', status: 'CLOSED', evidence: `${{num(counts.phase2_direct, 0)}} direct promotion survivors`}},
+        {{phase: '3A', status: 'COMPLETE', evidence: `${{num(counts.phase3a_conditional, 0)}} conditional-only survivors`}},
+        {{phase: '4A', status: 'CLOSED', evidence: `${{num(counts.phase4a_strong, 0)}} strong detector passes`}},
+        {{phase: '5', status: displayText(run.phase5_status), evidence: 'not opened by gate'}},
+        {{phase: '6', status: displayText(run.phase6_status), evidence: 'no survivor and provenance blocked'}}
+      ];
+      document.getElementById('analysisRegimeDistributionChart').innerHTML = table(
+        ['Phase', 'Status', 'Evidence'],
+        timeline.map(row => [esc(row.phase), esc(row.status), esc(row.evidence)])
+      );
+
+      document.getElementById('analysisGenerationByRegimeChart').innerHTML = table(
+        ['Recommended run', 'Total', '1-nMAE', 'FiCR'],
+        [[
+          esc(displayText(run.recommended_run_id)),
+          num(actual.total, 10),
+          num(actual.one_minus_nmae, 10),
+          num(actual.ficr, 10)
+        ]]
+      );
+
+      const benchmarkRun = displayText(teamBenchmark.run_id, 'artifact unavailable');
+      const benchmarkDetail = teamBenchmark.public_total === null || teamBenchmark.public_total === undefined
+        ? 'artifact unavailable — prediction diversity and exact score evidence cannot be verified'
+        : `metadata public total ${{num(teamBenchmark.public_total, 10)}}; artifact unavailable`;
+      document.getElementById('analysisCorrelationChart').innerHTML = table(
+        ['Benchmark', 'Role', 'Artifact context'],
+        [[
+          esc(benchmarkRun),
+          '<span class="context-badge">context-only</span>',
+          esc(benchmarkDetail)
+        ]]
+      );
+
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['#', 'V7 handoff hypothesis'],
+        hypotheses.map((hypothesis, index) => [num(index + 1, 0), esc(hypothesis)])
+      );
+
+      function safeAnalysisHref(value, fallback) {{
+        const raw = displayText(value, fallback);
+        const basename = raw
+          .replace(/^\\.\\.\\/reports\\/analysis_runs\\//, '')
+          .replace(/^reports\\/analysis_runs\\//, '')
+          .replace(/^analysis_runs\\//, '');
+        return /^[A-Za-z0-9._-]+\\.json$/.test(basename)
+          ? `analysis_runs/${{basename}}`
+          : null;
+      }}
+      const sourceLinks = [
+        {{phase: 'Phase 2', path: analysisLinks.phase2, fallback: 'gbdt_v6_phase2_review.json'}},
+        {{phase: 'Phase 3A', path: analysisLinks.phase3a, fallback: 'gbdt_v6_phase3a_review.json'}},
+        {{phase: 'Phase 4A', path: analysisLinks.phase4a, fallback: 'gbdt_v6_phase4a_review.json'}}
+      ];
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Phase', 'Existing analysis run'],
+        sourceLinks.map(row => {{
+          const href = safeAnalysisHref(row.path, row.fallback);
+          return [
+            esc(row.phase),
+            href
+              ? `<a href="${{esc(href)}}" target="_blank" rel="noopener">${{esc(href)}}</a>`
+              : 'artifact unavailable'
+          ];
+        }})
+      );
+
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Output', 'Status', 'Path'],
+        [
+          ['V6 prediction', esc(predictionStatus), esc(displayText(run.final_submission_path, 'null'))],
+          ['Final submission', esc(submitBadge), esc(displayText(run.final_submission_path, 'null'))],
+          ['Final weights', run.weight_path ? 'CREATED' : 'NOT_CREATED', esc(displayText(run.weight_path, 'null'))]
+        ]
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
+      if (run.analysis_type === 'gbdt_v6_core_closeout') {{
+        renderGbdtV6CoreCloseout(run);
+        return;
+      }}
       if (run.analysis_type === 'gbdt_v3_ensemble_diagnostics') {{
         renderGbdtV3EnsembleDiagnostics(run);
       }} else if (run.analysis_type === 'gbdt_v6_phase4a_review') {{
