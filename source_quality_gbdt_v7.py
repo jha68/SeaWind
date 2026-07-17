@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,7 +9,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from features_gbdt_v2 import grid_distance_table, load_turbine_info
+from features_gbdt_v2 import TARGET_COLS, grid_distance_table, load_turbine_info
 from validation_gbdt_v3 import canonical_sha256
 
 
@@ -17,7 +18,8 @@ FORECAST_TIMESTAMP_COLUMN = "forecast_kst_dtm"
 AVAILABLE_TIMESTAMP_COLUMN = "data_available_kst_dtm"
 RAW_NAN_MASK_ATTR = "gbdt_v7_raw_nan_mask"
 RAW_ROW_COUNT_ATTR = "gbdt_v7_raw_row_count"
-RAW_ROW_ORDER_ATTR = "gbdt_v7_raw_row_order"
+RAW_ROW_IDENTITY_ATTR = "gbdt_v7_raw_row_identity_fingerprint"
+RAW_ROW_ORDER_ATTR = RAW_ROW_IDENTITY_ATTR
 RAW_MASK_AVAILABLE = "RAW_MASK_AVAILABLE"
 BLOCKED_RAW_MASK_UNAVAILABLE = "BLOCKED_RAW_MASK_UNAVAILABLE"
 
@@ -39,6 +41,55 @@ class AvailabilityResult:
     audit: dict[str, object]
 
 
+@dataclass(frozen=True)
+class PackedRawNanMask(Mapping[str, tuple[bool, ...]]):
+    """Immutable, compact pre-imputation masks that are cheap to propagate in attrs."""
+
+    columns: tuple[str, ...]
+    packed_masks: tuple[bytes, ...]
+    row_count: int
+
+    @classmethod
+    def from_frame(cls, frame: pd.DataFrame) -> PackedRawNanMask:
+        columns = tuple(str(column) for column in frame.columns)
+        packed_masks = tuple(
+            np.packbits(frame[column].isna().to_numpy(dtype=np.uint8), bitorder="little").tobytes()
+            for column in frame.columns
+        )
+        return cls(columns=columns, packed_masks=packed_masks, row_count=len(frame))
+
+    def __deepcopy__(self, memo: dict[int, object]) -> PackedRawNanMask:
+        return self
+
+    def __getitem__(self, column: str) -> tuple[bool, ...]:
+        return tuple(bool(value) for value in self.to_numpy(column))
+
+    def __iter__(self):
+        return iter(self.columns)
+
+    def __len__(self) -> int:
+        return len(self.columns)
+
+    def to_numpy(self, column: str) -> np.ndarray:
+        try:
+            position = self.columns.index(column)
+        except ValueError as error:
+            raise KeyError(column) from error
+        packed = np.frombuffer(self.packed_masks[position], dtype=np.uint8)
+        return np.unpackbits(packed, bitorder="little")[: self.row_count].astype(bool, copy=False)
+
+
+@dataclass(frozen=True)
+class RawRowIdentityFingerprint:
+    """Ordered immutable raw-row identity, independent of weather values and index labels."""
+
+    identity_columns: tuple[str, ...]
+    sha256: str
+
+    def __deepcopy__(self, memo: dict[int, object]) -> RawRowIdentityFingerprint:
+        return self
+
+
 def _kst_aware(values: pd.Series) -> pd.Series:
     parsed = pd.to_datetime(values, errors="raise")
     if not isinstance(parsed, pd.Series):
@@ -46,6 +97,67 @@ def _kst_aware(values: pd.Series) -> pd.Series:
     if parsed.dt.tz is None:
         return parsed.dt.tz_localize(KST_TIMEZONE)
     return parsed.dt.tz_convert(KST_TIMEZONE)
+
+
+def _raw_identity_columns(frame: pd.DataFrame) -> tuple[str, ...]:
+    identity_columns: list[str] = []
+    for column in frame.columns:
+        name = str(column)
+        lowered = name.lower()
+        if (
+            name in {
+                FORECAST_TIMESTAMP_COLUMN,
+                AVAILABLE_TIMESTAMP_COLUMN,
+                "grid_id",
+                "latitude",
+                "longitude",
+            }
+            or lowered.endswith(("_dtm", "_timestamp", "_id"))
+            or "lead" in lowered
+            or "horizon" in lowered
+            or lowered == "source"
+            or lowered.startswith("source_")
+            or lowered.endswith("_source")
+        ):
+            identity_columns.append(name)
+    return tuple(identity_columns)
+
+
+def _row_identity_sha256(frame: pd.DataFrame, identity_columns: Sequence[str]) -> str:
+    columns = tuple(identity_columns)
+    hasher = hashlib.sha256()
+    hasher.update(len(frame).to_bytes(8, byteorder="little", signed=False))
+    for column in columns:
+        encoded_column = column.encode("utf-8")
+        encoded_dtype = str(frame[column].dtype).encode("utf-8")
+        hasher.update(len(encoded_column).to_bytes(4, byteorder="little", signed=False))
+        hasher.update(encoded_column)
+        hasher.update(len(encoded_dtype).to_bytes(4, byteorder="little", signed=False))
+        hasher.update(encoded_dtype)
+    row_hashes = pd.util.hash_pandas_object(
+        frame.loc[:, list(columns)],
+        index=False,
+        categorize=False,
+    ).to_numpy(dtype="uint64", copy=False)
+    hasher.update(row_hashes.astype("<u8", copy=False).tobytes())
+    return hasher.hexdigest()
+
+
+def _capture_raw_provenance(
+    frame: pd.DataFrame,
+    *,
+    raw_nan_mask: PackedRawNanMask | None = None,
+) -> pd.DataFrame:
+    identity_columns = _raw_identity_columns(frame)
+    if not identity_columns:
+        raise ValueError("Forecast frame has no immutable raw identity columns")
+    frame.attrs[RAW_NAN_MASK_ATTR] = raw_nan_mask or PackedRawNanMask.from_frame(frame)
+    frame.attrs[RAW_ROW_COUNT_ATTR] = len(frame)
+    frame.attrs[RAW_ROW_IDENTITY_ATTR] = RawRowIdentityFingerprint(
+        identity_columns=identity_columns,
+        sha256=_row_identity_sha256(frame, identity_columns),
+    )
+    return frame
 
 
 def _load_forecast_csv(path: Path) -> pd.DataFrame:
@@ -58,16 +170,10 @@ def _load_forecast_csv(path: Path) -> pd.DataFrame:
         missing = ", ".join(sorted(missing_timestamps))
         raise ValueError(f"Forecast file {path} is missing timestamp columns: {missing}")
 
-    raw_nan_mask = {
-        column: tuple(bool(value) for value in frame[column].isna()) for column in frame.columns
-    }
-    raw_row_order = tuple(frame.index.tolist())
+    raw_nan_mask = PackedRawNanMask.from_frame(frame)
     frame[FORECAST_TIMESTAMP_COLUMN] = _kst_aware(frame[FORECAST_TIMESTAMP_COLUMN])
     frame[AVAILABLE_TIMESTAMP_COLUMN] = _kst_aware(frame[AVAILABLE_TIMESTAMP_COLUMN])
-    frame.attrs[RAW_NAN_MASK_ATTR] = raw_nan_mask
-    frame.attrs[RAW_ROW_COUNT_ATTR] = len(frame)
-    frame.attrs[RAW_ROW_ORDER_ATTR] = raw_row_order
-    return frame
+    return _capture_raw_provenance(frame, raw_nan_mask=raw_nan_mask)
 
 
 def load_forecast_only_inputs(data_dir: Path) -> ForecastOnlyInputs:
@@ -128,7 +234,12 @@ def classify_source_state(required_set_fractions: Sequence[float], cutoff_ok: bo
     if pd.isna(cutoff_ok) or not bool(cutoff_ok):
         return "unusable"
     fractions = np.asarray(tuple(required_set_fractions), dtype=float)
-    if fractions.size == 0 or not np.isfinite(fractions).all():
+    if (
+        fractions.size == 0
+        or not np.isfinite(fractions).all()
+        or (fractions < 0.0).any()
+        or (fractions > 1.0).any()
+    ):
         return "unusable"
     worst_fraction = float(fractions.min())
     if worst_fraction >= USABLE_MIN_FRACTION:
@@ -183,11 +294,18 @@ def _raw_mask_unavailable_reason(
 
     raw_mask = weather.attrs.get(RAW_NAN_MASK_ATTR)
     row_count = weather.attrs.get(RAW_ROW_COUNT_ATTR)
-    row_order = weather.attrs.get(RAW_ROW_ORDER_ATTR)
-    if not isinstance(raw_mask, Mapping) or row_count != len(weather):
+    row_identity = weather.attrs.get(RAW_ROW_IDENTITY_ATTR)
+    if not isinstance(raw_mask, PackedRawNanMask) or row_count != len(weather):
         return "pre-imputation raw NaN mask provenance is unavailable"
-    if not isinstance(row_order, tuple) or row_order != tuple(weather.index):
-        return "raw row order no longer matches the positional NaN mask"
+    if raw_mask.row_count != len(weather):
+        return "pre-imputation raw NaN mask row count no longer matches"
+    if not isinstance(row_identity, RawRowIdentityFingerprint):
+        return "raw row identity fingerprint is unavailable"
+    missing_identity_columns = set(row_identity.identity_columns).difference(weather.columns)
+    if missing_identity_columns:
+        return "missing raw row identity columns: " + ", ".join(sorted(missing_identity_columns))
+    if _row_identity_sha256(weather, row_identity.identity_columns) != row_identity.sha256:
+        return "raw row identity fingerprint no longer matches row count, order, or keys"
 
     missing_mask_columns = required_columns.difference(raw_mask)
     if missing_mask_columns:
@@ -206,16 +324,67 @@ def _availability_base_rows(
     if FORECAST_TIMESTAMP_COLUMN not in weather.columns:
         return pd.DataFrame(columns=["target", "source", FORECAST_TIMESTAMP_COLUMN])
     forecast_times = _kst_aware(weather[FORECAST_TIMESTAMP_COLUMN]).drop_duplicates()
-    source_map = target_grid_map.copy()
-    if "source" in source_map.columns:
-        source_map = source_map.loc[source_map["source"].astype(str).str.upper().eq(source)]
-    targets = source_map["target"].drop_duplicates() if "target" in source_map.columns else pd.Series(dtype=object)
-    rows = [
-        {"target": target, "source": source, FORECAST_TIMESTAMP_COLUMN: forecast_time}
-        for target in targets
-        for forecast_time in forecast_times
+    targets = pd.DataFrame({"target": TARGET_COLS, "source": source})
+    return targets.merge(
+        forecast_times.rename(FORECAST_TIMESTAMP_COLUMN).to_frame(),
+        how="cross",
+    )
+
+
+def _validated_target_grid_map(
+    target_grid_map: pd.DataFrame,
+    source: str,
+    expected_grid_count: int,
+) -> tuple[pd.DataFrame | None, str | None]:
+    required_columns = {"target", "source", "grid_id", "rank"}
+    missing_columns = required_columns.difference(target_grid_map.columns)
+    if missing_columns:
+        return None, "target grid map is missing columns: " + ", ".join(sorted(missing_columns))
+
+    source_map = target_grid_map.loc[
+        target_grid_map["source"].astype(str).str.upper().eq(source)
+    ].copy()
+    actual_targets = set(source_map["target"].astype(str))
+    expected_targets = set(TARGET_COLS)
+    if actual_targets != expected_targets:
+        missing_targets = sorted(expected_targets.difference(actual_targets))
+        extra_targets = sorted(actual_targets.difference(expected_targets))
+        details = []
+        if missing_targets:
+            details.append("missing=" + ",".join(missing_targets))
+        if extra_targets:
+            details.append("extra=" + ",".join(extra_targets))
+        return None, "target grid map target set is incomplete: " + "; ".join(details)
+
+    if source_map[["target", "grid_id", "rank"]].isna().any().any():
+        return None, "target grid map target, grid_id, and rank values must be non-null"
+    duplicate_target_grid = source_map.duplicated(["target", "grid_id"], keep=False)
+    duplicate_target_rank = source_map.duplicated(["target", "rank"], keep=False)
+    if duplicate_target_grid.any() or duplicate_target_rank.any():
+        return None, "target grid map contains duplicate target/grid or target/rank rows"
+
+    row_counts = source_map.groupby("target", sort=False).size()
+    grid_counts = source_map.groupby("target", sort=False)["grid_id"].nunique()
+    if row_counts.ne(expected_grid_count).any() or grid_counts.ne(expected_grid_count).any():
+        return None, f"target grid map must contain exactly {expected_grid_count} unique grids per target"
+
+    numeric_ranks = pd.to_numeric(source_map["rank"], errors="coerce")
+    integer_ranks = numeric_ranks.notna() & numeric_ranks.eq(np.floor(numeric_ranks))
+    if not integer_ranks.all():
+        return None, "target grid map ranks must be integers"
+    source_map["rank"] = numeric_ranks.astype("int64")
+    expected_ranks = set(range(1, expected_grid_count + 1))
+    invalid_rank_targets = [
+        target
+        for target, ranks in source_map.groupby("target", sort=False)["rank"]
+        if set(ranks) != expected_ranks
     ]
-    return pd.DataFrame(rows, columns=["target", "source", FORECAST_TIMESTAMP_COLUMN])
+    if invalid_rank_targets:
+        return None, "target grid map ranks must be exactly 1.." + str(expected_grid_count)
+
+    source_map["source"] = source
+    source_map = source_map.sort_values(["target", "rank"], kind="stable").reset_index(drop=True)
+    return source_map, None
 
 
 def _blocked_availability(
@@ -274,34 +443,37 @@ def raw_source_availability(
         return _blocked_availability(weather, source, target_grid_map, reason)
 
     expected_grid_count = int(contract.get("target_local_grid_count", 4))
-    source_map = target_grid_map.copy()
-    required_map_columns = {"target", "source", "grid_id", "rank"}
-    missing_map_columns = required_map_columns.difference(source_map.columns)
-    if missing_map_columns:
-        reason = "target grid map is missing columns: " + ", ".join(sorted(missing_map_columns))
+    source_map, reason = _validated_target_grid_map(
+        target_grid_map,
+        source,
+        expected_grid_count,
+    )
+    if reason is not None:
         return _blocked_availability(weather, source, target_grid_map, reason)
-    source_map = source_map.loc[source_map["source"].astype(str).str.upper().eq(source)].copy()
-    source_map = source_map.loc[source_map["rank"].le(expected_grid_count)]
-    grid_counts = source_map.groupby("target", sort=False)["grid_id"].nunique()
-    incomplete_targets = grid_counts.loc[grid_counts.ne(expected_grid_count)]
-    if source_map.empty or not incomplete_targets.empty:
-        details = ", ".join(f"{target}={count}" for target, count in incomplete_targets.items())
-        reason = f"target grid map does not contain exactly {expected_grid_count} grids"
-        if details:
-            reason = f"{reason}: {details}"
-        return _blocked_availability(weather, source, target_grid_map, reason)
+    if source_map is None:
+        return _blocked_availability(
+            weather,
+            source,
+            target_grid_map,
+            "target grid map validation did not return a source map",
+        )
 
-    working = weather.copy()
+    raw_mask = weather.attrs[RAW_NAN_MASK_ATTR]
+    base_columns = [FORECAST_TIMESTAMP_COLUMN, AVAILABLE_TIMESTAMP_COLUMN, "grid_id"]
+    working = pd.DataFrame(
+        {column: weather[column].to_numpy(copy=False) for column in base_columns},
+        copy=False,
+    )
+    working.attrs.clear()
     working[FORECAST_TIMESTAMP_COLUMN] = _kst_aware(working[FORECAST_TIMESTAMP_COLUMN])
     working[AVAILABLE_TIMESTAMP_COLUMN] = _kst_aware(working[AVAILABLE_TIMESTAMP_COLUMN])
     working["__row_present"] = True
-    raw_mask = weather.attrs[RAW_NAN_MASK_ATTR]
     component_columns = sorted({column for vector_set in vector_sets for column in vector_set})
     availability_columns: dict[str, str] = {}
     for position, column in enumerate(component_columns):
         availability_column = f"__raw_component_available_{position}"
         availability_columns[column] = availability_column
-        working[availability_column] = ~np.asarray(raw_mask[column], dtype=bool)
+        working[availability_column] = ~raw_mask.to_numpy(column)
 
     duplicate_keys = working.duplicated([FORECAST_TIMESTAMP_COLUMN, "grid_id"], keep=False)
     if duplicate_keys.any():
@@ -313,64 +485,120 @@ def raw_source_availability(
         )
 
     strict_cutoff = bool(contract.get("strict_cutoff", True))
-    forecast_times = working[FORECAST_TIMESTAMP_COLUMN].drop_duplicates().sort_values(kind="stable")
-    output_rows: list[dict[str, Any]] = []
-    for target, target_map in source_map.groupby("target", sort=False):
-        ordered_grid_ids = target_map.sort_values("rank", kind="stable")["grid_id"].tolist()
-        for forecast_time in forecast_times:
-            timestamp_rows = working.loc[
-                working[FORECAST_TIMESTAMP_COLUMN].eq(forecast_time)
-                & working["grid_id"].isin(ordered_grid_ids)
-            ].set_index("grid_id")
-            aligned = timestamp_rows.reindex(ordered_grid_ids)
-            row_present = aligned["__row_present"].fillna(False).astype(bool)
-            cutoff = operational_cutoff(pd.Series([forecast_time])).iloc[0]
-            available_at = aligned[AVAILABLE_TIMESTAMP_COLUMN]
-            if strict_cutoff:
-                row_cutoff_ok = available_at.lt(cutoff)
-            else:
-                row_cutoff_ok = available_at.le(cutoff)
-            cutoff_ok = bool((row_present & row_cutoff_ok.fillna(False)).all())
-
-            complete_grid_counts: list[int] = []
-            fractions: list[float] = []
-            for vector_set in vector_sets:
-                complete = row_present.copy()
-                for component in vector_set:
-                    complete &= aligned[availability_columns[component]].fillna(False).astype(bool)
-                complete_count = int(complete.sum())
-                complete_grid_counts.append(complete_count)
-                fractions.append(complete_count / expected_grid_count)
-
-            source_state = classify_source_state(fractions, cutoff_ok=cutoff_ok)
-            minimum_fraction = float(min(fractions))
-            output_rows.append(
-                {
-                    "target": target,
-                    "source": source,
-                    FORECAST_TIMESTAMP_COLUMN: forecast_time,
-                    "operational_cutoff_kst_dtm": cutoff,
-                    "cutoff_ok": cutoff_ok,
-                    "required_grid_count": expected_grid_count,
-                    "required_set_complete_grid_counts": tuple(complete_grid_counts),
-                    "required_set_fractions": tuple(fractions),
-                    "minimum_required_set_fraction": minimum_fraction,
-                    "usable_grid_fraction": minimum_fraction,
-                    "raw_mask_state": RAW_MASK_AVAILABLE,
-                    "raw_mask_unavailable_reason": "",
-                    "source_state": source_state,
-                    "state": source_state,
-                }
-            )
-
-    result = pd.DataFrame(output_rows)
-    result["consecutive_unusable_hours"] = 0
-    for _, index in result.groupby(["target", "source"], sort=False).groups.items():
-        group_index = list(index)
-        states = pd.Series(
-            result.loc[group_index, "source_state"].to_numpy(),
-            index=pd.DatetimeIndex(result.loc[group_index, FORECAST_TIMESTAMP_COLUMN]),
+    forecast_rows = (
+        working[[FORECAST_TIMESTAMP_COLUMN]]
+        .drop_duplicates()
+        .sort_values(FORECAST_TIMESTAMP_COLUMN, kind="stable")
+        .reset_index(drop=True)
+    )
+    forecast_rows["operational_cutoff_kst_dtm"] = operational_cutoff(
+        forecast_rows[FORECAST_TIMESTAMP_COLUMN]
+    )
+    expected_rows = source_map.merge(forecast_rows, how="cross")
+    aligned = expected_rows.merge(
+        working[
+            [
+                FORECAST_TIMESTAMP_COLUMN,
+                "grid_id",
+                AVAILABLE_TIMESTAMP_COLUMN,
+                "__row_present",
+                *availability_columns.values(),
+            ]
+        ],
+        on=[FORECAST_TIMESTAMP_COLUMN, "grid_id"],
+        how="left",
+        sort=False,
+        validate="many_to_one",
+    )
+    row_present = aligned["__row_present"].eq(True)
+    if strict_cutoff:
+        row_cutoff_ok = aligned[AVAILABLE_TIMESTAMP_COLUMN].lt(
+            aligned["operational_cutoff_kst_dtm"]
         )
-        result.loc[group_index, "consecutive_unusable_hours"] = consecutive_unusable_hours(states).to_numpy()
-    result["consecutive_unusable_hours"] = result["consecutive_unusable_hours"].astype("int64")
+    else:
+        row_cutoff_ok = aligned[AVAILABLE_TIMESTAMP_COLUMN].le(
+            aligned["operational_cutoff_kst_dtm"]
+        )
+    aligned["__cutoff_grid_ok"] = row_present & row_cutoff_ok.eq(True)
+
+    complete_columns: list[str] = []
+    for position, vector_set in enumerate(vector_sets):
+        complete_column = f"__required_set_complete_{position}"
+        complete = row_present.copy()
+        for component in vector_set:
+            complete &= aligned[availability_columns[component]].eq(True)
+        aligned[complete_column] = complete
+        complete_columns.append(complete_column)
+
+    group_columns = [
+        "target",
+        "source",
+        FORECAST_TIMESTAMP_COLUMN,
+        "operational_cutoff_kst_dtm",
+    ]
+    aggregations: dict[str, pd.NamedAgg] = {
+        "cutoff_ok": pd.NamedAgg(column="__cutoff_grid_ok", aggfunc="all"),
+    }
+    for position, complete_column in enumerate(complete_columns):
+        aggregations[f"__complete_count_{position}"] = pd.NamedAgg(
+            column=complete_column,
+            aggfunc="sum",
+        )
+    result = (
+        aligned.groupby(group_columns, sort=False, as_index=False, dropna=False)
+        .agg(**aggregations)
+        .sort_values(["target", "source", FORECAST_TIMESTAMP_COLUMN], kind="stable")
+        .reset_index(drop=True)
+    )
+
+    count_columns = [f"__complete_count_{position}" for position in range(len(vector_sets))]
+    complete_counts = result[count_columns].to_numpy(dtype="int64")
+    if (complete_counts > expected_grid_count).any():
+        return _blocked_availability(
+            weather,
+            source,
+            target_grid_map,
+            "target grid map produced a complete-grid fraction above one",
+        )
+    fractions = complete_counts.astype(float) / expected_grid_count
+    minimum_fractions = fractions.min(axis=1)
+    cutoff_ok = result["cutoff_ok"].to_numpy(dtype=bool)
+    source_states = np.select(
+        [
+            cutoff_ok & (minimum_fractions >= USABLE_MIN_FRACTION),
+            cutoff_ok & (minimum_fractions >= DEGRADED_MIN_FRACTION),
+        ],
+        ["usable", "degraded"],
+        default="unusable",
+    )
+
+    result["required_grid_count"] = expected_grid_count
+    result["required_set_complete_grid_counts"] = [
+        tuple(int(value) for value in row) for row in complete_counts
+    ]
+    result["required_set_fractions"] = [
+        tuple(float(value) for value in row) for row in fractions
+    ]
+    result["minimum_required_set_fraction"] = minimum_fractions
+    result["usable_grid_fraction"] = minimum_fractions
+    result["raw_mask_state"] = RAW_MASK_AVAILABLE
+    result["raw_mask_unavailable_reason"] = ""
+    result["source_state"] = source_states
+    result["state"] = source_states
+    result = result.drop(columns=count_columns)
+
+    same_group_as_previous = result[["target", "source"]].eq(
+        result[["target", "source"]].shift()
+    ).all(axis=1)
+    next_hour = result[FORECAST_TIMESTAMP_COLUMN].sub(
+        result[FORECAST_TIMESTAMP_COLUMN].shift()
+    ).eq(pd.Timedelta(hours=1))
+    unusable = result["source_state"].eq("unusable")
+    continues_unusable_run = (
+        same_group_as_previous & next_hour & unusable & unusable.shift(fill_value=False)
+    )
+    run_id = (~continues_unusable_run).cumsum()
+    result["consecutive_unusable_hours"] = (
+        unusable.astype("int64").groupby(run_id, sort=False).cumsum().astype("int64")
+    )
     return result
