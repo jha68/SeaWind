@@ -24,6 +24,7 @@ ALLOWED_ROOT_PYTHON = {
     "compose_gbdt_submission_v4.py",
     "diagnostics_gbdt_v5.py",
     "evaluate_gbdt_v4_phase3.py",
+    "evaluate_source_quality_gbdt_v7.py",
     "evaluate_gbdt_regime_detectability_v5.py",
     "evaluate_gbdt_external_candidates_v6.py",
     "evaluate_gbdt_external_family_v6.py",
