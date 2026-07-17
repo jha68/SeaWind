@@ -1,0 +1,19 @@
+{
+  "version": "gbdt_v7_expert_catalog_seed_v1",
+  "anchor_lgb_run_id": "lgb_spatial_l1_mixed_a225_b025_v3",
+  "fold_schema": "rolling_3fold_v3_frozen",
+  "family": "lightgbm",
+  "objective": "regression_l1",
+  "max_estimators": 1400,
+  "learning_rate": 0.035,
+  "weight_policy": {"kind": "mixed", "alpha": 2.25, "beta": 0.25},
+  "roles": [
+    {"run_id": "gbdt_v7_gfs_lgb", "role": "P_gfs_lgb"},
+    {"run_id": "gbdt_v7_ldaps_lgb", "role": "P_ldaps_lgb"},
+    {"run_id": "gbdt_v7_gfs_ext_lgb", "role": "P_gfs_ext_lgb"},
+    {"run_id": "gbdt_v7_ldaps_ext_lgb", "role": "P_ldaps_ext_lgb"},
+    {"run_id": "gbdt_v7_ext_only_lgb", "role": "P_ext_only_lgb"}
+  ],
+  "local_test_artifact_name": "test_predictions.parquet",
+  "submission_output_allowed": false
+}

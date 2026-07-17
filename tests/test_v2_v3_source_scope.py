@@ -49,6 +49,7 @@ ALLOWED_ROOT_PYTHON = {
     "train_gbdt_external_candidates_v6.py",
     "train_gbdt_external_family_v6.py",
     "train_gbdt_shared_capacity_v2.py",
+    "train_gbdt_source_experts_v7.py",
     "train_gbdt_weight_sweep_v3.py",
     "train_gbdt_weighted_ensemble_v2.py",
     "train_gbdt_weighted_ensemble_v2_insight.py",
