@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from itertools import product
+import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -614,4 +616,498 @@ def test_synthetic_fallback_closes_when_replay_baseline_is_unavailable():
             experts,
             anchor_lgb.drop(columns="actual"),
             _anchors_with_parity(anchor, anchor_lgb),
+        )
+
+
+def _arbitration_contract(*, dispersion_ceiling_mps: float = 10.0):
+    return {
+        "version": "gbdt_v7_source_quality_contract_v1",
+        "consensus": {
+            "minimum_independent_family_votes": 2,
+            "excluded_primary_vote_families": [
+                "NOAA_GFS_FAMILY",
+                "KMA_FAMILY",
+            ],
+            "canonical_height": "10m_uv",
+            "family_uv_dispersion_ceiling_mps": dispersion_ceiling_mps,
+        },
+        "independence_families": {
+            "NOAA_GFS_FAMILY": ["gfs", "gefs"],
+            "KMA_FAMILY": ["ldaps", "kma_safe"],
+            "ECMWF_FAMILY": ["ecmwf_det", "ecmwf_enfo", "ecmwf_thermo"],
+            "DWD_ICON_FAMILY": ["icon"],
+        },
+    }
+
+
+def _external_rows() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "target": ["kpx_group_1"] * 6,
+            "fold_id": ["G12-F2"] * 6,
+            "forecast_kst_dtm": [pd.Timestamp("2024-01-02")] * 6,
+            "source_id": [
+                "ecmwf_det",
+                "ecmwf_enfo",
+                "ecmwf_thermo",
+                "icon",
+                "gefs",
+                "kma_safe",
+            ],
+            "provider": ["ECMWF", "ECMWF", "ECMWF", "DWD", "NOAA", "KMA"],
+            "independence_family": [
+                "ECMWF_FAMILY",
+                "ECMWF_FAMILY",
+                "ECMWF_FAMILY",
+                "DWD_ICON_FAMILY",
+                "NOAA_GFS_FAMILY",
+                "KMA_FAMILY",
+            ],
+            "canonical_height": ["10m_uv"] * 6,
+            "eligible_for_consensus": [True] * 6,
+            "u10": [2.0, 4.0, 100.0, 8.0, -500.0, 500.0],
+            "v10": [1.0, 3.0, 5.0, 7.0, -500.0, 500.0],
+            "u100": [9_999.0] * 6,
+            "v100": [-9_999.0] * 6,
+        }
+    )
+
+
+def _stage_contract() -> dict[str, object]:
+    return {
+        "evaluation_fold": "F2",
+        "fit_folds": ["F1"],
+        "targets": {
+            target: {
+                "scale_uv": 1.0,
+                "scale_speed": 0.5,
+                "scale_dispersion": 0.5,
+                "high_gap_q90": 3.0,
+            }
+            for target in CAPACITY_KWH
+        },
+    }
+
+
+def _arbitration_rows(anchor: pd.DataFrame) -> pd.DataFrame:
+    result = anchor.loc[:, OOF_KEYS].copy()
+    result["ldaps_state"] = "usable"
+    result["gfs_state"] = "usable"
+    result["high_gap_trigger"] = True
+    result["independent_family_vote_count"] = 2
+    result["consensus_state"] = "READY"
+    result["d_ldaps"] = 0.0
+    result["d_gfs"] = 10.0
+    return result
+
+
+def _catalog_option(
+    policy_family: str = "SOURCE_ONLY_ARBITRATION",
+) -> dict[str, object]:
+    if policy_family == "FIXED_EXTERNAL_BLEND_CONTROL":
+        return {"policy_family": policy_family, "alpha": 0.10}
+    if policy_family == "NEAREST_SOURCE_HARD_SWITCH":
+        return {"policy_family": policy_family}
+    return {
+        "policy_family": policy_family,
+        "temperature": 1.0,
+        "intervention_fraction": 1.0,
+    }
+
+
+def test_external_consensus_medians_products_within_family_then_families():
+    consensus = router.external_family_consensus(
+        _external_rows(), _arbitration_contract()
+    )
+
+    assert len(consensus) == 1
+    row = consensus.iloc[0]
+    assert row["independent_family_vote_count"] == 2
+    assert row["consensus_state"] == "READY"
+    assert row["consensus_u10"] == pytest.approx(6.0)
+    assert row["consensus_v10"] == pytest.approx(5.0)
+    assert row["family_votes"] == "DWD_ICON_FAMILY|ECMWF_FAMILY"
+
+
+def test_external_consensus_uses_only_canonical_10m_uv_and_excludes_primary_families():
+    rows = _external_rows()
+    expected = router.external_family_consensus(
+        rows, _arbitration_contract()
+    )
+    poisoned = rows.assign(u100=-1e12, v100=1e12)
+
+    actual = router.external_family_consensus(
+        poisoned, _arbitration_contract()
+    )
+
+    pd.testing.assert_frame_equal(actual, expected)
+    assert actual.loc[0, "consensus_u10"] != pytest.approx(-500.0)
+    assert actual.loc[0, "consensus_v10"] != pytest.approx(500.0)
+
+
+def test_external_consensus_deduplicates_same_family_and_closes_below_two_votes():
+    rows = _external_rows().loc[
+        lambda frame: frame["independence_family"].ne("DWD_ICON_FAMILY")
+    ]
+
+    consensus = router.external_family_consensus(
+        rows, _arbitration_contract()
+    )
+
+    assert consensus.loc[0, "independent_family_vote_count"] == 1
+    assert (
+        consensus.loc[0, "consensus_state"]
+        == "INDEPENDENT_CONSENSUS_UNAVAILABLE"
+    )
+    assert pd.isna(consensus.loc[0, "consensus_u10"])
+    assert pd.isna(consensus.loc[0, "consensus_v10"])
+
+
+def test_external_consensus_marks_excess_family_dispersion_low_confidence():
+    consensus = router.external_family_consensus(
+        _external_rows(), _arbitration_contract(dispersion_ceiling_mps=1.0)
+    )
+
+    assert consensus.loc[0, "independent_family_vote_count"] == 2
+    assert consensus.loc[0, "consensus_state"] == "LOW_CONFIDENCE"
+    assert consensus.loc[0, "family_uv_dispersion_mps"] > 1.0
+
+
+def test_external_consensus_honors_frozen_phase0_unavailable_state_without_ceiling():
+    contract = _arbitration_contract()
+    contract["consensus"].pop("family_uv_dispersion_ceiling_mps")
+    contract["external_consensus"] = {
+        "kpx_group_1": {
+            "independent_family_vote_count": 1,
+            "state": "INDEPENDENT_CONSENSUS_UNAVAILABLE",
+        }
+    }
+
+    consensus = router.external_family_consensus(_external_rows(), contract)
+
+    assert consensus.loc[0, "independent_family_vote_count"] == 1
+    assert (
+        consensus.loc[0, "consensus_state"]
+        == "INDEPENDENT_CONSENSUS_UNAVAILABLE"
+    )
+    assert pd.isna(consensus.loc[0, "consensus_u10"])
+
+
+def test_external_consensus_missing_frozen_dispersion_ceiling_fails_closed():
+    contract = _arbitration_contract()
+    contract["consensus"].pop("family_uv_dispersion_ceiling_mps")
+
+    consensus = router.external_family_consensus(_external_rows(), contract)
+
+    assert consensus.loc[0, "independent_family_vote_count"] == 2
+    assert consensus.loc[0, "consensus_state"] == "LOW_CONFIDENCE"
+
+
+@pytest.mark.parametrize(
+    "mutator, message",
+    [
+        (
+            lambda rows: rows.assign(canonical_height="100m_uv"),
+            "canonical 10m U/V",
+        ),
+        (
+            lambda rows: rows.assign(actual=0.0),
+            "teacher-blind",
+        ),
+        (
+            lambda rows: pd.concat([rows, rows.iloc[[0]].assign(u10=9.0)]),
+            "conflicting duplicate",
+        ),
+        (
+            lambda rows: rows.assign(
+                independence_family=lambda frame: frame[
+                    "independence_family"
+                ].mask(frame["source_id"].eq("icon"), "ECMWF_FAMILY")
+            ),
+            "independence_family",
+        ),
+    ],
+)
+def test_external_consensus_rejects_malformed_or_teacher_bearing_rows(
+    mutator, message
+):
+    with pytest.raises(ValueError, match=message):
+        router.external_family_consensus(
+            mutator(_external_rows()), _arbitration_contract()
+        )
+
+
+def test_source_distance_reuses_frozen_10m_physical_components():
+    consensus = pd.DataFrame(
+        {
+            "target": ["kpx_group_1"],
+            "fold_id": ["G12-F2"],
+            "forecast_kst_dtm": [pd.Timestamp("2024-01-02")],
+            "consensus_u10": [6.0],
+            "consensus_v10": [0.0],
+            "consensus_spatial_sd_ws10": [np.nan],
+            "independent_family_vote_count": [2],
+            "consensus_state": ["READY"],
+        }
+    )
+    sources = pd.DataFrame(
+        {
+            "target": ["kpx_group_1", "kpx_group_1"],
+            "fold_id": ["G12-F2", "G12-F2"],
+            "forecast_kst_dtm": [pd.Timestamp("2024-01-02")] * 2,
+            "source": ["LDAPS", "GFS"],
+            "u10": [5.0, 0.0],
+            "v10": [0.0, 0.0],
+            "spatial_sd_ws10": [0.2, 0.4],
+            "u100": [-1e9, 1e9],
+            "v100": [1e9, -1e9],
+        }
+    )
+
+    distances = router.source_distance_to_consensus(
+        sources, consensus, _stage_contract()
+    )
+
+    assert distances.loc[0, "d_ldaps"] < distances.loc[0, "d_gfs"]
+    assert distances.loc[0, "ldaps_active_weight_sum"] == pytest.approx(0.85)
+    assert distances.loc[0, "gfs_active_weight_sum"] == pytest.approx(0.85)
+    assert bool(distances.loc[0, "ldaps_direction_on"]) is True
+
+
+@pytest.mark.parametrize("temperature", [0.5, 1.0, 2.0])
+def test_softmax_source_support_is_nonnegative_and_sums_to_one(temperature):
+    support_ldaps, support_gfs = router.softmax_source_support(
+        0.25, 2.0, temperature
+    )
+
+    assert support_ldaps > support_gfs >= 0.0
+    assert support_ldaps + support_gfs == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    "distances",
+    [(-1.0, 1.0, 1.0), (1.0, np.nan, 1.0), (1.0, 2.0, 0.0), (1, 2, True)],
+)
+def test_softmax_source_support_rejects_invalid_distances_or_temperature(distances):
+    with pytest.raises((TypeError, ValueError), match="distance|temperature"):
+        router.softmax_source_support(*distances)
+
+
+def test_arbitrated_lgb_prediction_blends_only_same_unit_components():
+    index = pd.Index([4, 5])
+    predictions = {
+        "P_both_lgb": pd.Series([10.0, 20.0], index=index),
+        "P_ldaps_lgb": pd.Series([20.0, 40.0], index=index),
+        "P_gfs_lgb": pd.Series([0.0, 10.0], index=index),
+    }
+
+    result = router.arbitrated_lgb_prediction(
+        "SOURCE_ONLY_ARBITRATION",
+        predictions,
+        (0.75, 0.25),
+        0.80,
+    )
+
+    pd.testing.assert_series_equal(
+        result,
+        pd.Series([14.0, 30.0], index=index, name="prediction"),
+        check_exact=False,
+        atol=1e-12,
+        rtol=0.0,
+    )
+
+
+def test_apply_arbitration_enforces_r_ceiling_and_full_anchor_retention():
+    anchor, anchor_lgb, experts = _routing_inputs()
+
+    result = router.apply_arbitration(
+        _arbitration_rows(anchor),
+        _catalog_option(),
+        {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+        experts,
+    )
+
+    assert result["intervention_fraction"].tolist() == [1.0, 0.8, 1.0]
+    component_weights = result.filter(regex=r"^lgb_component_weight_")
+    assert component_weights.ge(0.0).all().all()
+    np.testing.assert_allclose(component_weights.sum(axis=1), 1.0)
+    assert result["full_anchor_retention_weight"].tolist() == pytest.approx(
+        [0.80, 0.60, 0.95]
+    )
+    effective_weights = result.filter(regex=r"^full_effective_weight_")
+    assert effective_weights.ge(0.0).all().all()
+    np.testing.assert_allclose(
+        result["full_anchor_retention_weight"] + effective_weights.sum(axis=1),
+        1.0,
+    )
+    assert (
+        result["prediction_delta_kwh"].abs()
+        <= 0.03 * result["capacity"] + 8 * np.finfo(float).eps
+    ).all()
+
+
+@pytest.mark.parametrize(
+    "policy_family, weighted_roles, zero_roles",
+    [
+        (
+            "EXTERNAL_ASSISTED_ARBITRATION",
+            ("P_ldaps_ext_lgb", "P_gfs_ext_lgb"),
+            ("P_ext_only_lgb",),
+        ),
+        (
+            "FIXED_EXTERNAL_BLEND_CONTROL",
+            ("P_ext_only_lgb",),
+            (
+                "P_ldaps_lgb",
+                "P_gfs_lgb",
+                "P_ldaps_ext_lgb",
+                "P_gfs_ext_lgb",
+            ),
+        ),
+    ],
+)
+def test_policy_families_do_not_double_count_external_or_source_experts(
+    policy_family, weighted_roles, zero_roles
+):
+    anchor, anchor_lgb, experts = _routing_inputs()
+
+    result = router.apply_arbitration(
+        _arbitration_rows(anchor),
+        _catalog_option(policy_family),
+        {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+        experts,
+    )
+
+    for role in weighted_roles:
+        assert result[f"lgb_component_weight_{role}"].gt(0.0).all()
+    for role in zero_roles:
+        assert result[f"lgb_component_weight_{role}"].eq(0.0).all()
+    if policy_family == "EXTERNAL_ASSISTED_ARBITRATION":
+        assert result["direct_ext_only_weight"].eq(0.0).all()
+
+
+def test_hard_switch_is_never_promotion_or_submission_eligible():
+    catalog = json.loads(
+        Path("configs/gbdt_v7_routing_catalog.json").read_text(encoding="utf-8")
+    )
+    assert catalog["policy_families"]["NEAREST_SOURCE_HARD_SWITCH"] == {
+        "promotion_eligible": False,
+        "submission_eligible": False,
+    }
+    anchor, anchor_lgb, experts = _routing_inputs()
+
+    result = router.apply_arbitration(
+        _arbitration_rows(anchor),
+        _catalog_option("NEAREST_SOURCE_HARD_SWITCH"),
+        {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+        experts,
+    )
+
+    assert result["promotion_eligible"].eq(False).all()
+    assert result["submission_eligible"].eq(False).all()
+
+
+def test_unavailable_low_confidence_and_gap_small_rows_are_exact_noops():
+    anchor, anchor_lgb, experts = _routing_inputs()
+    rows = _arbitration_rows(anchor)
+    rows.loc[0, "independent_family_vote_count"] = 1
+    rows.loc[0, "consensus_state"] = "INDEPENDENT_CONSENSUS_UNAVAILABLE"
+    rows.loc[0, ["d_ldaps", "d_gfs"]] = np.nan
+    rows.loc[1, "consensus_state"] = "LOW_CONFIDENCE"
+    rows.loc[1, ["d_ldaps", "d_gfs"]] = np.nan
+    rows.loc[2, "high_gap_trigger"] = False
+
+    result = router.apply_arbitration(
+        rows,
+        _catalog_option(),
+        {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+        experts,
+    )
+
+    assert result["arbitration_applied"].eq(False).all()
+    assert result["no_op_reason"].tolist() == [
+        "INDEPENDENT_CONSENSUS_UNAVAILABLE",
+        "LOW_CONFIDENCE",
+        "GAP_SMALL",
+    ]
+    assert result["routed_lgb_prediction"].equals(anchor_lgb["prediction"])
+    assert result["prediction"].equals(anchor["prediction"])
+    assert result["lgb_component_weight_P_both_lgb"].eq(1.0).all()
+    assert result["full_anchor_retention_weight"].eq(1.0).all()
+
+
+def test_all_unavailable_arbitration_is_noop_without_unused_expert_artifacts():
+    anchor, anchor_lgb, _ = _routing_inputs()
+    rows = _arbitration_rows(anchor)
+    rows["independent_family_vote_count"] = 1
+    rows["consensus_state"] = "INDEPENDENT_CONSENSUS_UNAVAILABLE"
+    rows[["d_ldaps", "d_gfs"]] = np.nan
+
+    result = router.apply_arbitration(
+        rows,
+        _catalog_option(),
+        {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+        {},
+    )
+
+    assert result["arbitration_applied"].eq(False).all()
+    assert result["prediction"].equals(anchor["prediction"])
+    assert result["routed_lgb_prediction"].equals(anchor_lgb["prediction"])
+
+
+def test_arbitration_decisions_reject_actual_residual_and_teacher_columns():
+    anchor, anchor_lgb, experts = _routing_inputs()
+    rows = _arbitration_rows(anchor).assign(actual=0.0)
+
+    with pytest.raises(ValueError, match="teacher-blind"):
+        router.apply_arbitration(
+            rows,
+            _catalog_option(),
+            {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+            experts,
+        )
+
+
+@pytest.mark.parametrize(
+    "mutator, message",
+    [
+        (lambda option: {**option, "temperature": 0.75}, "temperature"),
+        (lambda option: {**option, "intervention_fraction": 0.9}, "intervention"),
+        (lambda option: {**option, "winner": "LDAPS"}, "catalog option"),
+        (
+            lambda option: {**option, "policy_family": "LEARNED_WINNER"},
+            "policy_family",
+        ),
+    ],
+)
+def test_apply_arbitration_rejects_malformed_catalog_options(mutator, message):
+    anchor, anchor_lgb, experts = _routing_inputs()
+
+    with pytest.raises(ValueError, match=message):
+        router.apply_arbitration(
+            _arbitration_rows(anchor),
+            mutator(_catalog_option()),
+            {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+            experts,
+        )
+
+
+def test_apply_arbitration_rejects_unknown_expert_roles_and_misaligned_keys():
+    anchor, anchor_lgb, experts = _routing_inputs()
+    experts["P_anchor"] = anchor
+    with pytest.raises(ValueError, match="standalone LGB roles"):
+        router.apply_arbitration(
+            _arbitration_rows(anchor),
+            _catalog_option(),
+            {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+            experts,
+        )
+
+    experts.pop("P_anchor")
+    with pytest.raises(ValueError, match="OOF keys"):
+        router.apply_arbitration(
+            _arbitration_rows(anchor).iloc[:-1],
+            _catalog_option(),
+            {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+            experts,
         )

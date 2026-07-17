@@ -1,15 +1,16 @@
-"""Teacher-blind, deterministic V7 source-missingness routing.
+"""Teacher-blind V7 source fallback and external-consensus arbitration.
 
 The router never combines a full-ensemble prediction with a standalone expert.
-It selects one LightGBM role, replaces only the frozen LightGBM slot, caps the
-resulting full-prediction delta, and finally applies the production capacity
-clip.
+It selects or weights only LightGBM roles, replaces the frozen LightGBM slot,
+caps the resulting full-prediction delta, and finally applies the production
+capacity clip.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 import json
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
@@ -22,6 +23,7 @@ from evaluate_gbdt_external_candidates_v6 import (
 )
 from features_gbdt_v2 import CAPACITY_KWH
 from replay_gbdt_lgb_masking_v7 import REPLAY_HISTORY_FOLDS
+from source_quality_gbdt_v7 import score_physical_gap
 
 
 OOF_KEYS = ("target", "fold_id", "forecast_kst_dtm")
@@ -52,6 +54,20 @@ FROZEN_LGB_SLOT_WEIGHTS = MappingProxyType(
 if dict(LGB_SLOT_WEIGHTS) != dict(FROZEN_LGB_SLOT_WEIGHTS):
     raise RuntimeError("legacy LGB slot weights differ from the frozen V7 contract")
 SYNTHETIC_BASELINE_UNAVAILABLE = "SYNTHETIC_BASELINE_UNAVAILABLE"
+INDEPENDENT_CONSENSUS_UNAVAILABLE = "INDEPENDENT_CONSENSUS_UNAVAILABLE"
+LOW_CONFIDENCE = "LOW_CONFIDENCE"
+READY = "READY"
+ROUTING_CATALOG_PATH = (
+    Path(__file__).resolve().parent / "configs" / "gbdt_v7_routing_catalog.json"
+)
+ARBITRATION_POLICIES = frozenset(
+    {
+        "SOURCE_ONLY_ARBITRATION",
+        "EXTERNAL_ASSISTED_ARBITRATION",
+        "FIXED_EXTERNAL_BLEND_CONTROL",
+        "NEAREST_SOURCE_HARD_SWITCH",
+    }
+)
 _TEACHER_COLUMN_TOKENS = (
     "actual",
     "label",
@@ -768,10 +784,793 @@ def build_synthetic_fallback_rows(
     return result
 
 
+def _contract_source_families(contract: Mapping[str, Any]) -> dict[str, str]:
+    if not isinstance(contract, Mapping):
+        raise TypeError("source-quality contract must be a mapping")
+    families = contract.get("independence_families")
+    if not isinstance(families, Mapping) or not families:
+        raise ValueError("source-quality contract lacks independence_families")
+    lookup: dict[str, str] = {}
+    for raw_family, raw_sources in families.items():
+        family = str(raw_family)
+        if not isinstance(raw_sources, (tuple, list)) or not raw_sources:
+            raise ValueError(f"independence_family {family} has no source ids")
+        for raw_source in raw_sources:
+            source = str(raw_source).strip().lower()
+            if not source:
+                raise ValueError(f"independence_family {family} has an empty source id")
+            previous = lookup.get(source)
+            if previous is not None and previous != family:
+                raise ValueError(
+                    f"source_id {source} belongs to multiple independence_family values"
+                )
+            lookup[source] = family
+    return lookup
+
+
+def _consensus_contract(contract: Mapping[str, Any]) -> Mapping[str, Any]:
+    consensus = contract.get("consensus") if isinstance(contract, Mapping) else None
+    if not isinstance(consensus, Mapping):
+        raise ValueError("source-quality contract lacks consensus options")
+    if consensus.get("canonical_height") != "10m_uv":
+        raise ValueError("consensus contract must use canonical 10m U/V")
+    minimum_votes = consensus.get("minimum_independent_family_votes")
+    if type(minimum_votes) is not int or minimum_votes != 2:
+        raise ValueError("minimum independent family vote count must be 2")
+    excluded = consensus.get("excluded_primary_vote_families")
+    if not isinstance(excluded, (tuple, list)) or set(map(str, excluded)) != {
+        "NOAA_GFS_FAMILY",
+        "KMA_FAMILY",
+    }:
+        raise ValueError("consensus contract must exclude GFS and KMA primary families")
+    ceiling = consensus.get("family_uv_dispersion_ceiling_mps")
+    if ceiling is None:
+        return consensus
+    if isinstance(ceiling, (bool, np.bool_)):
+        raise TypeError("family U/V dispersion ceiling must be numeric")
+    try:
+        ceiling_value = float(ceiling)
+    except (TypeError, ValueError) as error:
+        raise ValueError("family U/V dispersion ceiling is unavailable") from error
+    if not np.isfinite(ceiling_value) or ceiling_value <= 0.0:
+        raise ValueError("family U/V dispersion ceiling must be finite and positive")
+    return consensus
+
+
+def external_family_consensus(
+    external_rows: pd.DataFrame,
+    contract: Mapping[str, Any],
+) -> pd.DataFrame:
+    """Build one teacher-blind 10m U/V vote per independent external family."""
+
+    if not isinstance(external_rows, pd.DataFrame):
+        raise TypeError("external_rows must be a DataFrame")
+    _reject_teacher_columns(external_rows, "external consensus")
+    required = {
+        *OOF_KEYS,
+        "source_id",
+        "provider",
+        "independence_family",
+        "canonical_height",
+        "eligible_for_consensus",
+        "u10",
+        "v10",
+    }
+    missing = required.difference(external_rows.columns)
+    if missing:
+        raise ValueError(f"external consensus rows are missing columns: {sorted(missing)}")
+    if external_rows.empty:
+        raise ValueError("external consensus rows are empty")
+
+    consensus_contract = _consensus_contract(contract)
+    source_families = _contract_source_families(contract)
+    rows = external_rows.copy(deep=True)
+    rows["forecast_kst_dtm"] = pd.to_datetime(
+        rows["forecast_kst_dtm"], errors="raise"
+    ).astype("datetime64[us]")
+    rows["source_id"] = rows["source_id"].astype(str).str.strip().str.lower()
+    if rows["source_id"].str.contains("open.?meteo", case=False, regex=True).any():
+        raise ValueError("Open-Meteo is forbidden from V7 external consensus")
+    if rows["provider"].astype(str).str.strip().eq("").any():
+        raise ValueError("external consensus provider is empty")
+    if not rows["canonical_height"].astype(str).eq("10m_uv").all():
+        raise ValueError("external consensus rows must use canonical 10m U/V")
+    eligibility_is_boolean = rows["eligible_for_consensus"].map(
+        lambda value: isinstance(value, (bool, np.bool_))
+    )
+    if not eligibility_is_boolean.all():
+        raise TypeError("eligible_for_consensus must be a boolean")
+
+    expected_family = rows["source_id"].map(source_families)
+    if expected_family.isna().any():
+        unknown = sorted(rows.loc[expected_family.isna(), "source_id"].unique())
+        raise ValueError(f"external source has no independence_family: {unknown}")
+    if not expected_family.equals(rows["independence_family"].astype(str)):
+        raise ValueError("external source independence_family differs from the contract")
+
+    value_columns = ["u10", "v10"]
+    if "spatial_sd_ws10" in rows:
+        value_columns.append("spatial_sd_ws10")
+    for column in value_columns:
+        rows[column] = pd.to_numeric(rows[column], errors="coerce")
+    product_keys = [*OOF_KEYS, "source_id"]
+    duplicated = rows.duplicated(product_keys, keep=False)
+    if duplicated.any():
+        for key, duplicates in rows.loc[duplicated].groupby(
+            product_keys, sort=False, dropna=False
+        ):
+            comparison_columns = [
+                "provider",
+                "independence_family",
+                "canonical_height",
+                "eligible_for_consensus",
+                *value_columns,
+            ]
+            if len(duplicates[comparison_columns].drop_duplicates()) > 1:
+                source_id = key[-1] if isinstance(key, tuple) else key
+                raise ValueError(
+                    f"conflicting duplicate external source product: {source_id}"
+                )
+        rows = rows.drop_duplicates(product_keys, keep="first")
+
+    base_keys = (
+        rows.loc[:, OOF_KEYS]
+        .drop_duplicates()
+        .sort_values(list(OOF_KEYS), kind="stable")
+        .reset_index(drop=True)
+    )
+    excluded = set(map(str, consensus_contract["excluded_primary_vote_families"]))
+    eligible = rows.loc[
+        rows["eligible_for_consensus"].eq(True)
+        & ~rows["independence_family"].astype(str).isin(excluded)
+        & rows[["u10", "v10"]].notna().all(axis=1)
+    ].copy()
+    aggregations: dict[str, tuple[str, str]] = {
+        "u10": ("u10", "median"),
+        "v10": ("v10", "median"),
+    }
+    if "spatial_sd_ws10" in eligible:
+        aggregations["spatial_sd_ws10"] = ("spatial_sd_ws10", "median")
+    family_votes = (
+        eligible.groupby(
+            [*OOF_KEYS, "independence_family"],
+            sort=True,
+            as_index=False,
+            dropna=False,
+        )
+        .agg(**aggregations)
+        .sort_values([*OOF_KEYS, "independence_family"], kind="stable")
+        .reset_index(drop=True)
+    )
+
+    raw_ceiling = consensus_contract.get("family_uv_dispersion_ceiling_mps")
+    ceiling = float(raw_ceiling) if raw_ceiling is not None else None
+    frozen_readiness = contract.get("external_consensus", {})
+    if not isinstance(frozen_readiness, Mapping):
+        raise ValueError("external_consensus readiness must be a mapping")
+    output: list[dict[str, Any]] = []
+    grouped_votes = {
+        key if isinstance(key, tuple) else (key,): group
+        for key, group in family_votes.groupby(list(OOF_KEYS), sort=False)
+    }
+    for key in base_keys.itertuples(index=False, name=None):
+        votes = grouped_votes.get(tuple(key), family_votes.iloc[0:0])
+        observed_count = int(votes["independence_family"].nunique())
+        target_readiness = frozen_readiness.get(str(key[0]))
+        if target_readiness is not None:
+            if not isinstance(target_readiness, Mapping):
+                raise ValueError("target external_consensus readiness must be a mapping")
+            frozen_count = target_readiness.get("independent_family_vote_count")
+            frozen_state = target_readiness.get("state")
+            if type(frozen_count) is not int or frozen_count < 0:
+                raise ValueError("frozen independent family vote count is invalid")
+            if frozen_state not in {READY, INDEPENDENT_CONSENSUS_UNAVAILABLE}:
+                raise ValueError("frozen external consensus state is invalid")
+            count = min(observed_count, frozen_count)
+            forced_unavailable = frozen_state == INDEPENDENT_CONSENSUS_UNAVAILABLE
+        else:
+            count = observed_count
+            forced_unavailable = False
+        row: dict[str, Any] = dict(zip(OOF_KEYS, key, strict=True))
+        row["independent_family_vote_count"] = count
+        row["observed_independent_family_vote_count"] = observed_count
+        row["family_votes"] = "|".join(
+            sorted(votes["independence_family"].astype(str).unique())
+        )
+        if count < 2 or forced_unavailable:
+            row.update(
+                {
+                    "consensus_u10": np.nan,
+                    "consensus_v10": np.nan,
+                    "consensus_spatial_sd_ws10": np.nan,
+                    "family_uv_dispersion_mps": np.nan,
+                    "consensus_state": INDEPENDENT_CONSENSUS_UNAVAILABLE,
+                }
+            )
+        else:
+            consensus_u = float(votes["u10"].median())
+            consensus_v = float(votes["v10"].median())
+            dispersion = float(
+                np.hypot(
+                    votes["u10"].to_numpy(dtype=float) - consensus_u,
+                    votes["v10"].to_numpy(dtype=float) - consensus_v,
+                ).max()
+            )
+            spatial_sd = (
+                float(votes["spatial_sd_ws10"].median())
+                if "spatial_sd_ws10" in votes
+                and votes["spatial_sd_ws10"].notna().any()
+                else np.nan
+            )
+            row.update(
+                {
+                    "consensus_u10": consensus_u,
+                    "consensus_v10": consensus_v,
+                    "consensus_spatial_sd_ws10": spatial_sd,
+                    "family_uv_dispersion_mps": dispersion,
+                    "consensus_state": (
+                        READY
+                        if ceiling is not None and dispersion <= ceiling
+                        else LOW_CONFIDENCE
+                    ),
+                }
+            )
+        output.append(row)
+    return pd.DataFrame(output)
+
+
+def _direction_difference_deg(
+    u_first: np.ndarray,
+    v_first: np.ndarray,
+    u_second: np.ndarray,
+    v_second: np.ndarray,
+) -> np.ndarray:
+    first = np.degrees(np.arctan2(v_first, u_first))
+    second = np.degrees(np.arctan2(v_second, u_second))
+    return np.abs((first - second + 180.0) % 360.0 - 180.0)
+
+
+def source_distance_to_consensus(
+    source_rows: pd.DataFrame,
+    consensus: pd.DataFrame,
+    stage_contract: Mapping[str, Any],
+) -> pd.DataFrame:
+    """Score GFS and LDAPS against external consensus with frozen 10m terms."""
+
+    if not isinstance(source_rows, pd.DataFrame) or not isinstance(
+        consensus, pd.DataFrame
+    ):
+        raise TypeError("source_rows and consensus must be DataFrames")
+    _reject_teacher_columns(source_rows, "source distance")
+    _reject_teacher_columns(consensus, "external consensus distance")
+    source_required = {*OOF_KEYS, "source", "u10", "v10"}
+    consensus_required = {
+        *OOF_KEYS,
+        "consensus_u10",
+        "consensus_v10",
+        "consensus_state",
+    }
+    missing_source = source_required.difference(source_rows.columns)
+    missing_consensus = consensus_required.difference(consensus.columns)
+    if missing_source:
+        raise ValueError(f"source distance rows are missing columns: {sorted(missing_source)}")
+    if missing_consensus:
+        raise ValueError(
+            f"external consensus is missing columns: {sorted(missing_consensus)}"
+        )
+    sources = source_rows.copy(deep=True)
+    external = consensus.copy(deep=True)
+    for frame in (sources, external):
+        frame["forecast_kst_dtm"] = pd.to_datetime(
+            frame["forecast_kst_dtm"], errors="raise"
+        ).astype("datetime64[us]")
+    sources["source"] = sources["source"].astype(str).str.upper()
+    if not sources["source"].isin(("LDAPS", "GFS")).all():
+        unknown = sorted(set(sources["source"]).difference({"LDAPS", "GFS"}))
+        raise ValueError(f"source distance contains an unknown source: {unknown}")
+    if sources.duplicated([*OOF_KEYS, "source"]).any():
+        raise ValueError("source distance contains duplicate source keys")
+    if external.duplicated(list(OOF_KEYS)).any():
+        raise ValueError("external consensus contains duplicate OOF keys")
+    source_counts = sources.groupby(list(OOF_KEYS))["source"].nunique()
+    if not source_counts.eq(2).all():
+        raise ValueError("source distance requires one LDAPS and GFS row per key")
+    source_keys = sources.loc[:, OOF_KEYS].drop_duplicates().sort_values(
+        list(OOF_KEYS), kind="stable"
+    ).reset_index(drop=True)
+    consensus_keys = external.loc[:, OOF_KEYS].sort_values(
+        list(OOF_KEYS), kind="stable"
+    ).reset_index(drop=True)
+    if not source_keys.equals(consensus_keys):
+        raise ValueError("source and external consensus OOF keys differ")
+
+    working = sources.merge(
+        external,
+        on=list(OOF_KEYS),
+        how="left",
+        sort=False,
+        validate="many_to_one",
+    )
+    numeric_columns = ["u10", "v10", "consensus_u10", "consensus_v10"]
+    for column in numeric_columns:
+        working[column] = pd.to_numeric(working[column], errors="coerce")
+    ready = working["consensus_state"].astype(str).eq(READY)
+    if not np.isfinite(working.loc[ready, numeric_columns].to_numpy(dtype=float)).all():
+        raise ValueError("READY source distance rows require finite canonical 10m U/V")
+    source_speed = np.hypot(working["u10"], working["v10"])
+    consensus_speed = np.hypot(
+        working["consensus_u10"], working["consensus_v10"]
+    )
+    direction_gap = _direction_difference_deg(
+        working["u10"].to_numpy(dtype=float),
+        working["v10"].to_numpy(dtype=float),
+        working["consensus_u10"].to_numpy(dtype=float),
+        working["consensus_v10"].to_numpy(dtype=float),
+    )
+    minimum_speed = np.minimum(source_speed, consensus_speed)
+    direction_on = minimum_speed.ge(2.0)
+    working["uv_gap"] = np.hypot(
+        working["u10"] - working["consensus_u10"],
+        working["v10"] - working["consensus_v10"],
+    )
+    working["speed_gap"] = (source_speed - consensus_speed).abs()
+    working["direction_gap_deg"] = direction_gap
+    working["direction_on"] = direction_on
+    working["direction_term"] = np.where(direction_on, direction_gap / 180.0, 0.0)
+    working["minimum_wind_speed"] = minimum_speed
+    if "spatial_sd_ws10" in working and "consensus_spatial_sd_ws10" in working:
+        source_sd = pd.to_numeric(working["spatial_sd_ws10"], errors="coerce")
+        consensus_sd = pd.to_numeric(
+            working["consensus_spatial_sd_ws10"], errors="coerce"
+        )
+        working["dispersion_gap"] = (source_sd - consensus_sd).abs()
+    else:
+        working["dispersion_gap"] = np.nan
+    working["gap_available"] = ready
+    scored = score_physical_gap(working, stage_contract)
+
+    detail_columns = {
+        "physical_gap_score": "d",
+        "active_weight_sum": "active_weight_sum",
+        "direction_on": "direction_on",
+        "uv_gap": "uv_gap",
+        "speed_gap": "speed_gap",
+        "direction_gap_deg": "direction_gap_deg",
+        "dispersion_gap": "dispersion_gap",
+    }
+    result = source_keys.copy()
+    for source in ("LDAPS", "GFS"):
+        prefix = source.lower()
+        selected = scored.loc[scored["source"].eq(source), [*OOF_KEYS, *detail_columns]].copy()
+        selected.rename(
+            columns={column: f"{prefix}_{suffix}" for column, suffix in detail_columns.items()},
+            inplace=True,
+        )
+        result = result.merge(
+            selected,
+            on=list(OOF_KEYS),
+            how="left",
+            sort=False,
+            validate="one_to_one",
+        )
+    result.rename(columns={"ldaps_d": "d_ldaps", "gfs_d": "d_gfs"}, inplace=True)
+    return result
+
+
+def _finite_nonnegative_number(value: object, label: str) -> float:
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError(f"{label} must be numeric")
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError) as error:
+        raise TypeError(f"{label} must be numeric") from error
+    if not np.isfinite(numeric) or numeric < 0.0:
+        raise ValueError(f"{label} must be finite and nonnegative")
+    return numeric
+
+
+def softmax_source_support(
+    d_ldaps: float,
+    d_gfs: float,
+    temperature: float,
+) -> tuple[float, float]:
+    """Return stable, normalized source support from nonnegative distances."""
+
+    ldaps = _finite_nonnegative_number(d_ldaps, "LDAPS distance")
+    gfs = _finite_nonnegative_number(d_gfs, "GFS distance")
+    tau = _finite_nonnegative_number(temperature, "temperature")
+    if tau == 0.0:
+        raise ValueError("temperature must be positive")
+    logits = np.array([-ldaps / tau, -gfs / tau], dtype=float)
+    weights = np.exp(logits - logits.max())
+    weights /= weights.sum()
+    return float(weights[0]), float(weights[1])
+
+
+def _validated_support(support: object) -> tuple[float, float]:
+    if not isinstance(support, (tuple, list)) or len(support) != 2:
+        raise TypeError("source support must contain LDAPS and GFS weights")
+    ldaps = _finite_nonnegative_number(support[0], "LDAPS support")
+    gfs = _finite_nonnegative_number(support[1], "GFS support")
+    if not np.isclose(ldaps + gfs, 1.0, rtol=0.0, atol=1e-12):
+        raise ValueError("source support weights must sum to one")
+    return ldaps, gfs
+
+
+def _arbitration_component_weights(
+    policy: str,
+    support: tuple[float, float],
+    intervention_fraction: float,
+) -> dict[str, float]:
+    if policy not in ARBITRATION_POLICIES:
+        raise ValueError(f"unknown arbitration policy: {policy!r}")
+    ldaps_support, gfs_support = _validated_support(support)
+    fraction = _finite_nonnegative_number(
+        intervention_fraction, "intervention fraction"
+    )
+    if fraction > 1.0:
+        raise ValueError("intervention fraction must be in [0, 1]")
+    weights = {role: 0.0 for role in LGB_ROLES}
+    if policy == "SOURCE_ONLY_ARBITRATION":
+        weights[ANCHOR_LGB_ROLE] = 1.0 - fraction
+        weights["P_ldaps_lgb"] = fraction * ldaps_support
+        weights["P_gfs_lgb"] = fraction * gfs_support
+    elif policy == "EXTERNAL_ASSISTED_ARBITRATION":
+        weights[ANCHOR_LGB_ROLE] = 1.0 - fraction
+        weights["P_ldaps_ext_lgb"] = fraction * ldaps_support
+        weights["P_gfs_ext_lgb"] = fraction * gfs_support
+        weights["P_ext_only_lgb"] = 0.0
+    elif policy == "FIXED_EXTERNAL_BLEND_CONTROL":
+        weights[ANCHOR_LGB_ROLE] = 1.0 - fraction
+        weights["P_ext_only_lgb"] = fraction
+    else:
+        if not np.isclose(fraction, 1.0, rtol=0.0, atol=0.0):
+            raise ValueError("nearest-source hard switch intervention fraction must be 1")
+        selected_role = "P_ldaps_lgb" if ldaps_support >= gfs_support else "P_gfs_lgb"
+        weights[selected_role] = 1.0
+    values = np.array(list(weights.values()), dtype=float)
+    if (values < 0.0).any() or not np.isclose(
+        values.sum(), 1.0, rtol=0.0, atol=1e-12
+    ):
+        raise ValueError("LGB component weights must be nonnegative and sum to one")
+    return weights
+
+
+def arbitrated_lgb_prediction(
+    policy: str,
+    predictions: Mapping[str, pd.Series],
+    support: tuple[float, float],
+    intervention_fraction: float,
+) -> pd.Series:
+    """Combine only LightGBM component predictions under one frozen policy."""
+
+    if not isinstance(predictions, Mapping) or not predictions:
+        raise TypeError("predictions must be a role-to-Series mapping")
+    unknown = sorted(set(map(str, predictions)).difference(LGB_ROLES))
+    if unknown:
+        raise ValueError(f"predictions contain a non-LGB role: {unknown}")
+    weights = _arbitration_component_weights(
+        str(policy), support, intervention_fraction
+    )
+    required_roles = {role for role, weight in weights.items() if weight > 0.0}
+    missing = sorted(required_roles.difference(predictions))
+    if missing:
+        raise ValueError(f"arbitration predictions are missing roles: {missing}")
+    reference: pd.Index | None = None
+    result: pd.Series | None = None
+    for role in sorted(required_roles):
+        candidate = predictions[role]
+        if not isinstance(candidate, pd.Series):
+            raise TypeError(f"{role} prediction must be a Series")
+        if reference is None:
+            reference = candidate.index
+            result = pd.Series(0.0, index=reference, dtype=float)
+        elif not candidate.index.equals(reference):
+            raise ValueError(f"{role} prediction index differs from other LGB roles")
+        values = pd.to_numeric(candidate, errors="coerce").to_numpy(dtype=float)
+        if not np.isfinite(values).all():
+            raise ValueError(f"{role} contains a non-finite prediction")
+        assert result is not None
+        result = result.add(pd.Series(values, index=reference) * weights[role])
+    if result is None:
+        raise ValueError("arbitration has no weighted LGB predictions")
+    result.name = "prediction"
+    return result
+
+
+def _routing_catalog() -> dict[str, Any]:
+    try:
+        catalog = json.loads(ROUTING_CATALOG_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"frozen routing catalog is unavailable: {error}") from error
+    if not isinstance(catalog, dict) or catalog.get("version") != "gbdt_v7_routing_catalog_v1":
+        raise ValueError("frozen routing catalog version is invalid")
+    if catalog.get("final_delta_cap_capacity_fraction") != MAX_CAP_FRACTION:
+        raise ValueError("routing catalog delta cap differs from the frozen contract")
+    if catalog.get("r_max") != {
+        "kpx_group_1": 1.0,
+        "kpx_group_2": 0.8,
+        "kpx_group_3": 1.0,
+    }:
+        raise ValueError("routing catalog r_max differs from the frozen contract")
+    policies = catalog.get("policy_families")
+    if not isinstance(policies, dict) or set(policies) != set(ARBITRATION_POLICIES):
+        raise ValueError("routing catalog policy families are invalid")
+    return catalog
+
+
+def _validated_catalog_option(
+    catalog_option: Mapping[str, Any], catalog: Mapping[str, Any]
+) -> tuple[str, float | None, float]:
+    if not isinstance(catalog_option, Mapping):
+        raise TypeError("catalog_option must be a mapping")
+    policy = catalog_option.get("policy_family")
+    if not isinstance(policy, str) or policy not in ARBITRATION_POLICIES:
+        raise ValueError(f"unknown policy_family in catalog option: {policy!r}")
+    if policy == "FIXED_EXTERNAL_BLEND_CONTROL":
+        expected_keys = {"policy_family", "alpha"}
+        if set(catalog_option) != expected_keys:
+            raise ValueError("fixed-blend catalog option has invalid keys")
+        alpha = _finite_nonnegative_number(catalog_option["alpha"], "alpha")
+        if alpha not in catalog["policy_families"][policy]["alpha_grid"]:
+            raise ValueError("alpha is outside the frozen catalog grid")
+        return policy, None, alpha
+    if policy == "NEAREST_SOURCE_HARD_SWITCH":
+        if set(catalog_option) != {"policy_family"}:
+            raise ValueError("hard-switch catalog option has invalid keys")
+        return policy, 1.0, 1.0
+    expected_keys = {"policy_family", "temperature", "intervention_fraction"}
+    if set(catalog_option) != expected_keys:
+        raise ValueError("arbitration catalog option has invalid keys")
+    temperature = _finite_nonnegative_number(
+        catalog_option["temperature"], "temperature"
+    )
+    if temperature not in catalog["temperature_grid"]:
+        raise ValueError("temperature is outside the frozen catalog grid")
+    fraction = _finite_nonnegative_number(
+        catalog_option["intervention_fraction"], "intervention fraction"
+    )
+    if fraction not in catalog["intervention_fraction_grid"]:
+        raise ValueError("intervention fraction is outside the frozen catalog grid")
+    return policy, temperature, fraction
+
+
+def _normalized_arbitration_rows(
+    rows: pd.DataFrame, anchor: pd.DataFrame
+) -> pd.DataFrame:
+    if not isinstance(rows, pd.DataFrame):
+        raise TypeError("arbitration rows must be a DataFrame")
+    _reject_teacher_columns(rows, "arbitration")
+    required = {
+        *OOF_KEYS,
+        "ldaps_state",
+        "gfs_state",
+        "high_gap_trigger",
+        "independent_family_vote_count",
+        "consensus_state",
+        "d_ldaps",
+        "d_gfs",
+    }
+    missing = required.difference(rows.columns)
+    if missing:
+        raise ValueError(f"arbitration rows are missing columns: {sorted(missing)}")
+    result = rows.copy(deep=True)
+    result["forecast_kst_dtm"] = pd.to_datetime(
+        result["forecast_kst_dtm"], errors="raise"
+    ).astype("datetime64[us]")
+    if result.duplicated(list(OOF_KEYS)).any():
+        raise ValueError("arbitration rows contain duplicate OOF keys")
+    result.sort_values(list(OOF_KEYS), kind="stable", inplace=True)
+    result.reset_index(drop=True, inplace=True)
+    if not result.loc[:, OOF_KEYS].equals(anchor.loc[:, OOF_KEYS]):
+        raise ValueError("arbitration OOF keys differ from the anchor")
+    for column in ("ldaps_state", "gfs_state"):
+        if not result[column].isin(SOURCE_STATES).all():
+            raise ValueError(f"arbitration has an unknown {column}")
+    trigger_is_boolean = result["high_gap_trigger"].map(
+        lambda value: isinstance(value, (bool, np.bool_))
+    )
+    if not trigger_is_boolean.all():
+        raise TypeError("high_gap_trigger must be a boolean")
+    valid_states = {READY, LOW_CONFIDENCE, INDEPENDENT_CONSENSUS_UNAVAILABLE}
+    if not result["consensus_state"].astype(str).isin(valid_states).all():
+        raise ValueError("arbitration has an unknown consensus_state")
+    valid_counts = result["independent_family_vote_count"].map(
+        lambda value: type(value) is int and value >= 0
+    )
+    if not valid_counts.all():
+        raise TypeError("independent_family_vote_count must be a nonnegative integer")
+    for column in ("d_ldaps", "d_gfs"):
+        result[column] = pd.to_numeric(result[column], errors="coerce")
+    ready = result["consensus_state"].eq(READY)
+    if (result.loc[ready, "independent_family_vote_count"] < 2).any():
+        raise ValueError("READY consensus requires at least two independent families")
+    unavailable = result["consensus_state"].eq(INDEPENDENT_CONSENSUS_UNAVAILABLE)
+    if (result.loc[unavailable, "independent_family_vote_count"] >= 2).any():
+        raise ValueError("unavailable consensus cannot have two independent families")
+    return result
+
+
+def apply_arbitration(
+    rows: pd.DataFrame,
+    catalog_option: Mapping[str, Any],
+    anchors: Mapping[str, pd.DataFrame],
+    experts: Mapping[str, pd.DataFrame],
+) -> pd.DataFrame:
+    """Apply one frozen policy only on ready, high-gap, both-usable rows."""
+
+    catalog = _routing_catalog()
+    policy, temperature, requested_fraction = _validated_catalog_option(
+        catalog_option, catalog
+    )
+    ensemble, anchor_lgb = _normalized_anchors(anchors)
+    decisions = _normalized_arbitration_rows(rows, ensemble)
+    if not isinstance(experts, Mapping):
+        raise TypeError("experts must be a role-to-DataFrame mapping")
+    unknown_roles = sorted(set(map(str, experts)).difference(EXPERT_ROLES))
+    if unknown_roles:
+        raise ValueError(
+            "experts may contain only standalone LGB roles; "
+            f"invalid={unknown_roles}"
+        )
+    policy_roles = {
+        "SOURCE_ONLY_ARBITRATION": {"P_ldaps_lgb", "P_gfs_lgb"},
+        "EXTERNAL_ASSISTED_ARBITRATION": {
+            "P_ldaps_ext_lgb",
+            "P_gfs_ext_lgb",
+        },
+        "FIXED_EXTERNAL_BLEND_CONTROL": {"P_ext_only_lgb"},
+        "NEAREST_SOURCE_HARD_SWITCH": {"P_ldaps_lgb", "P_gfs_lgb"},
+    }[policy]
+    eligible_to_apply = (
+        decisions["ldaps_state"].eq("usable")
+        & decisions["gfs_state"].eq("usable")
+        & decisions["high_gap_trigger"].eq(True)
+        & decisions["independent_family_vote_count"].ge(2)
+        & decisions["consensus_state"].eq(READY)
+    )
+    required_policy_roles = policy_roles if eligible_to_apply.any() else set()
+    missing_roles = sorted(required_policy_roles.difference(experts))
+    if missing_roles:
+        raise ValueError(f"arbitration expert coverage is unavailable: {missing_roles}")
+    prediction_series: dict[str, pd.Series] = {
+        ANCHOR_LGB_ROLE: pd.Series(
+            anchor_lgb["prediction"].to_numpy(dtype=float), index=anchor_lgb.index
+        )
+    }
+    for role in sorted(required_policy_roles):
+        expert = _normalized_oof(experts[role], role)
+        _assert_same_oof_contract(anchor_lgb, expert, role)
+        prediction_series[role] = pd.Series(
+            expert["prediction"].to_numpy(dtype=float), index=anchor_lgb.index
+        )
+
+    weights = pd.DataFrame(0.0, index=decisions.index, columns=sorted(LGB_ROLES))
+    supports = pd.DataFrame(
+        np.nan, index=decisions.index, columns=["support_ldaps", "support_gfs"]
+    )
+    intervention = pd.Series(0.0, index=decisions.index, dtype=float)
+    applied = pd.Series(False, index=decisions.index, dtype=bool)
+    no_op_reason = pd.Series("", index=decisions.index, dtype=object)
+    for position, row in decisions.iterrows():
+        both_usable = row["ldaps_state"] == "usable" and row["gfs_state"] == "usable"
+        if not both_usable:
+            reason = "PRIMARY_SOURCE_NOT_BOTH_USABLE"
+        elif not bool(row["high_gap_trigger"]):
+            reason = "GAP_SMALL"
+        elif (
+            int(row["independent_family_vote_count"]) < 2
+            or row["consensus_state"] == INDEPENDENT_CONSENSUS_UNAVAILABLE
+        ):
+            reason = INDEPENDENT_CONSENSUS_UNAVAILABLE
+        elif row["consensus_state"] == LOW_CONFIDENCE:
+            reason = LOW_CONFIDENCE
+        else:
+            reason = ""
+        if reason:
+            weights.loc[position, ANCHOR_LGB_ROLE] = 1.0
+            no_op_reason.loc[position] = reason
+            continue
+
+        if policy == "FIXED_EXTERNAL_BLEND_CONTROL":
+            support = (0.5, 0.5)
+            fraction = requested_fraction
+        else:
+            support = softmax_source_support(
+                row["d_ldaps"], row["d_gfs"], float(temperature)
+            )
+            fraction = (
+                1.0
+                if policy == "NEAREST_SOURCE_HARD_SWITCH"
+                else min(
+                    requested_fraction,
+                    float(catalog["r_max"][str(row["target"])]),
+                )
+            )
+            supports.loc[position] = support
+        row_weights = _arbitration_component_weights(policy, support, fraction)
+        weights.loc[position] = row_weights
+        intervention.loc[position] = fraction
+        applied.loc[position] = True
+
+    component_values: dict[str, pd.Series] = {ANCHOR_LGB_ROLE: prediction_series[ANCHOR_LGB_ROLE]}
+    component_values.update(prediction_series)
+    routed_prediction = pd.Series(0.0, index=decisions.index, dtype=float)
+    for role in weights.columns:
+        if role not in component_values:
+            if weights[role].ne(0.0).any():
+                raise ValueError(f"weighted arbitration role is unavailable: {role}")
+            continue
+        routed_prediction = routed_prediction.add(
+            component_values[role] * weights[role]
+        )
+    routed_lgb = anchor_lgb.copy()
+    routed_lgb["prediction"] = routed_prediction.to_numpy(dtype=float)
+    uncapped = fixed_slot_predictions(
+        ensemble,
+        anchor_lgb,
+        routed_lgb,
+        slot_weights=FROZEN_LGB_SLOT_WEIGHTS,
+    )
+    final = lgb_slot_prediction(
+        ensemble,
+        anchor_lgb,
+        routed_lgb,
+        cap_fraction=float(catalog["final_delta_cap_capacity_fraction"]),
+    )
+
+    policy_contract = catalog["policy_families"][policy]
+    promotion_eligible = bool(policy_contract["promotion_eligible"])
+    submission_eligible = bool(
+        policy_contract.get("submission_eligible", promotion_eligible)
+    )
+    result = decisions.copy()
+    result.insert(len(OOF_KEYS), "artifact_type", "arbitration")
+    result["policy_family"] = policy
+    result["promotion_eligible"] = promotion_eligible
+    result["submission_eligible"] = submission_eligible
+    result["arbitration_applied"] = applied
+    result["no_op_reason"] = no_op_reason
+    result["support_ldaps"] = supports["support_ldaps"]
+    result["support_gfs"] = supports["support_gfs"]
+    result["intervention_fraction"] = intervention
+    for role in sorted(LGB_ROLES):
+        result[f"lgb_component_weight_{role}"] = weights[role]
+    result["direct_ext_only_weight"] = weights["P_ext_only_lgb"]
+    slot_weight = result["target"].map(FROZEN_LGB_SLOT_WEIGHTS).astype(float)
+    result["full_anchor_retention_weight"] = (
+        1.0 - slot_weight * (1.0 - weights[ANCHOR_LGB_ROLE])
+    )
+    for role in sorted(EXPERT_ROLES):
+        result[f"full_effective_weight_{role}"] = slot_weight * weights[role]
+    result["capacity"] = ensemble["capacity"].to_numpy(dtype=float)
+    result["anchor_prediction"] = ensemble["prediction"].to_numpy(dtype=float)
+    result["anchor_lgb_prediction"] = anchor_lgb["prediction"].to_numpy(dtype=float)
+    result["routed_lgb_prediction"] = routed_lgb["prediction"].to_numpy(dtype=float)
+    result["uncapped_prediction_delta_kwh"] = (
+        uncapped["prediction"].to_numpy(dtype=float)
+        - ensemble["prediction"].to_numpy(dtype=float)
+    )
+    result["prediction"] = final["prediction"].to_numpy(dtype=float)
+    result["prediction_delta_kwh"] = (
+        result["prediction"] - result["anchor_prediction"]
+    )
+    if not result.loc[~applied, "prediction"].equals(
+        result.loc[~applied, "anchor_prediction"]
+    ):
+        raise ValueError("arbitration no-op failed exact V3 anchor parity")
+    return result
+
+
 __all__ = [
+    "apply_arbitration",
+    "arbitrated_lgb_prediction",
     "build_natural_fallback_rows",
     "build_synthetic_fallback_rows",
+    "external_family_consensus",
     "lgb_slot_prediction",
     "missingness_route",
     "select_role_prediction",
+    "softmax_source_support",
+    "source_distance_to_consensus",
 ]
