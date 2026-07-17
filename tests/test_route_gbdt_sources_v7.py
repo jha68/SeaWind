@@ -435,6 +435,26 @@ def test_natural_missingness_rejects_mixed_unknown_sources_before_pivot():
         )
 
 
+def test_natural_missingness_rejects_bool_like_integer_fallback_flags():
+    anchor, anchor_lgb, experts = _routing_inputs()
+    availability = _availability(anchor)
+    availability["external_fallback_usable"] = availability[
+        "external_fallback_usable"
+    ].astype(object)
+    availability.loc[
+        availability["source"].eq("GFS")
+        & availability["target"].eq("kpx_group_1"),
+        "external_fallback_usable",
+    ] = 1
+
+    with pytest.raises(TypeError, match="boolean"):
+        build_natural_fallback_rows(
+            availability,
+            experts,
+            {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
+        )
+
+
 @pytest.mark.parametrize("teacher_column", ["actual", "residual", "teacher_score"])
 def test_natural_missingness_route_decisions_reject_teacher_columns(
     teacher_column,
@@ -458,9 +478,7 @@ def test_natural_and_synthetic_fallback_artifacts_are_distinct():
         {"P_anchor": anchor, "P_both_lgb": anchor_lgb},
     )
     replay = anchor_lgb.assign(prediction=500.0, masked_source="GFS")
-    blocks = pd.DataFrame(
-        [_mask_block(anchor.itertuples(index=False).__next__())]
-    )
+    blocks = pd.DataFrame([_mask_block(row) for row in anchor.itertuples(index=False)])
 
     synthetic = build_synthetic_fallback_rows(
         blocks,
@@ -481,6 +499,37 @@ def test_natural_and_synthetic_fallback_artifacts_are_distinct():
     assert synthetic.loc[0, "block_length_hours"] == 1
     assert synthetic.loc[0, "grid_pattern"] == (("g0",),)
     assert synthetic.loc[0, "evaluation_fold_id"] == "G12-F1"
+
+
+def test_synthetic_fallback_rejects_incomplete_task6_bundle_scope():
+    anchor, anchor_lgb, experts = _routing_inputs()
+    blocks = pd.DataFrame(
+        [_mask_block(anchor.itertuples(index=False).__next__())]
+    )
+    replay = anchor_lgb.assign(masked_source="GFS")
+
+    with pytest.raises(ValueError, match="SYNTHETIC_BASELINE_UNAVAILABLE"):
+        build_synthetic_fallback_rows(
+            blocks,
+            experts,
+            replay,
+            _anchors_with_parity(anchor, anchor_lgb),
+        )
+
+
+def test_synthetic_fallback_rejects_forbidden_unselected_expert_roles():
+    anchor, anchor_lgb, experts = _routing_inputs()
+    experts["P_anchor"] = anchor.copy()
+    blocks = pd.DataFrame([_mask_block(row) for row in anchor.itertuples(index=False)])
+    replay = anchor_lgb.assign(masked_source="GFS")
+
+    with pytest.raises(ValueError, match="standalone LGB roles"):
+        build_synthetic_fallback_rows(
+            blocks,
+            experts,
+            replay,
+            _anchors_with_parity(anchor, anchor_lgb),
+        )
 
 
 def test_synthetic_fallback_requires_one_masked_source_per_payload():

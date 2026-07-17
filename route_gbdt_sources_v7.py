@@ -352,6 +352,11 @@ def _natural_route_rows(
         raise ValueError("availability contains duplicate primary-source rows")
     if rows.empty:
         raise ValueError("availability contains no primary-source rows")
+    fallback_is_boolean = rows["external_fallback_usable"].map(
+        lambda value: isinstance(value, (bool, np.bool_))
+    )
+    if not fallback_is_boolean.all():
+        raise TypeError("external_fallback_usable must be a boolean")
     external_count = rows.groupby(list(OOF_KEYS), sort=False)[
         "external_fallback_usable"
     ].nunique(dropna=False)
@@ -648,6 +653,21 @@ def build_synthetic_fallback_rows(
             f"{SYNTHETIC_BASELINE_UNAVAILABLE}: "
             "synthetic payload must contain exactly one masked source"
         )
+    mask_scope = set(
+        masks[["target", "fold_id", "masked_source"]].itertuples(
+            index=False, name=None
+        )
+    )
+    replay_scope = set(
+        replay[["target", "fold_id", "masked_source"]].itertuples(
+            index=False, name=None
+        )
+    )
+    if mask_scope != replay_scope:
+        raise ValueError(
+            f"{SYNTHETIC_BASELINE_UNAVAILABLE}: "
+            "Task 6 mask block and masked prediction scopes differ"
+        )
     mask_source = masks.loc[:, [*OOF_KEYS, "masked_source"]].merge(
         replay.loc[:, [*OOF_KEYS, "masked_source"]],
         on=list(OOF_KEYS),
@@ -688,6 +708,14 @@ def build_synthetic_fallback_rows(
     )
     if not isinstance(expert_predictions, Mapping):
         raise TypeError("expert_predictions must be a role-to-DataFrame mapping")
+    invalid_expert_roles = sorted(
+        set(map(str, expert_predictions)).difference(EXPERT_ROLES)
+    )
+    if invalid_expert_roles:
+        raise ValueError(
+            "expert_predictions may contain only standalone LGB roles; "
+            f"invalid={invalid_expert_roles}"
+        )
     missing_expert_roles = sorted(selected_expert_roles.difference(expert_predictions))
     if missing_expert_roles:
         raise ValueError(
