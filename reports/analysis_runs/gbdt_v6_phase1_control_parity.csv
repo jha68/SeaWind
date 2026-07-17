@@ -1,0 +1,18 @@
+﻿check,max_abs_delta,tolerance,passed,detail
+oof_keys,0.0,1e-12,True,control_rows=48265 anchor_rows=48265
+oof_actual,0.0,1e-12,True,
+oof_prediction,1.5643308870494366e-10,1e-09,True,
+fold_keys,0.0,1e-12,True,
+fold_official_one_minus_nmae,0.0,1e-12,True,
+fold_official_ficr,0.0,1e-12,True,
+fold_official_score,0.0,1e-12,True,
+feature_schema_kpx_group_1,0.0,1e-12,True,control=e1cac4ff41042c86573c368343390611ef2627ca6be696abcf7528afa4207856 anchor=e1cac4ff41042c86573c368343390611ef2627ca6be696abcf7528afa4207856
+feature_schema_kpx_group_2,0.0,1e-12,True,control=79df64c9cbb932a927f58060b092dfa2f1ce943c7e70ceb34ce6a5812bcbbe3a anchor=79df64c9cbb932a927f58060b092dfa2f1ce943c7e70ceb34ce6a5812bcbbe3a
+feature_schema_kpx_group_3,0.0,1e-12,True,control=89861904c14e9eafdae27a14e856cddcd46bd9de7be3ec591c976aa79f769373 anchor=89861904c14e9eafdae27a14e856cddcd46bd9de7be3ec591c976aa79f769373
+candidate_semantics,0.0,1e-12,True,
+actual_model_objectives,0.0,1e-12,True,
+oof_key_fingerprint,0.0,1e-12,True,
+submission_keys,0.0,1e-12,True,
+submission_kpx_group_1,1.0913936421275139e-11,1e-09,True,
+submission_kpx_group_2,3.637978807091713e-11,1e-09,True,
+submission_kpx_group_3,2.000888343900442e-11,1e-09,True,

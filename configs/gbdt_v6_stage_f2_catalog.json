@@ -1,0 +1,95 @@
+{
+  "version": "gbdt_v6_stage_f2_catalog_v1",
+  "execution_catalog_sha256": "242765464ae1e18bed5f1f285d13f96fbe5749c0663e1091d91fd25ab86a5578",
+  "local_experiment_only": true,
+  "submission_authorized": false,
+  "generated_at_utc": "2026-07-17T02:54:47.340924+00:00",
+  "evaluation_fold": "F2",
+  "history_folds": [
+    "F1"
+  ],
+  "selected": [
+    {
+      "candidate": "gbdt_v6_lgb_gefs_mean",
+      "block_id": "gefs_mean",
+      "target": "kpx_group_1",
+      "source_family": "GEFS",
+      "history_official_score_delta": 0.006646673432482597,
+      "history_ficr_delta": 0.010294226639951776,
+      "catalog_order": 0
+    },
+    {
+      "candidate": "gbdt_v6_lgb_kma_safe",
+      "block_id": "kma_safe",
+      "target": "kpx_group_1",
+      "source_family": "KMA",
+      "history_official_score_delta": 0.0020258590140556088,
+      "history_ficr_delta": 0.0036313896807009804,
+      "catalog_order": 3
+    },
+    {
+      "candidate": "gbdt_v6_lgb_terrain_direction",
+      "block_id": "terrain_direction",
+      "target": "kpx_group_1",
+      "source_family": "terrain",
+      "history_official_score_delta": 0.0037854419563205788,
+      "history_ficr_delta": 0.007143833287269641,
+      "catalog_order": 5
+    },
+    {
+      "candidate": "gbdt_v6_lgb_gefs_cross_source",
+      "block_id": "gefs_cross_source",
+      "target": "kpx_group_2",
+      "source_family": "GEFS",
+      "history_official_score_delta": 0.0001572535812524034,
+      "history_ficr_delta": -0.00020028156210760706,
+      "catalog_order": 2
+    },
+    {
+      "candidate": "gbdt_v6_lgb_kma_safe",
+      "block_id": "kma_safe",
+      "target": "kpx_group_2",
+      "source_family": "KMA",
+      "history_official_score_delta": 0.000687849660008677,
+      "history_ficr_delta": 0.00048736268676374817,
+      "catalog_order": 3
+    },
+    {
+      "candidate": "gbdt_v6_lgb_g3_ecmwf_det",
+      "block_id": "ecmwf_det_g3",
+      "target": "kpx_group_3",
+      "source_family": "ECMWF",
+      "history_official_score_delta": 0.004685038956478871,
+      "history_ficr_delta": 0.005138661572184677,
+      "catalog_order": 6
+    },
+    {
+      "candidate": "gbdt_v6_lgb_gefs_spread",
+      "block_id": "gefs_spread",
+      "target": "kpx_group_3",
+      "source_family": "GEFS",
+      "history_official_score_delta": 0.00047997496102847315,
+      "history_ficr_delta": 0.0011326369553477378,
+      "catalog_order": 1
+    },
+    {
+      "candidate": "gbdt_v6_lgb_kma_safe",
+      "block_id": "kma_safe",
+      "target": "kpx_group_3",
+      "source_family": "KMA",
+      "history_official_score_delta": 0.0025231144845315745,
+      "history_ficr_delta": 0.004445069071797175,
+      "catalog_order": 3
+    },
+    {
+      "candidate": "gbdt_v6_lgb_terrain_direction",
+      "block_id": "terrain_direction",
+      "target": "kpx_group_3",
+      "source_family": "terrain",
+      "history_official_score_delta": 0.0021410456934467526,
+      "history_ficr_delta": 0.004027906055224073,
+      "catalog_order": 5
+    }
+  ],
+  "catalog_sha256": "1a1529143133e0811efd8fdc0b2b89076c35a121513100599cd1091890696f9f"
+}

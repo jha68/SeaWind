@@ -1,0 +1,19 @@
+{
+  "version": "gbdt_v6_anchor_registry_v1",
+  "atomic_anchor_by_target": {
+    "kpx_group_1": "lgb_spatial_l1_mixed_a225_b025_v3",
+    "kpx_group_2": "lgb_spatial_l1_mixed_a225_b025_v3",
+    "kpx_group_3": "lgb_spatial_l1_mixed_a225_b025_v3"
+  },
+  "family_anchor_by_target": {
+    "catboost": "cat_group3_target_composed_v3",
+    "xgboost": "xgb_group3_target_composed_v3"
+  },
+  "composition_anchor": "gbdt_weighted_ensemble_v3",
+  "team_benchmark": {
+    "run_id": "NEXT_SUBMIT_coordinate_spatial_gridcoords_w0p30",
+    "status": "metadata_only",
+    "public_total": 0.6337835672
+  },
+  "oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100"
+}

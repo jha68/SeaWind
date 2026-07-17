@@ -1,0 +1,26 @@
+{
+  "version": "gbdt_v6_candidate_catalog_v1",
+  "selection_unit": "target+block_id",
+  "control": {
+    "run_id": "gbdt_v6_lgb_external_control",
+    "anchor_id": "lgb_spatial_l1_mixed_a225_b025_v3",
+    "external_blocks": []
+  },
+  "phase2_blocks": [
+    "gefs_mean",
+    "gefs_spread",
+    "gefs_cross_source",
+    "kma_safe",
+    "station_d2_compact",
+    "station_mos_compact",
+    "terrain_direction",
+    "ecmwf_det_g3",
+    "ecmwf_thermo_g3",
+    "ecmwf_enfo_g3"
+  ],
+  "source_family_survivor_cap": {
+    "SURVIVE_DIRECT": 1,
+    "DIVERSITY_ONLY": 1
+  },
+  "family_rescue_cap": 2
+}

@@ -1,0 +1,2 @@
+﻿source_id,strict_cutoff_status,buffer_hours,reselection_status,safety_state,fallback_unavailable_rows,official_total_delta,ficr_delta,prediction_volume_relative_delta,feature_missingness_absolute_delta
+gefs,pass,1.0,NOT_RUN_MISSING_RECONSTRUCTION_CODE,WARN_SENSITIVE,,,,,

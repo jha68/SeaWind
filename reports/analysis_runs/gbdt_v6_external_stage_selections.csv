@@ -1,0 +1,14 @@
+﻿stage,evaluation_fold,history_folds,candidate,block_id,target,source_family,history_official_score_delta,history_ficr_delta,catalog_order
+F2,F2,F1,gbdt_v6_lgb_gefs_mean,gefs_mean,kpx_group_1,GEFS,0.006646673432482597,0.010294226639951776,0
+F2,F2,F1,gbdt_v6_lgb_kma_safe,kma_safe,kpx_group_1,KMA,0.0020258590140556088,0.0036313896807009804,3
+F2,F2,F1,gbdt_v6_lgb_terrain_direction,terrain_direction,kpx_group_1,terrain,0.0037854419563205788,0.007143833287269641,5
+F2,F2,F1,gbdt_v6_lgb_gefs_cross_source,gefs_cross_source,kpx_group_2,GEFS,0.0001572535812524034,-0.00020028156210760706,2
+F2,F2,F1,gbdt_v6_lgb_kma_safe,kma_safe,kpx_group_2,KMA,0.000687849660008677,0.00048736268676374817,3
+F2,F2,F1,gbdt_v6_lgb_g3_ecmwf_det,ecmwf_det_g3,kpx_group_3,ECMWF,0.004685038956478871,0.005138661572184677,6
+F2,F2,F1,gbdt_v6_lgb_gefs_spread,gefs_spread,kpx_group_3,GEFS,0.00047997496102847315,0.0011326369553477378,1
+F2,F2,F1,gbdt_v6_lgb_kma_safe,kma_safe,kpx_group_3,KMA,0.0025231144845315745,0.004445069071797175,3
+F2,F2,F1,gbdt_v6_lgb_terrain_direction,terrain_direction,kpx_group_3,terrain,0.0021410456934467526,0.004027906055224073,5
+F3,F3,F1|F2,gbdt_v6_lgb_gefs_mean,gefs_mean,kpx_group_1,GEFS,0.004197791643512083,0.006446722823013201,0
+F3,F3,F1|F2,gbdt_v6_lgb_g3_ecmwf_enfo,ecmwf_enfo_g3,kpx_group_3,ECMWF,0.005858542813284462,0.009151387917619061,8
+F3,F3,F1|F2,gbdt_v6_lgb_gefs_spread,gefs_spread,kpx_group_3,GEFS,0.001125211399199244,0.002288176547527651,1
+F3,F3,F1|F2,gbdt_v6_lgb_terrain_direction,terrain_direction,kpx_group_3,terrain,0.0021714672877794494,0.0037343579541973537,5

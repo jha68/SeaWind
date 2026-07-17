@@ -1,0 +1,154 @@
+{
+  "version": "gbdt_v6_external_data_contract_v1",
+  "external_root": "data/processed/api_checks/external_data/external_data",
+  "forecast_time_column": "forecast_kst_dtm",
+  "operational_cutoff": "D-1 14:00 KST",
+  "strict_cutoff": true,
+  "expected_target_hours": 35064,
+  "forbidden_model_columns": [
+    "actual",
+    "prediction",
+    "residual",
+    "kpx_group_1",
+    "kpx_group_2",
+    "kpx_group_3"
+  ],
+  "availability_evidence_classes": [
+    "PROVIDER_OBJECT_TIMESTAMP",
+    "IMMUTABLE_HISTORICAL_LOG",
+    "PROVIDER_DOCUMENTED_PUBLICATION_TIME",
+    "PROVIDER_DOCUMENTED_RELEASE_SCHEDULE",
+    "UNVERIFIED_ASSUMED_DELAY",
+    "ISSUE_TIME_WITHOUT_PUBLICATION_EVIDENCE"
+  ],
+  "blocks": {
+    "gefs": {
+      "source_family": "GEFS",
+      "wide": "processed/gefs/gefs_target_hour_wide.csv",
+      "inventory": "processed/gefs/gefs_source_inventory.csv",
+      "audits": [
+        "processed/gefs/gefs_leakage_audit.json",
+        "processed/gefs/gefs_full_calendar_audit.json"
+      ],
+      "availability_evidence": "PROVIDER_OBJECT_TIMESTAMP",
+      "expected_scripts": [
+        "scripts/download_gefs_operational.py",
+        "scripts/preprocess_gefs_operational.py",
+        "scripts/audit_gefs_operational.py"
+      ],
+      "raw_required_for_submission": true
+    },
+    "kma_safe": {
+      "source_family": "KMA",
+      "wide": "processed/kma_short_term_forecast/kma_short_forecast_wide.csv",
+      "inventory": "processed/kma_short_term_forecast/kma_short_forecast_file_inventory.csv",
+      "audits": [
+        "processed/kma_short_term_forecast/kma_short_forecast_preprocess_report.json"
+      ],
+      "availability_evidence": "ISSUE_TIME_WITHOUT_PUBLICATION_EVIDENCE",
+      "expected_scripts": [
+        "scripts/preprocess_kma_short_term_forecast.py"
+      ],
+      "raw_required_for_submission": true
+    },
+    "station_d2": {
+      "source_family": "station",
+      "wide": "processed/kma_station_observations/kma_station_observation_features.csv",
+      "inventory": "processed/kma_station_observations/kma_station_observation_source_inventory.csv",
+      "audits": [
+        "processed/kma_station_observations/kma_station_observation_leakage_audit.json"
+      ],
+      "availability_evidence": "PROVIDER_DOCUMENTED_RELEASE_SCHEDULE",
+      "expected_scripts": [
+        "scripts/preprocess_kma_station_observations.py",
+        "scripts/audit_kma_station_observations.py"
+      ],
+      "raw_required_for_submission": true
+    },
+    "station_mos": {
+      "source_family": "station",
+      "wide": "processed/kma_station_nwp_residuals/kma_station_nwp_residual_features.csv",
+      "inventory": "processed/kma_station_nwp_residuals/kma_station_nwp_residual_source_inventory.csv",
+      "audits": [
+        "processed/kma_station_nwp_residuals/kma_station_nwp_residual_leakage_audit.json"
+      ],
+      "availability_evidence": "PROVIDER_DOCUMENTED_RELEASE_SCHEDULE",
+      "requires_historical_own_cutoff": true,
+      "expected_scripts": [
+        "scripts/preprocess_kma_station_nwp_residuals.py",
+        "scripts/audit_kma_station_nwp_residuals.py"
+      ],
+      "raw_required_for_submission": true
+    },
+    "ecmwf_det": {
+      "source_family": "ECMWF",
+      "expected_target_hours": 25848,
+      "expected_start": "2023-01-20 01:00:00+09:00",
+      "expected_end": "2026-01-01 00:00:00+09:00",
+      "wide": "processed/ecmwf_ifs_operational/ecmwf_ifs_target_hour_wide.csv",
+      "inventory": "processed/ecmwf_ifs_operational/ecmwf_ifs_source_inventory.csv",
+      "audits": [
+        "processed/ecmwf_ifs_operational/ecmwf_ifs_leakage_audit.json",
+        "processed/ecmwf_ifs_operational/ecmwf_ifs_full_calendar_audit.json"
+      ],
+      "availability_evidence": "PROVIDER_OBJECT_TIMESTAMP",
+      "expected_scripts": [
+        "scripts/download_ecmwf_ifs_operational.py",
+        "scripts/preprocess_ecmwf_ifs_operational.py",
+        "scripts/audit_ecmwf_ifs_operational.py"
+      ],
+      "raw_required_for_submission": true
+    },
+    "ecmwf_thermo": {
+      "source_family": "ECMWF",
+      "expected_target_hours": 25848,
+      "expected_start": "2023-01-20 01:00:00+09:00",
+      "expected_end": "2026-01-01 00:00:00+09:00",
+      "wide": "processed/ecmwf_ifs_thermo/ecmwf_ifs_target_hour_wide_thermo.csv",
+      "inventory": "processed/ecmwf_ifs_thermo/ecmwf_ifs_thermo_source_inventory.csv",
+      "audits": [
+        "processed/ecmwf_ifs_thermo/ecmwf_ifs_thermo_leakage_audit.json",
+        "processed/ecmwf_ifs_thermo/ecmwf_ifs_thermo_full_calendar_audit.json"
+      ],
+      "availability_evidence": "PROVIDER_OBJECT_TIMESTAMP",
+      "expected_scripts": [
+        "scripts/preprocess_ecmwf_ifs_thermo.py",
+        "scripts/audit_ecmwf_ifs_thermo.py"
+      ],
+      "raw_required_for_submission": true
+    },
+    "ecmwf_enfo": {
+      "source_family": "ECMWF",
+      "expected_target_hours": 25848,
+      "expected_start": "2023-01-20 01:00:00+09:00",
+      "expected_end": "2026-01-01 00:00:00+09:00",
+      "wide": "processed/ecmwf_ifs_enfo/ecmwf_ifs_target_hour_wide_enfo.csv",
+      "inventory": "processed/ecmwf_ifs_enfo/ecmwf_ifs_enfo_source_inventory.csv",
+      "audits": [
+        "processed/ecmwf_ifs_enfo/ecmwf_ifs_enfo_leakage_audit.json",
+        "processed/ecmwf_ifs_enfo/ecmwf_ifs_enfo_full_calendar_audit.json"
+      ],
+      "availability_evidence": "PROVIDER_OBJECT_TIMESTAMP",
+      "expected_scripts": [
+        "scripts/preprocess_ecmwf_ifs_enfo.py",
+        "scripts/audit_ecmwf_ifs_enfo.py"
+      ],
+      "raw_required_for_submission": true
+    },
+    "terrain": {
+      "source_family": "terrain",
+      "wide": "processed/terrain/group_terrain_sector_features.csv",
+      "inventory": "processed/terrain/static_geodata_manifest.json",
+      "audits": [
+        "processed/terrain/terrain_preprocess_report.json"
+      ],
+      "availability_evidence": "PROVIDER_OBJECT_TIMESTAMP",
+      "expected_scripts": [
+        "scripts/download_static_geodata.py",
+        "scripts/preprocess_terrain_features.py"
+      ],
+      "raw_required_for_submission": true,
+      "static": true
+    }
+  }
+}

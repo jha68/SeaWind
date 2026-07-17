@@ -1,0 +1,10 @@
+﻿source_id,row_count,duplicate_timestamp_count,invalid_timestamp_count,integrity_pass,status,block_index,base_rows,joined_rows,added_feature_count,missing_cell_count
+gefs,35064.0,0.0,0.0,True,pass,,,,,
+kma_safe,35064.0,0.0,0.0,True,pass,,,,,
+station_d2,35064.0,0.0,0.0,True,pass,,,,,
+station_mos,35064.0,0.0,0.0,True,pass,,,,,
+ecmwf_det,25848.0,0.0,0.0,True,pass,,,,,
+ecmwf_thermo,25848.0,0.0,0.0,True,pass,,,,,
+ecmwf_enfo,25848.0,0.0,0.0,True,pass,,,,,
+terrain,192.0,0.0,0.0,True,pass,,,,,
+phase1_control_empty_loader,,,,,pass,-1.0,8760.0,8760.0,0.0,0.0

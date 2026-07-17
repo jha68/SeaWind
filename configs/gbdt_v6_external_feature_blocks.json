@@ -1,0 +1,96 @@
+{
+  "version": "gbdt_v6_external_feature_blocks_v2",
+  "compiler": "external_features_gbdt_v6.build_phase2_feature_block",
+  "blocks": {
+    "gefs_mean": {
+      "source_family": "GEFS",
+      "source_id": "gefs",
+      "phase": 2,
+      "target_scope": ["kpx_group_1", "kpx_group_2", "kpx_group_3"],
+      "output_prefix": "v6_gefs_mean_",
+      "expected_feature_count": 19
+    },
+    "gefs_spread": {
+      "source_family": "GEFS",
+      "source_id": "gefs",
+      "phase": 2,
+      "target_scope": ["kpx_group_1", "kpx_group_2", "kpx_group_3"],
+      "output_prefix": "v6_gefs_spread_",
+      "expected_feature_count": 10,
+      "forbidden_output_tokens": ["geavg"]
+    },
+    "gefs_cross_source": {
+      "source_family": "GEFS",
+      "source_id": "gefs",
+      "phase": 2,
+      "target_scope": ["kpx_group_1", "kpx_group_2", "kpx_group_3"],
+      "output_prefix": "v6_gefs_cross_",
+      "expected_feature_count": 13,
+      "forbidden_output_tokens": ["geavg"]
+    },
+    "kma_safe": {
+      "source_family": "KMA",
+      "source_id": "kma_safe",
+      "phase": 2,
+      "target_scope": ["kpx_group_1", "kpx_group_2", "kpx_group_3"],
+      "output_prefix": "v6_kma_safe_",
+      "expected_feature_count": 24,
+      "forbidden_output_tokens": ["cheoram", "issue", "cutoff", "target_date"]
+    },
+    "station_d2_compact": {
+      "source_family": "station",
+      "source_id": "station_d2",
+      "phase": 2,
+      "target_scope": ["kpx_group_1", "kpx_group_2", "kpx_group_3"],
+      "output_prefix": "v6_station_d2_",
+      "expected_feature_count": 167
+    },
+    "station_mos_compact": {
+      "source_family": "station",
+      "source_id": "station_mos",
+      "phase": 2,
+      "status": "BLOCKED_MOS_CAUSALITY",
+      "target_scope": []
+    },
+    "terrain_direction": {
+      "source_family": "terrain",
+      "source_id": "terrain",
+      "phase": 2,
+      "target_scope": ["kpx_group_1", "kpx_group_2", "kpx_group_3"],
+      "output_prefix": "v6_terrain_",
+      "expected_feature_count": 56,
+      "max_columns": 56,
+      "direction_source": ["gfs_local_wd100_sin_dw", "gfs_local_wd100_cos_dw"],
+      "radii_m": [1000, 3000, 5000, 10000]
+    },
+    "ecmwf_det_g3": {
+      "source_family": "ECMWF",
+      "source_id": "ecmwf_det",
+      "phase": 2,
+      "target_scope": ["kpx_group_3"],
+      "output_prefix": "v6_ecmwf_det_",
+      "expected_feature_count": 16,
+      "shared_availability_flag": "v6_ecmwf_available"
+    },
+    "ecmwf_thermo_g3": {
+      "source_family": "ECMWF",
+      "source_id": "ecmwf_thermo",
+      "phase": 2,
+      "target_scope": ["kpx_group_3"],
+      "output_prefix": "v6_ecmwf_",
+      "expected_feature_count": 5,
+      "shared_availability_flag": "v6_ecmwf_available",
+      "forbidden_output_tokens": ["ecmwf_det", "ecmwf_enfo"]
+    },
+    "ecmwf_enfo_g3": {
+      "source_family": "ECMWF",
+      "source_id": "ecmwf_enfo",
+      "phase": 2,
+      "target_scope": ["kpx_group_3"],
+      "output_prefix": "v6_ecmwf_enfo_",
+      "expected_feature_count": 13,
+      "shared_availability_flag": "v6_ecmwf_available",
+      "forbidden_output_tokens": ["ecmwf_det", "t2m", "t850", "r850"]
+    }
+  }
+}

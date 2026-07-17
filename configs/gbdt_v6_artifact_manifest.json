@@ -1,0 +1,31 @@
+{
+  "version": "gbdt_v6_artifact_manifest_v1",
+  "phase0": {
+    "source_audit": "reports/analysis_runs/gbdt_v6_external_source_audit.csv",
+    "join_audit": "reports/analysis_runs/gbdt_v6_external_join_audit.csv",
+    "drift_audit": "reports/analysis_runs/gbdt_v6_external_drift_audit.csv",
+    "safety_sensitivity": "reports/analysis_runs/gbdt_v6_external_safety_sensitivity.csv",
+    "block_schema_audit": "reports/analysis_runs/gbdt_v6_external_block_schema_audit.csv",
+    "decision": "reports/analysis_runs/gbdt_v6_phase0_decision.json",
+    "report": "reports/gbdt_v6_phase0_report_ko.md"
+  },
+  "phase1": {
+    "control_model_dir": "open/gbdt_v6_lgb_external_control_models",
+    "control_submission": "open/gbdt_v6_lgb_external_control_submit.csv",
+    "parity": "reports/analysis_runs/gbdt_v6_phase1_control_parity.csv",
+    "decision": "reports/analysis_runs/gbdt_v6_phase1_control_decision.json",
+    "report": "reports/gbdt_v6_phase1_control_report_ko.md"
+  },
+  "phase2": {
+    "execution_catalog": "configs/gbdt_v6_phase2_execution_catalog.json",
+    "schema_audit": "reports/analysis_runs/gbdt_v6_external_block_schema_audit.csv",
+    "atomic_metrics": "reports/analysis_runs/gbdt_v6_external_atomic_metrics.csv",
+    "ecmwf_training_sensitivity": "reports/analysis_runs/gbdt_v6_external_ecmwf_training_sensitivity.csv",
+    "stage_selections": "reports/analysis_runs/gbdt_v6_external_stage_selections.csv",
+    "stage_f2_catalog": "configs/gbdt_v6_stage_f2_catalog.json",
+    "stage_f3_catalog": "configs/gbdt_v6_stage_f3_catalog.json",
+    "decision": "reports/gbdt_v6_candidate_decisions.json",
+    "report": "reports/gbdt_v6_phase2_report_ko.md",
+    "dashboard_analysis": "reports/analysis_runs/gbdt_v6_phase2_review.json"
+  }
+}

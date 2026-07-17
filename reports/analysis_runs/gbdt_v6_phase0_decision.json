@@ -1,0 +1,10 @@
+{
+  "phase0_local_gate": "PASS",
+  "phase0_submission_gate": "BLOCKED",
+  "locally_eligible_source_count": 7,
+  "submission_eligible_source_count": 0,
+  "phase1_authorized": true,
+  "generated_at_utc": "2026-07-16T13:53:22.880326+00:00",
+  "contract_path": "/config/workspace/SeaWind/configs/gbdt_v6_external_data_contract.json",
+  "external_root": "/config/workspace/SeaWind/data/processed/api_checks/external_data/external_data"
+}

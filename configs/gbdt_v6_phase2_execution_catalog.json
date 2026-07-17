@@ -1,0 +1,107 @@
+{
+  "version": "gbdt_v6_phase2_execution_catalog_v1",
+  "anchor_run_id": "lgb_spatial_l1_mixed_a225_b025_v3",
+  "catalog_sha256": "242765464ae1e18bed5f1f285d13f96fbe5749c0663e1091d91fd25ab86a5578",
+  "candidates": [
+    {
+      "run_id": "gbdt_v6_lgb_gefs_mean",
+      "block_id": "gefs_mean",
+      "target_scope": ["kpx_group_1", "kpx_group_2", "kpx_group_3"],
+      "source_id": "gefs",
+      "source_family": "GEFS",
+      "batch": "weather_ensemble",
+      "training_mode": "full",
+      "include_availability_flag": false
+    },
+    {
+      "run_id": "gbdt_v6_lgb_gefs_spread",
+      "block_id": "gefs_spread",
+      "target_scope": ["kpx_group_1", "kpx_group_2", "kpx_group_3"],
+      "source_id": "gefs",
+      "source_family": "GEFS",
+      "batch": "weather_ensemble",
+      "training_mode": "full",
+      "include_availability_flag": false
+    },
+    {
+      "run_id": "gbdt_v6_lgb_gefs_cross_source",
+      "block_id": "gefs_cross_source",
+      "target_scope": ["kpx_group_1", "kpx_group_2", "kpx_group_3"],
+      "source_id": "gefs",
+      "source_family": "GEFS",
+      "batch": "weather_ensemble",
+      "training_mode": "full",
+      "include_availability_flag": false
+    },
+    {
+      "run_id": "gbdt_v6_lgb_kma_safe",
+      "block_id": "kma_safe",
+      "target_scope": ["kpx_group_1", "kpx_group_2", "kpx_group_3"],
+      "source_id": "kma_safe",
+      "source_family": "KMA",
+      "batch": "weather_ensemble",
+      "training_mode": "full",
+      "include_availability_flag": false
+    },
+    {
+      "run_id": "gbdt_v6_lgb_station_d2",
+      "block_id": "station_d2_compact",
+      "target_scope": ["kpx_group_1", "kpx_group_2", "kpx_group_3"],
+      "source_id": "station_d2",
+      "source_family": "station",
+      "batch": "station_terrain",
+      "training_mode": "full",
+      "include_availability_flag": false
+    },
+    {
+      "run_id": "gbdt_v6_lgb_terrain_direction",
+      "block_id": "terrain_direction",
+      "target_scope": ["kpx_group_1", "kpx_group_2", "kpx_group_3"],
+      "source_id": "terrain",
+      "source_family": "terrain",
+      "batch": "station_terrain",
+      "training_mode": "full",
+      "include_availability_flag": false
+    },
+    {
+      "run_id": "gbdt_v6_lgb_g3_ecmwf_det",
+      "block_id": "ecmwf_det_g3",
+      "target_scope": ["kpx_group_3"],
+      "source_id": "ecmwf_det",
+      "source_family": "ECMWF",
+      "batch": "ecmwf",
+      "training_mode": "full",
+      "include_availability_flag": true
+    },
+    {
+      "run_id": "gbdt_v6_lgb_g3_ecmwf_thermo",
+      "block_id": "ecmwf_thermo_g3",
+      "target_scope": ["kpx_group_3"],
+      "source_id": "ecmwf_thermo",
+      "source_family": "ECMWF",
+      "batch": "ecmwf",
+      "training_mode": "full",
+      "include_availability_flag": true
+    },
+    {
+      "run_id": "gbdt_v6_lgb_g3_ecmwf_enfo",
+      "block_id": "ecmwf_enfo_g3",
+      "target_scope": ["kpx_group_3"],
+      "source_id": "ecmwf_enfo",
+      "source_family": "ECMWF",
+      "batch": "ecmwf",
+      "training_mode": "full",
+      "include_availability_flag": true
+    },
+    {
+      "run_id": "gbdt_v6_lgb_g3_ecmwf_matched_control",
+      "block_id": "ecmwf_matched_control",
+      "target_scope": ["kpx_group_3"],
+      "source_id": "ecmwf_det",
+      "source_family": "ECMWF",
+      "batch": "ecmwf",
+      "training_mode": "matched_control",
+      "include_availability_flag": false
+    }
+  ]
+}
