@@ -456,7 +456,7 @@ Expected stdout:
 - [ ] **Step 2: 대시보드를 재생성한다.**
 
 ```bash
-.venv/bin/python report_results.py
+.venv/bin/python -c "from report_results import build_dashboard; build_dashboard()"
 ```
 
 - [ ] **Step 3: 산출물과 금지 artifact를 점검한다.**

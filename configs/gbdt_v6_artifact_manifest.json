@@ -45,5 +45,14 @@
     "decision": "reports/gbdt_v6_phase4a_decisions.json",
     "report": "reports/gbdt_v6_phase4a_report_ko.md",
     "dashboard_analysis": "reports/analysis_runs/gbdt_v6_phase4a_review.json"
+  },
+  "closeout": {
+    "analysis": "reports/analysis_runs/gbdt_v6_core_closeout.json",
+    "analysis_sha256": "e2f105ea04b5a7b028b0f427d1d7973287f5db64b18b5565991ec3de44998911",
+    "report": "reports/gbdt_v6_core_closeout_report_ko.md",
+    "report_sha256": "252c457a19b80f50de272a762a0483309f29d4242b7a626550ccdeb3496ae2af",
+    "prediction": null,
+    "final_submission": null,
+    "final_weights": null
   }
 }

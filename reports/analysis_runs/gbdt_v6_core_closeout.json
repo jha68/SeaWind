@@ -1,0 +1,68 @@
+{
+  "run_id": "gbdt_v6_core_closeout",
+  "run_type": "analysis",
+  "analysis_type": "gbdt_v6_core_closeout",
+  "core_status": "COMPLETE",
+  "promotion_decision": "RETAIN_V3",
+  "recommended_run_id": "gbdt_weighted_ensemble_v3",
+  "recommended_actual": {
+    "total": 0.6291529638,
+    "one_minus_nmae": 0.86983366,
+    "ficr": 0.3884722676
+  },
+  "survivor_counts": {
+    "phase2_direct": 0,
+    "phase3a_conditional": 2,
+    "phase4a_strong": 0
+  },
+  "provenance_status": "BLOCKED_PROVENANCE",
+  "submission_authorized": false,
+  "phase5_status": "NOT_OPENED_BY_GATE",
+  "phase6_status": "BLOCKED_NO_SURVIVOR_AND_PROVENANCE",
+  "composition_status": "SKIPPED_NO_STRONG_EXTERNAL_REGIME",
+  "v6_prediction_status": "NOT_CREATED_BY_GATE",
+  "final_submission_path": null,
+  "weight_path": null,
+  "report_path": "reports/gbdt_v6_core_closeout_report_ko.md",
+  "report_ko_path": "reports/gbdt_v6_core_closeout_report_ko.md",
+  "input_manifest_sha256": "2885bdc49d2aed6238b76cc66a73ee1fb0222815814d9deec36e4d7b81549454",
+  "input_artifacts": {
+    "manifest": {
+      "path": "configs/gbdt_v6_artifact_manifest.json",
+      "sha256": "2885bdc49d2aed6238b76cc66a73ee1fb0222815814d9deec36e4d7b81549454"
+    },
+    "phase0": {
+      "path": "reports/analysis_runs/gbdt_v6_phase0_decision.json",
+      "sha256": "6c8294607577d5ade3181b74a9fe3388706c1f13387614d09416935349f9dc23"
+    },
+    "phase2": {
+      "path": "reports/gbdt_v6_candidate_decisions.json",
+      "sha256": "d2b1afc276bcd76c578d5df27d49ee06e86bddb31d049c4e63c605b129480609"
+    },
+    "phase3a": {
+      "path": "reports/gbdt_v6_phase3a_decisions.json",
+      "sha256": "b0ae586eb3b551d1c72f833161b352f9d6bf081574dbf4ee4bee56e9bdf7ad96"
+    },
+    "phase4a": {
+      "path": "reports/gbdt_v6_phase4a_decisions.json",
+      "sha256": "2bd2d5cbf7e01582ebe842cd52f5ee6d33047de6d3656b13b3000eead7e25950"
+    },
+    "v6_plan": {
+      "path": "docs/gbdt_weighted_ensemble_upgrade_plan_v6.md",
+      "sha256": "ea4dc742dd5318feab01b494a77f011843ee189150f39b8249278f5482fd664f"
+    },
+    "anchor_registry": {
+      "path": "configs/gbdt_v6_anchor_registry.json",
+      "sha256": "b59fdd760d178d298f327c88eb5758dd0e033325cbe3caac411c1e71b3dfe071"
+    },
+    "submission_registry": {
+      "path": "reports/submissions/gbdt_v4_submission_registry.csv",
+      "sha256": "ec67e2456565584b73a05fc9d92fe41bb9653bac55f9f2dfe00a11164b26c135"
+    }
+  },
+  "v7_handoff_hypotheses": [
+    "원시 LDAPS/GFS 결측에 대한 deterministic fallback",
+    "LDAPS–GFS 고-disagreement에서 외부예보 합의에 의한 source arbitration",
+    "앞 두 구조가 통과한 경우에만 제한적으로 여는 bounded residual correction"
+  ]
+}
