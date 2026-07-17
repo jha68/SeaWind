@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import os
@@ -23,6 +24,7 @@ from closeout_gbdt_v6 import (
     validate_strict_json,
     write_v6_closeout,
 )
+from report_results import analysis_report_path
 
 
 V7_HANDOFF_HYPOTHESES = [
@@ -124,6 +126,8 @@ def test_build_v6_closeout_state_retains_v3(v6_fixture: dict[str, Path]) -> None
     assert state["provenance_status"] == "BLOCKED_PROVENANCE"
     assert state["final_submission_path"] is None
     assert state["weight_path"] is None
+    assert state["report_path"] == "reports/gbdt_v6_core_closeout_report_ko.md"
+    assert state["report_ko_path"] == "reports/gbdt_v6_core_closeout_report_ko.md"
 
 
 def test_build_v6_closeout_state_records_all_input_hashes(
@@ -320,6 +324,39 @@ def test_write_v6_closeout_updates_manifest_without_prediction_duplicate(
     assert "Core status: `COMPLETE / RETAIN_V3`" in plan
 
 
+def test_write_v6_closeout_analysis_is_dashboard_canonical_and_hash_stable(
+    v6_fixture: dict[str, Path],
+) -> None:
+    state = build_v6_closeout_state(
+        v6_fixture["root"], v6_fixture["manifest"], v6_fixture["registry"]
+    )
+    outputs = write_v6_closeout(
+        v6_fixture["root"], state, v6_fixture["manifest"], v6_fixture["plan"]
+    )
+
+    analysis_bytes = outputs["analysis"].read_bytes()
+    assert not analysis_bytes.endswith(b"\n")
+
+    dashboard_payload = json.loads(analysis_bytes)
+    dashboard_payload.setdefault("run_type", "analysis")
+    ko_path = analysis_report_path(dashboard_payload)
+    assert ko_path == Path("reports/gbdt_v6_core_closeout_report_ko.md")
+    dashboard_payload["report_path"] = str(ko_path)
+    dashboard_payload["report_ko_path"] = str(ko_path)
+    normalized_bytes = json.dumps(
+        dashboard_payload,
+        ensure_ascii=False,
+        indent=2,
+        allow_nan=False,
+    ).encode("utf-8")
+
+    assert analysis_bytes == normalized_bytes
+    manifest = validate_strict_json(v6_fixture["manifest"])
+    assert manifest["closeout"]["analysis_sha256"] == hashlib.sha256(
+        normalized_bytes
+    ).hexdigest()
+
+
 def test_write_v6_closeout_replaces_plan_block_on_second_run(
     v6_fixture: dict[str, Path],
 ) -> None:
@@ -437,6 +474,8 @@ def test_write_v6_closeout_rejects_non_finite_state_before_writing(
         (("v6_prediction_status",), "CREATED"),
         (("final_submission_path",), "open/v6.csv"),
         (("weight_path",), "configs/v6.json"),
+        (("report_path",), "reports/wrong.md"),
+        (("report_ko_path",), "reports/wrong.md"),
         (("v7_handoff_hypotheses",), ["unapproved hypothesis"]),
     ],
     ids=lambda value: ".".join(value) if isinstance(value, tuple) else None,

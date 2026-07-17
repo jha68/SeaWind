@@ -74,6 +74,8 @@ _FROZEN_CLOSEOUT_VALUES = {
     "v6_prediction_status": "NOT_CREATED_BY_GATE",
     "final_submission_path": None,
     "weight_path": None,
+    "report_path": CLOSEOUT_REPORT_PATH,
+    "report_ko_path": CLOSEOUT_REPORT_PATH,
 }
 _FROZEN_SURVIVOR_COUNTS = {
     "phase2_direct": 0,
@@ -312,6 +314,8 @@ def build_v6_closeout_state(
         "v6_prediction_status": "NOT_CREATED_BY_GATE",
         "final_submission_path": None,
         "weight_path": None,
+        "report_path": CLOSEOUT_REPORT_PATH,
+        "report_ko_path": CLOSEOUT_REPORT_PATH,
         "input_manifest_sha256": file_sha256(manifest_path),
         "input_artifacts": input_artifacts,
         "v7_handoff_hypotheses": list(V7_HANDOFF_HYPOTHESES),
@@ -462,14 +466,11 @@ def build_v6_closeout_report(state: Mapping[str, object]) -> str:
 
 
 def _strict_json_text(payload: Mapping[str, object]) -> str:
-    return (
-        json.dumps(
-            dict(payload),
-            ensure_ascii=False,
-            indent=2,
-            allow_nan=False,
-        )
-        + "\n"
+    return json.dumps(
+        dict(payload),
+        ensure_ascii=False,
+        indent=2,
+        allow_nan=False,
     )
 
 
