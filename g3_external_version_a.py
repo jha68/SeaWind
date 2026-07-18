@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from copy import deepcopy
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,6 +10,9 @@ from types import MappingProxyType
 from typing import Any
 
 import pandas as pd
+
+from external_features_gbdt_v6 import augment_bundle_with_block
+from features_gbdt_v2 import FeatureBundle
 
 
 CATALOG_VERSION = "gbdt_g3_version_a_catalog_v1"
@@ -126,6 +130,43 @@ SOURCE_BLOCKS = {
     "ecmwf_enfo": ("ecmwf_enfo_g3",),
     "ecmwf_thermo": ("ecmwf_thermo_g3",),
 }
+BLOCK_METADATA = {
+    "gefs_mean": {
+        "source_id": "gefs",
+        "independence_family": "NOAA_GFS_FAMILY",
+    },
+    "gefs_spread": {
+        "source_id": "gefs",
+        "independence_family": "NOAA_GFS_FAMILY",
+    },
+    "kma_safe": {
+        "source_id": "kma_safe",
+        "independence_family": "KMA_FAMILY",
+    },
+    "ecmwf_det_g3": {
+        "source_id": "ecmwf_det",
+        "independence_family": "ECMWF_FAMILY",
+    },
+    "ecmwf_enfo_g3": {
+        "source_id": "ecmwf_enfo",
+        "independence_family": "ECMWF_FAMILY",
+    },
+    "ecmwf_thermo_g3": {
+        "source_id": "ecmwf_thermo",
+        "independence_family": "ECMWF_FAMILY",
+    },
+}
+LINEAGE_COLUMNS = (
+    "run_id",
+    "target",
+    "feature",
+    "block_id",
+    "source_id",
+    "independence_family",
+    "source_lineage",
+    "dtype",
+)
+ECMWF_SHARED_FEATURES = ("v6_ecmwf_available",)
 
 
 @dataclass(frozen=True)
@@ -245,6 +286,8 @@ def load_g3a_catalog(path: Path) -> G3ACatalog:
 def reconcile_source_scope(
     selection: pd.DataFrame,
     block_scopes: Mapping[str, Sequence[str]],
+    *,
+    source_audit: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     if not isinstance(selection, pd.DataFrame):
         raise TypeError("selection must be a DataFrame")
@@ -253,18 +296,28 @@ def reconcile_source_scope(
         "source_id",
         "coverage_state",
         "cutoff_state",
-        "provenance_state",
-        "target_coordinate_supported",
     }
     missing = sorted(required.difference(selection.columns))
     if missing:
         raise ValueError(f"source selection is missing columns: {missing}")
     result = selection.copy(deep=True)
+    if "exclusion_reason" in result:
+        result["routing_exclusion_reason"] = result["exclusion_reason"]
+    base_available = result["coverage_state"].eq("PASS") & result[
+        "cutoff_state"
+    ].eq("PASS")
+    provenance_pass = (
+        result["provenance_state"].eq("PASS")
+        if "provenance_state" in result
+        else pd.Series(False, index=result.index, dtype=bool)
+    )
+    coordinate_supported = (
+        result["target_coordinate_supported"].eq(True)
+        if "target_coordinate_supported" in result
+        else pd.Series(False, index=result.index, dtype=bool)
+    )
     result["source_available_for_target"] = (
-        result["coverage_state"].eq("PASS")
-        & result["cutoff_state"].eq("PASS")
-        & result["provenance_state"].eq("PASS")
-        & result["target_coordinate_supported"].eq(True)
+        base_available & provenance_pass & coordinate_supported
     )
     implemented: list[bool] = []
     reasons: list[str | None] = []
@@ -275,18 +328,252 @@ def reconcile_source_scope(
         )
         reasons.append(None if blocks else "SOURCE_NOT_IN_G3A_MODEL_CATALOG")
     result["feature_implemented_for_target"] = implemented
+    submission_allowed = pd.Series(True, index=result.index, dtype=bool)
+    local_allowed: pd.Series | None = None
+    if source_audit is not None:
+        if not isinstance(source_audit, pd.DataFrame):
+            raise TypeError("source_audit must be a DataFrame")
+        audit_required = {"source_id", "local_state", "submission_state"}
+        audit_missing = sorted(audit_required.difference(source_audit.columns))
+        if audit_missing:
+            raise ValueError(f"source audit is missing columns: {audit_missing}")
+        if source_audit["source_id"].astype(str).duplicated().any():
+            raise ValueError("source audit contains duplicate source_id")
+        audit = source_audit.set_index(source_audit["source_id"].astype(str))
+        source_ids = result["source_id"].astype(str)
+        result["local_state"] = source_ids.map(audit["local_state"])
+        result["submission_state"] = source_ids.map(audit["submission_state"])
+        local_allowed = result["local_state"].eq(
+            "ELIGIBLE_FOR_LOCAL_EXPERIMENT"
+        )
+        submission_allowed = result["submission_state"].eq(
+            "ELIGIBLE_FOR_SUBMISSION"
+        )
     result["eligible_for_model"] = (
         result["source_available_for_target"]
         & result["feature_implemented_for_target"]
+        & submission_allowed
+    )
+    result["eligible_for_local_model"] = (
+        result["eligible_for_model"]
+        if local_allowed is None
+        else base_available & result["feature_implemented_for_target"] & local_allowed
     )
     result["exclusion_reason"] = reasons
     return result
 
 
+def clone_feature_bundle(bundle: FeatureBundle) -> FeatureBundle:
+    train_targets = set(bundle.x_train)
+    if set(bundle.x_test) != train_targets or set(bundle.feature_columns) != train_targets:
+        raise ValueError("FeatureBundle target dictionaries do not align")
+    return FeatureBundle(
+        base=bundle.base,
+        x_train={target: frame.copy(deep=True) for target, frame in bundle.x_train.items()},
+        x_test={target: frame.copy(deep=True) for target, frame in bundle.x_test.items()},
+        feature_columns={
+            target: list(columns) for target, columns in bundle.feature_columns.items()
+        },
+        audit=deepcopy(bundle.audit),
+    )
+
+
+def _frame_fingerprint(frame: pd.DataFrame) -> str:
+    digest = hashlib.sha256()
+    schema = json.dumps(
+        {
+            "columns": [str(column) for column in frame.columns],
+            "dtypes": [str(dtype) for dtype in frame.dtypes],
+            "attrs": frame.attrs,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    ).encode("utf-8")
+    digest.update(schema)
+    digest.update(pd.util.hash_pandas_object(frame, index=True).values.tobytes())
+    return digest.hexdigest()
+
+
+def fingerprint_bundle(bundle: FeatureBundle) -> str:
+    payload: dict[str, Any] = {
+        "x_train": {
+            target: _frame_fingerprint(bundle.x_train[target])
+            for target in sorted(bundle.x_train)
+        },
+        "x_test": {
+            target: _frame_fingerprint(bundle.x_test[target])
+            for target in sorted(bundle.x_test)
+        },
+        "feature_columns": {
+            target: [str(column) for column in bundle.feature_columns[target]]
+            for target in sorted(bundle.feature_columns)
+        },
+        "audit": bundle.audit,
+    }
+    for name in ("train_df", "test_df", "spatial_metadata"):
+        frame = getattr(bundle.base, name, None)
+        if isinstance(frame, pd.DataFrame):
+            payload[f"base_{name}"] = _frame_fingerprint(frame)
+    for name in ("train_spatial", "test_spatial"):
+        frames = getattr(bundle.base, name, None)
+        if isinstance(frames, Mapping):
+            payload[f"base_{name}"] = {
+                str(target): _frame_fingerprint(frame)
+                for target, frame in sorted(frames.items())
+            }
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _drop_shared_ecmwf_features(
+    bundle: FeatureBundle,
+) -> tuple[FeatureBundle, dict[str, tuple[pd.Series, pd.Series]]]:
+    working = clone_feature_bundle(bundle)
+    saved: dict[str, tuple[pd.Series, pd.Series]] = {}
+    for feature in ECMWF_SHARED_FEATURES:
+        if feature not in working.x_train[TARGET]:
+            continue
+        if feature not in working.x_test[TARGET]:
+            raise ValueError(f"shared ECMWF feature lacks test counterpart: {feature}")
+        saved[feature] = (
+            working.x_train[TARGET][feature].copy(),
+            working.x_test[TARGET][feature].copy(),
+        )
+        working.x_train[TARGET] = working.x_train[TARGET].drop(columns=feature)
+        working.x_test[TARGET] = working.x_test[TARGET].drop(columns=feature)
+        working.feature_columns[TARGET] = [
+            column
+            for column in working.feature_columns[TARGET]
+            if column != feature
+        ]
+    return working, saved
+
+
+def _augment_candidate_block(
+    bundle: FeatureBundle,
+    block_id: str,
+    contract: Mapping[str, Any],
+) -> FeatureBundle:
+    if block_id.startswith("ecmwf_"):
+        working, saved = _drop_shared_ecmwf_features(bundle)
+    else:
+        working, saved = bundle, {}
+    result = augment_bundle_with_block(working, block_id, (TARGET,), contract)
+    for feature, (train_before, test_before) in saved.items():
+        if feature not in result.x_train[TARGET] or feature not in result.x_test[TARGET]:
+            raise ValueError(f"shared ECMWF feature was not rebuilt: {feature}")
+        if not train_before.equals(result.x_train[TARGET][feature]) or not test_before.equals(
+            result.x_test[TARGET][feature]
+        ):
+            raise ValueError(f"shared ECMWF availability collision: {feature}")
+    return result
+
+
+def build_g3a_bundle(
+    base_bundle: FeatureBundle,
+    candidate: G3ACandidate,
+    contract: Mapping[str, Any],
+) -> FeatureBundle:
+    if candidate.target != TARGET:
+        raise ValueError("G3 Version A candidates must be G3-only")
+    unauthorized = [block for block in candidate.blocks if block not in BLOCK_METADATA]
+    if unauthorized:
+        raise ValueError(f"G3 Version A candidate has unauthorized blocks: {unauthorized}")
+    result = clone_feature_bundle(base_bundle)
+    lineage: list[dict[str, Any]] = []
+    block_audits: list[dict[str, Any]] = []
+    for block_id in candidate.blocks:
+        before = tuple(result.x_train[TARGET].columns)
+        result = _augment_candidate_block(result, block_id, contract)
+        after = tuple(result.x_train[TARGET].columns)
+        if after != tuple(result.x_test[TARGET].columns):
+            raise ValueError(f"{block_id}/{TARGET} train/test feature schema mismatch")
+        if len(after) != len(set(after)):
+            raise ValueError(f"{block_id}/{TARGET} created duplicate feature columns")
+        added = [feature for feature in after if feature not in before]
+        if not added:
+            raise ValueError(f"{block_id}/{TARGET} added no disjoint features")
+        metadata = BLOCK_METADATA[block_id]
+        source_id = str(metadata["source_id"])
+        for feature in added:
+            lineage.append(
+                {
+                    "run_id": candidate.run_id,
+                    "target": TARGET,
+                    "feature": str(feature),
+                    "block_id": block_id,
+                    "source_id": source_id,
+                    "independence_family": str(metadata["independence_family"]),
+                    "source_lineage": f"EXTERNAL|EXTERNAL:{source_id}",
+                    "dtype": str(result.x_train[TARGET][feature].dtype),
+                }
+            )
+        block_audits.extend(deepcopy(result.audit.get("v6_external_blocks", [])))
+    columns = tuple(result.x_train[TARGET].columns)
+    if not any(name.startswith("gfs_") for name in columns):
+        raise ValueError("GFS lineage was removed from a both-source candidate")
+    if not any(name.startswith("ldaps_") for name in columns):
+        raise ValueError("LDAPS lineage was removed from a both-source candidate")
+    audit = deepcopy(result.audit)
+    audit["v6_external_blocks"] = block_audits
+    audit["g3a_feature_lineage"] = lineage
+    audit["g3a_candidate"] = {
+        "run_id": candidate.run_id,
+        "target": candidate.target,
+        "blocks": list(candidate.blocks),
+    }
+    return FeatureBundle(
+        base=result.base,
+        x_train=result.x_train,
+        x_test=result.x_test,
+        feature_columns=result.feature_columns,
+        audit=audit,
+    )
+
+
+def feature_lineage_rows(
+    bundle: FeatureBundle,
+    candidate: G3ACandidate,
+) -> pd.DataFrame:
+    raw = bundle.audit.get("g3a_feature_lineage")
+    if not isinstance(raw, list):
+        raise ValueError("G3 Version A bundle lacks explicit feature lineage")
+    frame = pd.DataFrame(raw, columns=LINEAGE_COLUMNS)
+    if candidate.blocks and frame.empty:
+        raise ValueError("G3 Version A external candidate has empty feature lineage")
+    if not frame.empty:
+        if set(frame["run_id"].astype(str)) != {candidate.run_id}:
+            raise ValueError("G3 Version A lineage run ID mismatch")
+        if set(frame["target"].astype(str)) != {candidate.target}:
+            raise ValueError("G3 Version A lineage target mismatch")
+        if not set(frame["block_id"].astype(str)).issubset(set(candidate.blocks)):
+            raise ValueError("G3 Version A lineage block mismatch")
+        missing = sorted(
+            set(frame["feature"].astype(str)).difference(
+                bundle.x_train[candidate.target].columns
+            )
+        )
+        if missing:
+            raise ValueError(f"G3 Version A lineage features are absent: {missing}")
+    return frame
+
+
 __all__ = [
     "G3ACandidate",
     "G3ACatalog",
+    "build_g3a_bundle",
     "catalog_sha256",
+    "clone_feature_bundle",
+    "feature_lineage_rows",
+    "fingerprint_bundle",
     "load_g3a_catalog",
     "reconcile_source_scope",
 ]
