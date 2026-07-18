@@ -47,6 +47,21 @@ attribution 표도 같은 대시보드에서 확인할 수 있습니다. 실험 
 - 모든 외부 source는 현재 `local experiment only`이며 provenance가 승인되기
   전까지 submission 생성은 차단됩니다.
 
+### G3 Version A A3 결과 (2026-07-18)
+
+- CatBoost native replay는 실제 GPU anchor와 수치적으로 동일했고
+  `COMPATIBILITY_REPLAY`를 통과했습니다.
+- Cat direct 전이는 pooled fixed-slot `+0.000507`이었지만 F2가 `-0.001256`으로
+  악화되어 `FAIL_CONFIRMATORY_DIRECTION`으로 탈락했습니다.
+- Cat diversity 전이는 F1·F2를 native no-op으로 유지하고 F3부터 full external
+  package를 적용해 component `+0.006471`, frozen 60% slot `+0.002195`, FiCR
+  `+0.003447`로 A3 gate를 통과했습니다.
+- XGBoost native replay는 correlation/clipping 계약을 통과하지 못해 외부 전이를
+  실행하지 않았고 direct/diversity branch를 `BLOCKED_REPLAY`로 닫았습니다.
+- A4에는 `g3a_cat_diversity`만 넘기며, 외부 provenance 승인 전 제출 생성은 계속
+  차단합니다. 상세 결과는
+  [`G3 Version A 결과 보고서`](reports/gbdt_g3_version_a_report_ko.md)에 기록합니다.
+
 ## 학습 실행
 
 ```bash
