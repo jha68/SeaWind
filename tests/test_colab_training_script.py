@@ -6,6 +6,8 @@ import sys
 import tarfile
 from types import SimpleNamespace
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -58,6 +60,80 @@ def test_g3_version_a_alias_expands_to_phase_command() -> None:
         "lgb-atomic",
         "--catalog",
         "configs/gbdt_g3_version_a_catalog.json",
+    ]
+
+
+def test_v8_residual_alias_is_hash_pinned_and_inputs_are_explicit() -> None:
+    module = _load_colab_train()
+
+    assert module.expand_command_alias(["v8-residual-pairs"]) == [
+        "python",
+        "train_gbdt_v8_residual_pairs.py",
+        "--root",
+        ".",
+        "--survivors",
+        "reports/analysis_runs/gbdt_v8_integrity_audit.json",
+        "--residual-contract-sha256",
+        "84e716f29a90673df70386a0b2b4cc58742a60438c28fe1ccdea84534d1f5d9f",
+        "--candidate-catalog-sha256",
+        "2bb6a6427b88e1335db02201677d97c17f2230c60dc32d205830232f425dd98c",
+    ]
+    required = set(module.V8_RESIDUAL_REQUIRED_INPUTS)
+    assert Path("configs/gbdt_v8_residual_contract.json") in required
+    assert Path("configs/gbdt_v8_external_candidate_catalog.json") in required
+    assert Path("reports/analysis_runs/gbdt_v8_integrity_audit.json") in required
+    assert (
+        Path("reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv")
+        in required
+    )
+    assert (
+        Path(
+            "reports/artifacts/g3a_lgb_native_replay/models/"
+            "feature_schema_kpx_group_3.csv"
+        )
+        in required
+    )
+    assert Path("reports/artifacts/g3a_lgb_both_ecmwf_det/feature_lineage.csv") in required
+    assert (
+        Path("reports/artifacts/g3a_lgb_both_ecmwf_det_enfo/feature_lineage.csv")
+        in required
+    )
+
+
+def test_v8_residual_colab_gate_refuses_dirty_frozen_catalog(monkeypatch) -> None:
+    module = _load_colab_train()
+    completed = SimpleNamespace(
+        returncode=0,
+        stdout=" M configs/gbdt_v8_external_candidate_catalog.json\n",
+        stderr="",
+    )
+    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: completed)
+
+    with pytest.raises(ValueError, match="dirty"):
+        module.ensure_v8_residual_catalog_clean()
+
+
+def test_v8_residual_colab_gate_accepts_clean_exact_frozen_paths(monkeypatch) -> None:
+    module = _load_colab_train()
+    captured: list[str] = []
+
+    def fake_run(command, **kwargs):
+        captured.extend(command)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+
+    module.ensure_v8_residual_catalog_clean()
+
+    assert captured == [
+        "git",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--",
+        "configs/gbdt_v8_residual_contract.json",
+        "configs/gbdt_v8_external_candidate_catalog.json",
+        "reports/analysis_runs/gbdt_v8_integrity_audit.json",
     ]
 
 

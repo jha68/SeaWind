@@ -76,9 +76,48 @@ G3A_PHASE_ALIASES = {
     "g3a-family-transfer": "family-transfer",
     "g3a-confirm": "confirm",
 }
+V8_RESIDUAL_CONTRACT_SHA256 = (
+    "84e716f29a90673df70386a0b2b4cc58742a60438c28fe1ccdea84534d1f5d9f"
+)
+V8_CANDIDATE_CATALOG_SHA256 = (
+    "2bb6a6427b88e1335db02201677d97c17f2230c60dc32d205830232f425dd98c"
+)
+V8_RESIDUAL_REQUIRED_INPUTS = [
+    Path("configs/gbdt_v8_residual_contract.json"),
+    Path("configs/gbdt_v8_hard_row_contract.json"),
+    Path("configs/gbdt_v8_external_candidate_catalog.json"),
+    Path("reports/analysis_runs/gbdt_v8_integrity_audit.json"),
+    Path("reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv"),
+    Path("open/cat_g3_genw_a275_v3_models/oof_predictions.csv"),
+    Path("open/xgb_g3_genw_a275_v3_models/oof_predictions.csv"),
+    Path("open/lgb_spatial_l1_mixed_a225_b025_v3_models/oof_predictions.csv"),
+    Path(
+        "reports/artifacts/g3a_lgb_native_replay/models/"
+        "feature_schema_kpx_group_3.csv"
+    ),
+    Path("reports/artifacts/g3a_lgb_both_ecmwf_det/feature_lineage.csv"),
+    Path("reports/artifacts/g3a_lgb_both_ecmwf_det_enfo/feature_lineage.csv"),
+]
 
 
 def expand_command_alias(command: list[str]) -> list[str]:
+    if command and command[0] == "v8-residual-pairs":
+        if len(command) != 1:
+            raise ValueError(
+                "V8 residual Colab alias does not accept trailing arguments."
+            )
+        return [
+            "python",
+            "train_gbdt_v8_residual_pairs.py",
+            "--root",
+            ".",
+            "--survivors",
+            "reports/analysis_runs/gbdt_v8_integrity_audit.json",
+            "--residual-contract-sha256",
+            V8_RESIDUAL_CONTRACT_SHA256,
+            "--candidate-catalog-sha256",
+            V8_CANDIDATE_CATALOG_SHA256,
+        ]
     if not command or command[0] not in G3A_PHASE_ALIASES:
         return command
     if len(command) != 1:
@@ -177,10 +216,55 @@ def ensure_colab_cli() -> None:
     )
 
 
-def ensure_required_inputs() -> None:
+def _is_v8_residual_command(command: object) -> bool:
+    return bool(
+        isinstance(command, list)
+        and len(command) >= 2
+        and command[1] == "train_gbdt_v8_residual_pairs.py"
+    )
+
+
+def ensure_v8_residual_catalog_clean() -> None:
+    from train_gbdt_v8_residual_pairs import verify_residual_execution_contract
+
+    verify_residual_execution_contract(
+        ROOT,
+        V8_RESIDUAL_CONTRACT_SHA256,
+        V8_CANDIDATE_CATALOG_SHA256,
+    )
+    command = [
+        "git",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--",
+        "configs/gbdt_v8_residual_contract.json",
+        "configs/gbdt_v8_external_candidate_catalog.json",
+        "reports/analysis_runs/gbdt_v8_integrity_audit.json",
+    ]
+    result = subprocess.run(
+        command,
+        cwd=ROOT,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        raise ValueError("unable to verify frozen V8 residual catalog cleanliness")
+    if result.stdout.strip():
+        raise ValueError("V8 residual catalog is dirty; refusing Colab training")
+
+
+def ensure_required_inputs(extra_required: list[Path] | None = None) -> None:
+    extra_required = extra_required or []
     missing = [
         str(path)
-        for path in [*REQUIRED_INPUTS, *V7_REQUIRED_INPUTS, *G3A_REQUIRED_INPUTS]
+        for path in [
+            *REQUIRED_INPUTS,
+            *V7_REQUIRED_INPUTS,
+            *G3A_REQUIRED_INPUTS,
+            *extra_required,
+        ]
         if not (ROOT / path).exists()
     ]
     if missing:
@@ -241,7 +325,12 @@ def add_path(tar: tarfile.TarFile, path: Path, arcname: Path) -> None:
 
 
 def create_payload(args: argparse.Namespace) -> Path:
-    ensure_required_inputs()
+    v8_inputs = (
+        V8_RESIDUAL_REQUIRED_INPUTS
+        if _is_v8_residual_command(getattr(args, "command", None))
+        else []
+    )
+    ensure_required_inputs(v8_inputs)
     payload_dir = COLAB_DIR / "payloads"
     payload_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
@@ -264,6 +353,8 @@ def create_payload(args: argparse.Namespace) -> Path:
         for rel in G3A_OPTIONAL_INPUTS:
             if (ROOT / rel).exists():
                 add_path(tar, ROOT / rel, Path("SeaWind") / rel)
+        for rel in v8_inputs:
+            add_path(tar, ROOT / rel, Path("SeaWind") / rel)
         for rel in [Path("open/info.xlsx"), Path("open/data_description.md")]:
             add_path(tar, ROOT / rel, Path("SeaWind") / rel)
 
@@ -650,6 +741,8 @@ def download_results(args: argparse.Namespace) -> None:
 def main() -> None:
     args = parse_args()
     ensure_colab_cli()
+    if _is_v8_residual_command(args.command):
+        ensure_v8_residual_catalog_clean()
     payload = create_payload(args)
     payload_parts = split_payload(payload, args.upload_chunk_mb)
     if len(payload_parts) == 1 and payload_parts[0] == payload:

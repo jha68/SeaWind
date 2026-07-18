@@ -1,0 +1,75 @@
+{
+  "artifact_run_count": 3,
+  "contract_sha256": "84e716f29a90673df70386a0b2b4cc58742a60438c28fe1ccdea84534d1f5d9f",
+  "elapsed_seconds": 49.17214473901549,
+  "f1_state": "UNAVAILABLE_NO_PRE_F1_OOF_CONTEXT",
+  "final_state": "DISABLED_UNTIL_PHASE4_PROMOTION",
+  "fit_count": 6,
+  "runs": [
+    {
+      "artifact_root": "reports/artifacts/v8_g3_residual_base_only_seed42",
+      "config_path": "reports/artifacts/v8_g3_residual_base_only_seed42/candidate_config.json",
+      "config_sha256": "b6757bbcd37980a21f6a3f07c5f2cff04984098de016b394154e5dcc83a27000",
+      "elapsed_seconds": 2.611252626986243,
+      "external_blocks": [],
+      "fit_count": 2,
+      "lineage_path": "reports/artifacts/v8_g3_residual_base_only_seed42/feature_lineage.csv",
+      "lineage_sha256": "5ef244c6abcb82af324651e90c8a492edcead9e5b4e0e601c6b9a7907629c5bf",
+      "metrics_path": "reports/artifacts/v8_g3_residual_base_only_seed42/fold_metrics.csv",
+      "metrics_sha256": "3a3fbe5933c167c078d72eb8f3070c872503cdbe02b085555802d6ed454355e0",
+      "model_hashes": {
+        "kpx_group_3_F2.txt": "5a236f09e6f2801537ccaa84182199da569dea6a060b2fba40986793b5efbdb7",
+        "kpx_group_3_F3.txt": "45f4dc4aaf5303724a902f163b7b694ffc38e0b2679036596c90665128ba45e3"
+      },
+      "oof_path": "reports/artifacts/v8_g3_residual_base_only_seed42/oof_predictions.parquet",
+      "oof_sha256": "d67fe645258d38e3e719a5bc891f009f58b6d74110c53af9789271e081d42ead",
+      "run_id": "v8_g3_residual_base_only_seed42"
+    },
+    {
+      "artifact_root": "reports/artifacts/v8_g3_residual_ext_ecmwf_det_seed42",
+      "config_path": "reports/artifacts/v8_g3_residual_ext_ecmwf_det_seed42/candidate_config.json",
+      "config_sha256": "2fd849a4ef399769b546a5acd60d852d0426176eb71fffd8067d5c8370cf24f0",
+      "elapsed_seconds": 2.7548595020198263,
+      "external_blocks": [
+        "ecmwf_det_g3"
+      ],
+      "fit_count": 2,
+      "lineage_path": "reports/artifacts/v8_g3_residual_ext_ecmwf_det_seed42/feature_lineage.csv",
+      "lineage_sha256": "df09ebbe9c6096b621ea4dac8311e6edbcc7bc80d28de035be568d9a062c5e2e",
+      "metrics_path": "reports/artifacts/v8_g3_residual_ext_ecmwf_det_seed42/fold_metrics.csv",
+      "metrics_sha256": "0d10e2d7dd0a1a0c345c5620f9cf06a94d59f30ee7287e87698975d8367aee94",
+      "model_hashes": {
+        "kpx_group_3_F2.txt": "4f86a2010bd4d048dfe0e77f9eb760205da9462295bbd7846828f65c5d71b172",
+        "kpx_group_3_F3.txt": "8e415f687217d3f901f024f2d18abf27cbf1668d3e753945e9405e7720176a7c"
+      },
+      "oof_path": "reports/artifacts/v8_g3_residual_ext_ecmwf_det_seed42/oof_predictions.parquet",
+      "oof_sha256": "d76367362a70b919be753d1b495e43c8099dc251bce426f35acf56323e3bcbd5",
+      "run_id": "v8_g3_residual_ext_ecmwf_det_seed42"
+    },
+    {
+      "artifact_root": "reports/artifacts/v8_g3_residual_ext_ecmwf_det_enfo_seed42",
+      "config_path": "reports/artifacts/v8_g3_residual_ext_ecmwf_det_enfo_seed42/candidate_config.json",
+      "config_sha256": "f3813fa545927dfeb27388d21442542dcff256c26982fb92e36c5fa8298e91a6",
+      "elapsed_seconds": 4.047683534008684,
+      "external_blocks": [
+        "ecmwf_det_g3",
+        "ecmwf_enfo_g3"
+      ],
+      "fit_count": 2,
+      "lineage_path": "reports/artifacts/v8_g3_residual_ext_ecmwf_det_enfo_seed42/feature_lineage.csv",
+      "lineage_sha256": "393aa0ac92012cf3f674f6d23da2e4c7cdb10537bd9d3401ec48f854e1d6fef5",
+      "metrics_path": "reports/artifacts/v8_g3_residual_ext_ecmwf_det_enfo_seed42/fold_metrics.csv",
+      "metrics_sha256": "5a85aaffc013f95faa7118a8f190a6964669702788a2da0a0d2c1be1e6b10a00",
+      "model_hashes": {
+        "kpx_group_3_F2.txt": "4e93928a5134f8346c1f519db2db42b03d55475f62ab064c878c1caa99c70729",
+        "kpx_group_3_F3.txt": "7bb441a5b867e496fa9f48d7803b6a4ee15bb0fd61d6c36e695d034bce6a7a36"
+      },
+      "oof_path": "reports/artifacts/v8_g3_residual_ext_ecmwf_det_enfo_seed42/oof_predictions.parquet",
+      "oof_sha256": "cd053c1aed5476248e3e5e4bd7a9120f40b7dfaf99c979022ed9d826151958da",
+      "run_id": "v8_g3_residual_ext_ecmwf_det_enfo_seed42"
+    }
+  ],
+  "survivors_path": "reports/analysis_runs/gbdt_v8_integrity_audit.json",
+  "survivors_sha256": "97aab7bad5e1c6ab4f9c9b773dff0e69d89e02b181d534af6b8691083de6d424",
+  "version": "gbdt_v8_residual_pair_manifest_v1"
+}

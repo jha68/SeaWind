@@ -64,6 +64,7 @@ ALLOWED_ROOT_PYTHON = {
     "train_gbdt_weighted_ensemble_v2_insight.py",
     "train_gbdt_weighted_ensemble_v3.py",
     "train_gbdt_weighted_ensemble_v4.py",
+    "train_gbdt_v8_residual_pairs.py",
     "validation_gbdt_v2.py",
     "validation_gbdt_v3.py",
     "v8_selective_external_rescue.py",
