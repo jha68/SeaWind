@@ -8,6 +8,7 @@ import pytest
 
 from train_g3_external_version_a import (
     FrozenLGBSurvivors,
+    _candidate_artifact_reusable,
     build_family_transfer_catalog,
     classify_replay,
     family_artifact_reproducibility_contract_complete,
@@ -33,6 +34,82 @@ def test_native_reuse_requires_full_reproducibility_contract() -> None:
         assert not native_reproducibility_contract_complete(
             {name: value for name, value in complete.items() if name != key}
         )
+
+
+def test_native_reuse_rejects_recorded_failed_replay(tmp_path: Path) -> None:
+    from validation_gbdt_v3 import canonical_sha256, oof_key_fingerprint
+
+    candidate = _Candidate(
+        run_id="g3a_cat_native_replay", family="catboost", blocks=()
+    )
+    oof = pd.DataFrame(
+        {
+            "target": ["kpx_group_3"] * 3,
+            "fold_id": ["G3-F1", "G3-F2", "G3-F3"],
+            "forecast_kst_dtm": pd.date_range("2024-01-01", periods=3, freq="h"),
+            "actual": [1000.0, 1100.0, 1200.0],
+            "prediction": [1001.0, 1101.0, 1201.0],
+        }
+    )
+    test = pd.DataFrame(
+        {
+            "target": ["kpx_group_3"],
+            "forecast_kst_dtm": ["2025-01-01 00:00:00"],
+            "prediction": [1300.0],
+        }
+    )
+    feature_columns = ["hour", "gfs_speed"]
+    schema_hash = canonical_sha256(feature_columns)
+    source_files = []
+    for name in (
+        "kpx_group_3_G3-F1.cbm",
+        "kpx_group_3_G3-F2.cbm",
+        "kpx_group_3_G3-F3.cbm",
+        "kpx_group_3_final.cbm",
+    ):
+        path = tmp_path / name
+        path.write_text("model", encoding="utf-8")
+        source_files.append(path)
+    schema_path = tmp_path / "feature_schema_kpx_group_3.csv"
+    pd.Series(feature_columns, name="feature").to_csv(schema_path, index=False)
+    source_files.append(schema_path)
+    catalog_sha256 = "a" * 64
+    write_candidate_artifacts(
+        run_id=candidate.run_id,
+        output_root=tmp_path / "artifacts",
+        oof=oof,
+        test_predictions=test,
+        fold_metrics=pd.DataFrame(
+            {
+                "fold_id": oof["fold_id"],
+                "official_score": [0.5, 0.5, 0.5],
+            }
+        ),
+        validation_metrics=pd.DataFrame(
+            {"target": ["kpx_group_3"], "official_score": [0.5]}
+        ),
+        config={
+            "candidate": {
+                "run_id": candidate.run_id,
+                "family": candidate.family,
+                "blocks": [],
+            },
+            "catalog_sha256": catalog_sha256,
+            "artifact_origin": "G3A_NATIVE_TRAINING",
+            "training_row_fingerprint": "rows",
+            "feature_dtype_hashes": {"kpx_group_3": "dtypes"},
+            "seed_thread_contract": {"random_state": 42},
+            "software_versions": {"catboost": "1.2.10"},
+            "feature_schema_hashes": {"kpx_group_3": schema_hash},
+            "oof_key_fingerprint": oof_key_fingerprint(oof),
+            "replay_state": "FAIL_CLIPPING",
+        },
+        model_files=source_files,
+    )
+
+    assert not _candidate_artifact_reusable(
+        candidate, tmp_path / "artifacts", catalog_sha256
+    )
 
 
 @dataclass(frozen=True)

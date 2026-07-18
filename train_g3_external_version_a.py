@@ -1298,6 +1298,12 @@ def _candidate_artifact_reusable(
         test = pd.read_parquet(required[1])
     except (OSError, ValueError, json.JSONDecodeError):
         return False
+    replay_state = config.get("replay_state")
+    if replay_state is not None and replay_state not in {
+        "EXACT_REPLAY",
+        "COMPATIBILITY_REPLAY",
+    }:
+        return False
     expected_candidate = json.loads(json.dumps(asdict(candidate)))
     if not (
         config.get("catalog_sha256") == catalog_sha256
