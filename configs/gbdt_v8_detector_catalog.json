@@ -1,0 +1,84 @@
+{
+  "version": "gbdt_v8_detector_catalog_v1",
+  "target": "kpx_group_3",
+  "capacity_kwh": 21000.0,
+  "selected_external_candidate": "ecmwf_det",
+  "residual_contract_sha256": "84e716f29a90673df70386a0b2b4cc58742a60438c28fe1ccdea84534d1f5d9f",
+  "phase2_selection_sha256": "dfbc1907ce059610d9e477c176f910ba998fe6d504c47ad8b9d83c590933c225",
+  "primary_target": "incremental_external_help_vs_base_only_ficr_any",
+  "help_label_source": "matched_external_residual",
+  "chronology": {
+    "selection_train": ["2024-01-01T00:00:00", "2024-05-01T00:00:00"],
+    "selection_valid": ["2024-05-01T00:00:00", "2024-07-01T00:00:00"],
+    "confirmation": ["2024-07-01T00:00:00", "2025-01-01T00:00:00"]
+  },
+  "native_features": [
+    "hour_sin", "hour_cos", "month_sin", "month_cos", "doy_sin", "doy_cos", "is_winter",
+    "gfs_local_ws10_dw", "gfs_local_ws80_dw", "gfs_local_ws100_dw", "gfs_local_wd100_sin_dw", "gfs_local_wd100_cos_dw", "gfs_local_shear_100_80_dw", "gfs_local_surface_0_gust_dw", "gfs_local_air_density_proxy_dw", "gfs_local_wind_power_density_proxy_dw",
+    "ldaps_local_ws10_dw", "ldaps_local_ws50_dw", "ldaps_local_wd50_sin_dw", "ldaps_local_wd50_cos_dw", "ldaps_local_shear_50_10_dw", "ldaps_local_wind_component_spread_50_dw", "ldaps_local_surface_0_sp_dw", "ldaps_local_meanSea_0_prmsl_dw", "ldaps_local_etc_0_blh_dw", "ldaps_local_air_density_proxy_dw", "ldaps_local_wind_power_density_proxy_dw",
+    "gfs_ldaps_ws_diff", "gfs_ldaps_ws_abs_diff", "gfs_ldaps_ws_ratio", "gfs_ldaps_ws_p90_diff", "gfs_ldaps_ws_p90_abs_diff", "gfs_ldaps_ws_p90_ratio", "gfs_ldaps_ws_max_diff", "gfs_ldaps_ws_max_abs_diff", "gfs_ldaps_ws_max_ratio", "gfs_ldaps_u_diff", "gfs_ldaps_v_diff", "gfs_ldaps_vector_diff", "gfs_ldaps_direction_diff", "forecast_disagreement_index",
+    "anchor_prediction_cf", "cat_prediction_cf", "xgb_prediction_cf", "lgb_prediction_cf", "family_mean_cf", "family_std_cf", "family_range_cf", "cat_minus_xgb_cf", "cat_minus_lgb_cf", "xgb_minus_lgb_cf", "anchor_minus_family_mean_cf",
+    "base_only_delta_cf_raw", "base_only_corrected_prediction_cf"
+  ],
+  "external_physical_features": [
+    "v6_ecmwf_det_u10", "v6_ecmwf_det_u850", "v6_ecmwf_det_u925", "v6_ecmwf_det_v10", "v6_ecmwf_det_v850", "v6_ecmwf_det_v925", "v6_ecmwf_det_wind_speed_10", "v6_ecmwf_det_direction_10_sin", "v6_ecmwf_det_direction_10_cos", "v6_ecmwf_det_wind_speed_925", "v6_ecmwf_det_direction_925_sin", "v6_ecmwf_det_direction_925_cos", "v6_ecmwf_det_wind_speed_850", "v6_ecmwf_det_direction_850_sin", "v6_ecmwf_det_direction_850_cos"
+  ],
+  "external_prediction_features": [
+    "external_delta_cf_raw", "external_corrected_prediction_cf", "external_minus_base_delta_cf", "external_minus_base_prediction_cf"
+  ],
+  "availability_ablation_features": ["external_available_flag"],
+  "forbidden_feature_tokens": [
+    "actual", "target_label", "residual", "error", "ficr", "scada", "issue_kst_dtm", "available_kst_dtm", "collection_timestamp", "absolute_calendar_lead", "provider_file_sequence", "stopped_probability"
+  ],
+  "families": {
+    "factorized_logistic": {"structure": "factorized", "estimator": "logistic"},
+    "factorized_shallow_lgb": {"structure": "factorized", "estimator": "shallow_lgb"},
+    "joint_logistic": {"structure": "joint", "estimator": "logistic"},
+    "joint_shallow_lgb": {"structure": "joint", "estimator": "shallow_lgb"}
+  },
+  "predicted_hard_control": {"state": "NOT_OPENED_UNFROZEN_CONSTRUCTION"},
+  "logistic_parameters": {
+    "imputer_strategy": "median", "add_indicator": true, "scale": true, "C": 1.0, "solver": "lbfgs", "max_iter": 2000, "class_weight": null, "random_state": 42
+  },
+  "shallow_lgb_parameters": {
+    "objective": "binary", "n_estimators": 120, "learning_rate": 0.03, "num_leaves": 7, "max_depth": 3, "min_child_samples": 96, "subsample": 0.9, "subsample_freq": 1, "colsample_bytree": 0.75, "reg_alpha": 0.1, "reg_lambda": 4.0, "max_bin": 127, "random_state": 42, "deterministic": true, "force_col_wise": true, "n_jobs": 4, "verbosity": -1
+  },
+  "calibration": {
+    "method": "sigmoid",
+    "selection_raw_train": ["2024-01-01T00:00:00", "2024-04-01T00:00:00"],
+    "selection_calibration": ["2024-04-01T00:00:00", "2024-05-01T00:00:00"],
+    "confirmation_raw_train": ["2024-01-01T00:00:00", "2024-05-01T00:00:00"],
+    "confirmation_calibration": ["2024-05-01T00:00:00", "2024-07-01T00:00:00"]
+  },
+  "operating_budgets": [0.05, 0.1, 0.2],
+  "gates": {
+    "minimum_positive_rows": 50,
+    "minimum_positive_days": 10,
+    "selection_roc_auc_min": 0.6,
+    "selection_pr_auc_lift_min": 1.5,
+    "selection_capture_10pct_min": 0.25,
+    "final_mean_roc_auc_min": 0.65,
+    "final_each_roc_auc_min": 0.6,
+    "final_each_pr_auc_lift_min": 1.5,
+    "final_each_capture_10pct_min": 0.25,
+    "availability_capture_drop_block": 0.1
+  },
+  "selection_tie_break": [
+    "capture_10pct_desc", "precision_lift_10pct_desc", "pr_auc_lift_desc", "roc_auc_desc", "brier_asc", "ece_asc", "model_id_asc"
+  ],
+  "ranking_contract": {
+    "population": "all_inference_rows",
+    "tie_break": ["gate_score_desc", "forecast_kst_dtm_asc"],
+    "nonofficial_or_nonhard_target": 0,
+    "nonofficial_or_nonhard_gain_mass": 0.0,
+    "gain_mass_denominator": "sum(max(incremental_ficr_gain_mass,0))"
+  },
+  "availability_ablation": {
+    "primary_excludes_availability": true,
+    "missing_state": "NOT_RUN_NO_FROZEN_AVAILABILITY_FEATURE",
+    "dependence_block_state": "BLOCKED_AVAILABILITY_PATTERN_DEPENDENCE"
+  },
+  "artifact_run_ceiling": 4,
+  "f3_prediction_state_if_floor_fails": "NOT_RUN_INSUFFICIENT_CONFIRMATORY_EVIDENCE",
+  "catalog_sha256": "af0c311dd6156eb84bd784c7b5234c74fb6ecd5d5577c3c4997290ca4163c113"
+}
