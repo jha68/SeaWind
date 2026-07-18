@@ -252,8 +252,14 @@ def ficr_unit_price(error_rate: pd.Series) -> pd.Series:
     return pd.Series(unit_price, index=error_rate.index, dtype="int64")
 
 
+def _all_rows_equal_non_null(values: pd.Series, expected: str) -> bool:
+    return bool(values.notna().all() and values.eq(expected).fillna(False).all())
+
+
 def _require_g3_target(frame: pd.DataFrame) -> None:
-    if "target" not in frame.columns or not frame["target"].eq(_TARGET).all():
+    if "target" not in frame.columns or not _all_rows_equal_non_null(
+        frame["target"], _TARGET
+    ):
         raise ValueError(f"V8 accepts G3-only frames with target={_TARGET}")
 
 
@@ -347,16 +353,18 @@ def build_incremental_residual_help_labels(frame: pd.DataFrame) -> pd.DataFrame:
         raise ValueError(
             "incremental residual labels require external_residual_source provenance"
         )
-    if not frame["external_residual_source"].eq(
-        _MATCHED_EXTERNAL_RESIDUAL_SOURCE
-    ).all():
+    if not _all_rows_equal_non_null(
+        frame["external_residual_source"], _MATCHED_EXTERNAL_RESIDUAL_SOURCE
+    ):
         raise ValueError(
             "external_residual_source must be matched_external_residual on every row"
         )
-    if "help_label_source" in frame.columns and not frame["help_label_source"].eq(
-        _MATCHED_EXTERNAL_RESIDUAL_SOURCE
-    ).all():
-        raise ValueError("direct discovery provenance cannot enter incremental labels")
+    if "help_label_source" in frame.columns and not _all_rows_equal_non_null(
+        frame["help_label_source"], _MATCHED_EXTERNAL_RESIDUAL_SOURCE
+    ):
+        raise ValueError(
+            "help_label_source must be matched_external_residual on every row"
+        )
     anchor_error = _anchor_error_rate(frame)
     base_error = _provided_or_computed_error_rate(
         frame,

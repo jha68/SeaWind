@@ -339,6 +339,67 @@ def test_label_builders_reject_non_g3_frames() -> None:
         build_incremental_residual_help_labels(incremental)
 
 
+def test_discovery_builder_rejects_nullable_missing_target() -> None:
+    frame = pd.DataFrame(
+        {
+            "target": pd.Series(["kpx_group_3", pd.NA], dtype="string"),
+            "anchor_error_rate": [0.10, 0.10],
+            "external_error_rate": [0.05, 0.05],
+        }
+    )
+
+    with pytest.raises(ValueError, match="G3-only"):
+        build_discovery_help_labels(frame)
+
+
+def test_incremental_builder_rejects_nullable_missing_target() -> None:
+    frame = pd.concat(
+        [
+            residual_label_frame(anchor_error=0.10, base_error=0.09, external_error=0.05),
+            residual_label_frame(anchor_error=0.10, base_error=0.09, external_error=0.05),
+        ],
+        ignore_index=True,
+    )
+    frame["target"] = pd.Series(["kpx_group_3", pd.NA], dtype="string")
+
+    with pytest.raises(ValueError, match="G3-only"):
+        build_incremental_residual_help_labels(frame)
+
+
+def test_incremental_builder_rejects_nullable_missing_residual_source() -> None:
+    frame = pd.concat(
+        [
+            residual_label_frame(anchor_error=0.10, base_error=0.09, external_error=0.05),
+            residual_label_frame(anchor_error=0.10, base_error=0.09, external_error=0.05),
+        ],
+        ignore_index=True,
+    )
+    frame["external_residual_source"] = pd.Series(
+        ["matched_external_residual", pd.NA],
+        dtype="string",
+    )
+
+    with pytest.raises(ValueError, match="external_residual_source"):
+        build_incremental_residual_help_labels(frame)
+
+
+def test_incremental_builder_rejects_nullable_missing_existing_label_source() -> None:
+    frame = pd.concat(
+        [
+            residual_label_frame(anchor_error=0.10, base_error=0.09, external_error=0.05),
+            residual_label_frame(anchor_error=0.10, base_error=0.09, external_error=0.05),
+        ],
+        ignore_index=True,
+    )
+    frame["help_label_source"] = pd.Series(
+        ["matched_external_residual", pd.NA],
+        dtype="string",
+    )
+
+    with pytest.raises(ValueError, match="help_label_source"):
+        build_incremental_residual_help_labels(frame)
+
+
 def test_label_builder_rejects_non_finite_error_rate() -> None:
     frame = residual_label_frame(
         anchor_error=np.inf,
@@ -409,6 +470,20 @@ def test_official_metrics_rejects_mixed_target_frame() -> None:
             "target": ["kpx_group_3", "kpx_group_2"],
             "actual": [1_000.0, 1_000.0],
             "capacity": [21_000.0, 21_600.0],
+            "prediction": [1_000.0, 1_000.0],
+        }
+    )
+
+    with pytest.raises(ValueError, match="G3-only"):
+        official_metrics_on_aligned_rows(frame, "prediction")
+
+
+def test_official_metrics_rejects_nullable_missing_target() -> None:
+    frame = pd.DataFrame(
+        {
+            "target": pd.Series(["kpx_group_3", pd.NA], dtype="string"),
+            "actual": [1_000.0, 1_000.0],
+            "capacity": [21_000.0, 21_000.0],
             "prediction": [1_000.0, 1_000.0],
         }
     )
