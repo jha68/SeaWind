@@ -2,13 +2,22 @@
 
 작성일: 2026-07-18
 
-상태: 설계 완료, 실행 전
+상태: Phase 0~4 실행 완료 — `CLOSED_INSUFFICIENT_CONFIRMATORY_EVIDENCE`; Phase 5~6 미개방
 
 주 대상: `kpx_group_3`
 
 Open-Meteo: 전면 제외
 
 외부 데이터: GEFS·KMA-safe·ECMWF만 local 실험 허용, submission-grade provenance 승인 전 제출 금지
+
+실행 요약:
+
+- Phase 0 integrity gate: `PASS`
+- F1 direct discovery survivor: `ecmwf_det`, `ecmwf_det_enfo`
+- F2 matched residual survivor: `ecmwf_det` (`External - Base-only` total `+0.006007`, FiCR `+0.009614`)
+- Phase 2 detector selection: `INSUFFICIENT_CONFIRMATORY_EVIDENCE` (`26` positive rows < frozen minimum `50`)
+- Phase 3·4: policy/confirmation 미개방, F3 outcome read·fit·bootstrap 모두 `0`
+- promotion/submission/test prediction: 미승인
 
 기준선:
 
@@ -51,7 +60,7 @@ External incremental benefit
 | V6 Phase 4A | 2% capacity correction으로 회복 가능한 FiCR 실패 | 오류 detector feature | strong pass 0/4 |
 | V7 | 자연 결측 또는 GFS-LDAPS gap | fallback·source arbitration | 자연 결측 근거 부족, 독립 consensus 부족 |
 | G3 Version A | 외부 feature의 global/family transfer | 발전량 predictor feature | A4 point estimate 미재현, A5 HOLD |
-| **V8** | GFS+LDAPS hard failure이면서 외부 예측이 실제로 개선되는 행 | hard row에서만 bounded prediction rescue | 실행 전 |
+| **V8** | GFS+LDAPS hard failure이면서 외부 예측이 실제로 개선되는 행 | hard row에서만 bounded prediction rescue | Phase 2 evidence floor 미달로 Phase 3·4 미개방 |
 
 GFS-LDAPS gap은 V8의 deterministic trigger가 아니다. Native failure detector의 여러 inference-safe feature 중 하나이거나 진단 slice로만 사용한다.
 
