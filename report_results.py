@@ -45,6 +45,7 @@ G3_VERSION_A_TABLE_ARTIFACTS = {
     "distribution_audit": "gbdt_g3_version_a_distribution_audit.csv",
 }
 G3_VERSION_A_DECISION_NAME = "gbdt_g3_version_a_decision.json"
+G3_VERSION_A_REPORT_NAME = "gbdt_g3_version_a_report_ko.md"
 
 
 def utc_now() -> datetime:
@@ -117,6 +118,18 @@ def _is_g3_version_a_package_row(row: dict[str, Any]) -> bool:
         "PHASE_A2",
     )
     return any(marker in descriptors for marker in package_markers)
+
+
+def _g3_version_a_report_payload() -> dict[str, str]:
+    report_path = REPORT_DIR / G3_VERSION_A_REPORT_NAME
+    if not report_path.exists():
+        return {}
+    report_text = report_path.read_text(encoding="utf-8")
+    return {
+        "report_path": str(report_path),
+        "report_ko_path": str(report_path),
+        "report_markdown_ko": report_text,
+    }
 
 
 def load_g3_version_a_dashboard_run() -> dict[str, Any]:
@@ -202,7 +215,7 @@ def load_g3_version_a_dashboard_run() -> dict[str, Any]:
             ),
         },
         "information_submission": decision.get("information_submission", []),
-    }
+    } | _g3_version_a_report_payload()
 
 
 def fmt(value: float | None, digits: int = 4) -> str:

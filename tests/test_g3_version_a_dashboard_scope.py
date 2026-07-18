@@ -162,8 +162,15 @@ def test_dashboard_has_g3a_renderer_dispatch_and_documentation_links() -> None:
     readme = Path("README.md").read_text(encoding="utf-8")
     assert "gbdt_g3_version_a" in usage
     assert "G3 External Upgrade Version A" in usage
+    assert "gbdt_g3_version_a_report_ko.md" in usage
     assert "g3-external-upgrade-version-a-design.md" in readme
     assert "dashboard_usage.md" in readme
+
+    report = Path("reports/gbdt_g3_version_a_report_ko.md").read_text(
+        encoding="utf-8"
+    )
+    assert report.startswith("# G3 External Upgrade Version A 결과 보고서")
+    assert "gbdt_g3_version_a_family_metrics.csv" in report
 
 
 def test_dashboard_appends_forward_interaction_to_package_controls(
@@ -191,3 +198,41 @@ def test_dashboard_appends_forward_interaction_to_package_controls(
         "forward",
     ]
     assert run["artifact_progress"]["available"] == 3
+
+
+def test_dashboard_keeps_g3a_running_when_a3_family_metrics_arrive(
+    tmp_path, monkeypatch
+) -> None:
+    analysis, configs = _configure_dashboard(tmp_path, monkeypatch)
+    (configs / "gbdt_g3_version_a_catalog.json").write_text("{}", encoding="utf-8")
+    pd.DataFrame(
+        [
+            {
+                "family": "catboost",
+                "run_id": "g3a_cat_native_replay",
+                "candidate_role": "native_replay",
+            }
+        ]
+    ).to_csv(analysis / "gbdt_g3_version_a_family_metrics.csv", index=False)
+
+    report_results.build_dashboard()
+
+    run = _g3a_run(tmp_path / "reports")
+    assert run["lifecycle_status"] == "RUNNING"
+    assert run["family_transfer"][0]["family"] == "catboost"
+    assert run["artifact_progress"]["available"] == 1
+
+
+def test_dashboard_exposes_g3a_korean_report_when_present(
+    tmp_path, monkeypatch
+) -> None:
+    _configure_dashboard(tmp_path, monkeypatch)
+    report_path = tmp_path / "reports/gbdt_g3_version_a_report_ko.md"
+    report_path.write_text("# G3 Version A 결과 보고서\n\nA3 진행 중", encoding="utf-8")
+
+    report_results.build_dashboard()
+
+    run = _g3a_run(tmp_path / "reports")
+    assert run["report_path"] == str(report_path)
+    assert run["report_ko_path"] == str(report_path)
+    assert run["report_markdown_ko"] == report_path.read_text(encoding="utf-8")

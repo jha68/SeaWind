@@ -110,6 +110,12 @@ G3 Version A 화면은 `report_results.py`가 원본 집계 artifact를 읽어 �
 - fixed-slot composition: `reports/analysis_runs/gbdt_g3_version_a_composition_metrics.csv`
 - distribution guard: `reports/analysis_runs/gbdt_g3_version_a_distribution_audit.csv`
 - terminal decision과 information submission authorization: `reports/analysis_runs/gbdt_g3_version_a_decision.json`
+- 한국어 결과 보고서: `reports/gbdt_g3_version_a_report_ko.md`
+
+A3 family-transfer artifact가 도착해도 terminal decision이 없으면 lifecycle은
+`RUNNING`을 유지합니다. Family metrics 파일은 optional source이므로 아직 생성되지
+않은 동안에는 빈 배열로 표시하며, 한국어 보고서는 파일이 실제로 존재할 때만
+manifest의 `report_path`, `report_ko_path`, `report_markdown_ko`에 노출됩니다.
 
 Artifact가 없거나 일부만 있으면 빈 표 대신 현재 `PLANNED`/`RUNNING` 상태를
 표시합니다. 이는 결과가 0이라는 뜻이 아니라 아직 source artifact가 없다는 뜻입니다.
