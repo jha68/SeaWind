@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 from datetime import datetime, timezone
 from dataclasses import asdict
@@ -76,15 +78,15 @@ def classify_replay(diagnostics: Mapping[str, Any]) -> str:
         return "REPLAY_FAILED"
 
     exact = (
-        float(diagnostics["prediction_correlation"]) >= 0.999999999
-        and float(diagnostics["mean_abs_prediction_delta_capacity_fraction"])
-        <= 1e-8
-        and float(diagnostics["p99_abs_prediction_delta_capacity_fraction"])
-        <= 1e-7
-        and float(diagnostics["max_abs_prediction_delta_capacity_fraction"])
+        float(diagnostics["prediction_correlation"]) >= 0.999999
+        and float(diagnostics.get("mean_abs_prediction_delta_kwh", float("inf")))
         <= 1e-6
-        and float(diagnostics["official_score_abs_delta"]) <= 1e-8
-        and float(diagnostics["volume_shift_abs"]) <= 1e-8
+        and float(diagnostics.get("p99_abs_prediction_delta_kwh", float("inf")))
+        <= 1e-5
+        and float(diagnostics.get("max_abs_prediction_delta_kwh", float("inf")))
+        <= 1e-4
+        and float(diagnostics["official_score_abs_delta"]) <= 1e-12
+        and float(diagnostics["volume_shift_abs"]) <= 1e-9
     )
     if exact:
         return "EXACT_REPLAY"
@@ -148,6 +150,9 @@ def replay_diagnostics(
         "same_feature_schema_hash": bool(same_feature_schema_hash),
         "same_training_row_fingerprint": bool(same_training_row_fingerprint),
         "prediction_correlation": float(np.corrcoef(a, b)[0, 1]),
+        "mean_abs_prediction_delta_kwh": float(np.mean(np.abs(b - a))),
+        "p99_abs_prediction_delta_kwh": float(np.quantile(np.abs(b - a), 0.99)),
+        "max_abs_prediction_delta_kwh": float(np.max(np.abs(b - a))),
         "mean_abs_prediction_delta_capacity_fraction": float(np.mean(delta_cf)),
         "p99_abs_prediction_delta_capacity_fraction": float(np.quantile(delta_cf, 0.99)),
         "max_abs_prediction_delta_capacity_fraction": float(np.max(delta_cf)),
@@ -170,6 +175,33 @@ def write_candidate_artifacts(
 ) -> dict[str, Path]:
     if set(oof["target"].astype(str)) != {G3_TARGET}:
         raise ValueError(f"{run_id}: Version A artifacts must contain G3 only")
+    required_oof = {"target", "fold_id", "forecast_kst_dtm"}
+    if not required_oof.issubset(oof.columns):
+        raise ValueError(f"{run_id}: OOF schema is incomplete")
+    if oof.duplicated(list(required_oof)).any():
+        raise ValueError(f"{run_id}: duplicate OOF keys")
+    prediction_column = "prediction" if "prediction" in oof else "prediction_kwh"
+    if prediction_column not in oof:
+        raise ValueError(f"{run_id}: OOF prediction is missing")
+    prediction = pd.to_numeric(oof[prediction_column], errors="coerce")
+    if not np.isfinite(prediction.to_numpy(float)).all():
+        raise ValueError(f"{run_id}: OOF prediction is non-finite")
+    if prediction.lt(0.0).any() or prediction.gt(21000.0).any():
+        raise ValueError(f"{run_id}: OOF prediction violates capacity clipping")
+    if "target" in test_predictions and set(test_predictions["target"].astype(str)) != {
+        G3_TARGET
+    }:
+        raise ValueError(f"{run_id}: test predictions must contain G3 only")
+    if not str(config.get("catalog_sha256", "")):
+        raise ValueError(f"{run_id}: artifact config has no catalog hash")
+    native = config.get("artifact_origin") == "G3A_NATIVE_TRAINING"
+    if native and len(set(oof["fold_id"].astype(str))) != 3:
+        raise ValueError(f"{run_id}: native artifact must contain three folds")
+    if native and len(model_files) < 4:
+        raise ValueError(f"{run_id}: native artifact must contain fold and final models")
+    blocks = tuple(config.get("candidate", {}).get("blocks", ()))
+    if blocks and (feature_lineage is None or feature_lineage.empty):
+        raise ValueError(f"{run_id}: external artifact has no feature lineage")
     output_root = Path(output_root)
     output_root.mkdir(parents=True, exist_ok=True)
     final_dir = output_root / run_id
@@ -206,9 +238,18 @@ def write_candidate_artifacts(
             model_dir.mkdir()
             for source in model_files:
                 shutil.copy2(source, model_dir / source.name)
+        backup_dir = output_root / f".{run_id}.backup"
+        if backup_dir.exists():
+            shutil.rmtree(backup_dir)
         if final_dir.exists():
-            shutil.rmtree(final_dir)
-        os.replace(temp_dir, final_dir)
+            os.replace(final_dir, backup_dir)
+        try:
+            os.replace(temp_dir, final_dir)
+        except Exception:
+            if backup_dir.exists() and not final_dir.exists():
+                os.replace(backup_dir, final_dir)
+            raise
+        shutil.rmtree(backup_dir, ignore_errors=True)
     except Exception:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
@@ -225,6 +266,7 @@ def write_candidate_artifacts(
 _PHASE_ALIASES = {
     "g3a-lgb-replay": "lgb-replay",
     "g3a-lgb-atomic": "lgb-atomic",
+    "g3a-lgb-packages": "lgb-packages",
     "g3a-lgb-interaction": "lgb-interaction",
     "g3a-family-transfer": "family-transfer",
     "g3a-confirm": "confirm",
@@ -256,6 +298,20 @@ def _catalog_hash(path: Path) -> str:
     return value
 
 
+def _require_clean_catalog(root: Path, catalog_path: Path) -> None:
+    if not (root / ".git").exists():
+        return
+    relative = catalog_path.resolve().relative_to(root.resolve())
+    for args in (("diff", "--quiet"), ("diff", "--cached", "--quiet")):
+        result = subprocess.run(
+            ["git", *args, "--", str(relative)], cwd=root, check=False
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                "G3 Version A catalog has unstaged or uncommitted index changes"
+            )
+
+
 def _g3_part(frame: pd.DataFrame) -> pd.DataFrame:
     result = frame.loc[frame["target"].eq(G3_TARGET)].copy()
     return result.sort_values(["fold_id", "forecast_kst_dtm"]).reset_index(drop=True)
@@ -263,6 +319,7 @@ def _g3_part(frame: pd.DataFrame) -> pd.DataFrame:
 
 def _metric_row(oof: pd.DataFrame, fold_metrics: pd.DataFrame) -> pd.DataFrame:
     from train_gbdt_candidates_v2 import metrics_from_predictions
+    from validation_gbdt_v3 import canonical_sha256
 
     metrics = metrics_from_predictions(G3_TARGET, oof)
     scores = pd.to_numeric(fold_metrics["official_score"], errors="raise")
@@ -315,6 +372,8 @@ def _register_existing_run(
     output_root: Path,
     catalog_sha256: str,
     reuse_kind: str,
+    reuse_audit: Mapping[str, Any] | None = None,
+    feature_lineage: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
     source_dir = root / "open" / f"{source_run_id}_models"
     oof_path = source_dir / "oof_predictions.csv"
@@ -360,8 +419,10 @@ def _register_existing_run(
             ).get(G3_TARGET),
             "source_oof_key_fingerprint": source_config.get("oof_key_fingerprint"),
             "created_at_utc": datetime.now(timezone.utc).isoformat(),
+            "reuse_audit": dict(reuse_audit or {}),
         },
         model_files=model_files,
+        feature_lineage=feature_lineage,
     )
     return {
         "run_id": candidate.run_id,
@@ -375,13 +436,11 @@ def run_lgb_replay(
     *, root: Path, output_root: Path, catalog: Any, catalog_sha256: str
 ) -> dict[str, Any]:
     candidate = catalog.native_replays["lightgbm"]
-    registered = _register_existing_run(
+    trained = _train_g3_candidate(
         candidate=candidate,
-        source_run_id="gbdt_v6_lgb_external_control",
         root=root,
         output_root=output_root,
         catalog_sha256=catalog_sha256,
-        reuse_kind="V6_NATIVE_REPLAY_CONTROL",
     )
     anchor_dir = root / "open" / "lgb_spatial_l1_mixed_a225_b025_v3_models"
     replay_dir = output_root / candidate.run_id
@@ -389,16 +448,30 @@ def run_lgb_replay(
     replay = pd.read_parquet(replay_dir / "oof_predictions.parquet")
     anchor_config = json.loads((anchor_dir / "candidate_config.json").read_text())
     replay_source_config = json.loads(
-        (root / "open" / "gbdt_v6_lgb_external_control_models" / "candidate_config.json").read_text()
+        (replay_dir / "candidate_config.json").read_text(encoding="utf-8")
     )
     from train_gbdt_candidates_v2 import metrics_from_predictions
+    from validation_gbdt_v3 import canonical_sha256
 
     anchor_score = float(metrics_from_predictions(G3_TARGET, anchor)["official_score"])
     replay_score = float(metrics_from_predictions(G3_TARGET, replay)["official_score"])
     keys = ["target", "fold_id", "forecast_kst_dtm"]
-    row_fingerprint_equal = anchor_config.get("fold_schema_fingerprint") == replay_source_config.get(
-        "fold_schema_fingerprint"
-    ) and anchor[keys].astype(str).equals(replay[keys].astype(str))
+    raw_labels = _read_csv(root / "open" / "train" / "train_labels.csv")
+    expected_training_row_fingerprint = canonical_sha256(
+        pd.to_datetime(
+            raw_labels.loc[raw_labels[G3_TARGET].notna(), "kst_dtm"],
+            errors="raise",
+        )
+        .astype(str)
+        .tolist()
+    )
+    row_fingerprint_equal = (
+        anchor_config.get("fold_schema_fingerprint")
+        == replay_source_config.get("fold_schema_fingerprint")
+        and replay_source_config.get("training_row_fingerprint")
+        == expected_training_row_fingerprint
+        and anchor[keys].astype(str).equals(replay[keys].astype(str))
+    )
     diagnostics = replay_diagnostics(
         anchor,
         replay,
@@ -413,6 +486,8 @@ def run_lgb_replay(
     state = classify_replay(diagnostics)
     row = {
         "run_id": candidate.run_id,
+        "catalog_sha256": catalog_sha256,
+        "training_row_fingerprint_source": "FROZEN_TRAIN_LABELS_RECONSTRUCTED",
         "replay_state": state,
         "anchor_official_score": anchor_score,
         "replay_official_score": replay_score,
@@ -425,14 +500,17 @@ def run_lgb_replay(
     )
     if state == "REPLAY_FAILED":
         raise RuntimeError("G3 Version A LightGBM native replay failed")
-    return {**registered, **row}
+    return {**trained, **row}
 
 
-def _require_replay_gate(root: Path) -> None:
+def _require_replay_gate(root: Path, catalog_sha256: str) -> None:
     path = root / "reports" / "analysis_runs" / "gbdt_g3_version_a_replay_metrics.csv"
     if not path.exists():
         raise RuntimeError("Run lgb-replay before opening atomic/package training")
     state = str(_read_csv(path).iloc[0]["replay_state"])
+    recorded_hash = str(_read_csv(path).iloc[0].get("catalog_sha256", ""))
+    if recorded_hash != catalog_sha256:
+        raise RuntimeError("G3 Version A replay gate catalog hash is stale")
     if state not in {"EXACT_REPLAY", "COMPATIBILITY_REPLAY"}:
         raise RuntimeError(f"G3 Version A replay gate is closed: {state}")
 
@@ -472,10 +550,6 @@ def _require_local_source_eligibility(
         raise RuntimeError(
             f"G3 Version A local source gate failed: {failed.astype(str).tolist()}"
         )
-    if g3["eligible_for_model"].astype(bool).any():
-        raise RuntimeError(
-            "Local G3A execution expected provenance-blocked submission state"
-        )
     path = (
         root
         / "reports"
@@ -486,6 +560,86 @@ def _require_local_source_eligibility(
     return g3
 
 
+def _audit_v6_atomic_reuse(
+    *, candidate: Any, source_run_id: str, root: Path, base_bundle: Any, contract: Any
+) -> tuple[dict[str, Any], pd.DataFrame]:
+    from g3_external_version_a import build_g3a_bundle, feature_lineage_rows
+    from train_gbdt_backbone_v3 import software_versions
+    from train_gbdt_candidates_v2 import select_feature_frame
+    from validation_gbdt_v3 import canonical_sha256, fold_schema_fingerprint
+
+    source_dir = root / "open" / f"{source_run_id}_models"
+    source_config = json.loads(
+        (source_dir / "candidate_config.json").read_text(encoding="utf-8")
+    )
+    source_candidate = source_config.get("candidate", {})
+    if source_candidate.get("block_id") != candidate.blocks[0]:
+        raise ValueError("V6 reuse block ID mismatch")
+    if G3_TARGET not in source_config.get("target_scope", ()):
+        raise ValueError("V6 reuse target scope excludes G3")
+    expected_spec = asdict(family_spec(candidate))
+    source_spec = source_config.get("model_spec", {})
+    for key in (
+        "family",
+        "objective",
+        "feature_family",
+        "max_estimators",
+        "learning_rate",
+        "policy",
+        "regularization_profile",
+        "clip_policy",
+    ):
+        if source_spec.get(key) != expected_spec.get(key):
+            raise ValueError(f"V6 reuse model contract mismatch: {key}")
+    if source_config.get("fold_schema_fingerprint") != fold_schema_fingerprint():
+        raise ValueError("V6 reuse fold schema mismatch")
+    if source_config.get("software_versions") != software_versions():
+        raise ValueError("V6 reuse software contract mismatch")
+
+    bundle = build_g3a_bundle(base_bundle, candidate, contract)
+    columns = list(
+        select_feature_frame(
+            bundle.x_train[G3_TARGET], expected_spec["feature_family"]
+        ).columns
+    )
+    schema_path = source_dir / f"feature_schema_{G3_TARGET}.csv"
+    stored_columns = _read_csv(schema_path)["feature"].astype(str).tolist()
+    if columns != stored_columns:
+        raise ValueError("V6 reuse feature order/schema mismatch")
+    schema_hash = canonical_sha256(columns)
+    if source_config.get("feature_schema_hashes", {}).get(G3_TARGET) != schema_hash:
+        raise ValueError("V6 reuse feature schema hash mismatch")
+
+    source_oof = _g3_part(_read_csv(source_dir / "oof_predictions.csv"))
+    anchor_oof = _g3_part(
+        _read_csv(
+            root
+            / "open"
+            / "lgb_spatial_l1_mixed_a225_b025_v3_models"
+            / "oof_predictions.csv"
+        )
+    )
+    keys = ["target", "fold_id", "forecast_kst_dtm"]
+    if not source_oof[keys].astype(str).equals(anchor_oof[keys].astype(str)):
+        raise ValueError("V6 reuse G3 OOF keys mismatch")
+    predictions = pd.to_numeric(source_oof["prediction"], errors="raise")
+    if predictions.lt(0.0).any() or predictions.gt(21000.0).any():
+        raise ValueError("V6 reuse clipping mismatch")
+    lineage = feature_lineage_rows(bundle, candidate)
+    return (
+        {
+            "state": "PASS_STRICT_V6_REUSE",
+            "source_run_id": source_run_id,
+            "feature_schema_hash": schema_hash,
+            "fold_schema_fingerprint": fold_schema_fingerprint(),
+            "software_versions": software_versions(),
+            "g3_oof_key_count": len(source_oof),
+            "lineage_row_count": len(lineage),
+        },
+        lineage,
+    )
+
+
 def run_lgb_atomic(
     *,
     root: Path,
@@ -494,7 +648,7 @@ def run_lgb_atomic(
     catalog_sha256: str,
     run_ids: set[str] | None,
 ) -> dict[str, Any]:
-    _require_replay_gate(root)
+    _require_replay_gate(root, catalog_sha256)
     selected = [
         candidate
         for candidate in catalog.atomic_candidates
@@ -503,17 +657,47 @@ def run_lgb_atomic(
     if not selected:
         raise ValueError("No atomic G3 Version A candidates selected")
     _require_local_source_eligibility(root, selected)
-    rows = [
-        _register_existing_run(
-            candidate=candidate,
-            source_run_id=V6_REUSE_MAP[candidate.run_id],
-            root=root,
-            output_root=output_root,
-            catalog_sha256=catalog_sha256,
-            reuse_kind="STRICT_V6_ATOMIC_REUSE",
-        )
-        for candidate in selected
-    ]
+    from external_features_gbdt_v6 import load_contract
+    from features_gbdt_v2 import build_feature_bundle
+
+    base_bundle = build_feature_bundle(root / "open", interpolate=False)
+    contract = load_contract(root / "configs" / "gbdt_v6_external_data_contract.json")
+    rows: list[dict[str, Any]] = []
+    for candidate in selected:
+        source_run_id = V6_REUSE_MAP[candidate.run_id]
+        try:
+            audit, lineage = _audit_v6_atomic_reuse(
+                candidate=candidate,
+                source_run_id=source_run_id,
+                root=root,
+                base_bundle=base_bundle,
+                contract=contract,
+            )
+            rows.append(
+                _register_existing_run(
+                    candidate=candidate,
+                    source_run_id=source_run_id,
+                    root=root,
+                    output_root=output_root,
+                    catalog_sha256=catalog_sha256,
+                    reuse_kind="STRICT_V6_ATOMIC_REUSE",
+                    reuse_audit=audit,
+                    feature_lineage=lineage,
+                )
+            )
+        except (FileNotFoundError, ValueError) as error:
+            print(
+                f"{candidate.run_id}: V6 reuse rejected ({error}); training fresh",
+                flush=True,
+            )
+            rows.append(
+                _train_g3_candidate(
+                    candidate=candidate,
+                    root=root,
+                    output_root=output_root,
+                    catalog_sha256=catalog_sha256,
+                )
+            )
     manifest = pd.DataFrame(rows)
     path = root / "reports" / "analysis_runs" / "gbdt_g3_version_a_atomic_manifest.csv"
     if path.exists():
@@ -542,9 +726,11 @@ def _candidate_artifact_reusable(
         config = json.loads(required[-1].read_text(encoding="utf-8"))
     except (OSError, ValueError, json.JSONDecodeError):
         return False
+    expected_candidate = json.loads(json.dumps(asdict(candidate)))
     return (
         config.get("catalog_sha256") == catalog_sha256
-        and config.get("candidate") == asdict(candidate)
+        and config.get("candidate") == expected_candidate
+        and config.get("artifact_origin") == "G3A_NATIVE_TRAINING"
     )
 
 
@@ -788,7 +974,7 @@ def run_lgb_interaction(
     catalog_sha256: str,
     run_ids: set[str] | None,
 ) -> dict[str, Any]:
-    _require_replay_gate(root)
+    _require_replay_gate(root, catalog_sha256)
     selected = [
         candidate
         for candidate in catalog.package_candidates
@@ -810,7 +996,275 @@ def run_lgb_interaction(
         root / "reports" / "analysis_runs" / "gbdt_g3_version_a_package_manifest.csv",
         rows,
     )
-    return {"phase": "lgb-interaction", "runs": rows}
+    return {"phase": "lgb-packages", "runs": rows}
+
+
+def run_forward_interaction(
+    *,
+    root: Path,
+    output_root: Path,
+    catalog_sha256: str,
+    selection_path: Path,
+) -> dict[str, Any]:
+    from external_features_gbdt_v6 import load_contract
+    from features_gbdt_v2 import (
+        CAPACITY_KWH,
+        TARGET_COLS,
+        build_feature_bundle,
+        read_csv,
+    )
+    from g3_external_version_a import (
+        G3ACandidate,
+        build_g3a_bundle,
+        feature_lineage_rows,
+        interaction_fold_plan,
+    )
+    from train_gbdt_backbone_v3 import actual_model_objective, objective_matches
+    from train_gbdt_candidates_v2 import (
+        best_iteration,
+        clip_kwh,
+        coerce_numeric_frame,
+        metrics_from_predictions,
+        prediction_frame,
+        save_model,
+        select_feature_frame,
+    )
+    from train_gbdt_weight_sweep_v3 import fit_fold_weights, fit_weighted_model
+    from validation_gbdt_v3 import (
+        assert_oof_keys,
+        canonical_sha256,
+        expected_oof_keys,
+        fold_masks,
+        fold_schema_fingerprint,
+        oof_key_fingerprint,
+        rolling_fold_definitions,
+    )
+    from weights_gbdt_v3 import fit_weight_policy
+
+    _require_replay_gate(root, catalog_sha256)
+    selection = _read_csv(selection_path)
+    plan = interaction_fold_plan(selection)
+    run_id = "g3a_lgb_both_common_plus_selected_ecmwf"
+    ordered_union = tuple(
+        dict.fromkeys(block for blocks in plan.values() for block in blocks)
+    )
+    candidate = G3ACandidate(
+        run_id=run_id, family="lightgbm", blocks=ordered_union
+    )
+    _require_local_source_eligibility(root, [candidate])
+    selection_sha256 = hashlib.sha256(selection_path.read_bytes()).hexdigest()
+
+    base_bundle = build_feature_bundle(root / "open", interpolate=False)
+    contract = load_contract(root / "configs" / "gbdt_v6_external_data_contract.json")
+    stage_candidates = {
+        stage: G3ACandidate(run_id=run_id, family="lightgbm", blocks=blocks)
+        for stage, blocks in plan.items()
+    }
+    bundles: dict[tuple[str, ...], Any] = {}
+    frames: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {}
+    schema_hashes: dict[str, str] = {}
+    lineage_rows: list[pd.DataFrame] = []
+    spec = family_spec(candidate)
+    for stage, stage_candidate in stage_candidates.items():
+        if stage_candidate.blocks not in bundles:
+            bundles[stage_candidate.blocks] = build_g3a_bundle(
+                base_bundle, stage_candidate, contract
+            )
+        bundle = bundles[stage_candidate.blocks]
+        x_train = select_feature_frame(
+            bundle.x_train[G3_TARGET], spec.feature_family
+        )
+        x_test = coerce_numeric_frame(
+            bundle.x_test[G3_TARGET].loc[:, x_train.columns]
+        )
+        frames[stage] = (x_train, x_test)
+        schema_hashes[stage] = canonical_sha256(list(x_train.columns))
+        stage_lineage = feature_lineage_rows(bundle, stage_candidate).copy()
+        stage_lineage["application_stage"] = stage
+        lineage_rows.append(stage_lineage)
+
+    labels = base_bundle.base.train_df[["forecast_kst_dtm", *TARGET_COLS]].copy()
+    labels["forecast_kst_dtm"] = pd.to_datetime(labels["forecast_kst_dtm"])
+    oof_rows: list[pd.DataFrame] = []
+    fold_rows: list[dict[str, Any]] = []
+    iterations: dict[str, int] = {}
+    model_files: list[Path] = []
+    with tempfile.TemporaryDirectory(prefix=f"{run_id}_models_") as temp_name:
+        model_temp = Path(temp_name)
+        for stage in ("F2", "F3"):
+            fold = next(
+                item
+                for item in rolling_fold_definitions()
+                if item.target == G3_TARGET and str(item.fold_id).endswith(stage)
+            )
+            x_train, _ = frames[stage]
+            train_mask, valid_mask = fold_masks(labels, fold)
+            y_fit = labels.loc[train_mask, G3_TARGET]
+            y_valid = labels.loc[valid_mask, G3_TARGET]
+            fit_weights, valid_weights, normalization_mean = fit_fold_weights(
+                y_fit, y_valid, G3_TARGET, spec.policy
+            )
+            model = fit_weighted_model(
+                spec=spec,
+                target=G3_TARGET,
+                x_fit=x_train.loc[train_mask],
+                y_fit=y_fit / CAPACITY_KWH[G3_TARGET],
+                x_valid=x_train.loc[valid_mask],
+                y_valid=y_valid / CAPACITY_KWH[G3_TARGET],
+                n_estimators=spec.max_estimators,
+                early_stopping=True,
+                sample_weight_fit=fit_weights,
+                sample_weight_valid=valid_weights,
+            )
+            actual_objective = actual_model_objective(model, spec.family)
+            if not objective_matches(spec.objective, actual_objective, spec.family):
+                raise ValueError(f"{run_id}/{stage}: objective mismatch")
+            iteration = best_iteration(model, spec.max_estimators)
+            iterations[stage] = int(iteration)
+            pred_cf_raw = np.asarray(
+                model.predict(x_train.loc[valid_mask]), dtype=float
+            )
+            pred_raw = pred_cf_raw * CAPACITY_KWH[G3_TARGET]
+            frame = prediction_frame(
+                labels,
+                G3_TARGET,
+                valid_mask,
+                clip_kwh(pred_raw, G3_TARGET, spec.clip_policy),
+                fold.fold_id,
+                pred_raw_kwh=pred_raw,
+                pred_cf_raw=pred_cf_raw,
+            )
+            oof_rows.append(frame)
+            metrics = metrics_from_predictions(G3_TARGET, frame)
+            fold_rows.append(
+                {
+                    "candidate": run_id,
+                    "target": G3_TARGET,
+                    "fold_id": fold.fold_id,
+                    "selection_stage": stage,
+                    "selected_blocks": "|".join(plan[stage]),
+                    "feature_schema_hash": schema_hashes[stage],
+                    "train_rows": int(train_mask.sum()),
+                    "valid_rows": int(valid_mask.sum()),
+                    "best_iteration": int(iteration),
+                    "train_weight_normalization_mean": normalization_mean,
+                    "one_minus_nmae": metrics["official_one_minus_nmae"],
+                    "ficr": metrics["official_ficr"],
+                    **metrics,
+                }
+            )
+            prefix = model_temp / f"{G3_TARGET}_{stage}"
+            save_model(model, spec.model_spec(), prefix)
+            model_files.extend(model_temp.glob(f"{prefix.name}.*"))
+            print(
+                f"{run_id} {stage}: score={metrics['official_score']:.6f} "
+                f"iter={iteration}",
+                flush=True,
+            )
+
+        x_final, x_test_final = frames["FINAL"]
+        full_mask = labels[G3_TARGET].notna()
+        final_y = labels.loc[full_mask, G3_TARGET]
+        final_policy = fit_weight_policy(final_y, G3_TARGET, spec.policy)
+        final_iteration = max(80, int(np.median(list(iterations.values()))))
+        final_model = fit_weighted_model(
+            spec=spec,
+            target=G3_TARGET,
+            x_fit=x_final.loc[full_mask],
+            y_fit=final_y / CAPACITY_KWH[G3_TARGET],
+            x_valid=None,
+            y_valid=None,
+            n_estimators=final_iteration,
+            early_stopping=False,
+            sample_weight_fit=final_policy.transform(final_y, G3_TARGET),
+        )
+        final_prefix = model_temp / f"{G3_TARGET}_FINAL"
+        save_model(final_model, spec.model_spec(), final_prefix)
+        model_files.extend(model_temp.glob(f"{final_prefix.name}.*"))
+        for stage, (x_train, _) in frames.items():
+            path = model_temp / f"feature_schema_{stage}.csv"
+            pd.Series(list(x_train.columns), name="feature").to_csv(path, index=False)
+            model_files.append(path)
+
+        pred_test_raw = (
+            np.asarray(final_model.predict(x_test_final), dtype=float)
+            * CAPACITY_KWH[G3_TARGET]
+        )
+        sample = read_csv(root / "open" / "sample_submission.csv")
+        test_predictions = pd.DataFrame(
+            {
+                "forecast_id": sample["forecast_id"],
+                "forecast_kst_dtm": sample["forecast_kst_dtm"],
+                "target": G3_TARGET,
+                "prediction": clip_kwh(
+                    pred_test_raw, G3_TARGET, spec.clip_policy
+                ),
+                "prediction_raw": pred_test_raw,
+            }
+        )
+        oof = pd.concat(oof_rows, ignore_index=True).sort_values(
+            ["target", "fold_id", "forecast_kst_dtm"]
+        )
+        expected = expected_oof_keys(labels)
+        expected = expected.loc[
+            expected["target"].eq(G3_TARGET)
+            & expected["fold_id"].astype(str).str.extract(
+                r"(F[23])$", expand=False
+            ).notna()
+        ].reset_index(drop=True)
+        assert_oof_keys(oof, expected)
+        fold_metrics = pd.DataFrame(fold_rows)
+        validation_metrics = _metric_row(oof, fold_metrics)
+        lineage = pd.concat(lineage_rows, ignore_index=True).drop_duplicates()
+        paths = write_candidate_artifacts(
+            run_id=run_id,
+            output_root=output_root,
+            oof=oof,
+            test_predictions=test_predictions,
+            fold_metrics=fold_metrics,
+            validation_metrics=validation_metrics,
+            config={
+                "candidate": {
+                    "run_id": run_id,
+                    "family": "lightgbm",
+                    "blocks_by_stage": {key: list(value) for key, value in plan.items()},
+                },
+                "model_spec": asdict(spec),
+                "catalog_sha256": catalog_sha256,
+                "selection_artifact": str(selection_path.relative_to(root)),
+                "selection_sha256": selection_sha256,
+                "selection_history_folds": dict(
+                    zip(
+                        selection["evaluation_fold"].astype(str),
+                        selection["history_folds"].astype(str),
+                        strict=True,
+                    )
+                ),
+                "feature_schema_hash": schema_hashes["FINAL"],
+                "feature_schema_hashes_by_stage": schema_hashes,
+                "fold_schema_fingerprint": fold_schema_fingerprint(),
+                "oof_key_fingerprint": oof_key_fingerprint(oof),
+                "final_n_estimators": {G3_TARGET: final_iteration},
+                "artifact_origin": "G3A_FORWARD_NESTED_INTERACTION",
+                "created_at_utc": datetime.now(timezone.utc).isoformat(),
+            },
+            model_files=model_files,
+            feature_lineage=lineage,
+        )
+    row = {
+        "run_id": run_id,
+        "status": "TRAINED",
+        "artifact_dir": str(paths["root"]),
+        "selection_sha256": selection_sha256,
+    }
+    _upsert_manifest(
+        root
+        / "reports"
+        / "analysis_runs"
+        / "gbdt_g3_version_a_interaction_manifest.csv",
+        [row],
+    )
+    return {"phase": "lgb-interaction", "runs": [row]}
 
 
 def parse_args() -> argparse.Namespace:
@@ -818,10 +1272,22 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--phase",
         required=True,
-        choices=("lgb-replay", "lgb-atomic", "lgb-interaction", "family-transfer", "confirm"),
+        choices=(
+            "lgb-replay",
+            "lgb-atomic",
+            "lgb-packages",
+            "lgb-interaction",
+            "family-transfer",
+            "confirm",
+        ),
     )
     parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
     parser.add_argument("--runs", nargs="*")
+    parser.add_argument(
+        "--selection",
+        type=Path,
+        default=Path("reports/analysis_runs/gbdt_g3_version_a_forward_selection.csv"),
+    )
     parser.add_argument("--output-root", type=Path, default=Path("reports/artifacts"))
     return parser.parse_args()
 
@@ -837,6 +1303,7 @@ def main() -> None:
         if not args.output_root.is_absolute()
         else args.output_root
     )
+    _require_clean_catalog(root, catalog_path)
     catalog = load_g3a_catalog(catalog_path)
     catalog_sha256 = _catalog_hash(catalog_path)
     requested = set(args.runs) if args.runs else None
@@ -855,13 +1322,25 @@ def main() -> None:
             catalog_sha256=catalog_sha256,
             run_ids=requested,
         )
-    elif args.phase == "lgb-interaction":
+    elif args.phase == "lgb-packages":
         result = run_lgb_interaction(
             root=root,
             output_root=output_root,
             catalog=catalog,
             catalog_sha256=catalog_sha256,
             run_ids=requested,
+        )
+    elif args.phase == "lgb-interaction":
+        selection_path = (
+            (root / args.selection).resolve()
+            if not args.selection.is_absolute()
+            else args.selection
+        )
+        result = run_forward_interaction(
+            root=root,
+            output_root=output_root,
+            catalog_sha256=catalog_sha256,
+            selection_path=selection_path,
         )
     else:
         raise SystemExit(f"Phase {args.phase} is outside the requested A0-A2 scope")

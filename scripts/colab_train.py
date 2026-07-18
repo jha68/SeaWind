@@ -58,11 +58,14 @@ G3A_REQUIRED_INPUTS = [
     Path("configs/gbdt_g3_version_a_catalog.json"),
     Path("configs/gbdt_v6_external_data_contract.json"),
     Path("reports/analysis_runs/gbdt_v6_external_source_audit.csv"),
+]
+G3A_OPTIONAL_INPUTS = [
     Path("reports/analysis_runs/gbdt_g3_version_a_replay_metrics.csv"),
 ]
 G3A_PHASE_ALIASES = {
     "g3a-lgb-replay": "lgb-replay",
     "g3a-lgb-atomic": "lgb-atomic",
+    "g3a-lgb-packages": "lgb-packages",
     "g3a-lgb-interaction": "lgb-interaction",
     "g3a-family-transfer": "family-transfer",
     "g3a-confirm": "confirm",
@@ -252,6 +255,9 @@ def create_payload(args: argparse.Namespace) -> Path:
             add_path(tar, ROOT / rel, Path("SeaWind") / rel)
         for rel in G3A_REQUIRED_INPUTS:
             add_path(tar, ROOT / rel, Path("SeaWind") / rel)
+        for rel in G3A_OPTIONAL_INPUTS:
+            if (ROOT / rel).exists():
+                add_path(tar, ROOT / rel, Path("SeaWind") / rel)
         for rel in [Path("open/info.xlsx"), Path("open/data_description.md")]:
             add_path(tar, ROOT / rel, Path("SeaWind") / rel)
 

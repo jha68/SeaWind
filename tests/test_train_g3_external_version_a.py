@@ -45,6 +45,9 @@ def test_replay_classification_checks_tail_and_clipping() -> None:
         "max_abs_prediction_delta_capacity_fraction": 0.01,
         "official_score_abs_delta": 0.0002,
         "volume_shift_abs": 0.005,
+        "mean_abs_prediction_delta_kwh": 10.5,
+        "p99_abs_prediction_delta_kwh": 63.0,
+        "max_abs_prediction_delta_kwh": 210.0,
         "same_clipping_count": True,
         "same_feature_schema_hash": True,
         "same_training_row_fingerprint": True,
@@ -63,8 +66,11 @@ def test_exact_replay_requires_near_identity() -> None:
         "mean_abs_prediction_delta_capacity_fraction": 1e-10,
         "p99_abs_prediction_delta_capacity_fraction": 1e-9,
         "max_abs_prediction_delta_capacity_fraction": 1e-8,
-        "official_score_abs_delta": 1e-10,
+        "official_score_abs_delta": 1e-13,
         "volume_shift_abs": 1e-10,
+        "mean_abs_prediction_delta_kwh": 1e-7,
+        "p99_abs_prediction_delta_kwh": 1e-6,
+        "max_abs_prediction_delta_kwh": 1e-5,
         "same_clipping_count": True,
         "same_feature_schema_hash": True,
         "same_training_row_fingerprint": True,
@@ -123,3 +129,5 @@ def test_phase_aliases_expand_to_hashed_catalog_commands() -> None:
         "--catalog",
         "configs/gbdt_g3_version_a_catalog.json",
     ]
+
+    assert phase_alias_command("g3a-lgb-packages")[3] == "lgb-packages"
