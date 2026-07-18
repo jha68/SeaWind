@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 
 import pandas as pd
 import pytest
@@ -11,6 +12,8 @@ from evaluate_g3_external_version_a import (
     component_gate,
     component_metrics,
     evaluate_atomic_phase,
+    evaluate_family_transfer_phase,
+    family_replay_diagnostics,
     hard_cohort_metrics,
     main,
     pooled_metrics_on_folds,
@@ -817,4 +820,421 @@ def test_interaction_cli_loads_frozen_nested_evidence(tmp_path) -> None:
     assert (
         tmp_path
         / "reports/analysis_runs/gbdt_g3_version_a_interaction_metrics.csv"
+    ).is_file()
+
+
+def _family_transfer_frames() -> tuple[
+    dict[str, pd.DataFrame],
+    dict[str, pd.DataFrame],
+    dict[str, pd.DataFrame],
+]:
+    anchor = _oof_rows(
+        {
+            "F1": ([100.0] * 10, [80.0] * 10),
+            "F2": ([100.0, 100.0], [80.0, 80.0]),
+            "F3": ([100.0, 100.0], [80.0, 80.0]),
+        }
+    )
+    anchor["forecast_kst_dtm"] = pd.to_datetime(
+        [
+            *pd.date_range("2023-10-01", periods=9, freq="h"),
+            pd.Timestamp("2023-11-01"),
+            pd.Timestamp("2024-01-01"),
+            pd.Timestamp("2024-06-01"),
+            pd.Timestamp("2024-12-01"),
+            pd.Timestamp("2025-01-01"),
+        ]
+    )
+    anchor["gfs_ldaps_physical_gap"] = [*map(float, range(10)), 20.0, 1.0, 30.0, 1.0]
+    actual_anchors = {
+        family: anchor.assign(prediction=prediction)
+        for family, prediction in {
+            "catboost": 95.0,
+            "xgboost": 96.0,
+            "lightgbm": 97.0,
+        }.items()
+    }
+    replays = {
+        family: actual_anchors[family].copy()
+        for family in ("catboost", "xgboost")
+    }
+    candidates = {
+        "g3a_cat_direct": actual_anchors["catboost"].assign(prediction=99.0),
+        "g3a_xgb_direct": actual_anchors["xgboost"].assign(prediction=99.0),
+    }
+    return candidates, replays, actual_anchors
+
+
+def _exact_replay_flags() -> dict[str, bool]:
+    return {
+        "same_feature_schema_hash": True,
+        "same_training_row_fingerprint": True,
+        "same_software_versions": True,
+        "same_objective_policy": True,
+        "same_seed_thread_contract": True,
+        "same_feature_dtype_contract": True,
+        "same_feature_order": True,
+        "same_weight_policy": True,
+    }
+
+
+def _family_transfer_catalog() -> dict[str, object]:
+    selection_sha = "b" * 64
+    schemas = {
+        "F2": "2" * 63 + "a",
+        "F3": "3" * 63 + "b",
+        "FINAL": "f" * 64,
+    }
+    candidates = []
+    for family, prefix, weight, anchor in (
+        ("catboost", "cat", 0.60, "cat_g3_genw_a275_v3"),
+        ("xgboost", "xgb", 0.35, "xgb_g3_genw_a275_v3"),
+    ):
+        candidates.extend(
+            [
+                {
+                    "run_id": f"g3a_{prefix}_native_replay",
+                    "family": family,
+                    "target": "kpx_group_3",
+                    "survivor_role": "native",
+                    "anchor_run_id": anchor,
+                    "slot_weight": weight,
+                    "blocks_by_stage": {"F2": [], "F3": [], "FINAL": []},
+                    "expected_schema_hashes_by_stage": schemas,
+                    "selection_history_folds": {
+                        "F2": "F1",
+                        "F3": "F1|F2",
+                        "FINAL": "F1|F2|F3",
+                    },
+                    "source_atomic_evidence": {},
+                    "selection_sha256": selection_sha,
+                },
+                {
+                    "run_id": f"g3a_{prefix}_direct",
+                    "family": family,
+                    "target": "kpx_group_3",
+                    "survivor_role": "direct",
+                    "anchor_run_id": anchor,
+                    "slot_weight": weight,
+                    "blocks_by_stage": {
+                        "F2": ["ecmwf_enfo_g3"],
+                        "F3": ["ecmwf_enfo_g3"],
+                        "FINAL": ["ecmwf_enfo_g3"],
+                    },
+                    "expected_schema_hashes_by_stage": schemas,
+                    "selection_history_folds": {
+                        "F2": "F1",
+                        "F3": "F1|F2",
+                        "FINAL": "F1|F2|F3",
+                    },
+                    "source_atomic_evidence": {"atomic_run_id": "g3a_lgb_source"},
+                    "selection_sha256": selection_sha,
+                },
+            ]
+        )
+    return {
+        "version": "gbdt_g3_version_a_family_transfer_catalog_v1",
+        "target": "kpx_group_3",
+        "parent_catalog_sha256": "a" * 64,
+        "catalog_sha256": "c" * 64,
+        "selection_sha256": selection_sha,
+        "selection_history": {
+            "F2": ["F1"],
+            "F3": ["F1", "F2"],
+            "FINAL": ["F1", "F2", "F3"],
+        },
+        "direct_block_map": {
+            "F2": ["ecmwf_enfo_g3"],
+            "F3": ["ecmwf_enfo_g3"],
+            "FINAL": ["ecmwf_enfo_g3"],
+        },
+        "diversity_block_map": None,
+        "candidates": candidates,
+    }
+
+
+def test_family_replay_diagnostics_compare_to_actual_family_anchor() -> None:
+    _, replays, anchors = _family_transfer_frames()
+
+    exact = family_replay_diagnostics(
+        replays["catboost"],
+        anchors["catboost"],
+        metadata_flags=_exact_replay_flags(),
+    )
+
+    assert exact["replay_state"] == "EXACT_REPLAY"
+    assert exact["official_score_abs_delta"] == pytest.approx(0.0)
+    degraded = replays["catboost"].copy()
+    degraded["prediction"] = [0.0, 100.0] * (len(degraded) // 2)
+    failed = family_replay_diagnostics(
+        degraded,
+        anchors["catboost"],
+        metadata_flags=_exact_replay_flags(),
+    )
+    assert failed["replay_state"] == "REPLAY_FAILED"
+
+
+def test_family_transfer_records_actual_replay_slot_and_provenance(tmp_path) -> None:
+    candidates, replays, anchors = _family_transfer_frames()
+    catalog = _family_transfer_catalog()
+    configs = {}
+    for row in catalog["candidates"]:
+        if row["survivor_role"] == "native":
+            continue
+        configs[row["run_id"]] = {
+            "catalog_sha256": catalog["catalog_sha256"],
+            "selection_sha256": catalog["selection_sha256"],
+            "blocks_by_stage": row["blocks_by_stage"],
+            "selection_history_folds": catalog["selection_history"],
+            "feature_schema_hashes_by_stage": row[
+                "expected_schema_hashes_by_stage"
+            ],
+        }
+
+    paths = evaluate_family_transfer_phase(
+        candidates,
+        replays,
+        anchors,
+        family_transfer_catalog=catalog,
+        candidate_configs=configs,
+        replay_metadata_flags={
+            "catboost": _exact_replay_flags(),
+            "xgboost": _exact_replay_flags(),
+        },
+        output_root=tmp_path,
+    )
+
+    metrics = pd.read_csv(paths["family_metrics"])
+    transfers = metrics.loc[metrics["row_type"].eq("family_transfer")]
+    native = metrics.loc[metrics["row_type"].eq("native_replay")]
+    assert len(transfers) == 2
+    assert len(native) == 2
+    assert (native["component_delta_vs_actual"] == 0.0).all()
+    assert (native["fixed_slot_delta_vs_actual"] == 0.0).all()
+    assert set(native["f2_schema_hash"]) == {"2" * 63 + "a"}
+    assert set(transfers["family_gate"]) == {"PASS"}
+    assert (transfers["component_delta_vs_actual"] >= 0.001).all()
+    assert (transfers["component_delta_vs_replay"] > 0.0).all()
+    assert (transfers["fixed_slot_delta_vs_actual"] >= 0.0003).all()
+    assert (transfers["fixed_slot_delta_vs_replay"] > 0.0).all()
+    assert (transfers[["f2_fixed_slot_delta", "f3_fixed_slot_delta"]] >= 0).all().all()
+    assert (
+        transfers[
+            [
+                "f2_component_delta_vs_actual",
+                "f3_component_delta_vs_actual",
+                "f2_component_delta_vs_replay",
+                "f3_component_delta_vs_replay",
+            ]
+        ]
+        > 0
+    ).all().all()
+    assert (transfers["worst_hard_cohort_delta"] >= -0.002).all()
+    assert set(transfers["selection_sha256"]) == {catalog["selection_sha256"]}
+    assert set(transfers["f2_schema_hash"]) == {"2" * 63 + "a"}
+    assert set(transfers["f2_history_folds"]) == {"F1"}
+    assert set(transfers["f3_history_folds"]) == {"F1|F2"}
+    assert (transfers["volume_shift_vs_replay"].abs() <= 0.05).all()
+
+
+def test_family_transfer_blocks_external_candidate_when_replay_fails(tmp_path) -> None:
+    candidates, replays, anchors = _family_transfer_frames()
+    catalog = _family_transfer_catalog()
+    configs = {
+        row["run_id"]: {
+            "catalog_sha256": catalog["catalog_sha256"],
+            "selection_sha256": catalog["selection_sha256"],
+            "blocks_by_stage": row["blocks_by_stage"],
+            "selection_history_folds": catalog["selection_history"],
+            "feature_schema_hashes_by_stage": row[
+                "expected_schema_hashes_by_stage"
+            ],
+        }
+        for row in catalog["candidates"]
+        if row["survivor_role"] != "native"
+    }
+    flags = _exact_replay_flags()
+    flags["same_training_row_fingerprint"] = False
+
+    paths = evaluate_family_transfer_phase(
+        candidates,
+        replays,
+        anchors,
+        family_transfer_catalog=catalog,
+        candidate_configs=configs,
+        replay_metadata_flags={"catboost": flags, "xgboost": flags},
+        output_root=tmp_path,
+    )
+
+    metrics = pd.read_csv(paths["family_metrics"])
+    transfers = metrics.loc[metrics["row_type"].eq("family_transfer")]
+    assert set(transfers["family_gate"]) == {"BLOCKED_REPLAY"}
+
+
+def test_family_transfer_empty_stage_must_reuse_native_replay_rows(tmp_path) -> None:
+    candidates, replays, anchors = _family_transfer_frames()
+    catalog = _family_transfer_catalog()
+    cat_row = next(
+        row
+        for row in catalog["candidates"]
+        if row["run_id"] == "g3a_cat_direct"
+    )
+    cat_row["survivor_role"] = "diversity"
+    cat_row["blocks_by_stage"]["F2"] = []
+    catalog["diversity_block_map"] = cat_row["blocks_by_stage"]
+    bad = candidates["g3a_cat_direct"].copy()
+    bad.loc[bad["fold_id"].eq("F2"), "prediction"] = 98.0
+    candidates["g3a_cat_direct"] = bad
+    configs = {
+        row["run_id"]: {
+            "catalog_sha256": catalog["catalog_sha256"],
+            "selection_sha256": catalog["selection_sha256"],
+            "blocks_by_stage": row["blocks_by_stage"],
+            "selection_history_folds": catalog["selection_history"],
+            "feature_schema_hashes_by_stage": row[
+                "expected_schema_hashes_by_stage"
+            ],
+        }
+        for row in catalog["candidates"]
+        if row["survivor_role"] != "native"
+    }
+
+    with pytest.raises(ValueError, match="F2.*native replay"):
+        evaluate_family_transfer_phase(
+            candidates,
+            replays,
+            anchors,
+            family_transfer_catalog=catalog,
+            candidate_configs=configs,
+            replay_metadata_flags={
+                "catboost": _exact_replay_flags(),
+                "xgboost": _exact_replay_flags(),
+            },
+            output_root=tmp_path,
+        )
+
+
+def test_family_transfer_allows_replay_only_catalog(tmp_path) -> None:
+    _, replays, anchors = _family_transfer_frames()
+    catalog = _family_transfer_catalog()
+    catalog["candidates"] = [
+        row for row in catalog["candidates"] if row["survivor_role"] == "native"
+    ]
+    catalog["direct_block_map"] = None
+
+    paths = evaluate_family_transfer_phase(
+        {},
+        replays,
+        anchors,
+        family_transfer_catalog=catalog,
+        candidate_configs={},
+        replay_metadata_flags={
+            "catboost": _exact_replay_flags(),
+            "xgboost": _exact_replay_flags(),
+        },
+        output_root=tmp_path,
+    )
+
+    metrics = pd.read_csv(paths["family_metrics"])
+    assert len(metrics) == 2
+    assert set(metrics["row_type"]) == {"native_replay"}
+
+
+def test_family_transfer_cli_loads_frozen_catalog_and_family_anchors(tmp_path) -> None:
+    candidates, replays, anchors = _family_transfer_frames()
+    catalog = _family_transfer_catalog()
+    catalog["catalog_sha256"] = ""
+    canonical = json.dumps(
+        {key: value for key, value in catalog.items() if key != "catalog_sha256"},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    catalog["catalog_sha256"] = hashlib.sha256(canonical).hexdigest()
+    catalog_path = tmp_path / "family_catalog.json"
+    catalog_path.write_text(json.dumps(catalog), encoding="utf-8")
+    gap_path = tmp_path / "native_gap.csv"
+    anchors["catboost"].loc[
+        :, ["target", "fold_id", "forecast_kst_dtm", "gfs_ldaps_physical_gap"]
+    ].to_csv(gap_path, index=False)
+    anchor_paths = {}
+    for family, frame in anchors.items():
+        path = tmp_path / f"{family}_anchor.csv"
+        frame.drop(columns="gfs_ldaps_physical_gap").to_csv(path, index=False)
+        anchor_paths[family] = path
+    artifact_root = tmp_path / "artifacts"
+    for family, replay in replays.items():
+        prefix = "cat" if family == "catboost" else "xgb"
+        run_root = artifact_root / f"g3a_{prefix}_native_replay"
+        run_root.mkdir(parents=True)
+        replay.drop(columns="gfs_ldaps_physical_gap").to_parquet(
+            run_root / "oof_predictions.parquet", index=False
+        )
+        (run_root / "candidate_config.json").write_text(
+            json.dumps(
+                {
+                    "catalog_sha256": catalog["catalog_sha256"],
+                    "selection_sha256": catalog["selection_sha256"],
+                    "blocks_by_stage": next(
+                        row["blocks_by_stage"]
+                        for row in catalog["candidates"]
+                        if row["run_id"] == f"g3a_{prefix}_native_replay"
+                    ),
+                    "selection_history_folds": catalog["selection_history"],
+                    "feature_schema_hashes_by_stage": next(
+                        row["expected_schema_hashes_by_stage"]
+                        for row in catalog["candidates"]
+                        if row["run_id"] == f"g3a_{prefix}_native_replay"
+                    ),
+                    "replay_diagnostics": _exact_replay_flags(),
+                }
+            ),
+            encoding="utf-8",
+        )
+    for row in catalog["candidates"]:
+        if row["survivor_role"] == "native":
+            continue
+        run_root = artifact_root / row["run_id"]
+        run_root.mkdir(parents=True)
+        candidates[row["run_id"]].drop(
+            columns="gfs_ldaps_physical_gap"
+        ).to_parquet(run_root / "oof_predictions.parquet", index=False)
+        (run_root / "candidate_config.json").write_text(
+            json.dumps(
+                {
+                    "catalog_sha256": catalog["catalog_sha256"],
+                    "selection_sha256": catalog["selection_sha256"],
+                    "blocks_by_stage": row["blocks_by_stage"],
+                    "selection_history_folds": catalog["selection_history"],
+                    "feature_schema_hashes_by_stage": row[
+                        "expected_schema_hashes_by_stage"
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    assert main(
+        [
+            "--phase",
+            "family-transfer",
+            "--catalog",
+            str(catalog_path),
+            "--artifact-root",
+            str(artifact_root),
+            "--cat-anchor-oof",
+            str(anchor_paths["catboost"]),
+            "--xgb-anchor-oof",
+            str(anchor_paths["xgboost"]),
+            "--lgb-anchor-oof",
+            str(anchor_paths["lightgbm"]),
+            "--native-gap",
+            str(gap_path),
+            "--output-root",
+            str(tmp_path),
+        ]
+    ) == 0
+    assert (
+        tmp_path
+        / "reports/analysis_runs/gbdt_g3_version_a_family_metrics.csv"
     ).is_file()
