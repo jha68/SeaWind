@@ -5,6 +5,7 @@ import json
 import pandas as pd
 import pytest
 
+import evaluate_g3_external_version_a as evaluator
 from evaluate_g3_external_version_a import (
     compare_replay_and_actual,
     component_gate,
@@ -435,4 +436,385 @@ def test_atomic_cli_reads_frozen_artifacts_and_writes_required_csvs(tmp_path) ->
     assert (
         tmp_path
         / "reports/analysis_runs/gbdt_g3_version_a_forward_selection.csv"
+    ).is_file()
+
+
+def test_package_phase_uses_confirmatory_rows_and_compares_enfo(tmp_path) -> None:
+    anchor = _oof_rows(
+        {
+            "F1": ([100.0, 100.0], [93.0, 93.0]),
+            "F2": ([100.0, 100.0], [93.0, 93.0]),
+            "F3": ([100.0, 100.0], [93.0, 93.0]),
+        }
+    )
+    anchor["forecast_kst_dtm"] = pd.to_datetime(
+        [
+            "2023-10-01",
+            "2023-11-01",
+            "2024-01-01",
+            "2024-05-01",
+            "2024-07-01",
+            "2024-12-01",
+        ]
+    )
+    anchor["gfs_ldaps_physical_gap"] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    replay = anchor.assign(prediction=94.0)
+    enfo = anchor.assign(prediction=94.5)
+    blocks = {
+        "g3a_lgb_both_common_external_package_control": (
+            "gefs_mean",
+            "gefs_spread",
+            "kma_safe",
+        ),
+        "g3a_lgb_both_ecmwf_det_enfo": (
+            "ecmwf_det_g3",
+            "ecmwf_enfo_g3",
+        ),
+        "g3a_lgb_both_full_ext": (
+            "gefs_mean",
+            "gefs_spread",
+            "kma_safe",
+            "ecmwf_det_g3",
+            "ecmwf_enfo_g3",
+            "ecmwf_thermo_g3",
+        ),
+    }
+    candidates = {
+        run_id: anchor.assign(prediction=95.0) for run_id in blocks
+    }
+    discovery_only = "g3a_lgb_both_common_external_package_control"
+    candidates[discovery_only].loc[
+        candidates[discovery_only]["forecast_kst_dtm"].eq(
+            pd.Timestamp("2023-11-01")
+        ),
+        "prediction",
+    ] = 0.0
+
+    paths = evaluator.evaluate_package_phase(
+        candidates,
+        replay,
+        anchor,
+        enfo,
+        package_blocks=blocks,
+        package_schema_hashes={run_id: run_id + "-schema" for run_id in blocks},
+        replay_state="EXACT_REPLAY",
+        output_root=tmp_path,
+    )
+
+    package = pd.read_csv(paths["package_metrics"])
+    expected = pooled_metrics_on_folds(
+        candidates[discovery_only], anchor, ("F2", "F3")
+    )
+    assert len(package) == 3
+    assert set(package["package_gate"]) == {"PASS"}
+    assert set(package["replay_comparison"]) == {"PASS_EXACT_REPLAY"}
+    assert package.set_index("run_id").loc[
+        discovery_only, "pooled_score_delta"
+    ] == pytest.approx(expected["official_score_delta"])
+    assert package.set_index("run_id").loc[
+        discovery_only, "hard_g3_2023_11_delta"
+    ] < -0.002
+    assert package["vs_enfo_score_delta"].gt(0.0).all()
+    assert package["hard_cohort_evidence_complete"].all()
+    assert paths["package_metrics"].name == (
+        "gbdt_g3_version_a_package_metrics.csv"
+    )
+
+
+def test_packages_cli_loads_only_package_replay_and_enfo_artifacts(tmp_path) -> None:
+    anchor = _oof_rows(
+        {
+            "F1": ([10000.0, 10000.0], [8530.0, 8530.0]),
+            "F2": ([10000.0, 10000.0], [8530.0, 8530.0]),
+            "F3": ([10000.0, 10000.0], [8530.0, 8530.0]),
+        }
+    ).drop(columns="capacity")
+    anchor["forecast_kst_dtm"] = pd.to_datetime(
+        [
+            "2023-10-01",
+            "2023-11-01",
+            "2024-01-01",
+            "2024-05-01",
+            "2024-07-01",
+            "2024-12-01",
+        ]
+    )
+    anchor_path = tmp_path / "anchor.csv"
+    anchor.to_csv(anchor_path, index=False)
+    gap_path = tmp_path / "native_gap.csv"
+    anchor.loc[:, ["target", "fold_id", "forecast_kst_dtm"]].assign(
+        gfs_ldaps_physical_gap=[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    ).to_csv(gap_path, index=False)
+
+    artifact_root = tmp_path / "artifacts"
+    predictions = {
+        "g3a_lgb_native_replay": 8740.0,
+        "g3a_lgb_both_ecmwf_enfo": 8900.0,
+        "g3a_lgb_both_common_external_package_control": 8950.0,
+        "g3a_lgb_both_ecmwf_det_enfo": 8950.0,
+        "g3a_lgb_both_full_ext": 8950.0,
+    }
+    for run_id, prediction in predictions.items():
+        run_root = artifact_root / run_id
+        run_root.mkdir(parents=True)
+        anchor.assign(prediction=prediction).rename(
+            columns={"actual": "actual_kwh", "prediction": "prediction_kwh"}
+        ).to_parquet(run_root / "oof_predictions.parquet", index=False)
+        (run_root / "candidate_config.json").write_text(
+            json.dumps({"source_feature_schema_hash": "a" * 64}),
+            encoding="utf-8",
+        )
+
+    assert (
+        main(
+            [
+                "--phase",
+                "packages",
+                "--catalog",
+                "configs/gbdt_g3_version_a_catalog.json",
+                "--artifact-root",
+                str(artifact_root),
+                "--anchor-oof",
+                str(anchor_path),
+                "--native-gap",
+                str(gap_path),
+                "--replay-state",
+                "EXACT_REPLAY",
+                "--output-root",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    assert (
+        tmp_path
+        / "reports/analysis_runs/gbdt_g3_version_a_package_metrics.csv"
+    ).is_file()
+
+
+def _interaction_frames() -> tuple[
+    pd.DataFrame,
+    pd.DataFrame,
+    pd.DataFrame,
+    pd.DataFrame,
+    pd.DataFrame,
+]:
+    anchor = _oof_rows(
+        {
+            "F1": ([100.0, 100.0], [93.0, 93.0]),
+            "F2": ([100.0, 100.0], [93.0, 93.0]),
+            "F3": ([100.0, 100.0], [93.0, 93.0]),
+        }
+    )
+    anchor["forecast_kst_dtm"] = pd.to_datetime(
+        [
+            "2023-10-01",
+            "2023-11-01",
+            "2024-01-01",
+            "2024-05-01",
+            "2024-07-01",
+            "2024-12-01",
+        ]
+    )
+    anchor["gfs_ldaps_physical_gap"] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    candidate = anchor.loc[anchor["fold_id"].isin(["F2", "F3"])].copy()
+    candidate["prediction"] = 95.0
+    replay = anchor.assign(prediction=94.0)
+    enfo = anchor.assign(prediction=94.5)
+    nested = pd.DataFrame(
+        [
+            {
+                "evaluation_fold": "F2",
+                "history_folds": "F1",
+                "selected_block": "ecmwf_det_g3",
+                "selected_schema_hash": "d" * 64,
+            },
+            {
+                "evaluation_fold": "F3",
+                "history_folds": "F1|F2",
+                "selected_block": "ecmwf_enfo_g3",
+                "selected_schema_hash": "e" * 64,
+            },
+            {
+                "evaluation_fold": "FINAL",
+                "history_folds": "F1|F2|F3",
+                "selected_block": "ecmwf_enfo_g3",
+                "selected_schema_hash": "e" * 64,
+            },
+        ]
+    )
+    return candidate, replay, anchor, enfo, nested
+
+
+def test_package_hard_cohort_recomputes_on_pooled_f2_f3_rows(tmp_path) -> None:
+    _, replay, anchor, enfo, _ = _interaction_frames()
+    candidate = anchor.copy()
+    candidate.loc[candidate["fold_id"].eq("F1"), "prediction"] = 95.0
+    candidate.loc[candidate["fold_id"].eq("F2"), "prediction"] = 90.0
+    candidate.loc[candidate["fold_id"].eq("F3"), "prediction"] = 100.0
+    blocks = {
+        "package_common": ("gefs_mean", "gefs_spread", "kma_safe"),
+        "package_ecmwf": ("ecmwf_det_g3", "ecmwf_enfo_g3"),
+        "package_full": (
+            "gefs_mean",
+            "gefs_spread",
+            "kma_safe",
+            "ecmwf_det_g3",
+            "ecmwf_enfo_g3",
+            "ecmwf_thermo_g3",
+        ),
+    }
+
+    paths = evaluator.evaluate_package_phase(
+        {run_id: candidate for run_id in blocks},
+        replay,
+        anchor,
+        enfo,
+        package_blocks=blocks,
+        package_schema_hashes={run_id: run_id + "-schema" for run_id in blocks},
+        replay_state="EXACT_REPLAY",
+        output_root=tmp_path,
+    )
+
+    package = pd.read_csv(paths["package_metrics"])
+    expected = pooled_metrics_on_folds(candidate, anchor, ("F2", "F3"))
+    assert package.loc[0, "hard_g3_anchor_high_output_delta"] == pytest.approx(
+        expected["official_score_delta"]
+    )
+
+
+def test_interaction_phase_accepts_exact_f2_f3_nested_artifact(tmp_path) -> None:
+    candidate, replay, anchor, enfo, nested = _interaction_frames()
+
+    paths = evaluator.evaluate_interaction_phase(
+        candidate,
+        replay,
+        anchor,
+        enfo,
+        run_id="g3a_lgb_both_common_plus_selected_ecmwf",
+        schema_hash="a" * 64,
+        nested_evidence=nested,
+        replay_state="EXACT_REPLAY",
+        output_root=tmp_path,
+    )
+
+    interaction = pd.read_csv(paths["interaction_metrics"])
+    assert len(interaction) == 1
+    assert interaction.loc[0, "interaction_gate"] == "PASS"
+    assert interaction.loc[0, "replay_comparison"] == "PASS_EXACT_REPLAY"
+    assert interaction.loc[0, "f2_selected_block"] == "ecmwf_det_g3"
+    assert interaction.loc[0, "f3_selected_block"] == "ecmwf_enfo_g3"
+    assert interaction.loc[0, "f2_history_folds"] == "F1"
+    assert interaction.loc[0, "f3_history_folds"] == "F1|F2"
+    assert interaction.loc[0, "vs_enfo_score_delta"] > 0.0
+    assert bool(interaction.loc[0, "hard_cohort_evidence_complete"])
+    assert pd.isna(interaction.loc[0, "hard_g3_2023_11_delta"])
+    assert paths["interaction_metrics"].name == (
+        "gbdt_g3_version_a_interaction_metrics.csv"
+    )
+
+
+def test_interaction_phase_rejects_leaky_nested_history(tmp_path) -> None:
+    candidate, replay, anchor, enfo, nested = _interaction_frames()
+    nested.loc[nested["evaluation_fold"].eq("F2"), "history_folds"] = (
+        "F1|F2"
+    )
+
+    with pytest.raises(ValueError, match="F2.*F1 only"):
+        evaluator.evaluate_interaction_phase(
+            candidate,
+            replay,
+            anchor,
+            enfo,
+            run_id="g3a_lgb_both_common_plus_selected_ecmwf",
+            schema_hash="a" * 64,
+            nested_evidence=nested,
+            replay_state="EXACT_REPLAY",
+            output_root=tmp_path,
+        )
+
+
+def test_interaction_phase_rejects_discovery_fold_rows(tmp_path) -> None:
+    candidate, replay, anchor, enfo, nested = _interaction_frames()
+    candidate = pd.concat(
+        [candidate, anchor.loc[anchor["fold_id"].eq("F1")]],
+        ignore_index=True,
+    )
+
+    with pytest.raises(ValueError, match="F2/F3-only"):
+        evaluator.evaluate_interaction_phase(
+            candidate,
+            replay,
+            anchor,
+            enfo,
+            run_id="g3a_lgb_both_common_plus_selected_ecmwf",
+            schema_hash="a" * 64,
+            nested_evidence=nested,
+            replay_state="EXACT_REPLAY",
+            output_root=tmp_path,
+        )
+
+
+def test_interaction_cli_loads_frozen_nested_evidence(tmp_path) -> None:
+    candidate, replay, anchor, enfo, nested = _interaction_frames()
+    anchor["actual"] = 10000.0
+    anchor["prediction"] = 8530.0
+    replay["actual"] = 10000.0
+    replay["prediction"] = 8740.0
+    enfo["actual"] = 10000.0
+    enfo["prediction"] = 8900.0
+    candidate["actual"] = 10000.0
+    candidate["prediction"] = 8950.0
+    anchor_path = tmp_path / "anchor.csv"
+    anchor.drop(columns="capacity").to_csv(anchor_path, index=False)
+    gap_path = tmp_path / "native_gap.csv"
+    anchor.loc[:, ["target", "fold_id", "forecast_kst_dtm"]].assign(
+        gfs_ldaps_physical_gap=[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    ).to_csv(gap_path, index=False)
+    nested_path = tmp_path / "forward.csv"
+    nested.to_csv(nested_path, index=False)
+
+    artifact_root = tmp_path / "artifacts"
+    artifacts = {
+        "g3a_lgb_native_replay": replay,
+        "g3a_lgb_both_ecmwf_enfo": enfo,
+        "g3a_lgb_both_common_plus_selected_ecmwf": candidate,
+    }
+    for run_id, frame in artifacts.items():
+        run_root = artifact_root / run_id
+        run_root.mkdir(parents=True)
+        frame.drop(columns="capacity").rename(
+            columns={"actual": "actual_kwh", "prediction": "prediction_kwh"}
+        ).to_parquet(run_root / "oof_predictions.parquet", index=False)
+        (run_root / "candidate_config.json").write_text(
+            json.dumps({"source_feature_schema_hash": "a" * 64}),
+            encoding="utf-8",
+        )
+
+    assert (
+        main(
+            [
+                "--phase",
+                "interaction",
+                "--catalog",
+                "configs/gbdt_g3_version_a_catalog.json",
+                "--artifact-root",
+                str(artifact_root),
+                "--anchor-oof",
+                str(anchor_path),
+                "--native-gap",
+                str(gap_path),
+                "--forward-selection",
+                str(nested_path),
+                "--replay-state",
+                "EXACT_REPLAY",
+                "--output-root",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    assert (
+        tmp_path
+        / "reports/analysis_runs/gbdt_g3_version_a_interaction_metrics.csv"
     ).is_file()

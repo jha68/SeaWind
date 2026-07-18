@@ -684,6 +684,357 @@ def evaluate_atomic_phase(
     return paths
 
 
+def _full_oof_hard_summary(
+    candidate_oof: pd.DataFrame,
+    actual_anchor_oof: pd.DataFrame,
+) -> tuple[bool, float, dict[str, float]]:
+    candidate, anchor = _aligned_oof(candidate_oof, actual_anchor_oof)
+    candidate_eval = _fold_subset(candidate, ("F2", "F3"), "candidate")
+    evidence_complete, worst, deltas = _interaction_hard_summary(
+        candidate_eval, anchor
+    )
+    labels = _fold_label(anchor["fold_id"])
+    timestamps = pd.to_datetime(anchor["forecast_kst_dtm"], errors="raise")
+    discovery = labels.eq("F1") & timestamps.dt.strftime("%Y-%m").eq(
+        "2023-11"
+    )
+    deltas["hard_g3_2023_11_delta"] = (
+        float(
+            _metric_delta(candidate.loc[discovery], anchor.loc[discovery])[
+                "official_score_delta"
+            ]
+        )
+        if discovery.any()
+        else float("nan")
+    )
+    return evidence_complete, worst, deltas
+
+
+def evaluate_package_phase(
+    package_oof: Mapping[str, pd.DataFrame],
+    replay_oof: pd.DataFrame,
+    actual_anchor_oof: pd.DataFrame,
+    enfo_survivor_oof: pd.DataFrame,
+    *,
+    package_blocks: Mapping[str, Sequence[str]],
+    package_schema_hashes: Mapping[str, str],
+    replay_state: str,
+    output_root: Path,
+    thresholds: Mapping[str, object] = DEFAULT_COMPONENT_THRESHOLDS,
+) -> dict[str, Path]:
+    """Evaluate the three predefined package controls on confirmation rows."""
+
+    if set(package_oof) != set(package_blocks):
+        raise ValueError("package OOF and block mappings differ")
+    if set(package_oof) != set(package_schema_hashes):
+        raise ValueError("package OOF and schema hash mappings differ")
+    if len(package_oof) != 3:
+        raise ValueError("package evaluation requires three predefined controls")
+    rows: list[dict[str, object]] = []
+    for catalog_order, (run_id, blocks) in enumerate(package_blocks.items()):
+        candidate = package_oof[run_id]
+        folds = component_metrics(candidate, actual_anchor_oof).set_index(
+            "fold_id"
+        )
+        if set(folds.index) != {"F1", "F2", "F3"}:
+            raise ValueError(f"{run_id} lacks the frozen three-fold OOF evidence")
+        comparison = compare_replay_and_actual(
+            candidate,
+            replay_oof,
+            actual_anchor_oof,
+            folds=("F2", "F3"),
+        )
+        versus_enfo = pooled_metrics_on_folds(
+            candidate,
+            enfo_survivor_oof,
+            ("F2", "F3"),
+        )
+        evidence_complete, worst_hard, hard_deltas = _full_oof_hard_summary(
+            candidate, actual_anchor_oof
+        )
+        gate_input = {
+            "pooled_score_delta": comparison[
+                "vs_actual_official_score_delta"
+            ],
+            "pooled_ficr_delta": comparison["vs_actual_ficr_delta"],
+            "f2_score_delta": folds.loc["F2", "official_score_delta"],
+            "f3_score_delta": folds.loc["F3", "official_score_delta"],
+            "worst_hard_cohort_delta": worst_hard,
+            "volume_shift": comparison["vs_actual_prediction_volume_shift"],
+        }
+        package_gate = (
+            component_gate(gate_input, thresholds)
+            if evidence_complete
+            else "FAIL_HARD_COHORT_EVIDENCE"
+        )
+        rows.append(
+            {
+                "run_id": run_id,
+                "blocks": "|".join(str(block) for block in blocks),
+                "catalog_order": catalog_order,
+                "schema_hash": str(package_schema_hashes[run_id]),
+                "replay_state": str(replay_state),
+                "replay_comparison": replay_actual_gate(
+                    comparison, replay_state
+                ),
+                "package_gate": package_gate,
+                "pooled_score_delta": gate_input["pooled_score_delta"],
+                "pooled_ficr_delta": gate_input["pooled_ficr_delta"],
+                "pooled_one_minus_nmae_delta": comparison[
+                    "vs_actual_one_minus_nmae_delta"
+                ],
+                "f2_score_delta": gate_input["f2_score_delta"],
+                "f3_score_delta": gate_input["f3_score_delta"],
+                "worst_hard_cohort_delta": worst_hard,
+                "hard_cohort_evidence_complete": evidence_complete,
+                "volume_shift": gate_input["volume_shift"],
+                "ficr_migration_delta": comparison[
+                    "vs_actual_ficr_migration_delta"
+                ],
+                "official_residual_correlation": comparison[
+                    "vs_actual_official_residual_correlation"
+                ],
+                "vs_replay_score_delta": comparison[
+                    "vs_replay_official_score_delta"
+                ],
+                "vs_enfo_score_delta": versus_enfo["official_score_delta"],
+                "vs_enfo_ficr_delta": versus_enfo["ficr_delta"],
+                "vs_enfo_one_minus_nmae_delta": versus_enfo[
+                    "one_minus_nmae_delta"
+                ],
+                "vs_enfo_volume_shift": versus_enfo[
+                    "prediction_volume_shift"
+                ],
+                **hard_deltas,
+            }
+        )
+    analysis_root = Path(output_root) / "reports" / "analysis_runs"
+    analysis_root.mkdir(parents=True, exist_ok=True)
+    path = analysis_root / "gbdt_g3_version_a_package_metrics.csv"
+    pd.DataFrame(rows).to_csv(path, index=False, lineterminator="\n")
+    return {"package_metrics": path}
+
+
+def _fold_subset(frame: pd.DataFrame, folds: Sequence[str], label: str) -> pd.DataFrame:
+    validated = _validated_oof(frame, label)
+    mask = _fold_label(validated["fold_id"]).isin(tuple(folds))
+    return validated.loc[mask].copy()
+
+
+def _nested_interaction_evidence(
+    nested_evidence: pd.DataFrame,
+) -> pd.DataFrame:
+    if not isinstance(nested_evidence, pd.DataFrame):
+        raise TypeError("nested evidence must be a DataFrame")
+    required = {
+        "evaluation_fold",
+        "history_folds",
+        "selected_block",
+        "selected_schema_hash",
+    }
+    missing = required.difference(nested_evidence.columns)
+    if missing:
+        raise ValueError(f"nested evidence is missing: {sorted(missing)}")
+    selected = nested_evidence.loc[
+        nested_evidence["evaluation_fold"].astype(str).isin(("F2", "F3"))
+    ].copy()
+    counts = selected["evaluation_fold"].astype(str).value_counts()
+    if counts.to_dict() != {"F2": 1, "F3": 1}:
+        raise ValueError("nested evidence requires exactly one F2 and F3 row")
+    selected.set_index("evaluation_fold", inplace=True)
+    expected_history = {"F2": "F1", "F3": "F1|F2"}
+    for fold, expected in expected_history.items():
+        observed = str(selected.loc[fold, "history_folds"])
+        if observed != expected:
+            suffix = "F1 only" if fold == "F2" else "pooled F1|F2 only"
+            raise ValueError(f"{fold} interaction selection must use {suffix}")
+        block = str(selected.loc[fold, "selected_block"])
+        if block not in ECMWF_BLOCKS.values():
+            raise ValueError(f"{fold} interaction selection block is invalid")
+        schema_hash = str(selected.loc[fold, "selected_schema_hash"])
+        if re.fullmatch(r"[0-9a-f]{64}", schema_hash) is None:
+            raise ValueError(f"{fold} selected schema hash is invalid")
+    return selected
+
+
+def _interaction_hard_summary(
+    candidate_oof: pd.DataFrame,
+    actual_anchor_oof: pd.DataFrame,
+) -> tuple[bool, float, dict[str, float]]:
+    candidate = _validated_oof(candidate_oof, "interaction")
+    anchor_full = _validated_oof(actual_anchor_oof, "anchor")
+    anchor_eval = _fold_subset(anchor_full, ("F2", "F3"), "anchor")
+    candidate, anchor_eval = _aligned_oof(candidate, anchor_eval)
+    labels = _fold_label(anchor_eval["fold_id"])
+    full_labels = _fold_label(anchor_full["fold_id"])
+    timestamps = pd.to_datetime(anchor_eval["forecast_kst_dtm"], errors="raise")
+    if NATIVE_GAP_COLUMN not in candidate or NATIVE_GAP_COLUMN not in anchor_full:
+        raise ValueError(f"hard cohorts require {NATIVE_GAP_COLUMN}")
+    candidate_gap = pd.to_numeric(candidate[NATIVE_GAP_COLUMN], errors="coerce")
+    eval_gap = pd.to_numeric(anchor_eval[NATIVE_GAP_COLUMN], errors="coerce")
+    full_gap = pd.to_numeric(anchor_full[NATIVE_GAP_COLUMN], errors="coerce")
+    if (
+        not np.isfinite(candidate_gap.to_numpy(dtype=float)).all()
+        or not np.isfinite(full_gap.to_numpy(dtype=float)).all()
+        or not np.array_equal(
+            candidate_gap.to_numpy(dtype=float),
+            eval_gap.to_numpy(dtype=float),
+        )
+    ):
+        raise ValueError("candidate and anchor native-gap values differ")
+    f2_threshold = float(full_gap.loc[full_labels.eq("F1")].quantile(0.90))
+    f3_threshold = float(
+        full_gap.loc[full_labels.isin(("F1", "F2"))].quantile(0.90)
+    )
+    if not np.isfinite([f2_threshold, f3_threshold]).all():
+        raise ValueError("native-gap history q90 is unavailable")
+    masks = {
+        "g3_2024_01": labels.eq("F2")
+        & timestamps.dt.strftime("%Y-%m").eq("2024-01"),
+        "g3_2024_12": labels.eq("F3")
+        & timestamps.dt.strftime("%Y-%m").eq("2024-12"),
+        "g3_anchor_high_output": anchor_eval["prediction"]
+        .div(anchor_eval["capacity"])
+        .ge(HIGH_OUTPUT_LOWER),
+        "g3_native_gap_q90": (
+            (labels.eq("F2") & eval_gap.ge(f2_threshold))
+            | (labels.eq("F3") & eval_gap.ge(f3_threshold))
+        ),
+    }
+    deltas: dict[str, float] = {"hard_g3_2023_11_delta": float("nan")}
+    complete = True
+    finite: list[float] = []
+    for cohort_id in CONFIRMATORY_HARD_COHORTS:
+        mask = masks[cohort_id]
+        complete = complete and bool(mask.any())
+        value = float("nan")
+        if mask.any():
+            value = float(
+                _metric_delta(candidate.loc[mask], anchor_eval.loc[mask])[
+                    "official_score_delta"
+                ]
+            )
+            if np.isfinite(value):
+                finite.append(value)
+        deltas[f"hard_{cohort_id}_delta"] = value
+    evidence_complete = bool(complete and len(finite) == len(masks))
+    worst = min(finite) if evidence_complete else float("-inf")
+    return evidence_complete, float(worst), deltas
+
+
+def evaluate_interaction_phase(
+    interaction_oof: pd.DataFrame,
+    replay_oof: pd.DataFrame,
+    actual_anchor_oof: pd.DataFrame,
+    enfo_survivor_oof: pd.DataFrame,
+    *,
+    run_id: str,
+    schema_hash: str,
+    nested_evidence: pd.DataFrame,
+    replay_state: str,
+    output_root: Path,
+    thresholds: Mapping[str, object] = DEFAULT_COMPONENT_THRESHOLDS,
+) -> dict[str, Path]:
+    """Evaluate one forward-selected F2/F3 interaction artifact."""
+
+    candidate = _validated_oof(interaction_oof, "interaction")
+    candidate_folds = set(_fold_label(candidate["fold_id"]))
+    if candidate_folds != {"F2", "F3"}:
+        raise ValueError("interaction artifact must be F2/F3-only")
+    if re.fullmatch(r"[0-9a-f]{64}", str(schema_hash)) is None:
+        raise ValueError("interaction schema hash is invalid")
+    nested = _nested_interaction_evidence(nested_evidence)
+    anchor_eval = _fold_subset(actual_anchor_oof, ("F2", "F3"), "anchor")
+    replay_eval = _fold_subset(replay_oof, ("F2", "F3"), "replay")
+    enfo_eval = _fold_subset(
+        enfo_survivor_oof, ("F2", "F3"), "ENFO survivor"
+    )
+    folds = component_metrics(candidate, anchor_eval).set_index("fold_id")
+    if set(folds.index) != {"F2", "F3"}:
+        raise ValueError("interaction artifact lacks F2/F3 evidence")
+    comparison = compare_replay_and_actual(
+        candidate,
+        replay_eval,
+        anchor_eval,
+        folds=("F2", "F3"),
+    )
+    versus_enfo = pooled_metrics_on_folds(
+        candidate,
+        enfo_eval,
+        ("F2", "F3"),
+    )
+    evidence_complete, worst_hard, hard_deltas = _interaction_hard_summary(
+        candidate, actual_anchor_oof
+    )
+    gate_input = {
+        "pooled_score_delta": comparison["vs_actual_official_score_delta"],
+        "pooled_ficr_delta": comparison["vs_actual_ficr_delta"],
+        "f2_score_delta": folds.loc["F2", "official_score_delta"],
+        "f3_score_delta": folds.loc["F3", "official_score_delta"],
+        "worst_hard_cohort_delta": worst_hard,
+        "volume_shift": comparison["vs_actual_prediction_volume_shift"],
+    }
+    interaction_gate = (
+        component_gate(gate_input, thresholds)
+        if evidence_complete
+        else "FAIL_HARD_COHORT_EVIDENCE"
+    )
+    row = {
+        "run_id": str(run_id),
+        "schema_hash": str(schema_hash),
+        "replay_state": str(replay_state),
+        "replay_comparison": replay_actual_gate(comparison, replay_state),
+        "interaction_gate": interaction_gate,
+        "pooled_score_delta": gate_input["pooled_score_delta"],
+        "pooled_ficr_delta": gate_input["pooled_ficr_delta"],
+        "pooled_one_minus_nmae_delta": comparison[
+            "vs_actual_one_minus_nmae_delta"
+        ],
+        "f2_score_delta": gate_input["f2_score_delta"],
+        "f3_score_delta": gate_input["f3_score_delta"],
+        "worst_hard_cohort_delta": worst_hard,
+        "hard_cohort_evidence_complete": evidence_complete,
+        "volume_shift": gate_input["volume_shift"],
+        "ficr_migration_delta": comparison["vs_actual_ficr_migration_delta"],
+        "official_residual_correlation": comparison[
+            "vs_actual_official_residual_correlation"
+        ],
+        "vs_replay_score_delta": comparison[
+            "vs_replay_official_score_delta"
+        ],
+        "vs_enfo_score_delta": versus_enfo["official_score_delta"],
+        "vs_enfo_ficr_delta": versus_enfo["ficr_delta"],
+        "vs_enfo_one_minus_nmae_delta": versus_enfo[
+            "one_minus_nmae_delta"
+        ],
+        "vs_enfo_volume_shift": versus_enfo["prediction_volume_shift"],
+        **{
+            f"{fold.lower()}_history_folds": str(
+                nested.loc[fold, "history_folds"]
+            )
+            for fold in ("F2", "F3")
+        },
+        **{
+            f"{fold.lower()}_selected_block": str(
+                nested.loc[fold, "selected_block"]
+            )
+            for fold in ("F2", "F3")
+        },
+        **{
+            f"{fold.lower()}_selected_schema_hash": str(
+                nested.loc[fold, "selected_schema_hash"]
+            )
+            for fold in ("F2", "F3")
+        },
+        **hard_deltas,
+    }
+    analysis_root = Path(output_root) / "reports" / "analysis_runs"
+    analysis_root.mkdir(parents=True, exist_ok=True)
+    path = analysis_root / "gbdt_g3_version_a_interaction_metrics.csv"
+    pd.DataFrame([row]).to_csv(path, index=False, lineterminator="\n")
+    return {"interaction_metrics": path}
+
+
 def attach_native_gap(oof: pd.DataFrame, gap_rows: pd.DataFrame) -> pd.DataFrame:
     """Attach the frozen physical GFS-LDAPS gap to OOF rows by exact stage keys."""
 
@@ -780,9 +1131,13 @@ def _read_replay_state(path: Path) -> str:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Evaluate G3 External Version A atomic attribution"
+        description="Evaluate G3 External Version A attribution"
     )
-    parser.add_argument("--phase", choices=("atomic",), required=True)
+    parser.add_argument(
+        "--phase",
+        choices=("atomic", "packages", "interaction"),
+        required=True,
+    )
     parser.add_argument(
         "--catalog",
         type=Path,
@@ -814,6 +1169,17 @@ def _parser() -> argparse.ArgumentParser:
         "--replay-state",
         choices=("EXACT_REPLAY", "COMPATIBILITY_REPLAY", "REPLAY_FAILED"),
     )
+    parser.add_argument(
+        "--forward-selection",
+        type=Path,
+        default=Path(
+            "reports/analysis_runs/gbdt_g3_version_a_forward_selection.csv"
+        ),
+    )
+    parser.add_argument(
+        "--interaction-run-id",
+        default="g3a_lgb_both_common_plus_selected_ecmwf",
+    )
     parser.add_argument("--output-root", type=Path, default=Path("."))
     return parser
 
@@ -834,35 +1200,120 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
         gap,
     )
-    candidates: dict[str, pd.DataFrame] = {}
-    blocks: dict[str, str] = {}
-    schema_hashes: dict[str, str] = {}
-    for candidate in catalog.atomic_candidates:
-        if candidate.family != "lightgbm" or len(candidate.blocks) != 1:
-            raise ValueError("atomic catalog contains a non-LGB or non-atomic row")
-        run_root = args.artifact_root / candidate.run_id
-        candidates[candidate.run_id] = attach_native_gap(
-            _read_frame(run_root / "oof_predictions.parquet"), gap
-        )
-        blocks[candidate.run_id] = candidate.blocks[0]
-        schema_hashes[candidate.run_id] = _candidate_schema_hash(
-            run_root / "candidate_config.json"
-        )
     replay_state = (
         args.replay_state
         if args.replay_state is not None
         else _read_replay_state(args.replay_metrics)
     )
-    paths = evaluate_atomic_phase(
-        candidates,
-        replay,
-        anchor,
-        candidate_blocks=blocks,
-        candidate_schema_hashes=schema_hashes,
-        replay_state=replay_state,
-        output_root=args.output_root,
-        thresholds=catalog.thresholds,
-    )
+    if args.phase == "atomic":
+        candidates: dict[str, pd.DataFrame] = {}
+        blocks: dict[str, str] = {}
+        schema_hashes: dict[str, str] = {}
+        for candidate in catalog.atomic_candidates:
+            if candidate.family != "lightgbm" or len(candidate.blocks) != 1:
+                raise ValueError(
+                    "atomic catalog contains a non-LGB or non-atomic row"
+                )
+            run_root = args.artifact_root / candidate.run_id
+            candidates[candidate.run_id] = attach_native_gap(
+                _read_frame(run_root / "oof_predictions.parquet"), gap
+            )
+            blocks[candidate.run_id] = candidate.blocks[0]
+            schema_hashes[candidate.run_id] = _candidate_schema_hash(
+                run_root / "candidate_config.json"
+            )
+        paths = evaluate_atomic_phase(
+            candidates,
+            replay,
+            anchor,
+            candidate_blocks=blocks,
+            candidate_schema_hashes=schema_hashes,
+            replay_state=replay_state,
+            output_root=args.output_root,
+            thresholds=catalog.thresholds,
+        )
+    elif args.phase == "packages":
+        package_oof: dict[str, pd.DataFrame] = {}
+        package_blocks: dict[str, tuple[str, ...]] = {}
+        package_schema_hashes: dict[str, str] = {}
+        for candidate in catalog.package_candidates:
+            if candidate.family != "lightgbm":
+                raise ValueError("package catalog contains a non-LGB row")
+            run_root = args.artifact_root / candidate.run_id
+            package_oof[candidate.run_id] = attach_native_gap(
+                _read_frame(run_root / "oof_predictions.parquet"), gap
+            )
+            package_blocks[candidate.run_id] = candidate.blocks
+            package_schema_hashes[candidate.run_id] = _candidate_schema_hash(
+                run_root / "candidate_config.json"
+            )
+        enfo_candidate = next(
+            (
+                candidate
+                for candidate in catalog.atomic_candidates
+                if candidate.blocks == ("ecmwf_enfo_g3",)
+            ),
+            None,
+        )
+        if enfo_candidate is None:
+            raise ValueError("catalog lacks the ENFO atomic survivor")
+        enfo = attach_native_gap(
+            _read_frame(
+                args.artifact_root
+                / enfo_candidate.run_id
+                / "oof_predictions.parquet"
+            ),
+            gap,
+        )
+        paths = evaluate_package_phase(
+            package_oof,
+            replay,
+            anchor,
+            enfo,
+            package_blocks=package_blocks,
+            package_schema_hashes=package_schema_hashes,
+            replay_state=replay_state,
+            output_root=args.output_root,
+            thresholds=catalog.thresholds,
+        )
+    else:
+        run_root = args.artifact_root / args.interaction_run_id
+        interaction = attach_native_gap(
+            _read_frame(run_root / "oof_predictions.parquet"), gap
+        )
+        nested_evidence = _read_frame(args.forward_selection)
+        enfo_candidate = next(
+            (
+                candidate
+                for candidate in catalog.atomic_candidates
+                if candidate.blocks == ("ecmwf_enfo_g3",)
+            ),
+            None,
+        )
+        if enfo_candidate is None:
+            raise ValueError("catalog lacks the ENFO atomic survivor")
+        enfo = attach_native_gap(
+            _read_frame(
+                args.artifact_root
+                / enfo_candidate.run_id
+                / "oof_predictions.parquet"
+            ),
+            gap,
+        )
+        paths = evaluate_interaction_phase(
+            interaction,
+            replay,
+            anchor,
+            enfo,
+            run_id=args.interaction_run_id,
+            schema_hash=_candidate_schema_hash(
+                run_root / "candidate_config.json"
+            ),
+            nested_evidence=nested_evidence,
+            replay_state=replay_state,
+            output_root=args.output_root,
+            thresholds=catalog.thresholds,
+        )
     print(
         json.dumps(
             {key: str(path) for key, path in paths.items()},
