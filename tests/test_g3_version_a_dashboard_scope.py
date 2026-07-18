@@ -121,7 +121,9 @@ def test_dashboard_loads_replay_attribution_package_and_forward_tables(
             {
                 "status": "COMPLETE",
                 "final_decision": "PROMOTE_LOCAL_ONLY",
+                "selected_composition": "cat_only",
                 "submission_authorized": False,
+                "submission_block_reason": "BLOCKED_PROVENANCE",
             }
         ),
         encoding="utf-8",
@@ -143,6 +145,8 @@ def test_dashboard_loads_replay_attribution_package_and_forward_tables(
     assert run["forward_selection"][0]["selected_block"] == "det"
     assert run["family_transfer"][0]["family"] == "catboost"
     assert run["fixed_slot_composition"][0]["composition"] == "cat_only"
+    assert run["selected_composition"] == "cat_only"
+    assert run["submission"]["reason"] == "BLOCKED_PROVENANCE"
 
 
 def test_dashboard_has_g3a_renderer_dispatch_and_documentation_links() -> None:
@@ -155,6 +159,8 @@ def test_dashboard_has_g3a_renderer_dispatch_and_documentation_links() -> None:
         "information submission",
         "function renderG3VersionA(run)",
         "run.analysis_type === 'gbdt_g3_version_a'",
+        "portfolio_score_delta",
+        "forward-nested Cat+LGB",
     ):
         assert token in source
 

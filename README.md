@@ -58,9 +58,22 @@ attribution 표도 같은 대시보드에서 확인할 수 있습니다. 실험 
   `+0.003447`로 A3 gate를 통과했습니다.
 - XGBoost native replay는 correlation/clipping 계약을 통과하지 못해 외부 전이를
   실행하지 않았고 direct/diversity branch를 `BLOCKED_REPLAY`로 닫았습니다.
-- A4에는 `g3a_cat_diversity`만 넘기며, 외부 provenance 승인 전 제출 생성은 계속
-  차단합니다. 상세 결과는
+- A4 조합에는 A1의 LGB ENFO와 A3의 Cat diversity를 모두 넘깁니다. 상세 결과는
   [`G3 Version A 결과 보고서`](reports/gbdt_g3_version_a_report_ko.md)에 기록합니다.
+
+### G3 Version A A4 결과 (2026-07-18)
+
+- LGB ENFO 단독 5% slot 교체는 portfolio score `-0.000002`, FiCR
+  `-0.000032`로 승격되지 않았습니다.
+- Cat diversity 단독 60% slot 교체는 portfolio score `+0.000485`, FiCR
+  `+0.000753`, 1-nMAE `+0.000217`로 최종 composition gate를 통과했습니다.
+- Cat+LGB는 F3에서 개선됐지만 F2 branch가 닫혔고 full-history FINAL branch도
+  열리지 않아 `FAIL_FINAL_BRANCH_CLOSED`로 종료했습니다.
+- Optional weight search는 F2/F3/FINAL 모두 opening 조건을 충족하지 못해
+  실행되지 않았습니다.
+- A4 로컬 선택은 `cat_only`이며, test G3 volume shift `+0.6075%`와 upper-tail
+  shift `+0.3653%p`는 distribution guard를 통과했습니다. 외부 provenance 승인
+  전 제출 생성은 계속 차단합니다.
 
 ## 학습 실행
 

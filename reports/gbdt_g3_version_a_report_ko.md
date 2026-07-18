@@ -2,7 +2,14 @@
 
 ## 기술 요약
 
-A3 family transfer에서는 **CatBoost diversity 후보만 최종 gate를 통과했다.**
+A4 frozen-slot composition에서는 **CatBoost diversity 단독 교체만 최종 gate를
+통과했다.** V3 전체 portfolio의 F2+F3 동일 행에서 총점 `+0.000485`, FiCR
+`+0.000753`, 1-nMAE `+0.000217`이었고, G3 내부 점수는 `+0.002195`였다.
+LGB ENFO 단독은 G3 component 수준의 개선이 실제 5% ensemble slot에서는
+유지되지 않았으며, Cat+LGB 결합도 F3에서는 개선됐지만 FINAL branch와
+hard-cohort guard가 닫혔다. 따라서 A4의 로컬 승격 후보는 `cat_only`다.
+
+A3 family transfer에서는 **CatBoost diversity 후보만 family gate를 통과했다.**
 confirmatory F2+F3를 합쳐 다시 계산한 결과, CatBoost component 자체는 실제 V3
 Cat anchor 대비 `+0.006471`, 기존 G3 ensemble의 Cat 60% slot만 교체했을 때는
 `+0.002195` 개선됐다. 이 slot 개선은 FiCR `+0.003447`, 1-nMAE
@@ -12,6 +19,33 @@ CatBoost direct 후보는 pooled fixed-slot score가 `+0.000507`이었지만 F2�
 `-0.001256`으로 악화되어 탈락했다. XGBoost는 native replay가 prediction
 correlation과 clipping 계약을 통과하지 못했으므로 외부 feature 전이를 학습하지
 않고 `BLOCKED_REPLAY`로 종료했다.
+
+## A4 frozen-slot composition 결과
+
+| 조합 | Portfolio Δ | 1-nMAE Δ | FiCR Δ | G3 Δ | F2 Δ | F3 Δ | Worst hard cohort | Gate |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| LGB ENFO only | -0.000002 | +0.000028 | -0.000032 | -0.000010 | +0.000172 | -0.000109 | -0.003192 | `FAIL_POOLED_SCORE` |
+| Cat diversity only | **+0.000485** | **+0.000217** | **+0.000753** | **+0.002195** | 0.000000 | **+0.000786** | -0.001187 | **`PASS`** |
+| Cat + LGB nested | +0.000424 | +0.000222 | +0.000626 | +0.001916 | 0.000000 | +0.000688 | -0.002295 | `FAIL_FINAL_BRANCH_CLOSED` |
+
+LGB-only는 F2에서는 양수였지만 F3에서 음수였고 FiCR도 pooled 기준으로
+감소했다. 따라서 A1의 LGB component champion이 실제 V3 LGB 5% slot의 개선을
+보장하지 않는다는 점이 확인됐다.
+
+Cat+LGB branch는 LGB의 F1 이력이 음수여서 F2에서는 열리지 않았고, F1+F2
+이력이 양수로 바뀐 뒤 F3에서만 열렸다. 그러나 full OOF 이력에서는 LGB 단독
+방향이 다시 음수가 되어 FINAL branch가 닫혔다. Worst hard-cohort도 `-0.002295`로
+동결 guard `-0.002`를 벗어났다. 이 규칙 때문에 F3의 양수 결과만 보고 LGB를 최종
+조합에 추가하지 않았다.
+
+F2, F3, FINAL 어느 단계에서도 fixed composition이 weight-search opening 조건을
+충족하지 못해 optional weight grid는 실행되지 않았다. 최종 frozen weight는 Cat
+`0.60`, XGB `0.35`, LGB `0.05`로 유지하되 Cat component만 diversity 후보로
+교체한다.
+
+Test prediction distribution에서 Cat-only의 G3 prediction volume은 V3 대비
+`+0.6075%`, 90% capacity 이상 upper-tail 빈도는 `+0.3653%p`였다. 두 값 모두
+동결된 `5%` guard 안이며, 월별 volume shift 범위도 `-1.1608% ~ +3.0395%`였다.
 
 ## CatBoost diversity만 안정적인 family transfer였다
 
@@ -63,6 +97,8 @@ forward-nested 안정성을 우선하도록 설계한 Version A 선택 규칙이
 - `Component Δ`는 family 후보와 해당 V3 family anchor의 official score 차이다.
 - `Fixed-slot Δ`는 G3 V3 ensemble에서 CatBoost 60% 또는 XGBoost 35% slot만
   후보로 교체한 뒤 원래 ensemble과 비교한 official score 차이다.
+- A4 `Portfolio Δ`는 G1·G2를 exact parity로 유지한 전체 V3 OOF의 동일 F2+F3
+  행에서 공식 지표를 다시 계산한 값이다. G3-only delta와 구분한다.
 - 모든 외부 source는 local experiment only다. Open-Meteo는 사용하지 않았고,
   외부 데이터 provenance 승인 전에는 제출 CSV 생성이 금지된다.
 
@@ -79,18 +115,19 @@ XGBoost 외부 후보를 임의로 복원하거나 gate를 완화해서는 안 �
 
 ## 다음 단계
 
-1. A4에서는 `g3a_cat_diversity` 한 후보만 frozen 60% Cat slot replacement로
-   조합 검증한다.
-2. A4 weight search가 열리더라도 F2/F3 forward-nested 방식으로 weight를 선택하고,
-   동일 evaluation key의 V3 anchor와 비교한다.
-3. A5 확인 학습 전에는 distribution shift, test gate coverage, prediction volume과
-   외부 데이터 provenance를 다시 감사한다.
-4. provenance가 승인되기 전까지 결과 상태는 로컬 OOF `RUNNING`, 제출 상태는
-   `BLOCKED_PROVENANCE`로 유지한다.
+1. A5에서는 `cat_only` 한 후보만 stochastic second-seed 또는 동등한 temporal/
+   resampling confirmation 대상으로 넘긴다.
+2. LGB-only와 Cat+LGB 조합은 A4에서 종료하며, F3 결과만을 근거로 다시 열지 않는다.
+3. 외부 데이터 provenance·라이선스·수집시점 증빙이 승인되기 전까지 로컬 결정은
+   `PROMOTE_LOCAL_ONLY`, 제출 상태는 `BLOCKED_PROVENANCE`로 유지한다.
+4. 승인 후 정보 제출이 필요하면 G3 Cat slot만 바뀐 파일 하나를 우선 검토한다.
 
 ## 근거 산출물
 
 - A3 family replay·transfer: `reports/analysis_runs/gbdt_g3_version_a_family_metrics.csv`
+- A4 frozen-slot composition: `reports/analysis_runs/gbdt_g3_version_a_composition_metrics.csv`
+- A4 distribution audit: `reports/analysis_runs/gbdt_g3_version_a_distribution_audit.csv`
+- A4 decision: `reports/analysis_runs/gbdt_g3_version_a_decision.json`
 - A3 동결 catalog: `configs/gbdt_g3_version_a_family_transfer_catalog.json`
 - LightGBM source attribution: `reports/analysis_runs/gbdt_g3_version_a_atomic_metrics.csv`
 - Forward survivor 선택: `reports/analysis_runs/gbdt_g3_version_a_forward_selection.csv`

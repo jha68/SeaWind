@@ -189,6 +189,7 @@ def load_g3_version_a_dashboard_run() -> dict[str, Any]:
         ),
         "lifecycle_status": lifecycle_status,
         "final_decision": decision.get("final_decision"),
+        "selected_composition": decision.get("selected_composition"),
         "source_scope": tables["source_scope"],
         "replay_metrics": tables["replay_metrics"],
         "source_attribution": source_attribution,
@@ -210,8 +211,8 @@ def load_g3_version_a_dashboard_run() -> dict[str, Any]:
         "submission": {
             "eligible": bool(decision.get("submission_authorized", False)),
             "reason": decision.get(
-                "submission_reason",
-                "BLOCKED_PROVENANCE",
+                "submission_block_reason",
+                decision.get("submission_reason", "BLOCKED_PROVENANCE"),
             ),
         },
         "information_submission": decision.get("information_submission", []),
@@ -3664,7 +3665,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         analysisTable1Title: 'family transfer',
         analysisTable1Tip: 'LGB survivor를 CatBoost/XGBoost frozen incumbent에 이전한 component·slot evidence입니다.',
         analysisTable2Title: 'fixed-slot composition',
-        analysisTable2Tip: 'Cat-only, XGB-only, Cat+XGB, Cat+XGB+LGB의 forward-nested frozen-slot 결과입니다.'
+        analysisTable2Tip: 'LGB-only, Cat-only, forward-nested Cat+LGB와 조건부 weight search의 frozen-slot 결과입니다.'
       }});
       document.getElementById('analysisChart4Legend').innerHTML = '';
       document.getElementById('analysisNotice').innerHTML =
@@ -3702,7 +3703,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       document.getElementById('analysisRegimeSummary').innerHTML = recordTable(
         composition,
-        ['evaluation_fold', 'composition', 'weights', 'official_score_delta', 'ficr_delta', 'gate']
+        ['composition', 'families', 'portfolio_score_delta', 'portfolio_ficr_delta', 'portfolio_one_minus_nmae_delta', 'g3_score_delta', 'f2_portfolio_score_delta', 'f3_portfolio_score_delta', 'gate']
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}

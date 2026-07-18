@@ -117,6 +117,12 @@ A3 family-transfer artifact가 도착해도 terminal decision이 없으면 lifec
 않은 동안에는 빈 배열로 표시하며, 한국어 보고서는 파일이 실제로 존재할 때만
 manifest의 `report_path`, `report_ko_path`, `report_markdown_ko`에 노출됩니다.
 
+A4가 완료되면 composition 표에는 LGB-only, Cat-only, forward-nested Cat+LGB를
+구분해 표시합니다. `gbdt_g3_version_a_decision.json`의 상태가 `A4_COMPLETE`이면
+lifecycle은 `COMPLETE`이며, 현재 로컬 선택은 `cat_only`, 제출 상태는 외부 데이터
+증빙 승인 전까지 `BLOCKED_PROVENANCE`입니다. Distribution 표에는 OOF
+target×fold×month뿐 아니라 2025 test 월별 volume·upper-tail audit도 포함됩니다.
+
 Artifact가 없거나 일부만 있으면 빈 표 대신 현재 `PLANNED`/`RUNNING` 상태를
 표시합니다. 이는 결과가 0이라는 뜻이 아니라 아직 source artifact가 없다는 뜻입니다.
 Open-Meteo는 Version A feature와 attribution 범위에서 계속 금지됩니다.

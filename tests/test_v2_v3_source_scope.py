@@ -20,6 +20,7 @@ ALLOWED_ROOT_PYTHON = {
     "analyze_scada_regimes.py",
     "audit_external_data_v6.py",
     "closeout_gbdt_v6.py",
+    "compose_g3_external_version_a.py",
     "features_gbdt_v2.py",
     "compose_gbdt_submission_v4.py",
     "diagnostics_gbdt_v5.py",
