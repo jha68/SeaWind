@@ -724,14 +724,63 @@ def _candidate_artifact_reusable(
         return False
     try:
         config = json.loads(required[-1].read_text(encoding="utf-8"))
+        oof = pd.read_parquet(required[0])
+        test = pd.read_parquet(required[1])
     except (OSError, ValueError, json.JSONDecodeError):
         return False
     expected_candidate = json.loads(json.dumps(asdict(candidate)))
-    return (
+    if not (
         config.get("catalog_sha256") == catalog_sha256
         and config.get("candidate") == expected_candidate
         and config.get("artifact_origin") == "G3A_NATIVE_TRAINING"
-    )
+    ):
+        return False
+    keys = ["target", "fold_id", "forecast_kst_dtm"]
+    if (
+        not set(keys).issubset(oof.columns)
+        or oof.duplicated(keys).any()
+        or set(oof["target"].astype(str)) != {G3_TARGET}
+        or len(set(oof["fold_id"].astype(str))) != 3
+    ):
+        return False
+    pred_column = "prediction" if "prediction" in oof else "prediction_kwh"
+    if pred_column not in oof:
+        return False
+    pred = pd.to_numeric(oof[pred_column], errors="coerce")
+    if (
+        not np.isfinite(pred.to_numpy(float)).all()
+        or pred.lt(0.0).any()
+        or pred.gt(21000.0).any()
+    ):
+        return False
+    if "target" not in test or set(test["target"].astype(str)) != {G3_TARGET}:
+        return False
+    model_dir = root / "models"
+    model_files = [
+        path
+        for path in model_dir.glob("*")
+        if path.suffix in {".txt", ".cbm", ".json", ".joblib"}
+    ]
+    if len(model_files) < 4:
+        return False
+    schema_path = model_dir / f"feature_schema_{G3_TARGET}.csv"
+    if not schema_path.exists():
+        return False
+    from validation_gbdt_v3 import canonical_sha256, oof_key_fingerprint
+
+    columns = _read_csv(schema_path)["feature"].astype(str).tolist()
+    if config.get("feature_schema_hashes", {}).get(G3_TARGET) != canonical_sha256(
+        columns
+    ):
+        return False
+    if config.get("oof_key_fingerprint") != oof_key_fingerprint(oof):
+        return False
+    blocks = tuple(expected_candidate.get("blocks", ()))
+    if blocks:
+        lineage_path = root / "feature_lineage.csv"
+        if not lineage_path.exists() or _read_csv(lineage_path).empty:
+            return False
+    return True
 
 
 def _train_g3_candidate(
