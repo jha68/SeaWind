@@ -58,6 +58,12 @@ G3A_REQUIRED_INPUTS = [
     Path("configs/gbdt_g3_version_a_catalog.json"),
     Path("configs/gbdt_v6_external_data_contract.json"),
     Path("reports/analysis_runs/gbdt_v6_external_source_audit.csv"),
+    Path("open/cat_g3_genw_a275_v3_models/candidate_config.json"),
+    Path("open/cat_g3_genw_a275_v3_models/feature_schema.csv"),
+    Path("open/cat_g3_genw_a275_v3_models/oof_predictions.csv"),
+    Path("open/xgb_g3_genw_a275_v3_models/candidate_config.json"),
+    Path("open/xgb_g3_genw_a275_v3_models/feature_schema.csv"),
+    Path("open/xgb_g3_genw_a275_v3_models/oof_predictions.csv"),
 ]
 G3A_OPTIONAL_INPUTS = [
     Path("reports/analysis_runs/gbdt_g3_version_a_replay_metrics.csv"),

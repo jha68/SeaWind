@@ -38,6 +38,14 @@ def test_g3_version_a_catalog_is_a_required_colab_input() -> None:
     module = _load_colab_train()
 
     assert Path("configs/gbdt_g3_version_a_catalog.json") in module.G3A_REQUIRED_INPUTS
+    assert (
+        Path("open/cat_g3_genw_a275_v3_models/oof_predictions.csv")
+        in module.G3A_REQUIRED_INPUTS
+    )
+    assert (
+        Path("open/xgb_g3_genw_a275_v3_models/oof_predictions.csv")
+        in module.G3A_REQUIRED_INPUTS
+    )
 
 
 def test_g3_version_a_alias_expands_to_phase_command() -> None:
