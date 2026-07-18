@@ -1,0 +1,146 @@
+# V8 Task 5 Implementation Report
+
+## Status
+
+`DONE_CLOSED_INSUFFICIENT_CONFIRMATORY_EVIDENCE`
+
+The frozen four-family F2-D1 detector comparison completed, but the F2
+selection-valid population contained only 26 positive rows. The committed
+minimum is 50 rows and 10 distinct days. The 13-day condition passed, but the
+row floor did not, so no detector was selected and no F3 refit, prediction,
+metric, availability ablation, Phase 3 policy, FINAL artifact, test prediction,
+or submission artifact was created.
+
+## Pre-outcome catalog freeze
+
+Before reading detector outcome metrics, the detector catalog, strict loader,
+feature-lineage helpers, and tests were committed as:
+
+```text
+1bcddba feat: freeze V8 detector catalog
+catalog SHA: af0c311dd6156eb84bd784c7b5234c74fb6ecd5d5577c3c4997290ca4163c113
+```
+
+The catalog contains only:
+
+- `factorized_logistic`
+- `factorized_shallow_lgb`
+- `joint_logistic`
+- `joint_shallow_lgb`
+
+`predicted_hard_control` is frozen as
+`NOT_OPENED_UNFROZEN_CONSTRUCTION`.
+
+## TDD evidence
+
+Catalog RED:
+
+```text
+ModuleNotFoundError: No module named 'train_gbdt_v8_detectors'
+```
+
+Catalog GREEN before its commit:
+
+```text
+15 passed
+```
+
+Subsequent RED cycles covered missing detector fitting, operating-point,
+label-integrity, input-fingerprint, evidence-floor, exact-key assembly, and
+calibration interfaces. Final focused Task 5 GREEN:
+
+```text
+30 passed, 1 non-blocking sklearn/scipy OptimizeWarning
+```
+
+Combined V8 Task 1-5 focused GREEN:
+
+```text
+128 passed, 1 non-blocking sklearn/scipy OptimizeWarning
+```
+
+`python -m py_compile train_gbdt_v8_detectors.py` also passed.
+
+## Real run and budget
+
+```text
+detector artifact runs: 4 / 4
+classifier/calibrator fits: 12
+F2 detector train rows: 2,904
+F2 detector valid rows: 1,464
+F3 detector fits: 0
+F3 detector row scores: 0
+availability ablation fits: 0
+```
+
+All 1,464 F2-D1 inference rows were ranked. Non-official or non-hard rows were
+kept in the inference population as negative rows with zero gain mass.
+
+## Frozen evidence-floor decision
+
+| Interval | Rows | Positive rows | Positive days | Floor |
+|---|---:|---:|---:|---|
+| F2-D1 valid | 1,464 | 26 | 13 | **FAIL** (`26 < 50`) |
+| F3 confirmation label inventory | 4,410 | 54 | 36 | PASS |
+
+The F3 count was used only for the pre-fit evidence-floor inventory. No F3
+feature, score, model, or outcome metric was used to select a detector.
+
+Final machine decision:
+
+```text
+status: INSUFFICIENT_CONFIRMATORY_EVIDENCE
+selected_detector: null
+phase3_opened: false
+f3_prediction_state: NOT_RUN_INSUFFICIENT_CONFIRMATORY_EVIDENCE
+```
+
+## F2-D1 descriptive detector results
+
+These results are informative but non-promotable because the frozen evidence
+floor failed.
+
+| Detector | ROC-AUC | PR lift | Top-10% precision lift | Top-10% gain-mass capture | Technical gate | Eligible |
+|---|---:|---:|---:|---:|---|---|
+| factorized logistic | 0.5274 | 1.4226 | 1.9152 | 0.1706 | FAIL | no |
+| factorized shallow LGB | **0.8513** | **5.9413** | **5.3626** | **0.6683** | PASS | no |
+| joint logistic | 0.6470 | 2.3938 | 2.6813 | 0.3350 | PASS | no |
+| joint shallow LGB | **0.8555** | 4.7555 | 3.8305 | 0.5746 | PASS | no |
+
+The strongest operational signal was the factorized shallow LightGBM: its top
+10% gate captured 66.83% of positive incremental FiCR gain mass. The joint
+shallow LightGBM had the highest ROC-AUC at 0.8555. This suggests external-help
+conditions may be detectable, but 26 validation positives are too few to
+authorize a frozen deployment detector under the precommitted contract.
+
+## Integrity and reproducibility
+
+- Deployment target is exactly
+  `incremental_external_help_vs_base_only_ficr_any`.
+- Every label has `help_label_source=matched_external_residual`.
+- Direct discovery labels are rejected.
+- Native gate schema is the exact 54-column external-free allowlist.
+- External-aware schema is the exact 73-column ECMWF DET physical and
+  forward-prediction allowlist.
+- Actual, residual truth, error/FiCR class, SCADA, raw issue/availability time,
+  collection timestamp, absolute calendar lead, stopped-v2, and Open-Meteo
+  lineage are forbidden.
+- Ordered key, schema, dtype, and consumed feature-value fingerprints are
+  stored in the decision artifact.
+- A full second real run reproduced all six persisted artifact hashes exactly.
+
+## Canonical artifacts
+
+| Artifact | SHA-256 |
+|---|---|
+| `configs/gbdt_v8_detector_catalog.json` | `f4b368bc9d161463fcba48208d356a0fb5c7adc3156b8cf29152d4b463687024` |
+| `reports/analysis_runs/gbdt_v8_detector_operating_points.csv` | `4cada173e4160fe30d79ce484ec2f7310269df2b35f4b38f0045ddad84018458` |
+| `reports/analysis_runs/gbdt_v8_detector_row_scores.parquet` | `ead0daef87306a9588e65552eb58225e4196b80d827ea24a25eb59033b9cbd72` |
+| `reports/analysis_runs/gbdt_v8_detector_calibration.csv` | `c5a61f1d49c1ee7bca5751783da4ed2a5d6e8688632fe93b9559f07f0305b7bf` |
+| `reports/analysis_runs/gbdt_v8_common_condition_slices.csv` | `baeb8fe052a128023c9206fb10e55e274a2fb0ba6ffb0df393b6f1e313a5efd8` |
+| `reports/analysis_runs/gbdt_v8_availability_ablation.csv` | `7f0ebf77692deea2d3c49c878c3ab2d2eefcaaefac225ebc53ea43ddec061508` |
+| `reports/analysis_runs/gbdt_v8_detector_decision.json` | `0bf8104391a18ae47fbe90d160de9439ddd4ab328fa5fc7da13847fc9f451a59` |
+
+The common-condition and availability files contain explicit `NOT_RUN` rows,
+not fabricated evidence. No `_submit.csv` or sample-submission-shaped file was
+created.

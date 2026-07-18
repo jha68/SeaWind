@@ -1,0 +1,119 @@
+{
+  "availability_ablation_state": "NOT_RUN_PRIMARY_EVIDENCE_FLOOR_FAILED",
+  "catalog_sha256": "af0c311dd6156eb84bd784c7b5234c74fb6ecd5d5577c3c4997290ca4163c113",
+  "classifier_fit_count": 12,
+  "detector_artifact_runs": 4,
+  "evidence_floor": {
+    "confirmation": {
+      "passed": true,
+      "population_rows": 4410,
+      "positive_days": 36,
+      "positive_rows": 54
+    },
+    "selection_valid": {
+      "passed": false,
+      "population_rows": 1464,
+      "positive_days": 13,
+      "positive_rows": 26
+    }
+  },
+  "external_train_input_fingerprint": "eed0bad865ca30577f16d4f23200fc678438cd737636b9778efc02b498c37d95",
+  "external_valid_input_fingerprint": "439c9d42753c680144ead91128698b8b1800fa567f1aab984e8cd77a4f9e2db7",
+  "f2_descriptive_metrics": [
+    {
+      "average_precision": 0.025264095504987046,
+      "brier": 0.01989500607284927,
+      "ece": 0.02327604177217811,
+      "eligible": false,
+      "fit_status": "OK",
+      "gain_mass_capture_10pct": 0.17063273976655313,
+      "model_id": "factorized_logistic",
+      "positive_rows": 26,
+      "pr_auc_lift": 1.422562916126963,
+      "precision_lift_10pct": 1.9152276295133441,
+      "prevalence": 0.017759562841530054,
+      "roc_auc": 0.5273617203380763,
+      "row_count": 1464,
+      "technical_gate_pass": false
+    },
+    {
+      "average_precision": 0.10551403666506554,
+      "brier": 0.016857405366460302,
+      "ece": 0.015599981791548041,
+      "eligible": false,
+      "fit_status": "OK_CHRONOLOGICAL_SIGMOID",
+      "gain_mass_capture_10pct": 0.6682869116462191,
+      "model_id": "factorized_shallow_lgb",
+      "positive_rows": 26,
+      "pr_auc_lift": 5.9412519106790755,
+      "precision_lift_10pct": 5.362637362637362,
+      "prevalence": 0.017759562841530054,
+      "roc_auc": 0.8512624371456082,
+      "row_count": 1464,
+      "technical_gate_pass": true
+    },
+    {
+      "average_precision": 0.04251333509752267,
+      "brier": 0.019001952775618558,
+      "ece": 0.016915479016475336,
+      "eligible": false,
+      "fit_status": "OK",
+      "gain_mass_capture_10pct": 0.33503106638425206,
+      "model_id": "joint_logistic",
+      "positive_rows": 26,
+      "pr_auc_lift": 2.3938277916451227,
+      "precision_lift_10pct": 2.681318681318681,
+      "prevalence": 0.017759562841530054,
+      "roc_auc": 0.6469722905745158,
+      "row_count": 1464,
+      "technical_gate_pass": true
+    },
+    {
+      "average_precision": 0.08445598014685182,
+      "brier": 0.01692931082092236,
+      "ece": 0.009479034557470548,
+      "eligible": false,
+      "fit_status": "OK_CHRONOLOGICAL_SIGMOID",
+      "gain_mass_capture_10pct": 0.5746227676302585,
+      "model_id": "joint_shallow_lgb",
+      "positive_rows": 26,
+      "pr_auc_lift": 4.755521343653503,
+      "precision_lift_10pct": 3.8304552590266883,
+      "prevalence": 0.017759562841530054,
+      "roc_auc": 0.8555418850968225,
+      "row_count": 1464,
+      "technical_gate_pass": true
+    }
+  ],
+  "f3_actual_used_for_selection": false,
+  "f3_metric_used_for_selection": false,
+  "f3_model_refit": false,
+  "f3_prediction_state": "NOT_RUN_INSUFFICIENT_CONFIRMATORY_EVIDENCE",
+  "f3_row_scores_created": false,
+  "help_label_source": "matched_external_residual",
+  "native_train_input_fingerprint": "302d050a309fa762aafa44e41ee4a994bcc8ad40d62627593c593b34673ace9b",
+  "output_artifact_hashes": {
+    "availability_ablation": "7f0ebf77692deea2d3c49c878c3ab2d2eefcaaefac225ebc53ea43ddec061508",
+    "calibration": "c5a61f1d49c1ee7bca5751783da4ed2a5d6e8688632fe93b9559f07f0305b7bf",
+    "common_conditions": "baeb8fe052a128023c9206fb10e55e274a2fb0ba6ffb0df393b6f1e313a5efd8",
+    "operating_points": "4cada173e4160fe30d79ce484ec2f7310269df2b35f4b38f0045ddad84018458",
+    "row_scores": "ead0daef87306a9588e65552eb58225e4196b80d827ea24a25eb59033b9cbd72"
+  },
+  "phase2_selection_sha256": "dfbc1907ce059610d9e477c176f910ba998fe6d504c47ad8b9d83c590933c225",
+  "phase3_opened": false,
+  "predicted_hard_control": "NOT_OPENED_UNFROZEN_CONSTRUCTION",
+  "selected_detector": null,
+  "selected_external_candidate": "ecmwf_det",
+  "source_artifact_hashes": {
+    "base_only_oof": "d67fe645258d38e3e719a5bc891f009f58b6d74110c53af9789271e081d42ead",
+    "catalog": "f4b368bc9d161463fcba48208d356a0fb5c7adc3156b8cf29152d4b463687024",
+    "external_lineage": "df09ebbe9c6096b621ea4dac8311e6edbcc7bc80d28de035be568d9a062c5e2e",
+    "external_oof": "d76367362a70b919be753d1b495e43c8099dc251bce426f35acf56323e3bcbd5",
+    "labels": "dad088a90be4bcbf57482eb823473a4f1cc1dc95b9f6680c8a0fe7cfffad9642",
+    "residual_contract": "f26fbced36e1bb42f947e972cf93f079133bf176a688757d1609f8c270239058",
+    "survivors": "7ec1242113a6ca592b632b63ff6a69a970dade8b56d3e31e89eb5a79ce7d05ee"
+  },
+  "status": "INSUFFICIENT_CONFIRMATORY_EVIDENCE",
+  "target": "incremental_external_help_vs_base_only_ficr_any",
+  "version": "gbdt_v8_detector_decision_v1"
+}

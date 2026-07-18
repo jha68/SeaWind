@@ -1,0 +1,2 @@
+status,help_label_source,selection_eligible,reason
+NOT_RUN_DESCRIPTIVE_DEFERRED,direct_external_forecast,False,F1 common-condition slices are outside F2 detector selection evidence

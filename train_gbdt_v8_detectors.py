@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import argparse
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
+
+import numpy as np
+import pandas as pd
 
 
 EXPECTED_DETECTOR_CATALOG_SHA256 = (
@@ -52,6 +57,21 @@ class DetectorCatalog:
             *self.external_physical_features,
             *self.external_prediction_features,
         )
+
+
+@dataclass(frozen=True)
+class DetectorSpec:
+    model_id: str
+    structure: str
+    estimator: str
+    native_features: tuple[str, ...]
+    external_features: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if self.structure not in {"factorized", "joint"}:
+            raise ValueError("detector structure must be factorized or joint")
+        if self.estimator not in {"logistic", "shallow_lgb"}:
+            raise ValueError("detector estimator must be logistic or shallow_lgb")
 
 
 def detector_catalog_sha256(payload: Mapping[str, Any]) -> str:
@@ -170,3 +190,1080 @@ def external_detector_features(
     if values != expected:
         raise ValueError("external detector schema differs from frozen exact allowlist")
     return values
+
+
+def _validate_spec_features(spec: DetectorSpec) -> None:
+    catalog = load_detector_catalog(
+        Path(__file__).resolve().parent / "configs" / "gbdt_v8_detector_catalog.json"
+    )
+    _validate_feature_names(spec.native_features, catalog.forbidden_feature_tokens)
+    _validate_feature_names(spec.external_features, catalog.forbidden_feature_tokens)
+
+
+def _single_class_result(valid: pd.DataFrame, status: str) -> pd.DataFrame:
+    result = valid.loc[:, ["forecast_kst_dtm"]].copy()
+    result["gate_score"] = np.nan
+    result["status"] = status
+    return result
+
+
+def _model_pipeline(catalog: DetectorCatalog) -> object:
+    from sklearn.impute import SimpleImputer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    parameters = dict(catalog.logistic_parameters)
+    return Pipeline(
+        [
+            (
+                "impute",
+                SimpleImputer(
+                    strategy=str(parameters["imputer_strategy"]),
+                    add_indicator=bool(parameters["add_indicator"]),
+                ),
+            ),
+            ("scale", StandardScaler()),
+            (
+                "model",
+                LogisticRegression(
+                    C=float(parameters["C"]),
+                    solver=str(parameters["solver"]),
+                    max_iter=int(parameters["max_iter"]),
+                    class_weight=parameters["class_weight"],
+                    random_state=int(parameters["random_state"]),
+                ),
+            ),
+        ]
+    )
+
+
+def _fit_binary_probability(
+    train: pd.DataFrame,
+    valid: pd.DataFrame,
+    features: tuple[str, ...],
+    target: str,
+    estimator: str,
+) -> tuple[np.ndarray | None, str]:
+    missing = sorted({*features, target}.difference(train.columns))
+    if missing:
+        raise ValueError(f"detector fit frame lacks columns: {missing}")
+    if any(column not in valid for column in features):
+        raise ValueError("detector valid frame lacks frozen features")
+    y = train[target].astype(bool).astype(int)
+    if y.nunique(dropna=False) != 2:
+        return None, "SKIPPED_SINGLE_CLASS_TRAIN"
+    catalog = load_detector_catalog(
+        Path(__file__).resolve().parent / "configs" / "gbdt_v8_detector_catalog.json"
+    )
+    x_train = train.loc[:, features].apply(pd.to_numeric, errors="raise")
+    x_valid = valid.loc[:, features].apply(pd.to_numeric, errors="raise")
+    if estimator == "logistic":
+        model = _model_pipeline(catalog)
+        model.fit(x_train, y)
+        return np.asarray(model.predict_proba(x_valid)[:, 1], dtype=float), "OK"
+
+    import lightgbm as lgb
+
+    parameters = dict(catalog.shallow_lgb_parameters)
+    model = lgb.LGBMClassifier(**parameters)
+    model.fit(x_train, y)
+    return np.asarray(model.predict_proba(x_valid)[:, 1], dtype=float), "OK_UNCALIBRATED_TEST_HELPER"
+
+
+def fit_joint_gate(
+    train: pd.DataFrame,
+    valid: pd.DataFrame,
+    spec: DetectorSpec,
+) -> pd.DataFrame:
+    _validate_spec_features(spec)
+    target = "incremental_external_help_vs_base_only_ficr_any"
+    direct = [column for column in train if column.startswith("discovery_help_vs_anchor")]
+    if direct:
+        raise ValueError("direct discovery labels are forbidden detector inputs")
+    probabilities, status = _fit_binary_probability(
+        train,
+        valid,
+        spec.external_features,
+        target,
+        spec.estimator,
+    )
+    if probabilities is None:
+        return _single_class_result(valid, status)
+    result = valid.loc[:, ["forecast_kst_dtm"]].copy()
+    result["gate_score"] = probabilities
+    result["status"] = status
+    return result
+
+
+def fit_factorized_gate(
+    train: pd.DataFrame,
+    valid: pd.DataFrame,
+    spec: DetectorSpec,
+) -> pd.DataFrame:
+    _validate_spec_features(spec)
+    direct = [column for column in train if column.startswith("discovery_help_vs_anchor")]
+    if direct:
+        raise ValueError("direct discovery labels are forbidden detector inputs")
+    hard_probabilities, hard_status = _fit_binary_probability(
+        train,
+        valid,
+        spec.native_features,
+        "hard_primary",
+        spec.estimator,
+    )
+    if hard_probabilities is None:
+        return _single_class_result(valid, hard_status)
+    hard_train = train.loc[train["hard_primary"].astype(bool)].copy()
+    help_target = "incremental_external_help_vs_base_only_ficr_any"
+    if hard_train.empty or hard_train[help_target].astype(bool).nunique() != 2:
+        return _single_class_result(
+            valid, "SKIPPED_SINGLE_CLASS_CONDITIONAL_HELP"
+        )
+    help_probabilities, help_status = _fit_binary_probability(
+        hard_train,
+        valid,
+        spec.external_features,
+        help_target,
+        spec.estimator,
+    )
+    if help_probabilities is None:
+        return _single_class_result(
+            valid, "SKIPPED_SINGLE_CLASS_CONDITIONAL_HELP"
+        )
+    result = valid.loc[:, ["forecast_kst_dtm"]].copy()
+    result["p_hard"] = hard_probabilities
+    result["p_help_given_hard"] = help_probabilities
+    result["gate_score"] = hard_probabilities * help_probabilities
+    result["status"] = "OK" if hard_status == help_status == "OK" else help_status
+    return result
+
+
+def detector_evidence_floor(
+    rows: pd.DataFrame,
+    *,
+    minimum_rows: int,
+    minimum_days: int,
+) -> dict[str, object]:
+    target = "incremental_external_help_vs_base_only_ficr_any"
+    required = {"forecast_kst_dtm", target}
+    missing = sorted(required.difference(rows.columns))
+    if missing:
+        raise ValueError(f"detector evidence frame lacks columns: {missing}")
+    positive = rows.loc[rows[target].astype(bool)].copy()
+    timestamps = pd.to_datetime(positive["forecast_kst_dtm"], errors="raise")
+    positive_days = int(timestamps.dt.normalize().nunique())
+    positive_rows = int(len(positive))
+    return {
+        "population_rows": int(len(rows)),
+        "positive_rows": positive_rows,
+        "positive_days": positive_days,
+        "passed": bool(
+            positive_rows >= int(minimum_rows)
+            and positive_days >= int(minimum_days)
+        ),
+    }
+
+
+def score_detector_operating_points(
+    rows: pd.DataFrame,
+    budgets: Sequence[float],
+) -> pd.DataFrame:
+    required = {
+        "forecast_kst_dtm",
+        "gate_score",
+        "incremental_external_help_vs_base_only_ficr_any",
+        "incremental_ficr_gain_mass",
+    }
+    missing = sorted(required.difference(rows.columns))
+    if missing:
+        raise ValueError(f"detector operating frame lacks columns: {missing}")
+    if rows.empty or rows["gate_score"].isna().any():
+        raise ValueError("detector operating scores must be finite and non-empty")
+    working = rows.copy()
+    working["forecast_kst_dtm"] = pd.to_datetime(
+        working["forecast_kst_dtm"], errors="raise"
+    )
+    working = working.sort_values(
+        ["gate_score", "forecast_kst_dtm"],
+        ascending=[False, True],
+        kind="stable",
+    ).reset_index(drop=True)
+    target = working[
+        "incremental_external_help_vs_base_only_ficr_any"
+    ].astype(bool)
+    prevalence = float(target.mean())
+    positive_gain = np.maximum(
+        pd.to_numeric(working["incremental_ficr_gain_mass"], errors="raise").to_numpy(dtype=float),
+        0.0,
+    )
+    denominator = float(positive_gain.sum())
+    result: list[dict[str, object]] = []
+    for budget in budgets:
+        value = float(budget)
+        if not 0.0 < value <= 1.0:
+            raise ValueError("detector operating budgets must be in (0,1]")
+        selected_rows = max(1, int(math.ceil(len(working) * value)))
+        selected_target = target.iloc[:selected_rows]
+        precision = float(selected_target.mean())
+        captured = float(positive_gain[:selected_rows].sum())
+        result.append(
+            {
+                "coverage_budget": value,
+                "population_rows": int(len(working)),
+                "selected_rows": selected_rows,
+                "positive_rows": int(target.sum()),
+                "prevalence": prevalence,
+                "precision": precision,
+                "precision_lift": precision / prevalence if prevalence > 0 else 0.0,
+                "recall": float(selected_target.sum() / target.sum()) if target.sum() else 0.0,
+                "threshold": float(working.iloc[selected_rows - 1]["gate_score"]),
+                "gain_mass_denominator": denominator,
+                "captured_gain_mass": captured,
+                "gain_mass_capture": captured / denominator if denominator > 0 else 0.0,
+            }
+        )
+    return pd.DataFrame(result)
+
+
+def availability_dependence_decision(
+    primary: Mapping[str, float | bool],
+    ablation: Mapping[str, float | bool],
+) -> str:
+    primary_eligible = bool(primary.get("eligible", False))
+    ablation_eligible = bool(ablation.get("eligible", False))
+    primary_capture = float(primary.get("capture_10pct", 0.0))
+    ablation_capture = float(ablation.get("capture_10pct", 0.0))
+    if ablation_eligible and not primary_eligible:
+        return "BLOCKED_AVAILABILITY_PATTERN_DEPENDENCE"
+    if ablation_capture - primary_capture >= 0.10 - 1e-12:
+        return "BLOCKED_AVAILABILITY_PATTERN_DEPENDENCE"
+    return "PASS_NO_MATERIAL_AVAILABILITY_DEPENDENCE"
+
+
+def validate_detector_label_frame(
+    rows: pd.DataFrame,
+    *,
+    selected_candidate: str,
+) -> pd.DataFrame:
+    required = {
+        "candidate",
+        "target",
+        "fold_id",
+        "forecast_kst_dtm",
+        "stage",
+        "help_label_source",
+        "detector_target_eligible",
+        "hard_primary",
+        "official",
+        "incremental_external_help_vs_base_only_ficr_any",
+        "incremental_ficr_gain_mass",
+    }
+    missing = sorted(required.difference(rows.columns))
+    if missing:
+        raise ValueError(f"detector label frame lacks columns: {missing}")
+    direct = [column for column in rows if column.startswith("discovery_help_vs_anchor")]
+    if direct:
+        raise ValueError("direct discovery labels are forbidden in deployment labels")
+    if not rows["candidate"].notna().all() or not rows["candidate"].eq(
+        selected_candidate
+    ).all():
+        raise ValueError("detector labels differ from selected external candidate")
+    if not rows["help_label_source"].notna().all() or not rows[
+        "help_label_source"
+    ].eq("matched_external_residual").all():
+        raise ValueError("detector labels must use matched external residual source")
+    if not rows["detector_target_eligible"].notna().all() or not rows[
+        "detector_target_eligible"
+    ].astype(bool).all():
+        raise ValueError("detector label frame contains ineligible rows")
+    if not rows["stage"].isin(["F2", "F3"]).all():
+        raise ValueError("detector label frame may contain only F2/F3")
+    result = rows.copy()
+    result["forecast_kst_dtm"] = pd.to_datetime(
+        result["forecast_kst_dtm"], errors="raise"
+    ).astype("datetime64[ns]")
+    keys = ["candidate", "target", "fold_id", "forecast_kst_dtm"]
+    if result.duplicated(keys).any():
+        raise ValueError("detector label frame has duplicate keys")
+    return result.sort_values(keys, kind="stable").reset_index(drop=True)
+
+
+def normalize_detector_targets(rows: pd.DataFrame) -> pd.DataFrame:
+    target = "incremental_external_help_vs_base_only_ficr_any"
+    required = {"official", "hard_primary", target, "incremental_ficr_gain_mass"}
+    missing = sorted(required.difference(rows.columns))
+    if missing:
+        raise ValueError(f"detector target frame lacks columns: {missing}")
+    result = rows.copy()
+    eligible = result["official"].astype(bool) & result["hard_primary"].astype(bool)
+    result[target] = result[target].astype(bool) & eligible
+    gain = pd.to_numeric(result["incremental_ficr_gain_mass"], errors="raise").astype(float)
+    result["incremental_ficr_gain_mass"] = gain.where(eligible, 0.0)
+    return result
+
+
+def detector_input_fingerprint(
+    rows: pd.DataFrame,
+    features: tuple[str, ...],
+) -> str:
+    keys = ("target", "fold_id", "forecast_kst_dtm")
+    missing = sorted({*keys, *features}.difference(rows.columns))
+    if missing:
+        raise ValueError(f"detector input fingerprint lacks columns: {missing}")
+    canonical = rows.loc[:, [*keys, *features]].copy()
+    canonical["forecast_kst_dtm"] = pd.to_datetime(
+        canonical["forecast_kst_dtm"], errors="raise"
+    ).astype("datetime64[ns]")
+    canonical = canonical.sort_values(list(keys), kind="stable").reset_index(drop=True)
+    schema = json.dumps(
+        {
+            "features": list(features),
+            "dtypes": [str(canonical[column].dtype) for column in canonical],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    digest = hashlib.sha256(schema)
+    digest.update(
+        pd.util.hash_pandas_object(canonical, index=False).to_numpy().tobytes()
+    )
+    return digest.hexdigest()
+
+
+def detector_selection_decision(
+    metrics: pd.DataFrame,
+    evidence: Mapping[str, Mapping[str, object]],
+) -> dict[str, object]:
+    required_evidence = {"selection_valid", "confirmation"}
+    if set(evidence) != required_evidence:
+        raise ValueError("detector evidence floor must contain valid and confirmation")
+    if not all(bool(evidence[key].get("passed", False)) for key in required_evidence):
+        return {
+            "status": "INSUFFICIENT_CONFIRMATORY_EVIDENCE",
+            "selected_detector": None,
+            "phase3_opened": False,
+            "f3_prediction_state": "NOT_RUN_INSUFFICIENT_CONFIRMATORY_EVIDENCE",
+        }
+    eligible = metrics.loc[metrics["eligible"].astype(bool)].copy()
+    if eligible.empty:
+        return {
+            "status": "CLOSED_UNDETECTABLE_EXTERNAL_HELP",
+            "selected_detector": None,
+            "phase3_opened": False,
+            "f3_prediction_state": "NOT_RUN_NO_ELIGIBLE_DETECTOR",
+        }
+    eligible = eligible.sort_values(
+        [
+            "gain_mass_capture_10pct",
+            "precision_lift_10pct",
+            "pr_auc_lift",
+            "roc_auc",
+            "brier",
+            "ece",
+            "model_id",
+        ],
+        ascending=[False, False, False, False, True, True, True],
+        kind="stable",
+    )
+    selected = str(eligible.iloc[0]["model_id"])
+    return {
+        "status": "PHASE3_OPEN_SINGLE_F2_DETECTOR",
+        "selected_detector": selected,
+        "phase3_opened": True,
+        "f3_prediction_state": "PENDING_SINGLE_FROZEN_APPLICATION",
+    }
+
+
+def _canonical_detector_input(
+    rows: pd.DataFrame,
+    *,
+    required: Sequence[str],
+    label: str,
+) -> pd.DataFrame:
+    keys = ["target", "fold_id", "forecast_kst_dtm"]
+    missing = sorted({*keys, *required}.difference(rows.columns))
+    if missing:
+        raise ValueError(f"{label} detector input lacks columns: {missing}")
+    result = rows.copy()
+    result["forecast_kst_dtm"] = pd.to_datetime(
+        result["forecast_kst_dtm"], errors="raise"
+    ).astype("datetime64[ns]")
+    if result.duplicated(keys).any():
+        raise ValueError(f"{label} detector input has duplicate keys")
+    if not result["target"].notna().all() or not result["fold_id"].notna().all():
+        raise ValueError(f"{label} detector input has null keys")
+    return result.sort_values(keys, kind="stable").reset_index(drop=True)
+
+
+def assemble_detector_frame(
+    feature_frame: pd.DataFrame,
+    base_predictions: pd.DataFrame,
+    external_predictions: pd.DataFrame,
+    labels: pd.DataFrame,
+    catalog: DetectorCatalog,
+) -> pd.DataFrame:
+    physical_prefix = (
+        *catalog.native_features[:-2],
+        *catalog.external_physical_features,
+    )
+    features = _canonical_detector_input(
+        feature_frame,
+        required=("actual", "anchor_prediction", *physical_prefix),
+        label="feature",
+    )
+    prediction_required = (
+        "actual",
+        "anchor_prediction",
+        "delta_cf_raw",
+        "prediction",
+    )
+    base = _canonical_detector_input(
+        base_predictions, required=prediction_required, label="base-only prediction"
+    )
+    external = _canonical_detector_input(
+        external_predictions, required=prediction_required, label="external prediction"
+    )
+    label_frame = validate_detector_label_frame(
+        labels, selected_candidate=catalog.selected_external_candidate
+    )
+    keys = ["target", "fold_id", "forecast_kst_dtm"]
+    for label, frame in (
+        ("base-only prediction", base),
+        ("external prediction", external),
+        ("matched labels", label_frame),
+    ):
+        if not features.loc[:, keys].equals(frame.loc[:, keys]):
+            raise ValueError(f"{label} keys differ from detector feature keys")
+    for label, frame in (("base-only", base), ("external", external)):
+        for column in ("actual", "anchor_prediction"):
+            if not np.allclose(
+                pd.to_numeric(features[column], errors="raise").to_numpy(dtype=float),
+                pd.to_numeric(frame[column], errors="raise").to_numpy(dtype=float),
+                rtol=0.0,
+                atol=1e-9,
+            ):
+                raise ValueError(f"{label} {column} differs from detector feature frame")
+    result = features.copy()
+    result["base_only_delta_cf_raw"] = pd.to_numeric(
+        base["delta_cf_raw"], errors="raise"
+    ).to_numpy(dtype=float)
+    result["base_only_corrected_prediction_cf"] = (
+        pd.to_numeric(base["prediction"], errors="raise").to_numpy(dtype=float)
+        / catalog.capacity_kwh
+    )
+    result["external_delta_cf_raw"] = pd.to_numeric(
+        external["delta_cf_raw"], errors="raise"
+    ).to_numpy(dtype=float)
+    result["external_corrected_prediction_cf"] = (
+        pd.to_numeric(external["prediction"], errors="raise").to_numpy(dtype=float)
+        / catalog.capacity_kwh
+    )
+    result["external_minus_base_delta_cf"] = (
+        result["external_delta_cf_raw"] - result["base_only_delta_cf_raw"]
+    )
+    result["external_minus_base_prediction_cf"] = (
+        pd.to_numeric(external["prediction"], errors="raise").to_numpy(dtype=float)
+        - pd.to_numeric(base["prediction"], errors="raise").to_numpy(dtype=float)
+    ) / catalog.capacity_kwh
+    label_columns = [
+        column
+        for column in label_frame.columns
+        if column not in {*keys, "actual", "anchor_prediction"}
+    ]
+    for column in label_columns:
+        result[column] = label_frame[column].to_numpy()
+    result = normalize_detector_targets(result)
+    native_detector_features(tuple(result.loc[:, catalog.native_features].columns))
+    external_detector_features(
+        tuple(result.loc[:, catalog.external_primary_features].columns),
+        include_availability=False,
+    )
+    return result
+
+
+def detector_calibration_table(rows: pd.DataFrame, *, bins: int = 10) -> pd.DataFrame:
+    if bins <= 1:
+        raise ValueError("detector calibration bins must exceed one")
+    target = "incremental_external_help_vs_base_only_ficr_any"
+    required = {target, "gate_score"}
+    missing = sorted(required.difference(rows.columns))
+    if missing:
+        raise ValueError(f"detector calibration frame lacks columns: {missing}")
+    probabilities = pd.to_numeric(rows["gate_score"], errors="raise").to_numpy(dtype=float)
+    if not np.isfinite(probabilities).all() or not np.logical_and(
+        probabilities >= 0.0, probabilities <= 1.0
+    ).all():
+        raise ValueError("detector probabilities must be finite and within [0,1]")
+    labels = rows[target].astype(bool).to_numpy(dtype=bool)
+    indices = np.minimum((probabilities * bins).astype(int), bins - 1)
+    result: list[dict[str, object]] = []
+    for index in range(bins):
+        mask = indices == index
+        count = int(mask.sum())
+        result.append(
+            {
+                "bin": index,
+                "lower": index / bins,
+                "upper": (index + 1) / bins,
+                "row_count": count,
+                "positive_rows": int(labels[mask].sum()),
+                "mean_probability": float(probabilities[mask].mean()) if count else np.nan,
+                "observed_rate": float(labels[mask].mean()) if count else np.nan,
+            }
+        )
+    return pd.DataFrame(result)
+
+
+def binary_detector_metrics(rows: pd.DataFrame) -> dict[str, float | int | None]:
+    target = "incremental_external_help_vs_base_only_ficr_any"
+    calibration = detector_calibration_table(rows, bins=10)
+    labels = rows[target].astype(bool).astype(int).to_numpy()
+    probabilities = pd.to_numeric(rows["gate_score"], errors="raise").to_numpy(dtype=float)
+    prevalence = float(labels.mean()) if len(labels) else 0.0
+    if len(np.unique(labels)) != 2:
+        roc_auc = None
+        average_precision = None
+        pr_auc_lift = None
+    else:
+        from sklearn.metrics import average_precision_score, roc_auc_score
+
+        roc_auc = float(roc_auc_score(labels, probabilities))
+        average_precision = float(average_precision_score(labels, probabilities))
+        pr_auc_lift = average_precision / prevalence if prevalence > 0 else None
+    nonempty = calibration.loc[calibration["row_count"].gt(0)]
+    ece = float(
+        (
+            nonempty["row_count"]
+            * (nonempty["mean_probability"] - nonempty["observed_rate"]).abs()
+        ).sum()
+        / len(rows)
+    ) if len(rows) else 0.0
+    return {
+        "row_count": int(len(rows)),
+        "positive_rows": int(labels.sum()),
+        "prevalence": prevalence,
+        "roc_auc": roc_auc,
+        "average_precision": average_precision,
+        "pr_auc_lift": pr_auc_lift,
+        "brier": float(np.mean((probabilities - labels) ** 2)) if len(rows) else 0.0,
+        "ece": ece,
+    }
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _json_safe(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, (np.integer,)):
+        return int(value)
+    if isinstance(value, (np.floating,)):
+        return float(value)
+    if isinstance(value, (np.bool_,)):
+        return bool(value)
+    if isinstance(value, pd.Timestamp):
+        return value.isoformat()
+    return value
+
+
+def _write_json(path: Path, payload: Mapping[str, object]) -> None:
+    path.write_text(
+        json.dumps(
+            _json_safe(payload),
+            ensure_ascii=False,
+            sort_keys=True,
+            indent=2,
+            allow_nan=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def _logit(probabilities: np.ndarray) -> np.ndarray:
+    clipped = np.clip(np.asarray(probabilities, dtype=float), 1e-6, 1.0 - 1e-6)
+    return np.log(clipped / (1.0 - clipped)).reshape(-1, 1)
+
+
+def _fit_lgb_sigmoid_probability(
+    train: pd.DataFrame,
+    valid: pd.DataFrame,
+    features: tuple[str, ...],
+    target: str,
+    catalog: DetectorCatalog,
+) -> tuple[np.ndarray | None, str, int]:
+    from sklearn.linear_model import LogisticRegression
+    import lightgbm as lgb
+
+    timestamp = pd.to_datetime(train["forecast_kst_dtm"], errors="raise")
+    raw_start, raw_end = catalog.calibration["selection_raw_train"]
+    cal_start, cal_end = catalog.calibration["selection_calibration"]
+    raw_mask = timestamp.ge(pd.Timestamp(raw_start)) & timestamp.lt(pd.Timestamp(raw_end))
+    calibration_mask = timestamp.ge(pd.Timestamp(cal_start)) & timestamp.lt(
+        pd.Timestamp(cal_end)
+    )
+    raw = train.loc[raw_mask]
+    calibration = train.loc[calibration_mask]
+    if raw.empty or calibration.empty:
+        return None, "CALIBRATION_UNAVAILABLE_EMPTY_CHRONOLOGY", 0
+    if raw[target].astype(bool).nunique() != 2:
+        return None, "SKIPPED_SINGLE_CLASS_TRAIN", 0
+    if calibration[target].astype(bool).nunique() != 2:
+        return None, "CALIBRATION_UNAVAILABLE_SINGLE_CLASS", 0
+    parameters = dict(catalog.shallow_lgb_parameters)
+    raw_model = lgb.LGBMClassifier(**parameters)
+    raw_model.fit(
+        raw.loc[:, features].apply(pd.to_numeric, errors="raise"),
+        raw[target].astype(bool).astype(int),
+    )
+    calibration_raw_probability = raw_model.predict_proba(
+        calibration.loc[:, features].apply(pd.to_numeric, errors="raise")
+    )[:, 1]
+    sigmoid = LogisticRegression(
+        C=1.0,
+        solver="lbfgs",
+        max_iter=2000,
+        class_weight=None,
+        random_state=42,
+    )
+    sigmoid.fit(
+        _logit(calibration_raw_probability),
+        calibration[target].astype(bool).astype(int),
+    )
+    refit = lgb.LGBMClassifier(**parameters)
+    refit.fit(
+        train.loc[:, features].apply(pd.to_numeric, errors="raise"),
+        train[target].astype(bool).astype(int),
+    )
+    raw_valid_probability = refit.predict_proba(
+        valid.loc[:, features].apply(pd.to_numeric, errors="raise")
+    )[:, 1]
+    probability = sigmoid.predict_proba(_logit(raw_valid_probability))[:, 1]
+    return np.asarray(probability, dtype=float), "OK_CHRONOLOGICAL_SIGMOID", 3
+
+
+def _fit_selection_spec(
+    train: pd.DataFrame,
+    valid: pd.DataFrame,
+    spec: DetectorSpec,
+    catalog: DetectorCatalog,
+) -> tuple[pd.DataFrame, int]:
+    _validate_spec_features(spec)
+    target = catalog.primary_target
+    if spec.estimator == "logistic":
+        result = (
+            fit_factorized_gate(train, valid, spec)
+            if spec.structure == "factorized"
+            else fit_joint_gate(train, valid, spec)
+        )
+        fit_count = 2 if spec.structure == "factorized" else 1
+        return result, fit_count if result["gate_score"].notna().all() else 0
+
+    if train[target].astype(bool).nunique() != 2:
+        return _single_class_result(valid, "SKIPPED_SINGLE_CLASS_TRAIN"), 0
+    if spec.structure == "joint":
+        probability, status, fits = _fit_lgb_sigmoid_probability(
+            train, valid, spec.external_features, target, catalog
+        )
+        if probability is None:
+            return _single_class_result(valid, status), fits
+        result = valid.loc[:, ["forecast_kst_dtm"]].copy()
+        result["gate_score"] = probability
+        result["status"] = status
+        return result, fits
+
+    hard_probability, hard_status, hard_fits = _fit_lgb_sigmoid_probability(
+        train, valid, spec.native_features, "hard_primary", catalog
+    )
+    if hard_probability is None:
+        return _single_class_result(valid, hard_status), hard_fits
+    hard_train = train.loc[train["hard_primary"].astype(bool)].copy()
+    if hard_train.empty or hard_train[target].astype(bool).nunique() != 2:
+        return _single_class_result(
+            valid, "SKIPPED_SINGLE_CLASS_CONDITIONAL_HELP"
+        ), hard_fits
+    help_probability, help_status, help_fits = _fit_lgb_sigmoid_probability(
+        hard_train, valid, spec.external_features, target, catalog
+    )
+    if help_probability is None:
+        status = (
+            "SKIPPED_SINGLE_CLASS_CONDITIONAL_HELP"
+            if "SINGLE_CLASS" in help_status
+            else help_status
+        )
+        return _single_class_result(valid, status), hard_fits + help_fits
+    result = valid.loc[:, ["forecast_kst_dtm"]].copy()
+    result["p_hard"] = hard_probability
+    result["p_help_given_hard"] = help_probability
+    result["gate_score"] = hard_probability * help_probability
+    result["status"] = "OK_CHRONOLOGICAL_SIGMOID"
+    return result, hard_fits + help_fits
+
+
+def _selection_specs(catalog: DetectorCatalog) -> tuple[DetectorSpec, ...]:
+    return tuple(
+        DetectorSpec(
+            model_id=model_id,
+            structure=str(payload["structure"]),
+            estimator=str(payload["estimator"]),
+            native_features=catalog.native_features,
+            external_features=catalog.external_primary_features,
+        )
+        for model_id, payload in catalog.families.items()
+    )
+
+
+def _stage_interval(
+    rows: pd.DataFrame, window: tuple[str, str]
+) -> pd.DataFrame:
+    timestamp = pd.to_datetime(rows["forecast_kst_dtm"], errors="raise")
+    return rows.loc[
+        timestamp.ge(pd.Timestamp(window[0])) & timestamp.lt(pd.Timestamp(window[1]))
+    ].copy()
+
+
+def _load_detector_frame(root: Path, catalog: DetectorCatalog) -> pd.DataFrame:
+    from train_gbdt_v8_residual_pairs import (
+        ResidualCandidate,
+        build_base_feature_bundle,
+        build_prediction_context,
+        load_residual_contract,
+        prepare_residual_candidate_frame,
+    )
+
+    contract = load_residual_contract(root / "configs" / "gbdt_v8_residual_contract.json")
+    if contract.contract_sha256 != catalog.residual_contract_sha256:
+        raise ValueError("detector catalog residual contract hash differs")
+    survivor = json.loads(
+        (root / "configs" / "gbdt_v8_phase2_survivors.json").read_text(encoding="utf-8")
+    )
+    if survivor.get("selected_for_f3") != catalog.selected_external_candidate:
+        raise ValueError("detector catalog selected candidate differs from Phase 2")
+    if survivor.get("selection_sha256") != catalog.phase2_selection_sha256:
+        raise ValueError("detector catalog Phase 2 selection hash differs")
+    candidate_index = contract.external_candidates.index(
+        catalog.selected_external_candidate
+    )
+    candidate = ResidualCandidate(
+        contract.run_ids[candidate_index + 1],
+        tuple(contract.external_blocks[catalog.selected_external_candidate]),
+    )
+    base_bundle = build_base_feature_bundle(root)
+    context = build_prediction_context(root, contract)
+    feature_frame, feature_columns, lineage = prepare_residual_candidate_frame(
+        root, base_bundle, context, candidate, contract
+    )
+    expected_feature_columns = (
+        *catalog.native_features[:-2],
+        *catalog.external_physical_features,
+    )
+    if feature_columns != expected_feature_columns:
+        raise ValueError("detector source feature schema differs from frozen contract")
+    external_lineage = lineage.loc[
+        lineage["feature"].isin(catalog.external_physical_features)
+    ]
+    if tuple(external_lineage["feature"].astype(str)) != catalog.external_physical_features:
+        raise ValueError("detector external lineage order differs from frozen contract")
+    if not external_lineage["source_lineage"].astype(str).str.startswith(
+        "EXTERNAL|EXTERNAL:ecmwf_det"
+    ).all():
+        raise ValueError("detector external physical lineage is invalid")
+
+    labels = pd.read_parquet(
+        root / "reports" / "analysis_runs" / "gbdt_v8_incremental_residual_help_labels.parquet"
+    )
+    labels = validate_detector_label_frame(
+        labels.loc[labels["candidate"].eq(catalog.selected_external_candidate)],
+        selected_candidate=catalog.selected_external_candidate,
+    )
+    f2_labels = labels.loc[labels["stage"].eq("F2")].copy()
+    keys = ["target", "fold_id", "forecast_kst_dtm"]
+    f2_feature_frame = feature_frame.merge(
+        f2_labels.loc[:, keys], on=keys, how="inner", validate="one_to_one", sort=False
+    )
+    if len(f2_feature_frame) != len(f2_labels):
+        raise ValueError("detector F2 feature coverage is incomplete")
+    base_run = contract.run_ids[0]
+    external_run = contract.run_ids[candidate_index + 1]
+    base_predictions = pd.read_parquet(
+        root / "reports" / "artifacts" / base_run / "oof_predictions.parquet"
+    )
+    external_predictions = pd.read_parquet(
+        root / "reports" / "artifacts" / external_run / "oof_predictions.parquet"
+    )
+    base_predictions = base_predictions.loc[base_predictions["stage"].eq("F2")]
+    external_predictions = external_predictions.loc[
+        external_predictions["stage"].eq("F2")
+    ]
+    return assemble_detector_frame(
+        f2_feature_frame,
+        base_predictions,
+        external_predictions,
+        f2_labels,
+        catalog,
+    )
+
+
+def run_detector_evaluation(root: Path) -> dict[str, object]:
+    root = Path(root).resolve()
+    catalog_path = root / "configs" / "gbdt_v8_detector_catalog.json"
+    catalog = load_detector_catalog(catalog_path)
+    labels_path = (
+        root
+        / "reports"
+        / "analysis_runs"
+        / "gbdt_v8_incremental_residual_help_labels.parquet"
+    )
+    all_labels = pd.read_parquet(labels_path)
+    selected_labels = validate_detector_label_frame(
+        all_labels.loc[
+            all_labels["candidate"].eq(catalog.selected_external_candidate)
+        ],
+        selected_candidate=catalog.selected_external_candidate,
+    )
+    valid_labels = _stage_interval(selected_labels, catalog.selection_valid)
+    confirmation_labels = _stage_interval(selected_labels, catalog.confirmation)
+    minimum_rows = int(catalog.gates["minimum_positive_rows"])
+    minimum_days = int(catalog.gates["minimum_positive_days"])
+    evidence = {
+        "selection_valid": detector_evidence_floor(
+            valid_labels, minimum_rows=minimum_rows, minimum_days=minimum_days
+        ),
+        "confirmation": detector_evidence_floor(
+            confirmation_labels, minimum_rows=minimum_rows, minimum_days=minimum_days
+        ),
+    }
+
+    frame = _load_detector_frame(root, catalog)
+    train = _stage_interval(frame, catalog.selection_train)
+    valid = _stage_interval(frame, catalog.selection_valid)
+    if len(train) != 2904 or len(valid) != 1464:
+        raise ValueError("detector selection chronology row counts differ from frozen contract")
+    native_fingerprint = detector_input_fingerprint(train, catalog.native_features)
+    external_fingerprint = detector_input_fingerprint(
+        train, catalog.external_primary_features
+    )
+    valid_external_fingerprint = detector_input_fingerprint(
+        valid, catalog.external_primary_features
+    )
+
+    operating_rows: list[pd.DataFrame] = []
+    score_rows: list[pd.DataFrame] = []
+    calibration_rows: list[pd.DataFrame] = []
+    metric_rows: list[dict[str, object]] = []
+    fit_count = 0
+    for spec in _selection_specs(catalog):
+        scores, fits = _fit_selection_spec(train, valid, spec, catalog)
+        fit_count += fits
+        scored = valid.loc[
+            :,
+            [
+                "target",
+                "fold_id",
+                "forecast_kst_dtm",
+                "official",
+                "hard_primary",
+                catalog.primary_target,
+                "incremental_ficr_gain_mass",
+            ],
+        ].copy()
+        scored.insert(0, "model_id", spec.model_id)
+        scored.insert(1, "interval", "F2_D1_VALID")
+        scored["gate_score"] = scores["gate_score"].to_numpy()
+        scored["fit_status"] = scores["status"].to_numpy()
+        if "p_hard" in scores:
+            scored["p_hard"] = scores["p_hard"].to_numpy()
+            scored["p_help_given_hard"] = scores[
+                "p_help_given_hard"
+            ].to_numpy()
+        else:
+            scored["p_hard"] = np.nan
+            scored["p_help_given_hard"] = np.nan
+        score_rows.append(scored)
+        if scored["gate_score"].isna().any():
+            metric_rows.append(
+                {
+                    "model_id": spec.model_id,
+                    "fit_status": str(scored["fit_status"].iloc[0]),
+                    "eligible": False,
+                    "technical_gate_pass": False,
+                }
+            )
+            for budget in catalog.operating_budgets:
+                operating_rows.append(
+                    pd.DataFrame(
+                        [
+                            {
+                                "model_id": spec.model_id,
+                                "interval": "F2_D1_VALID",
+                                "coverage_budget": budget,
+                                "status": str(scored["fit_status"].iloc[0]),
+                            }
+                        ]
+                    )
+                )
+            continue
+        metrics = binary_detector_metrics(scored)
+        operating = score_detector_operating_points(
+            scored, catalog.operating_budgets
+        )
+        operating.insert(0, "model_id", spec.model_id)
+        operating.insert(1, "interval", "F2_D1_VALID")
+        operating["status"] = "DESCRIPTIVE_EVIDENCE_FLOOR_FAILED"
+        operating_rows.append(operating)
+        calibration = detector_calibration_table(scored, bins=10)
+        calibration.insert(0, "model_id", spec.model_id)
+        calibration.insert(1, "interval", "F2_D1_VALID")
+        calibration_rows.append(calibration)
+        op10 = operating.loc[np.isclose(operating["coverage_budget"], 0.10)].iloc[0]
+        technical = bool(
+            float(metrics["roc_auc"] or 0.0)
+            >= float(catalog.gates["selection_roc_auc_min"])
+            and float(metrics["pr_auc_lift"] or 0.0)
+            >= float(catalog.gates["selection_pr_auc_lift_min"])
+            and float(op10["gain_mass_capture"])
+            >= float(catalog.gates["selection_capture_10pct_min"])
+        )
+        metric_rows.append(
+            {
+                "model_id": spec.model_id,
+                "fit_status": str(scored["fit_status"].iloc[0]),
+                **metrics,
+                "precision_lift_10pct": float(op10["precision_lift"]),
+                "gain_mass_capture_10pct": float(op10["gain_mass_capture"]),
+                "technical_gate_pass": technical,
+                "eligible": bool(technical and evidence["selection_valid"]["passed"]),
+            }
+        )
+
+    row_scores = pd.concat(score_rows, ignore_index=True).sort_values(
+        ["model_id", "forecast_kst_dtm"], kind="stable"
+    )
+    operating_points = pd.concat(operating_rows, ignore_index=True).sort_values(
+        ["model_id", "coverage_budget"], kind="stable"
+    )
+    calibration_output = (
+        pd.concat(calibration_rows, ignore_index=True).sort_values(
+            ["model_id", "bin"], kind="stable"
+        )
+        if calibration_rows
+        else pd.DataFrame(
+            [{"model_id": "NONE", "interval": "F2_D1_VALID", "status": "NOT_RUN"}]
+        )
+    )
+    metrics_frame = pd.DataFrame(metric_rows).sort_values("model_id", kind="stable")
+    selection = detector_selection_decision(metrics_frame, evidence)
+    if selection["selected_detector"] is not None:
+        raise ValueError("evidence floor was expected to fail before F3 refit")
+
+    analysis = root / "reports" / "analysis_runs"
+    analysis.mkdir(parents=True, exist_ok=True)
+    paths = {
+        "operating_points": analysis / "gbdt_v8_detector_operating_points.csv",
+        "row_scores": analysis / "gbdt_v8_detector_row_scores.parquet",
+        "calibration": analysis / "gbdt_v8_detector_calibration.csv",
+        "common_conditions": analysis / "gbdt_v8_common_condition_slices.csv",
+        "availability_ablation": analysis / "gbdt_v8_availability_ablation.csv",
+        "decision": analysis / "gbdt_v8_detector_decision.json",
+    }
+    operating_points.to_csv(paths["operating_points"], index=False)
+    row_scores.to_parquet(paths["row_scores"], index=False)
+    calibration_output.to_csv(paths["calibration"], index=False)
+    pd.DataFrame(
+        [
+            {
+                "status": "NOT_RUN_DESCRIPTIVE_DEFERRED",
+                "help_label_source": "direct_external_forecast",
+                "selection_eligible": False,
+                "reason": "F1 common-condition slices are outside F2 detector selection evidence",
+            }
+        ]
+    ).to_csv(paths["common_conditions"], index=False)
+    pd.DataFrame(
+        [
+            {
+                "status": "NOT_RUN_PRIMARY_EVIDENCE_FLOOR_FAILED",
+                "primary_excludes_availability": True,
+                "selection_eligible": False,
+                "external_available_flag": "NOT_EVALUATED",
+                "fallback_cycle_flag": "NOT_AVAILABLE_IN_FROZEN_LINEAGE",
+                "bounded_forecast_lead_category": "NOT_AVAILABLE_IN_FROZEN_LINEAGE",
+            }
+        ]
+    ).to_csv(paths["availability_ablation"], index=False)
+    output_hashes = {
+        key: _file_sha256(path)
+        for key, path in paths.items()
+        if key != "decision"
+    }
+    source_paths = {
+        "catalog": catalog_path,
+        "labels": labels_path,
+        "survivors": root / "configs" / "gbdt_v8_phase2_survivors.json",
+        "residual_contract": root / "configs" / "gbdt_v8_residual_contract.json",
+        "base_only_oof": root
+        / "reports"
+        / "artifacts"
+        / "v8_g3_residual_base_only_seed42"
+        / "oof_predictions.parquet",
+        "external_oof": root
+        / "reports"
+        / "artifacts"
+        / "v8_g3_residual_ext_ecmwf_det_seed42"
+        / "oof_predictions.parquet",
+        "external_lineage": root
+        / "reports"
+        / "artifacts"
+        / "v8_g3_residual_ext_ecmwf_det_seed42"
+        / "feature_lineage.csv",
+    }
+    decision = {
+        "version": "gbdt_v8_detector_decision_v1",
+        **selection,
+        "selected_external_candidate": catalog.selected_external_candidate,
+        "catalog_sha256": catalog.catalog_sha256,
+        "phase2_selection_sha256": catalog.phase2_selection_sha256,
+        "target": catalog.primary_target,
+        "help_label_source": catalog.help_label_source,
+        "evidence_floor": evidence,
+        "detector_artifact_runs": len(catalog.families),
+        "classifier_fit_count": fit_count,
+        "predicted_hard_control": catalog.predicted_hard_control_state,
+        "availability_ablation_state": "NOT_RUN_PRIMARY_EVIDENCE_FLOOR_FAILED",
+        "f3_actual_used_for_selection": False,
+        "f3_metric_used_for_selection": False,
+        "f3_model_refit": False,
+        "f3_row_scores_created": False,
+        "native_train_input_fingerprint": native_fingerprint,
+        "external_train_input_fingerprint": external_fingerprint,
+        "external_valid_input_fingerprint": valid_external_fingerprint,
+        "source_artifact_hashes": {
+            key: _file_sha256(path) for key, path in source_paths.items()
+        },
+        "output_artifact_hashes": output_hashes,
+        "f2_descriptive_metrics": metrics_frame.to_dict(orient="records"),
+    }
+    _write_json(paths["decision"], decision)
+    decision["decision_sha256"] = _file_sha256(paths["decision"])
+    return decision
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run frozen V8 external-help detectors")
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent)
+    args = parser.parse_args()
+    decision = run_detector_evaluation(args.root)
+    print(json.dumps(_json_safe(decision), ensure_ascii=False, sort_keys=True, indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -4,13 +4,28 @@ import copy
 import json
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from train_gbdt_v8_detectors import (
+    DetectorSpec,
     EXPECTED_DETECTOR_CATALOG_SHA256,
+    assemble_detector_frame,
+    availability_dependence_decision,
+    binary_detector_metrics,
+    detector_calibration_table,
+    detector_input_fingerprint,
+    detector_evidence_floor,
+    detector_selection_decision,
     external_detector_features,
+    fit_factorized_gate,
+    fit_joint_gate,
     load_detector_catalog,
     native_detector_features,
+    normalize_detector_targets,
+    score_detector_operating_points,
+    validate_detector_label_frame,
 )
 
 
@@ -138,3 +153,331 @@ def test_catalog_hash_rejects_any_post_freeze_mutation(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="SHA256 mismatch"):
         load_detector_catalog(path)
+
+
+def _toy_detector_rows() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "forecast_kst_dtm": pd.date_range("2024-05-01", periods=20, freq="h"),
+            "x_native": np.linspace(-1.0, 1.0, 20),
+            "x_external": np.cos(np.arange(20)),
+            "hard_primary": [False, True] * 10,
+            "official": True,
+            "incremental_external_help_vs_base_only_ficr_any": (
+                [False, False, True, False, True] * 4
+            ),
+            "incremental_ficr_gain_mass": [0, -2, 5, 0, 10] * 4,
+            "actual": np.arange(1, 21, dtype=float),
+        }
+    )
+
+
+def test_operating_points_rank_all_rows_and_capture_positive_gain_only() -> None:
+    rows = _toy_detector_rows()
+    rows["gate_score"] = np.arange(len(rows), dtype=float)
+
+    scored = score_detector_operating_points(rows, budgets=(0.10,))
+
+    row = scored.iloc[0]
+    assert row["population_rows"] == 20
+    assert row["selected_rows"] == 2
+    assert row["gain_mass_denominator"] == 60.0
+    # Highest scores are rows 18 and 19: gains 0 and 10.
+    assert row["captured_gain_mass"] == 10.0
+    assert row["gain_mass_capture"] == pytest.approx(1 / 6)
+
+
+def test_operating_point_timestamp_is_deterministic_tie_break() -> None:
+    rows = _toy_detector_rows().iloc[:10].copy()
+    rows["gate_score"] = 0.5
+    shuffled = rows.sample(frac=1.0, random_state=7)
+
+    first = score_detector_operating_points(rows, budgets=(0.20,))
+    second = score_detector_operating_points(shuffled, budgets=(0.20,))
+
+    pd.testing.assert_frame_equal(first, second)
+
+
+def test_evidence_floor_uses_positive_rows_and_distinct_days() -> None:
+    rows = pd.DataFrame(
+        {
+            "forecast_kst_dtm": pd.date_range("2024-05-01", periods=60, freq="D"),
+            "incremental_external_help_vs_base_only_ficr_any": [True] * 49
+            + [False] * 11,
+        }
+    )
+
+    result = detector_evidence_floor(rows, minimum_rows=50, minimum_days=10)
+
+    assert result["positive_rows"] == 49
+    assert result["positive_days"] == 49
+    assert result["passed"] is False
+
+
+def test_availability_dependence_blocks_exact_capture_drop_boundary() -> None:
+    primary = {"capture_10pct": 0.31, "eligible": True}
+    ablation = {"capture_10pct": 0.41, "eligible": True}
+
+    assert availability_dependence_decision(primary, ablation) == (
+        "BLOCKED_AVAILABILITY_PATTERN_DEPENDENCE"
+    )
+    assert availability_dependence_decision(
+        primary, {"capture_10pct": 0.409999, "eligible": True}
+    ) == "PASS_NO_MATERIAL_AVAILABILITY_DEPENDENCE"
+
+
+def test_availability_ablation_cannot_rescue_failing_primary() -> None:
+    assert availability_dependence_decision(
+        {"capture_10pct": 0.1, "eligible": False},
+        {"capture_10pct": 0.9, "eligible": True},
+    ) == "BLOCKED_AVAILABILITY_PATTERN_DEPENDENCE"
+
+
+def test_joint_gate_fails_closed_on_single_class_training_target() -> None:
+    rows = _toy_detector_rows()
+    rows["incremental_external_help_vs_base_only_ficr_any"] = False
+    spec = DetectorSpec(
+        model_id="joint_logistic",
+        structure="joint",
+        estimator="logistic",
+        native_features=("x_native",),
+        external_features=("x_native", "x_external"),
+    )
+
+    result = fit_joint_gate(rows.iloc[:15], rows.iloc[15:], spec)
+
+    assert set(result["status"]) == {"SKIPPED_SINGLE_CLASS_TRAIN"}
+    assert result["gate_score"].isna().all()
+
+
+def test_factorized_gate_fails_closed_on_single_class_conditional_help() -> None:
+    rows = _toy_detector_rows()
+    rows.loc[rows["hard_primary"], "incremental_external_help_vs_base_only_ficr_any"] = True
+    spec = DetectorSpec(
+        model_id="factorized_logistic",
+        structure="factorized",
+        estimator="logistic",
+        native_features=("x_native",),
+        external_features=("x_native", "x_external"),
+    )
+
+    result = fit_factorized_gate(rows.iloc[:15], rows.iloc[15:], spec)
+
+    assert set(result["status"]) == {
+        "SKIPPED_SINGLE_CLASS_CONDITIONAL_HELP"
+    }
+    assert result["gate_score"].isna().all()
+
+
+def test_fit_rejects_direct_discovery_or_teacher_target_columns() -> None:
+    rows = _toy_detector_rows()
+    rows["discovery_help_vs_anchor_ficr_any"] = False
+    spec = DetectorSpec(
+        model_id="joint_logistic",
+        structure="joint",
+        estimator="logistic",
+        native_features=("x_native",),
+        external_features=("x_native", "actual"),
+    )
+
+    with pytest.raises(ValueError, match="forbidden detector feature"):
+        fit_joint_gate(rows.iloc[:15], rows.iloc[15:], spec)
+
+
+def test_label_frame_rejects_wrong_source_or_direct_label_namespace() -> None:
+    rows = _toy_detector_rows()
+    rows["candidate"] = "ecmwf_det"
+    rows["help_label_source"] = "direct_external_forecast"
+    rows["detector_target_eligible"] = True
+    rows["stage"] = "F2"
+    rows["target"] = "kpx_group_3"
+    rows["fold_id"] = "G3-F2"
+
+    with pytest.raises(ValueError, match="matched external residual"):
+        validate_detector_label_frame(rows, selected_candidate="ecmwf_det")
+
+    rows["help_label_source"] = "matched_external_residual"
+    rows["discovery_help_vs_anchor_ficr_any"] = False
+    with pytest.raises(ValueError, match="direct discovery"):
+        validate_detector_label_frame(rows, selected_candidate="ecmwf_det")
+
+
+def test_nonofficial_or_nonhard_rows_are_forced_to_negative_zero_gain() -> None:
+    rows = _toy_detector_rows().iloc[:3].copy()
+    rows["official"] = [False, True, True]
+    rows["hard_primary"] = [True, False, True]
+    rows["incremental_external_help_vs_base_only_ficr_any"] = True
+    rows["incremental_ficr_gain_mass"] = 10.0
+
+    normalized = normalize_detector_targets(rows)
+
+    assert normalized[
+        "incremental_external_help_vs_base_only_ficr_any"
+    ].tolist() == [False, False, True]
+    assert normalized["incremental_ficr_gain_mass"].tolist() == [0.0, 0.0, 10.0]
+
+
+def test_detector_input_fingerprint_changes_with_feature_value_not_row_order() -> None:
+    rows = _toy_detector_rows().iloc[:5].copy()
+    rows["target"] = "kpx_group_3"
+    rows["fold_id"] = "G3-F2"
+    first = detector_input_fingerprint(rows, ("x_native", "x_external"))
+    shuffled = detector_input_fingerprint(
+        rows.sample(frac=1.0, random_state=3), ("x_native", "x_external")
+    )
+    changed = rows.copy()
+    changed.loc[0, "x_native"] += 1e-6
+
+    assert first == shuffled
+    assert first != detector_input_fingerprint(changed, ("x_native", "x_external"))
+
+
+def test_evidence_floor_closes_selection_without_f3_and_is_metric_invariant() -> None:
+    evidence = {
+        "selection_valid": {
+            "positive_rows": 26,
+            "positive_days": 13,
+            "passed": False,
+        },
+        "confirmation": {
+            "positive_rows": 54,
+            "positive_days": 36,
+            "passed": True,
+        },
+    }
+    metrics = pd.DataFrame(
+        {
+            "model_id": ["joint_logistic", "factorized_logistic"],
+            "eligible": [True, True],
+            "gain_mass_capture_10pct": [0.9, 0.8],
+        }
+    )
+
+    first = detector_selection_decision(metrics, evidence)
+    mutated = detector_selection_decision(
+        metrics.assign(gain_mass_capture_10pct=[0.0, 1.0]), evidence
+    )
+
+    assert first == mutated
+    assert first["status"] == "INSUFFICIENT_CONFIRMATORY_EVIDENCE"
+    assert first["selected_detector"] is None
+    assert first["phase3_opened"] is False
+    assert first["f3_prediction_state"] == (
+        "NOT_RUN_INSUFFICIENT_CONFIRMATORY_EVIDENCE"
+    )
+
+
+def test_assemble_detector_frame_uses_forward_predictions_and_exact_keys() -> None:
+    catalog = load_detector_catalog(CATALOG_PATH)
+    keys = pd.DataFrame(
+        {
+            "target": ["kpx_group_3", "kpx_group_3"],
+            "fold_id": ["G3-F2", "G3-F2"],
+            "forecast_kst_dtm": pd.to_datetime(
+                ["2024-05-01 00:00", "2024-05-01 01:00"]
+            ),
+        }
+    )
+    feature_frame = keys.copy()
+    feature_frame["actual"] = [3000.0, 4000.0]
+    feature_frame["anchor_prediction"] = [5000.0, 6000.0]
+    for index, feature in enumerate(catalog.external_primary_features[:-4]):
+        feature_frame[feature] = float(index)
+    base = keys.copy()
+    base["actual"] = feature_frame["actual"]
+    base["anchor_prediction"] = feature_frame["anchor_prediction"]
+    base["delta_cf_raw"] = [-0.01, -0.02]
+    base["prediction"] = [4790.0, 5580.0]
+    external = keys.copy()
+    external["actual"] = feature_frame["actual"]
+    external["anchor_prediction"] = feature_frame["anchor_prediction"]
+    external["delta_cf_raw"] = [-0.03, 0.01]
+    external["prediction"] = [4370.0, 6210.0]
+    labels = keys.copy()
+    labels["candidate"] = "ecmwf_det"
+    labels["stage"] = "F2"
+    labels["help_label_source"] = "matched_external_residual"
+    labels["detector_target_eligible"] = True
+    labels["official"] = True
+    labels["hard_primary"] = [True, False]
+    labels["incremental_external_help_vs_base_only_ficr_any"] = [True, False]
+    labels["incremental_ficr_gain_mass"] = [9000.0, 0.0]
+
+    result = assemble_detector_frame(
+        feature_frame, base, external, labels, catalog
+    )
+
+    assert result["base_only_delta_cf_raw"].tolist() == [-0.01, -0.02]
+    assert result["external_delta_cf_raw"].tolist() == [-0.03, 0.01]
+    assert result["external_minus_base_delta_cf"].tolist() == pytest.approx(
+        [-0.02, 0.03]
+    )
+    assert result["external_minus_base_prediction_cf"].tolist() == pytest.approx(
+        [-0.02, 0.03]
+    )
+    assert tuple(result.loc[:, catalog.external_primary_features].columns) == (
+        catalog.external_primary_features
+    )
+
+
+def test_assemble_detector_frame_rejects_prediction_key_mismatch() -> None:
+    catalog = load_detector_catalog(CATALOG_PATH)
+    keys = pd.DataFrame(
+        {
+            "target": ["kpx_group_3"],
+            "fold_id": ["G3-F2"],
+            "forecast_kst_dtm": pd.to_datetime(["2024-05-01 00:00"]),
+        }
+    )
+    feature_frame = keys.copy()
+    feature_frame["actual"] = 3000.0
+    feature_frame["anchor_prediction"] = 5000.0
+    for index, feature in enumerate(catalog.external_primary_features[:-4]):
+        feature_frame[feature] = float(index)
+    base = keys.assign(
+        actual=3000.0,
+        anchor_prediction=5000.0,
+        delta_cf_raw=-0.01,
+        prediction=4790.0,
+    )
+    external = base.copy()
+    external["forecast_kst_dtm"] += pd.Timedelta(hours=1)
+    labels = keys.assign(
+        candidate="ecmwf_det",
+        stage="F2",
+        help_label_source="matched_external_residual",
+        detector_target_eligible=True,
+        official=True,
+        hard_primary=True,
+        incremental_external_help_vs_base_only_ficr_any=True,
+        incremental_ficr_gain_mass=9000.0,
+    )
+
+    with pytest.raises(ValueError, match="keys differ"):
+        assemble_detector_frame(feature_frame, base, external, labels, catalog)
+
+
+def test_binary_detector_metrics_and_calibration_are_exact_for_perfect_scores() -> None:
+    rows = pd.DataFrame(
+        {
+            "incremental_external_help_vs_base_only_ficr_any": [
+                False,
+                False,
+                True,
+                True,
+            ],
+            "gate_score": [0.0, 0.1, 0.9, 1.0],
+        }
+    )
+
+    metrics = binary_detector_metrics(rows)
+    calibration = detector_calibration_table(rows, bins=10)
+
+    assert metrics["roc_auc"] == 1.0
+    assert metrics["average_precision"] == 1.0
+    assert metrics["pr_auc_lift"] == 2.0
+    assert metrics["brier"] == pytest.approx(0.005)
+    assert metrics["ece"] == pytest.approx(0.05)
+    assert calibration["row_count"].sum() == 4
+    assert calibration["positive_rows"].sum() == 2
+    assemble_detector_frame,
