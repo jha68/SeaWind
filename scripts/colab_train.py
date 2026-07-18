@@ -58,6 +58,7 @@ G3A_REQUIRED_INPUTS = [
     Path("configs/gbdt_g3_version_a_catalog.json"),
     Path("configs/gbdt_v6_external_data_contract.json"),
     Path("reports/analysis_runs/gbdt_v6_external_source_audit.csv"),
+    Path("reports/analysis_runs/gbdt_g3_version_a_replay_metrics.csv"),
 ]
 G3A_PHASE_ALIASES = {
     "g3a-lgb-replay": "lgb-replay",
