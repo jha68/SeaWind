@@ -21,6 +21,7 @@ ALLOWED_ROOT_PYTHON = {
     "audit_external_data_v6.py",
     "closeout_gbdt_v6.py",
     "closeout_g3_external_version_a.py",
+    "confirm_gbdt_v8_policy.py",
     "compose_gbdt_v8_policies.py",
     "compose_g3_external_version_a.py",
     "features_gbdt_v2.py",
