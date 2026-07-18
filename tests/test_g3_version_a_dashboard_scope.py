@@ -1,0 +1,162 @@
+import json
+from pathlib import Path
+
+import pandas as pd
+
+import report_results
+
+
+def _configure_dashboard(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
+    reports = tmp_path / "reports"
+    runs = reports / "runs"
+    analysis = reports / "analysis_runs"
+    configs = tmp_path / "configs"
+    runs.mkdir(parents=True)
+    analysis.mkdir(parents=True)
+    configs.mkdir(parents=True)
+    monkeypatch.setattr(report_results, "REPORT_DIR", reports)
+    monkeypatch.setattr(report_results, "RUN_DIR", runs)
+    monkeypatch.setattr(report_results, "ANALYSIS_RUN_DIR", analysis)
+    monkeypatch.setattr(report_results, "CONFIG_DIR", configs, raising=False)
+    monkeypatch.setattr(
+        report_results, "MANIFEST_PATH", reports / "results_manifest.json"
+    )
+    monkeypatch.setattr(report_results, "DASHBOARD_PATH", reports / "dashboard.html")
+    return analysis, configs
+
+
+def _g3a_run(reports: Path) -> dict:
+    payload = json.loads((reports / "results_manifest.json").read_text())
+    return next(
+        row
+        for row in payload["runs"]
+        if row.get("analysis_type") == "gbdt_g3_version_a"
+    )
+
+
+def test_dashboard_shows_planned_when_g3a_artifacts_are_absent(
+    tmp_path, monkeypatch
+) -> None:
+    _configure_dashboard(tmp_path, monkeypatch)
+
+    report_results.build_dashboard()
+
+    run = _g3a_run(tmp_path / "reports")
+    assert run["lifecycle_status"] == "PLANNED"
+    assert run["replay_metrics"] == []
+    assert run["source_attribution"] == []
+    assert run["package_controls"] == []
+    assert run["forward_selection"] == []
+    assert not list((tmp_path / "reports/analysis_runs").glob("gbdt_g3_version_a*"))
+
+
+def test_dashboard_shows_running_after_catalog_freeze_without_results(
+    tmp_path, monkeypatch
+) -> None:
+    _, configs = _configure_dashboard(tmp_path, monkeypatch)
+    (configs / "gbdt_g3_version_a_catalog.json").write_text("{}", encoding="utf-8")
+
+    report_results.build_dashboard()
+
+    run = _g3a_run(tmp_path / "reports")
+    assert run["lifecycle_status"] == "RUNNING"
+    assert run["artifact_progress"]["available"] == 0
+
+
+def test_dashboard_loads_replay_attribution_package_and_forward_tables(
+    tmp_path, monkeypatch
+) -> None:
+    analysis, configs = _configure_dashboard(tmp_path, monkeypatch)
+    (configs / "gbdt_g3_version_a_catalog.json").write_text("{}", encoding="utf-8")
+    pd.DataFrame(
+        [
+            {
+                "family": "lightgbm",
+                "run_id": "g3a_lgb_native_replay",
+                "replay_status": "EXACT_REPLAY",
+            }
+        ]
+    ).to_csv(analysis / "gbdt_g3_version_a_replay_metrics.csv", index=False)
+    pd.DataFrame(
+        [
+            {
+                "run_id": "g3a_lgb_both_ecmwf_det",
+                "candidate_kind": "ATOMIC",
+                "official_score_delta": 0.0012,
+            },
+            {
+                "run_id": "g3a_lgb_both_full_ext",
+                "candidate_kind": "PACKAGE_CONTROL",
+                "official_score_delta": 0.0015,
+            },
+        ]
+    ).to_csv(analysis / "gbdt_g3_version_a_atomic_metrics.csv", index=False)
+    pd.DataFrame(
+        [
+            {
+                "evaluation_fold": "F2",
+                "selection_folds": "F1",
+                "selected_block": "det",
+            }
+        ]
+    ).to_csv(analysis / "gbdt_g3_version_a_forward_selection.csv", index=False)
+    pd.DataFrame(
+        [{"family": "catboost", "run_id": "g3a_cat_direct", "gate": "PASS"}]
+    ).to_csv(analysis / "gbdt_g3_version_a_family_metrics.csv", index=False)
+    pd.DataFrame(
+        [
+            {
+                "composition": "cat_only",
+                "fixed_slot_delta": 0.0004,
+                "gate": "PASS",
+            }
+        ]
+    ).to_csv(analysis / "gbdt_g3_version_a_composition_metrics.csv", index=False)
+    (analysis / "gbdt_g3_version_a_decision.json").write_text(
+        json.dumps(
+            {
+                "status": "COMPLETE",
+                "final_decision": "PROMOTE_LOCAL_ONLY",
+                "submission_authorized": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report_results.build_dashboard()
+
+    run = _g3a_run(tmp_path / "reports")
+    assert run["lifecycle_status"] == "COMPLETE"
+    assert [row["run_id"] for row in run["replay_metrics"]] == [
+        "g3a_lgb_native_replay"
+    ]
+    assert [row["run_id"] for row in run["source_attribution"]] == [
+        "g3a_lgb_both_ecmwf_det"
+    ]
+    assert [row["run_id"] for row in run["package_controls"]] == [
+        "g3a_lgb_both_full_ext"
+    ]
+    assert run["forward_selection"][0]["selected_block"] == "det"
+    assert run["family_transfer"][0]["family"] == "catboost"
+    assert run["fixed_slot_composition"][0]["composition"] == "cat_only"
+
+
+def test_dashboard_has_g3a_renderer_dispatch_and_documentation_links() -> None:
+    source = Path("report_results.py").read_text(encoding="utf-8")
+    for token in (
+        "G3 Version A",
+        "source attribution",
+        "family transfer",
+        "fixed-slot composition",
+        "information submission",
+        "function renderG3VersionA(run)",
+        "run.analysis_type === 'gbdt_g3_version_a'",
+    ):
+        assert token in source
+
+    usage = Path("docs/dashboard_usage.md").read_text(encoding="utf-8")
+    readme = Path("README.md").read_text(encoding="utf-8")
+    assert "gbdt_g3_version_a" in usage
+    assert "G3 External Upgrade Version A" in usage
+    assert "g3-external-upgrade-version-a-design.md" in readme
+    assert "dashboard_usage.md" in readme

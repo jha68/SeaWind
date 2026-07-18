@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import math
 import os
@@ -23,12 +24,25 @@ CAPACITY_KWH = {
 REPORT_DIR = Path("reports")
 RUN_DIR = REPORT_DIR / "runs"
 ANALYSIS_RUN_DIR = REPORT_DIR / "analysis_runs"
+CONFIG_DIR = Path("configs")
 DASHBOARD_PATH = REPORT_DIR / "dashboard.html"
 MANIFEST_PATH = REPORT_DIR / "results_manifest.json"
 OFFICIAL_SCORES_PATH = Path(os.environ.get("OFFICIAL_SCORES_PATH", REPORT_DIR / "official_scores.json"))
 DACON_EVAL_URL = "https://dacon.io/competitions/official/236727/overview/evaluation"
 FINAL_V3_DIAGNOSTICS_RUN_ID = "gbdt_v3_ensemble_diagnostics"
 FINAL_V3_PREDICTION_RUN_ID = "gbdt_weighted_ensemble_v3"
+G3_VERSION_A_ANALYSIS_TYPE = "gbdt_g3_version_a"
+G3_VERSION_A_CATALOG_NAME = "gbdt_g3_version_a_catalog.json"
+G3_VERSION_A_TABLE_ARTIFACTS = {
+    "source_scope": "gbdt_g3_version_a_source_scope.csv",
+    "replay_metrics": "gbdt_g3_version_a_replay_metrics.csv",
+    "atomic_metrics": "gbdt_g3_version_a_atomic_metrics.csv",
+    "forward_selection": "gbdt_g3_version_a_forward_selection.csv",
+    "family_transfer": "gbdt_g3_version_a_family_metrics.csv",
+    "fixed_slot_composition": "gbdt_g3_version_a_composition_metrics.csv",
+    "distribution_audit": "gbdt_g3_version_a_distribution_audit.csv",
+}
+G3_VERSION_A_DECISION_NAME = "gbdt_g3_version_a_decision.json"
 
 
 def utc_now() -> datetime:
@@ -78,6 +92,116 @@ def write_strict_json(path: Path, payload: Any) -> Any:
         encoding="utf-8",
     )
     return safe_payload
+
+
+def _read_dashboard_csv(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        return [dict(row) for row in csv.DictReader(source)]
+
+
+def _is_g3_version_a_package_row(row: dict[str, Any]) -> bool:
+    descriptors = " ".join(
+        str(row.get(key, ""))
+        for key in ("run_id", "candidate_kind", "candidate_type", "role", "stage")
+    ).upper()
+    package_markers = (
+        "PACKAGE",
+        "FULL_EXT",
+        "DET_ENFO",
+        "COMMON_PLUS_SELECTED_ECMWF",
+        "PHASE A2",
+        "PHASE_A2",
+    )
+    return any(marker in descriptors for marker in package_markers)
+
+
+def load_g3_version_a_dashboard_run() -> dict[str, Any]:
+    """Build a source-backed G3 Version A dashboard run without fake artifacts."""
+
+    table_paths = {
+        key: ANALYSIS_RUN_DIR / filename
+        for key, filename in G3_VERSION_A_TABLE_ARTIFACTS.items()
+    }
+    tables = {key: _read_dashboard_csv(path) for key, path in table_paths.items()}
+    atomic_rows = tables.pop("atomic_metrics")
+    optional_package_path = (
+        ANALYSIS_RUN_DIR / "gbdt_g3_version_a_package_metrics.csv"
+    )
+    package_controls = _read_dashboard_csv(optional_package_path)
+    if package_controls:
+        source_attribution = atomic_rows
+    else:
+        package_controls = [
+            row for row in atomic_rows if _is_g3_version_a_package_row(row)
+        ]
+        source_attribution = [
+            row for row in atomic_rows if not _is_g3_version_a_package_row(row)
+        ]
+
+    decision_path = ANALYSIS_RUN_DIR / G3_VERSION_A_DECISION_NAME
+    decision: dict[str, Any] = {}
+    if decision_path.exists():
+        loaded = json.loads(decision_path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            raise ValueError(f"{decision_path} must contain a JSON object")
+        decision = loaded
+
+    expected_paths = [*table_paths.values(), decision_path]
+    available = sum(path.exists() for path in expected_paths)
+    catalog_path = CONFIG_DIR / G3_VERSION_A_CATALOG_NAME
+    if decision:
+        declared_status = str(
+            decision.get("lifecycle_status") or decision.get("status") or ""
+        ).upper()
+        lifecycle_status = (
+            declared_status
+            if declared_status in {"PLANNED", "RUNNING", "COMPLETE"}
+            else "COMPLETE"
+        )
+    elif catalog_path.exists() or available:
+        lifecycle_status = "RUNNING"
+    else:
+        lifecycle_status = "PLANNED"
+
+    return {
+        "run_id": "gbdt_g3_version_a",
+        "run_name": "G3 Version A External Upgrade",
+        "run_type": "analysis",
+        "analysis_type": G3_VERSION_A_ANALYSIS_TYPE,
+        "created_at_utc": str(
+            decision.get("created_at_utc", "2026-07-18 00:00:00 UTC")
+        ),
+        "lifecycle_status": lifecycle_status,
+        "final_decision": decision.get("final_decision"),
+        "source_scope": tables["source_scope"],
+        "replay_metrics": tables["replay_metrics"],
+        "source_attribution": source_attribution,
+        "package_controls": package_controls,
+        "forward_selection": tables["forward_selection"],
+        "family_transfer": tables["family_transfer"],
+        "fixed_slot_composition": tables["fixed_slot_composition"],
+        "distribution_audit": tables["distribution_audit"],
+        "decision": decision,
+        "artifact_progress": {
+            "available": available,
+            "expected": len(expected_paths),
+            "missing": [str(path) for path in expected_paths if not path.exists()],
+        },
+        "artifact_paths": {
+            key: str(path) for key, path in table_paths.items()
+        }
+        | {"decision": str(decision_path), "catalog": str(catalog_path)},
+        "submission": {
+            "eligible": bool(decision.get("submission_authorized", False)),
+            "reason": decision.get(
+                "submission_reason",
+                "AWAITING_FINAL_AUTHORIZATION",
+            ),
+        },
+        "information_submission": decision.get("information_submission", []),
+    }
 
 
 def fmt(value: float | None, digits: int = 4) -> str:
@@ -3486,6 +3610,88 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderG3VersionA(run) {{
+      showRunView('analysis');
+      const replay = run.replay_metrics || [];
+      const attribution = (run.source_attribution || []).length
+        ? run.source_attribution
+        : (run.source_scope || []);
+      const packages = run.package_controls || [];
+      const forward = run.forward_selection || [];
+      const family = run.family_transfer || [];
+      const composition = run.fixed_slot_composition || [];
+      const progress = run.artifact_progress || {{available: 0, expected: 0}};
+      const status = run.lifecycle_status || 'PLANNED';
+      const recordTable = (rows, preferredKeys) => {{
+        if (!rows.length) {{
+          return `<div class="sub">${{esc(status)}} — result artifact not available yet</div>`;
+        }}
+        const present = new Set(rows.flatMap(row => Object.keys(row || {{}})));
+        const keys = [
+          ...preferredKeys.filter(key => present.has(key)),
+          ...[...present].filter(key => !preferredKeys.includes(key)).sort()
+        ].slice(0, 10);
+        const cells = rows.map(row => keys.map(key => {{
+          const value = row?.[key];
+          return esc(value && typeof value === 'object' ? JSON.stringify(value) : (value ?? ''));
+        }}));
+        return table(keys.map(key => key.replaceAll('_', ' ')), cells);
+      }};
+
+      setAnalysisSectionText({{
+        analysisChart1Title: 'G3 Version A replay',
+        analysisChart1Tip: 'LGB/Cat/XGB native replay의 EXACT_REPLAY 또는 COMPATIBILITY_REPLAY 상태를 확인합니다.',
+        analysisChart2Title: 'source attribution',
+        analysisChart2Tip: 'GEFS mean/spread, KMA-safe, ECMWF det/ENFO/thermo 원자 block의 동일-key delta입니다.',
+        analysisChart3Title: 'package controls',
+        analysisChart3Tip: 'Common external, DET+ENFO, full package와 forward-selected interaction을 atomic evidence와 분리합니다.',
+        analysisChart4Title: 'forward-selection',
+        analysisChart4Tip: 'F1→F2, pooled F1+F2→F3, full OOF→FINAL 선택 history와 schema를 표시합니다.',
+        analysisTable1Title: 'family transfer',
+        analysisTable1Tip: 'LGB survivor를 CatBoost/XGBoost frozen incumbent에 이전한 component·slot evidence입니다.',
+        analysisTable2Title: 'fixed-slot composition',
+        analysisTable2Tip: 'Cat-only, XGB-only, Cat+XGB, Cat+XGB+LGB의 forward-nested frozen-slot 결과입니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML =
+        `G3 Version A status: <strong>${{esc(status)}}</strong>. ` +
+        `Source-backed artifacts ${{num(progress.available, 0)}}/${{num(progress.expected, 0)}}. ` +
+        `information submission remains blocked until final authorization.`;
+      document.getElementById('analysisCards').innerHTML = [
+        ['Lifecycle', status, run.final_decision || 'artifact-driven scaffold'],
+        ['Replay', replay.length, 'native family checks'],
+        ['Atomic attribution', attribution.length, 'source blocks'],
+        ['Package controls', packages.length, 'predefined interactions'],
+        ['Forward selections', forward.length, 'history-only decisions'],
+        ['information submission', run.submission?.eligible ? 'AUTHORIZED' : 'BLOCKED', run.submission?.reason || 'final gate']
+      ].map(card => `<div class="card"><div class="label">${{esc(card[0])}}</div><div class="value">${{esc(card[1])}}</div><div class="sub">${{esc(card[2])}}</div></div>`).join('');
+
+      document.getElementById('analysisRegimeDistributionChart').innerHTML = recordTable(
+        replay,
+        ['family', 'run_id', 'replay_status', 'prediction_correlation', 'official_score_abs_delta', 'volume_shift_abs']
+      );
+      document.getElementById('analysisGenerationByRegimeChart').innerHTML = recordTable(
+        attribution,
+        ['run_id', 'source_block', 'blocks', 'official_score_delta', 'ficr_delta', 'f2_score_delta', 'f3_score_delta', 'gate']
+      );
+      document.getElementById('analysisCorrelationChart').innerHTML = recordTable(
+        packages,
+        ['run_id', 'candidate_kind', 'blocks', 'official_score_delta', 'ficr_delta', 'gate']
+      );
+      document.getElementById('analysisPowerCurveChart').innerHTML = recordTable(
+        forward,
+        ['evaluation_fold', 'selection_folds', 'selected_block', 'schema_hash', 'official_score_delta', 'ficr_delta']
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = recordTable(
+        family,
+        ['family', 'run_id', 'survivor_role', 'replay_status', 'component_delta', 'fixed_slot_delta', 'gate']
+      );
+      document.getElementById('analysisRegimeSummary').innerHTML = recordTable(
+        composition,
+        ['evaluation_fold', 'composition', 'weights', 'official_score_delta', 'ficr_delta', 'gate']
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderGbdtV6Phase4A(run) {{
       showRunView('analysis');
       const decisions = run.decisions || [];
@@ -3711,6 +3917,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         renderGbdtV7SourceExperts(run);
       }} else if (run.analysis_type === 'gbdt_v7_routing_decision') {{
         renderGbdtV7RoutingDecision(run);
+      }} else if (run.analysis_type === 'gbdt_g3_version_a') {{
+        renderG3VersionA(run);
       }} else if (run.analysis_type === 'gbdt_v3_ensemble_diagnostics') {{
         renderGbdtV3EnsembleDiagnostics(run);
       }} else if (run.analysis_type === 'gbdt_v6_phase4a_review') {{
@@ -3970,6 +4178,12 @@ def build_dashboard() -> None:
         run = json_safe(run)
         path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
         analysis_runs.append(run)
+
+    if not any(
+        run.get("analysis_type") == G3_VERSION_A_ANALYSIS_TYPE
+        for run in analysis_runs
+    ):
+        analysis_runs.append(load_g3_version_a_dashboard_run())
 
     runs = [*prediction_runs, *analysis_runs]
     runs.sort(key=lambda run: run.get("created_at_utc", ""), reverse=True)

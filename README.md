@@ -23,6 +23,11 @@ PORT=3000 python serve_dashboard.py
 
 대시보드 생성과 Coolify 설정은 `docs/dashboard_usage.md`를 참고합니다.
 
+G3 External Upgrade Version A의 실행 전·진행 중·완료 상태와 source
+attribution 표도 같은 대시보드에서 확인할 수 있습니다. 실험 계약은
+[`G3 Version A design`](docs/superpowers/specs/2026-07-18-g3-external-upgrade-version-a-design.md),
+상태와 artifact 표 설명은 [`dashboard_usage.md`](docs/dashboard_usage.md#g3-external-upgrade-version-a)에서 확인합니다.
+
 ## 학습 실행
 
 ```bash

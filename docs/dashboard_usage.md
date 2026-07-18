@@ -1,4 +1,4 @@
-# SeaWind V2/V3/V4/V5 Dashboard Usage Guide
+# SeaWind V2–V7 and G3 Version A Dashboard Usage Guide
 
 ## 범위
 
@@ -84,6 +84,33 @@ V5.1 Phase 2B review는 V5의 high-wind `strong_pass`를 실제 correction actio
 - 한국어 보고서: `reports/gbdt_v51_phase2b_report_ko.md`
 
 V5.1 freeze는 기존 `gbdt_v5_hypothesis_freeze.json`을 수정하지 않고 SHA256으로 parent를 참조합니다. 따라서 detector가 강하다는 이유만으로 Phase 3 candidate를 생성하지 않습니다.
+
+## G3 External Upgrade Version A
+
+G3 Version A 화면은 `report_results.py`가 원본 집계 artifact를 읽어 메모리에서
+구성하며, 상태 표시를 위해 가짜 metrics·decision 파일을 생성하지 않습니다.
+
+- Run ID: `gbdt_g3_version_a`
+- Analysis type: `gbdt_g3_version_a`
+- `PLANNED`: catalog와 result artifact가 아직 없음
+- `RUNNING`: `configs/gbdt_g3_version_a_catalog.json`이 동결됐거나 일부 result artifact가 존재함
+- `COMPLETE`: decision artifact가 완료 상태를 선언함
+- 설계 계약: [`2026-07-18-g3-external-upgrade-version-a-design.md`](superpowers/specs/2026-07-18-g3-external-upgrade-version-a-design.md)
+
+화면은 artifact가 도착하는 순서대로 다음 source-backed 표를 채웁니다.
+
+- source eligibility: `reports/analysis_runs/gbdt_g3_version_a_source_scope.csv`
+- native replay: `reports/analysis_runs/gbdt_g3_version_a_replay_metrics.csv`
+- source attribution 및 package control: `reports/analysis_runs/gbdt_g3_version_a_atomic_metrics.csv`
+- forward selection: `reports/analysis_runs/gbdt_g3_version_a_forward_selection.csv`
+- family transfer: `reports/analysis_runs/gbdt_g3_version_a_family_metrics.csv`
+- fixed-slot composition: `reports/analysis_runs/gbdt_g3_version_a_composition_metrics.csv`
+- distribution guard: `reports/analysis_runs/gbdt_g3_version_a_distribution_audit.csv`
+- terminal decision과 information submission authorization: `reports/analysis_runs/gbdt_g3_version_a_decision.json`
+
+Artifact가 없거나 일부만 있으면 빈 표 대신 현재 `PLANNED`/`RUNNING` 상태를
+표시합니다. 이는 결과가 0이라는 뜻이 아니라 아직 source artifact가 없다는 뜻입니다.
+Open-Meteo는 Version A feature와 attribution 범위에서 계속 금지됩니다.
 
 ## 주요 파일
 
