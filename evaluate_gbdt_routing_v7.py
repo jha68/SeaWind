@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -38,6 +39,73 @@ ARBITRATION_AUDIT_FILE = (
 DECISION_FILE = (
     "reports/analysis_runs/gbdt_v7_forward_nested_decisions.json"
 )
+ARTIFACT_MANIFEST_FILE = "configs/gbdt_v7_artifact_manifest.json"
+PHASE0_REPORT_FILE = "reports/gbdt_v7_phase0_report_ko.md"
+PHASE1_REPORT_FILE = "reports/gbdt_v7_phase1_report_ko.md"
+PHASE2_4_REPORT_FILE = "reports/gbdt_v7_phase2_4_report_ko.md"
+PHASE0_REVIEW_FILE = "reports/analysis_runs/gbdt_v7_phase0_review.json"
+PHASE1_REVIEW_FILE = "reports/analysis_runs/gbdt_v7_phase1_review.json"
+ROUTING_REVIEW_FILE = "reports/analysis_runs/gbdt_v7_routing_review.json"
+SUBMISSION_BLOCK = {
+    "eligible": False,
+    "reason": "BLOCKED_PROVENANCE_OR_NO_PROMOTED_BRANCH",
+    "path": None,
+}
+
+_MANIFEST_ARTIFACTS = {
+    "phase0a": {
+        "source_quality_contract": (
+            "configs/gbdt_v7_source_quality_contract.json",
+            "gbdt_v7_source_quality_contract_v1",
+        ),
+        "source_selection": (
+            "reports/analysis_runs/gbdt_v7_external_source_selection.csv",
+            "gbdt_v7_external_source_selection_v1",
+        ),
+    },
+    "phase0b": {
+        "phase0_decision": (
+            "reports/analysis_runs/gbdt_v7_phase0_decision.json",
+            "gbdt_v7_phase0_decision_v1",
+        )
+    },
+    "phase1": {
+        "expert_catalog": (
+            "configs/gbdt_v7_expert_catalog.json",
+            "gbdt_v7_expert_catalog_v1",
+        ),
+        "feature_lineage": (
+            "reports/analysis_runs/gbdt_v7_feature_lineage_manifest.csv",
+            "gbdt_v7_feature_lineage_manifest_v1",
+        ),
+    },
+    "phase2": {
+        "natural_fallback": (
+            NATURAL_SCORE_FILE,
+            "gbdt_v7_natural_fallback_evaluation_v1",
+        ),
+        "synthetic_fallback": (
+            SYNTHETIC_SCORE_FILE,
+            "gbdt_v7_synthetic_fallback_evaluation_v1",
+        ),
+    },
+    "phase3": {
+        "routing_catalog": (
+            "configs/gbdt_v7_routing_catalog.json",
+            "gbdt_v7_routing_catalog_v1",
+        ),
+        "arbitration_audit": (
+            ARBITRATION_AUDIT_FILE,
+            "gbdt_v7_arbitration_row_audit_v1",
+        ),
+    },
+    "phase4": {
+        "forward_decision": (
+            DECISION_FILE,
+            "gbdt_v7_forward_nested_decision_v1",
+        )
+    },
+}
 
 
 def _required_frame(frame: pd.DataFrame, label: str) -> pd.DataFrame:
@@ -1044,6 +1112,227 @@ def _arbitration_closure_rows(
     return pd.DataFrame(rows), {"status": INDEPENDENT_CONSENSUS_UNAVAILABLE}
 
 
+def _manifest_entry(root: Path, relative_path: str, schema_version: str) -> dict[str, str]:
+    path = root / relative_path
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    if path.stat().st_size <= 0:
+        raise ValueError(f"V7 artifact is empty: {relative_path}")
+    return {
+        "path": relative_path,
+        "sha256": _sha256(path),
+        "schema_version": schema_version,
+    }
+
+
+def validate_v7_artifact_manifest(manifest: Mapping[str, Any], root: Path) -> None:
+    """Validate the immutable V7 publication manifest and every referenced file."""
+
+    if not isinstance(manifest, Mapping) or manifest.get("version") != "gbdt_v7_artifact_manifest_v1":
+        raise ValueError("V7 artifact manifest version is invalid")
+    required_top = {"version", *_MANIFEST_ARTIFACTS, "submission"}
+    if set(manifest) != required_top:
+        raise ValueError("V7 artifact manifest phase set is invalid")
+    for phase, required_entries in _MANIFEST_ARTIFACTS.items():
+        entries = manifest.get(phase)
+        if not isinstance(entries, Mapping) or set(entries) != set(required_entries):
+            raise ValueError(f"V7 artifact manifest {phase} entries are invalid")
+        for name, entry in entries.items():
+            if not isinstance(entry, Mapping) or set(entry) != {
+                "path",
+                "sha256",
+                "schema_version",
+            }:
+                raise ValueError(
+                    f"V7 artifact {phase}/{name} requires path, sha256, and schema_version"
+                )
+            expected_path, expected_schema = required_entries[name]
+            if entry["path"] != expected_path or entry["schema_version"] != expected_schema:
+                raise ValueError(f"V7 artifact {phase}/{name} identity differs from contract")
+            path = Path(root) / expected_path
+            if not path.is_file():
+                raise FileNotFoundError(path)
+            digest = str(entry["sha256"])
+            if len(digest) != 64 or digest != _sha256(path):
+                raise ValueError(f"V7 artifact {phase}/{name} SHA256 mismatch")
+    if manifest.get("submission") != SUBMISSION_BLOCK:
+        raise ValueError("V7 submission must remain blocked")
+
+
+def _build_v7_artifact_manifest(root: Path) -> dict[str, Any]:
+    manifest: dict[str, Any] = {"version": "gbdt_v7_artifact_manifest_v1"}
+    for phase, artifacts in _MANIFEST_ARTIFACTS.items():
+        manifest[phase] = {
+            name: _manifest_entry(root, path, schema)
+            for name, (path, schema) in artifacts.items()
+        }
+    manifest["submission"] = copy.deepcopy(SUBMISSION_BLOCK)
+    validate_v7_artifact_manifest(manifest, root)
+    return manifest
+
+
+def _json_records(frame: pd.DataFrame) -> list[dict[str, Any]]:
+    return json.loads(frame.to_json(orient="records", date_format="iso"))
+
+
+def _atomic_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _review_base(
+    run_id: str, run_name: str, analysis_type: str, report_path: str
+) -> dict[str, Any]:
+    return {
+        "run_id": run_id,
+        "run_name": run_name,
+        "run_type": "analysis",
+        "analysis_type": analysis_type,
+        "created_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "report_ko_path": report_path,
+        "submission": copy.deepcopy(SUBMISSION_BLOCK),
+    }
+
+
+def _final_v7_decision(decision: Mapping[str, Any]) -> str:
+    def promoted(value: object) -> bool:
+        if isinstance(value, Mapping):
+            return value.get("promote") is True or any(promoted(item) for item in value.values())
+        if isinstance(value, list):
+            return any(promoted(item) for item in value)
+        return False
+
+    if promoted(decision):
+        return "PROMOTE_LOCAL_ONLY"
+    statuses = json.dumps(decision, ensure_ascii=False)
+    if SAFETY_ONLY in statuses:
+        return SAFETY_ONLY
+    return "RETAIN_V3"
+
+
+def publish_v7_review_artifacts(output_root: Path) -> dict[str, Path]:
+    """Publish strict V7 manifest, Korean reports, and dashboard analysis runs."""
+
+    root = Path(output_root)
+    manifest = _build_v7_artifact_manifest(root)
+    phase0 = _read_json_object(
+        root / _MANIFEST_ARTIFACTS["phase0b"]["phase0_decision"][0],
+        "gbdt_v7_phase0_decision_v1",
+    )
+    contract = _read_json_object(
+        root / _MANIFEST_ARTIFACTS["phase0a"]["source_quality_contract"][0],
+        "gbdt_v7_source_quality_contract_v1",
+    )
+    experts = _read_json_object(
+        root / _MANIFEST_ARTIFACTS["phase1"]["expert_catalog"][0],
+        "gbdt_v7_expert_catalog_v1",
+    )
+    decision = _read_json_object(root / DECISION_FILE, "gbdt_v7_forward_nested_decision_v1")
+    source_selection = pd.read_csv(root / _MANIFEST_ARTIFACTS["phase0a"]["source_selection"][0])
+    lineage = pd.read_csv(root / _MANIFEST_ARTIFACTS["phase1"]["feature_lineage"][0])
+    natural = pd.read_csv(root / NATURAL_SCORE_FILE)
+    synthetic = pd.read_csv(root / SYNTHETIC_SCORE_FILE)
+    arbitration = pd.read_parquet(root / ARBITRATION_AUDIT_FILE)
+
+    phase0_report = (
+        "# V7 Phase 0 소스 품질 보고서\n\n"
+        "Fallback usable과 consensus ready는 독립 상태로 검토했습니다. "
+        "Raw missing/degraded coverage와 F2/F3 표본은 Phase 0 결정에 고정됩니다.\n\n"
+        "제출 상태: **BLOCKED** — provenance 또는 승격 branch가 완결되지 않았습니다.\n"
+    )
+    phase1_report = (
+        "# V7 Phase 1 소스 Expert 보고서\n\n"
+        "역할별 descriptive metric과 route-specific metric, exact artifact/model fit budget, "
+        "feature lineage를 분리해 기록했습니다.\n\n제출 상태: **BLOCKED**.\n"
+    )
+    phase2_4_report = (
+        "# V7 Phase 2~4 라우팅 결정 보고서\n\n"
+        "Natural fallback과 synthetic stress를 분리하고 F2/F3 forward-nested 선택, "
+        "pooled delta, promotion guard, coverage shift와 provenance를 검토했습니다.\n\n"
+        f"최종 결정: **{_final_v7_decision(decision)}**\n\n제출 상태: **BLOCKED**.\n"
+    )
+
+    phase0_review = {
+        **_review_base(
+            "gbdt_v7_phase0_review",
+            "V7 source quality",
+            "gbdt_v7_source_quality",
+            PHASE0_REPORT_FILE,
+        ),
+        "fallback_usability": _json_records(source_selection),
+        "consensus_readiness": phase0.get(
+            "arbitration_readiness", contract.get("external_consensus", {})
+        ),
+        "raw_coverage": copy.deepcopy(phase0.get("target_route_evidence", [])),
+        "confirmatory_f2_f3_samples": copy.deepcopy(
+            phase0.get("target_route_evidence", [])
+        ),
+        "provenance": {"manifest_path": ARTIFACT_MANIFEST_FILE},
+        "report_markdown_ko": phase0_report,
+    }
+    candidates = copy.deepcopy(experts.get("candidates", []))
+    phase1_review = {
+        **_review_base(
+            "gbdt_v7_phase1_review",
+            "V7 source experts",
+            "gbdt_v7_source_experts",
+            PHASE1_REPORT_FILE,
+        ),
+        "model_fit_budget": copy.deepcopy(experts.get("fit_budget", {})),
+        "role_metrics": candidates,
+        "feature_lineage": _json_records(lineage),
+        "provenance": {"manifest_path": ARTIFACT_MANIFEST_FILE},
+        "report_markdown_ko": phase1_report,
+    }
+    routing_review = {
+        **_review_base(
+            "gbdt_v7_routing_review",
+            "V7 routing decision",
+            "gbdt_v7_routing_decision",
+            PHASE2_4_REPORT_FILE,
+        ),
+        "natural_evidence": _json_records(natural),
+        "synthetic_evidence": _json_records(synthetic),
+        "arbitration_audit": _json_records(arbitration),
+        "forward_selection": copy.deepcopy(decision.get("selection_contract", {})),
+        "pooled_delta": copy.deepcopy(decision.get("pooled", {})),
+        "promotion_guards": copy.deepcopy(decision.get("promotion_guards", {})),
+        "coverage_shift": copy.deepcopy(decision.get("coverage_shift", {})),
+        "provenance": {"manifest_path": ARTIFACT_MANIFEST_FILE},
+        "final_decision": _final_v7_decision(decision),
+        "report_markdown_ko": phase2_4_report,
+    }
+    paths = {
+        "manifest": root / ARTIFACT_MANIFEST_FILE,
+        "phase0_report": root / PHASE0_REPORT_FILE,
+        "phase1_report": root / PHASE1_REPORT_FILE,
+        "phase2_4_report": root / PHASE2_4_REPORT_FILE,
+        "phase0_review": root / PHASE0_REVIEW_FILE,
+        "phase1_review": root / PHASE1_REVIEW_FILE,
+        "routing_review": root / ROUTING_REVIEW_FILE,
+    }
+    _atomic_json(paths["manifest"], manifest)
+    _atomic_text(paths["phase0_report"], phase0_report)
+    _atomic_text(paths["phase1_report"], phase1_report)
+    _atomic_text(paths["phase2_4_report"], phase2_4_report)
+    _atomic_json(paths["phase0_review"], phase0_review)
+    _atomic_json(paths["phase1_review"], phase1_review)
+    _atomic_json(paths["routing_review"], routing_review)
+    return paths
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--contract", type=Path, required=True)
@@ -1112,6 +1401,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     _atomic_frame(args.output_root / ARBITRATION_AUDIT_FILE, arbitration_audit)
     destination = args.output_root / DECISION_FILE
     _atomic_json(destination, decision)
+    publish_v7_review_artifacts(args.output_root)
     return 0
 
 
@@ -1134,5 +1424,7 @@ __all__ = [
     "passes_materiality_threshold",
     "pooled_confirmatory_delta",
     "prediction_volume_delta",
+    "publish_v7_review_artifacts",
     "select_policy",
+    "validate_v7_artifact_manifest",
 ]

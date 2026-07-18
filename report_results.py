@@ -3344,6 +3344,119 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtV7SourceQuality(run) {{
+      showRunView('analysis');
+      const coverage = run.raw_coverage || [];
+      const readiness = run.consensus_readiness || {{}};
+      const sources = run.fallback_usability || [];
+      setAnalysisSectionText({{
+        analysisChart1Title: 'Fallback source eligibility',
+        analysisChart1Tip: 'Fallback usable과 independent consensus ready를 분리해 표시합니다.',
+        analysisChart2Title: 'Raw missing/degraded coverage',
+        analysisChart2Tip: 'Teacher-blind Phase 0A source state와 route coverage입니다.',
+        analysisChart3Title: 'F2/F3 confirmatory samples',
+        analysisChart3Tip: 'Natural missingness 승격에 사용할 수 있는 forward confirmatory 표본입니다.',
+        analysisChart4Title: 'Submission provenance',
+        analysisChart4Tip: '외부데이터 provenance와 promotion gate가 모두 통과하기 전에는 제출이 차단됩니다.',
+        analysisTable1Title: 'Source selection',
+        analysisTable1Tip: 'Fallback usability와 consensus eligibility는 서로 다른 계약입니다.',
+        analysisTable2Title: 'Target route evidence',
+        analysisTable2Tip: 'Target별 missing route 상태와 F2/F3 표본을 확인합니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML =
+        'V7 Phase 0는 actual을 보지 않고 source contract를 동결한 뒤, 별도 Phase 0B에서 자연 결측 표본만 평가했습니다.';
+      const readyCount = Object.values(readiness).filter(row => row?.state === 'READY').length;
+      document.getElementById('analysisCards').innerHTML = [
+        ['Fallback usable', sources.filter(row => row.fallback_usable === true).length, 'source entries'],
+        ['Consensus ready', readyCount, `${{Object.keys(readiness).length}} targets`],
+        ['Route cells', coverage.length, 'target × missing route'],
+        ['Submission', run.submission?.eligible ? 'ELIGIBLE' : 'BLOCKED', run.submission?.reason || 'provenance gate']
+      ].map(card => `<div class="card"><div class="label">${{esc(card[0])}}</div><div class="value">${{esc(card[1])}}</div><div class="sub">${{esc(card[2])}}</div></div>`).join('');
+      document.getElementById('analysisRegimeDistributionChart').innerHTML = table(
+        ['Source', 'Fallback usable', 'Consensus ready'],
+        sources.map(row => [esc(row.source || row.source_id), esc(row.fallback_usable), esc(row.consensus_ready)])
+      );
+      document.getElementById('analysisGenerationByRegimeChart').innerHTML = table(
+        ['Target', 'Route', 'Status', 'Raw missing', 'Raw degraded'],
+        coverage.map(row => [esc(row.target), esc(row.route), esc(row.status), num(row.raw_missing_rows, 0), num(row.raw_degraded_rows, 0)])
+      );
+      document.getElementById('analysisCorrelationChart').innerHTML = table(
+        ['Target', 'Route', 'F2 rows', 'F3 rows'],
+        coverage.map(row => [esc(row.target), esc(row.route), num(row.F2?.official_rows, 0), num(row.F3?.official_rows, 0)])
+      );
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Manifest', 'Submission'],
+        [[esc(run.provenance?.manifest_path), esc(run.submission?.reason)] ]
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Source', 'Fallback', 'Consensus'],
+        sources.map(row => [esc(row.source || row.source_id), esc(row.fallback_usable), esc(row.consensus_ready)])
+      );
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Target', 'Route', 'Status', 'F2', 'F3'],
+        coverage.map(row => [esc(row.target), esc(row.route), esc(row.status), num(row.F2?.official_rows, 0), num(row.F3?.official_rows, 0)])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
+    function renderGbdtV7SourceExperts(run) {{
+      showRunView('analysis');
+      const roles = run.role_metrics || [];
+      const budget = run.model_fit_budget || {{}};
+      setAnalysisSectionText({{
+        analysisChart1Title: 'Role scope', analysisChart1Tip: 'Source-pure LightGBM role별 target scope입니다.',
+        analysisChart2Title: 'Descriptive metrics', analysisChart2Tip: '전체 성능은 descriptive이며 route-specific 성능이 fallback 판정의 primary입니다.',
+        analysisChart3Title: 'Route-specific metrics', analysisChart3Tip: '해당 source가 필요한 slice의 지표입니다.',
+        analysisChart4Title: 'Exact fit budget', analysisChart4Tip: 'Artifact run, outer-fold fit, final refit 수를 분리합니다.',
+        analysisTable1Title: 'Expert roles', analysisTable1Tip: 'Full ensemble과 single-family prediction을 직접 blend하지 않습니다.',
+        analysisTable2Title: 'Feature lineage', analysisTable2Tip: 'Role-target-feature source lineage의 재현 계약입니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML = 'V7 Phase 1 source expert는 기존 ensemble의 LightGBM slot만 대체할 수 있습니다.';
+      document.getElementById('analysisCards').innerHTML = [
+        ['Roles', roles.length, 'source experts'],
+        ['Artifact runs', budget.artifact_runs_total ?? budget.planned_fits ?? 0, 'exact budget'],
+        ['Outer fits', budget.outer_fold_fits ?? budget.executed_fits ?? 0, 'rolling folds'],
+        ['Submission', run.submission?.eligible ? 'ELIGIBLE' : 'BLOCKED', run.submission?.reason || 'provenance gate']
+      ].map(card => `<div class="card"><div class="label">${{esc(card[0])}}</div><div class="value">${{esc(card[1])}}</div><div class="sub">${{esc(card[2])}}</div></div>`).join('');
+      const roleRows = roles.map(row => [esc(row.role), esc((row.target_scope || []).join(', ')), esc(row.family || 'lightgbm'), esc(row.objective || '')]);
+      document.getElementById('analysisRegimeDistributionChart').innerHTML = table(['Role', 'Targets', 'Family', 'Objective'], roleRows);
+      document.getElementById('analysisGenerationByRegimeChart').innerHTML = table(['Role', 'Descriptive'], roles.map(row => [esc(row.role), esc(JSON.stringify(row.descriptive_metrics || {{}}))]));
+      document.getElementById('analysisCorrelationChart').innerHTML = table(['Role', 'Route-specific'], roles.map(row => [esc(row.role), esc(JSON.stringify(row.route_specific_metrics || {{}}))]));
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(['Budget field', 'Value'], Object.entries(budget).map(([key, value]) => [esc(key), num(value, 0)]));
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(['Role', 'Targets'], roles.map(row => [esc(row.role), esc((row.target_scope || []).join(', '))]));
+      document.getElementById('analysisRegimeSummary').innerHTML = table(['Role', 'Status'], roles.map(row => [esc(row.role), esc(row.state || 'READY')]));
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
+    function renderGbdtV7RoutingDecision(run) {{
+      showRunView('analysis');
+      const natural = run.natural_evidence || [];
+      const synthetic = run.synthetic_evidence || [];
+      const arbitration = run.arbitration_audit || [];
+      setAnalysisSectionText({{
+        analysisChart1Title: 'Natural fallback evidence', analysisChart1Tip: '자연 결측과 synthetic stress는 별도 evidence로 유지합니다.',
+        analysisChart2Title: 'Synthetic outage stress', analysisChart2Tip: 'Masked V3 baseline 대비 fallback 안전성 진단입니다.',
+        analysisChart3Title: 'Arbitration no-op audit', analysisChart3Tip: 'Independent consensus 부족·low confidence·small gap 이유를 표시합니다.',
+        analysisChart4Title: 'Forward-nested selection', analysisChart4Tip: 'F1→F2, F1+F2→F3 선택 계약과 pooled delta입니다.',
+        analysisTable1Title: 'Promotion guards', analysisTable1Tip: 'Worst target, hard cohort, volume, coverage, cap, simplex guard입니다.',
+        analysisTable2Title: 'Final decision', analysisTable2Tip: 'RETAIN_V3, SAFETY_ONLY 또는 local-only promotion 상태입니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML = `V7 routing 최종 결정: <strong>${{esc(run.final_decision)}}</strong>. 제출은 provenance와 promotion gate가 모두 통과할 때만 열립니다.`;
+      document.getElementById('analysisCards').innerHTML = [
+        ['Decision', run.final_decision || 'RETAIN_V3', 'forward-nested result'],
+        ['Natural', natural[0]?.status || 'N/A', `${{natural.length}} rows`],
+        ['Synthetic', synthetic[0]?.status || 'N/A', `${{synthetic.length}} rows`],
+        ['Submission', run.submission?.eligible ? 'ELIGIBLE' : 'BLOCKED', run.submission?.reason || 'provenance gate']
+      ].map(card => `<div class="card"><div class="label">${{esc(card[0])}}</div><div class="value">${{esc(card[1])}}</div><div class="sub">${{esc(card[2])}}</div></div>`).join('');
+      document.getElementById('analysisRegimeDistributionChart').innerHTML = table(['Target', 'Route', 'Status', 'F2 rows', 'F3 rows'], natural.map(row => [esc(row.target), esc(row.route), esc(row.status), num(row.F2_rows, 0), num(row.F3_rows, 0)]));
+      document.getElementById('analysisGenerationByRegimeChart').innerHTML = table(['Target', 'Fold', 'Source', 'Status', 'Score Δ', 'FiCR Δ'], synthetic.map(row => [esc(row.target), esc(row.fold_id), esc(row.masked_source), esc(row.status), num(row.official_delta, 6), num(row.ficr_delta, 6)]));
+      document.getElementById('analysisCorrelationChart').innerHTML = table(['Target', 'Status', 'Reason', 'Applied'], arbitration.map(row => [esc(row.target), esc(row.status), esc(row.no_op_reason), esc(row.arbitration_applied)]));
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(['Evaluation', 'History'], Object.entries(run.forward_selection || {{}}).map(([key, value]) => [esc(key), esc(Array.isArray(value) ? value.join(', ') : value)]));
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(['Guard', 'Value'], Object.entries(run.promotion_guards || {{}}).map(([key, value]) => [esc(key), esc(value)]));
+      document.getElementById('analysisRegimeSummary').innerHTML = table(['Final decision', 'Submission', 'Manifest'], [[esc(run.final_decision), esc(run.submission?.reason), esc(run.provenance?.manifest_path)]]);
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderGbdtV6Phase4A(run) {{
       showRunView('analysis');
       const decisions = run.decisions || [];
@@ -3563,7 +3676,13 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         renderGbdtV6CoreCloseout(run);
         return;
       }}
-      if (run.analysis_type === 'gbdt_v3_ensemble_diagnostics') {{
+      if (run.analysis_type === 'gbdt_v7_source_quality') {{
+        renderGbdtV7SourceQuality(run);
+      }} else if (run.analysis_type === 'gbdt_v7_source_experts') {{
+        renderGbdtV7SourceExperts(run);
+      }} else if (run.analysis_type === 'gbdt_v7_routing_decision') {{
+        renderGbdtV7RoutingDecision(run);
+      }} else if (run.analysis_type === 'gbdt_v3_ensemble_diagnostics') {{
         renderGbdtV3EnsembleDiagnostics(run);
       }} else if (run.analysis_type === 'gbdt_v6_phase4a_review') {{
         renderGbdtV6Phase4A(run);
@@ -3769,6 +3888,10 @@ def build_dashboard() -> None:
     for path in sorted(RUN_DIR.glob("*.json"), reverse=True):
         with path.open(encoding="utf-8") as f:
             run = json.load(f)
+        if run.get("run_type") == "analysis" or run.get("analysis_type"):
+            # Review/decision artifacts belong exclusively to analysis_runs.
+            # A misplaced copy must never be exposed as a prediction run.
+            continue
         run.setdefault("run_type", "prediction")
         prediction_runs.append(run)
     prediction_runs = apply_official_scores(prediction_runs)

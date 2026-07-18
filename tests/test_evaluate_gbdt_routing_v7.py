@@ -422,6 +422,24 @@ def _write_closure_cli_inputs(root):
         ),
         encoding="utf-8",
     )
+    pd.DataFrame(
+        [
+            {
+                "source": "ECMWF",
+                "fallback_usable": True,
+                "consensus_ready": False,
+            }
+        ]
+    ).to_csv(analysis / "gbdt_v7_external_source_selection.csv", index=False)
+    pd.DataFrame(
+        [
+            {
+                "role": "P_gfs_lgb",
+                "target": "kpx_group_1",
+                "feature": "gfs_u10",
+            }
+        ]
+    ).to_csv(analysis / "gbdt_v7_feature_lineage_manifest.csv", index=False)
     anchor = root / "anchor.csv"
     _rows("anchor", "F1", [100.0]).to_csv(anchor, index=False)
     anchor_lgb = root / "anchor_lgb.csv"
@@ -465,6 +483,8 @@ def test_cli_derives_closure_and_writes_separate_evidence_artifacts(tmp_path):
     assert set(arbitration["status"]) == {INDEPENDENT_CONSENSUS_UNAVAILABLE}
     assert decision["natural"]["status"] == SAFETY_ONLY
     assert decision["arbitration"]["status"] == INDEPENDENT_CONSENSUS_UNAVAILABLE
+    assert (tmp_path / "configs/gbdt_v7_artifact_manifest.json").is_file()
+    assert (analysis / "gbdt_v7_routing_review.json").is_file()
 
 
 def test_cli_fails_closed_when_phase0_opens_an_unevaluated_branch(tmp_path):
