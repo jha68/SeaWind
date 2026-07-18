@@ -4,13 +4,21 @@ import hashlib
 import json
 import os
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import Any, Callable, Mapping
 
 import numpy as np
 import pandas as pd
 
+from compose_gbdt_v8_policies import (
+    KEY_COLUMNS,
+    PolicySpec,
+    compose_policy_arms,
+    paired_arm_metrics,
+)
 from metrics_gbdt_v5 import summarize_official_metrics
+from validation_gbdt_v2 import CAPACITY_KWH
 from v8_selective_external_rescue import V8Contract
 
 
@@ -77,6 +85,27 @@ _CONFIRMATION_REQUIRED_COLUMNS = {
     "actual_weighted_migration_net",
 }
 
+_RAW_CONTEXT_COLUMNS = (
+    *KEY_COLUMNS,
+    "capacity",
+    "actual",
+    "anchor_prediction",
+    "base_only_prediction",
+    "external_prediction",
+    "native_gate_score",
+    "external_gate_score",
+    "stage",
+    "stage_role",
+)
+
+
+@dataclass(frozen=True)
+class FrozenF3PolicyCatalog:
+    policy: PolicySpec
+    catalog_sha256: str
+    file_sha256: str
+    f3_evaluation_key_sha256: str
+
 
 def _single_non_null_string(values: pd.Series, name: str) -> str:
     if values.empty or values.isna().any():
@@ -99,6 +128,7 @@ def _canonical_sha256(payload: Mapping[str, object]) -> str:
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
+        allow_nan=False,
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -109,6 +139,114 @@ def _file_sha256(path: Path) -> str:
         for block in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def _canonical_catalog_sha256(payload: Mapping[str, object]) -> str:
+    canonical = {key: value for key, value in payload.items() if key != "catalog_sha256"}
+    return _canonical_sha256(canonical)
+
+
+def f3_evaluation_key_sha256(rows: pd.DataFrame) -> str:
+    missing = set(KEY_COLUMNS).difference(rows.columns)
+    if missing:
+        raise ValueError(f"F3 evidence keys are missing: {sorted(missing)}")
+    if rows.empty:
+        raise ValueError("F3 evidence keys must not be empty")
+    keys = rows.loc[:, KEY_COLUMNS].copy()
+    keys["forecast_kst_dtm"] = pd.to_datetime(
+        keys["forecast_kst_dtm"], errors="raise"
+    )
+    if keys.isna().any().any():
+        raise ValueError("F3 evidence keys must not contain missing values")
+    if keys.duplicated(KEY_COLUMNS).any():
+        raise ValueError("F3 evidence contains duplicate evaluation keys")
+    keys = keys.sort_values(KEY_COLUMNS, kind="stable").reset_index(drop=True)
+    records = [
+        {
+            "target": str(row.target),
+            "fold_id": str(row.fold_id),
+            "forecast_kst_dtm": pd.Timestamp(row.forecast_kst_dtm).isoformat(),
+        }
+        for row in keys.itertuples(index=False)
+    ]
+    return hashlib.sha256(
+        json.dumps(
+            records,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def _load_frozen_f3_catalog(
+    path: Path,
+    trusted_file_sha256: str,
+    contract: V8Contract,
+) -> FrozenF3PolicyCatalog:
+    path = Path(path)
+    if not isinstance(trusted_file_sha256, str) or len(trusted_file_sha256) != 64:
+        raise ValueError("trusted catalog file SHA-256 must be supplied independently")
+    actual_file_sha = _file_sha256(path)
+    if actual_file_sha != trusted_file_sha256:
+        raise ValueError("frozen catalog file SHA-256 mismatch")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    required = {
+        "version",
+        "stage",
+        "history_folds",
+        "allowed_history_role",
+        "policy_count",
+        "f3_evaluation_key_sha256",
+        "policy",
+        "catalog_sha256",
+    }
+    if type(payload) is not dict or set(payload) != required:
+        raise ValueError("frozen catalog payload schema mismatch")
+    if (
+        payload["version"] != "gbdt_v8_f3_policy_catalog_v1"
+        or payload["stage"] != "F3"
+        or payload["history_folds"] != ["F2"]
+        or payload["allowed_history_role"] != "F2_DETECTOR_VALID"
+        or type(payload["policy_count"]) is not int
+        or payload["policy_count"] != 1
+    ):
+        raise ValueError("frozen catalog chronology is invalid")
+    supplied_catalog_sha = payload["catalog_sha256"]
+    if (
+        not isinstance(supplied_catalog_sha, str)
+        or supplied_catalog_sha != _canonical_catalog_sha256(payload)
+    ):
+        raise ValueError("frozen catalog canonical SHA-256 mismatch")
+    key_sha = payload["f3_evaluation_key_sha256"]
+    if not isinstance(key_sha, str) or len(key_sha) != 64:
+        raise ValueError("frozen catalog F3 key fingerprint is invalid")
+    policy_payload = payload["policy"]
+    if type(policy_payload) is not dict:
+        raise ValueError("frozen catalog policy payload must be an object")
+    expected_policy_fields = {
+        "policy_id",
+        "weight",
+        "cap",
+        "coverage",
+        "contract_sha256",
+        "detector_decision_sha256",
+        "survivor_selection_sha256",
+        "allowed_history_role",
+    }
+    if set(policy_payload) != expected_policy_fields:
+        raise ValueError("frozen catalog policy schema mismatch")
+    policy = PolicySpec(**policy_payload)
+    if policy.contract_sha256 != contract.config_sha256:
+        raise ValueError("frozen catalog contract SHA-256 mismatch")
+    # compose_policy_arms performs the frozen weight/cap/coverage/domain checks.
+    return FrozenF3PolicyCatalog(
+        policy=policy,
+        catalog_sha256=supplied_catalog_sha,
+        file_sha256=actual_file_sha,
+        f3_evaluation_key_sha256=key_sha,
+    )
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -177,26 +315,69 @@ def paired_day_block_bootstrap(
     days = tuple(sorted(working["_day"].unique()))
     if not days:
         raise ValueError("bootstrap requires at least one day")
-    day_blocks = {
-        day: working.loc[working["_day"].eq(day)].drop(columns="_day") for day in days
-    }
+    capacity = working["target"].map(CAPACITY_KWH)
+    if capacity.isna().any():
+        raise ValueError("bootstrap target capacity is unknown")
+    actual = pd.to_numeric(working["actual"], errors="raise").to_numpy(dtype=float)
+    prediction_b = pd.to_numeric(
+        working["prediction_b"], errors="raise"
+    ).to_numpy(dtype=float)
+    prediction_d = pd.to_numeric(
+        working["prediction_d"], errors="raise"
+    ).to_numpy(dtype=float)
+    capacity_values = capacity.to_numpy(dtype=float)
+    if not np.isfinite(
+        np.column_stack([actual, prediction_b, prediction_d, capacity_values])
+    ).all():
+        raise ValueError("bootstrap numeric inputs must be finite")
+    working["_official"] = actual >= 0.10 * capacity_values
+    working["_error_b"] = np.abs(prediction_b - actual) / capacity_values
+    working["_error_d"] = np.abs(prediction_d - actual) / capacity_values
+    working["_price_b"] = np.select(
+        [working["_error_b"].le(0.06), working["_error_b"].le(0.08)],
+        [4.0, 3.0],
+        default=0.0,
+    )
+    working["_price_d"] = np.select(
+        [working["_error_d"].le(0.06), working["_error_d"].le(0.08)],
+        [4.0, 3.0],
+        default=0.0,
+    )
+    official = working.loc[working["_official"]].copy()
+    if official.empty:
+        raise ValueError("bootstrap rows contain no official evaluation rows")
+    official["_actual_price_b"] = official["actual"] * official["_price_b"]
+    official["_actual_price_d"] = official["actual"] * official["_price_d"]
+    daily = (
+        official.groupby("_day", sort=True)
+        .agg(
+            official_rows=("actual", "size"),
+            actual_mass=("actual", "sum"),
+            error_b=("_error_b", "sum"),
+            error_d=("_error_d", "sum"),
+            settlement_b=("_actual_price_b", "sum"),
+            settlement_d=("_actual_price_d", "sum"),
+        )
+        .reindex(days, fill_value=0.0)
+    )
+    total_rows_by_day = working.groupby("_day", sort=True).size().reindex(days).to_numpy()
 
     rng = np.random.default_rng(int(seed))
     output: list[dict[str, object]] = []
     for replicate in range(int(repetitions)):
         sampled_indices = rng.integers(0, len(days), size=len(days))
-        sampled = pd.concat(
-            [day_blocks[days[index]] for index in sampled_indices],
-            ignore_index=True,
-        )
-        base = sampled[["target", "actual"]].copy()
-        base["prediction"] = sampled["prediction_b"].to_numpy(dtype=float)
-        external = sampled[["target", "actual"]].copy()
-        external["prediction"] = sampled["prediction_d"].to_numpy(dtype=float)
-        delta = (
-            summarize_official_metrics(external)["official_score"]
-            - summarize_official_metrics(base)["official_score"]
-        )
+        sampled_stats = daily.iloc[sampled_indices].sum(axis=0)
+        official_rows = float(sampled_stats["official_rows"])
+        actual_mass = float(sampled_stats["actual_mass"])
+        if official_rows <= 0.0 or actual_mass <= 0.0:
+            raise ValueError("bootstrap replicate has no valid official score")
+        score_b = 0.5 * (
+            1.0 - float(sampled_stats["error_b"]) / official_rows
+        ) + 0.5 * float(sampled_stats["settlement_b"]) / (4.0 * actual_mass)
+        score_d = 0.5 * (
+            1.0 - float(sampled_stats["error_d"]) / official_rows
+        ) + 0.5 * float(sampled_stats["settlement_d"]) / (4.0 * actual_mass)
+        delta = score_d - score_b
         if not np.isfinite(delta):
             raise ValueError("bootstrap replicate has no valid official score")
         output.append(
@@ -209,7 +390,7 @@ def paired_day_block_bootstrap(
                 "contrast": "D-B",
                 "policy_hash": policy_hash,
                 "sampled_day_count": len(days),
-                "sampled_row_count": len(sampled),
+                "sampled_row_count": int(total_rows_by_day[sampled_indices].sum()),
                 "delta": float(delta),
             }
         )
@@ -234,6 +415,242 @@ def material_opposite(metrics: Mapping[str, float], contract: V8Contract) -> boo
         or values["worst_hard_cohort_delta"]
         <= float(contract.material_opposite["hard_cohort"])
     )
+
+
+def _sort_arm_rows(rows: pd.DataFrame) -> pd.DataFrame:
+    result = rows.copy()
+    result["forecast_kst_dtm"] = pd.to_datetime(
+        result["forecast_kst_dtm"], errors="raise"
+    )
+    return result.sort_values(KEY_COLUMNS, kind="stable").reset_index(drop=True)
+
+
+def _recompose_trusted_arm_rows(
+    raw_f3_arm_rows: pd.DataFrame,
+    catalog: FrozenF3PolicyCatalog,
+    contract: V8Contract,
+) -> pd.DataFrame:
+    required = {*_RAW_CONTEXT_COLUMNS, "arm", "prediction"}
+    missing = required.difference(raw_f3_arm_rows.columns)
+    if missing:
+        raise ValueError(f"trusted raw F3 arm rows are missing: {sorted(missing)}")
+    if raw_f3_arm_rows.empty:
+        raise ValueError("trusted raw F3 arm rows must not be empty")
+    if set(raw_f3_arm_rows["arm"].astype(str)) != set("ABCD"):
+        raise ValueError("trusted raw F3 evidence must contain A/B/C/D arms")
+    if not raw_f3_arm_rows["stage"].eq("F3").all():
+        raise ValueError("trusted raw evidence must contain F3 rows only")
+    if not raw_f3_arm_rows["stage_role"].eq("heldout_confirmation").all():
+        raise ValueError("trusted raw evidence must be held-out confirmation rows")
+    if not raw_f3_arm_rows["target"].eq(contract.target).all():
+        raise ValueError("trusted raw evidence target differs from V8 contract")
+
+    arms: dict[str, pd.DataFrame] = {}
+    for arm in "ABCD":
+        part = _sort_arm_rows(raw_f3_arm_rows.loc[raw_f3_arm_rows["arm"].eq(arm)])
+        if part.duplicated(KEY_COLUMNS).any():
+            raise ValueError(f"trusted raw F3 arm {arm} contains duplicate keys")
+        arms[arm] = part
+    reference_keys = arms["A"][KEY_COLUMNS]
+    for arm in "BCD":
+        if not reference_keys.equals(arms[arm][KEY_COLUMNS]):
+            raise ValueError("trusted raw F3 arm keys are not exactly aligned")
+        left = arms["A"][list(_RAW_CONTEXT_COLUMNS)].copy()
+        right = arms[arm][list(_RAW_CONTEXT_COLUMNS)].copy()
+        if not left.equals(right):
+            raise ValueError("trusted raw F3 arm context is not exactly aligned")
+    key_sha = f3_evaluation_key_sha256(arms["A"])
+    if key_sha != catalog.f3_evaluation_key_sha256:
+        raise ValueError("trusted raw F3 key fingerprint differs from frozen catalog")
+
+    source = arms["A"][list(_RAW_CONTEXT_COLUMNS)].drop(
+        columns=["stage", "stage_role"]
+    )
+    composed = compose_policy_arms(source, catalog.policy)
+    for arm in "ABCD":
+        observed = pd.to_numeric(arms[arm]["prediction"], errors="raise").to_numpy(
+            dtype=float
+        )
+        expected = pd.to_numeric(
+            composed[f"prediction_{arm}"], errors="raise"
+        ).to_numpy(dtype=float)
+        if not np.isfinite(observed).all() or not np.allclose(
+            observed, expected, rtol=0.0, atol=1e-12
+        ):
+            raise ValueError(f"arm {arm} clipped prediction differs from recomputation")
+    capacity = composed["capacity"].to_numpy(dtype=float)
+    predictions = composed[[f"prediction_{arm}" for arm in "ABCD"]].to_numpy(
+        dtype=float
+    )
+    if (predictions < 0.0).any() or (predictions > capacity[:, None]).any():
+        raise ValueError("recomputed arm prediction violates capacity clipping")
+    composed["stage"] = "F3"
+    composed["stage_role"] = "heldout_confirmation"
+    composed["policy_id"] = catalog.policy.policy_id
+    composed["policy_hash"] = catalog.catalog_sha256
+    return composed
+
+
+def _metric_delta(rows: pd.DataFrame, after: str, before: str) -> float:
+    before_frame = rows[["target", "capacity", "actual", before]].rename(
+        columns={before: "prediction"}
+    )
+    after_frame = rows[["target", "capacity", "actual", after]].rename(
+        columns={after: "prediction"}
+    )
+    return float(
+        summarize_official_metrics(after_frame)["official_score"]
+        - summarize_official_metrics(before_frame)["official_score"]
+    )
+
+
+def _worst_hard_cohort_delta(rows: pd.DataFrame) -> float:
+    capacity = rows["capacity"].to_numpy(dtype=float)
+    actual = rows["actual"].to_numpy(dtype=float)
+    anchor = rows["prediction_A"].to_numpy(dtype=float)
+    error = np.abs(anchor - actual) / capacity
+    signed = (anchor - actual) / capacity
+    official = actual >= 0.10 * capacity
+    official_error = pd.Series(error[official])
+    top20_cutoff = (
+        float(official_error.quantile(0.80)) if not official_error.empty else np.inf
+    )
+    cohorts = (
+        official & (signed > 0.08),
+        official & (signed < -0.08),
+        official & (error > 0.07) & (error <= 0.09),
+        official & (error > 0.12),
+        official & (error >= top20_cutoff),
+    )
+    deltas = [
+        _metric_delta(rows.loc[mask], "prediction_D", "prediction_A")
+        for mask in cohorts
+        if bool(mask.any())
+    ]
+    return min(deltas) if deltas else 0.0
+
+
+def recompute_trusted_confirmation_evidence(
+    raw_f3_arm_rows: pd.DataFrame,
+    frozen_catalog_path: Path,
+    trusted_catalog_file_sha256: str,
+    contract: V8Contract,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    catalog = _load_frozen_f3_catalog(
+        frozen_catalog_path, trusted_catalog_file_sha256, contract
+    )
+    rows = _recompose_trusted_arm_rows(raw_f3_arm_rows, catalog, contract)
+    paired = paired_arm_metrics(rows)
+    worst_hard = _worst_hard_cohort_delta(rows)
+    records: list[dict[str, object]] = []
+    for contrast in ("D-A", "D-B"):
+        source = paired.loc[
+            paired["record_type"].eq("CONTRAST")
+            & paired["contrast"].eq(contrast)
+        ].iloc[0]
+        records.append(
+            {
+                "policy_id": catalog.policy.policy_id,
+                "seed": int(contract.bootstrap["seed"]),
+                "stage": "F3",
+                "stage_role": "heldout_confirmation",
+                "policy_hash": catalog.catalog_sha256,
+                "frozen_policy_hash": catalog.catalog_sha256,
+                "duplicate_key_count": 0,
+                "mismatched_arm_key_count": 0,
+                "contrast": contrast,
+                "official_score_delta": float(source["official_score_delta"]),
+                "one_minus_nmae_delta": float(source["one_minus_nmae_delta"]),
+                "ficr_delta": float(source["ficr_delta"]),
+                "worst_hard_cohort_delta": worst_hard,
+                "actual_weighted_migration_net": float(
+                    source["ficr_migration_delta"]
+                ),
+            }
+        )
+    metrics = pd.DataFrame(records)
+    bootstrap_rows = rows[
+        [
+            "target",
+            "forecast_kst_dtm",
+            "actual",
+            "stage",
+            "stage_role",
+            "policy_id",
+            "policy_hash",
+        ]
+    ].copy()
+    bootstrap_rows["prediction_b"] = rows["prediction_B"].to_numpy(dtype=float)
+    bootstrap_rows["prediction_d"] = rows["prediction_D"].to_numpy(dtype=float)
+    bootstrap = paired_day_block_bootstrap(
+        bootstrap_rows,
+        repetitions=int(contract.bootstrap["repetitions"]),
+        seed=int(contract.bootstrap["seed"]),
+    )
+    return metrics, bootstrap
+
+
+def _assert_recomputed_metrics_match(
+    supplied: pd.DataFrame,
+    recomputed: pd.DataFrame,
+) -> None:
+    if set(supplied.columns) != set(recomputed.columns):
+        raise ValueError("supplied confirmation metrics schema differs from recomputed evidence")
+    left = supplied.sort_values("contrast", kind="stable").reset_index(drop=True)
+    right = recomputed.sort_values("contrast", kind="stable").reset_index(drop=True)
+    string_columns = {
+        "policy_id",
+        "stage",
+        "stage_role",
+        "policy_hash",
+        "frozen_policy_hash",
+        "contrast",
+    }
+    for column in left.columns:
+        if column in string_columns:
+            if not left[column].equals(right[column]):
+                raise ValueError(f"supplied {column} differs from frozen catalog evidence")
+        else:
+            observed = pd.to_numeric(left[column], errors="raise").to_numpy(dtype=float)
+            expected = pd.to_numeric(right[column], errors="raise").to_numpy(dtype=float)
+            if not np.allclose(observed, expected, rtol=0.0, atol=1e-12):
+                raise ValueError(
+                    f"supplied {column} differs from internally recomputed evidence"
+                )
+
+
+def _assert_recomputed_bootstrap_match(
+    supplied: pd.DataFrame,
+    recomputed: pd.DataFrame,
+) -> None:
+    required = {
+        "policy_id",
+        "seed",
+        "replicate",
+        "stage",
+        "stage_role",
+        "contrast",
+        "policy_hash",
+        "delta",
+    }
+    if not required.issubset(supplied.columns):
+        raise ValueError("supplied bootstrap schema is incomplete")
+    left = supplied.loc[:, list(required)].sort_values("replicate").reset_index(drop=True)
+    right = recomputed.loc[:, list(required)].sort_values("replicate").reset_index(drop=True)
+    if len(left) != len(right):
+        raise ValueError("supplied bootstrap differs from internally recomputed evidence")
+    for column in required.difference({"delta"}):
+        if not left[column].equals(right[column]):
+            raise ValueError(
+                f"supplied bootstrap {column} differs from frozen raw evidence"
+            )
+    if not np.allclose(
+        left["delta"].to_numpy(dtype=float),
+        right["delta"].to_numpy(dtype=float),
+        rtol=0.0,
+        atol=1e-15,
+    ):
+        raise ValueError("supplied bootstrap differs from internally recomputed evidence")
 
 
 def _validate_confirmation_inputs(
@@ -328,7 +745,7 @@ def _validate_confirmation_inputs(
     )
 
 
-def confirmation_decision(
+def confirmation_gate_from_recomputed_evidence(
     metrics: pd.DataFrame,
     bootstrap: pd.DataFrame,
     contract: V8Contract,
@@ -392,6 +809,44 @@ def confirmation_decision(
         "submission_authorized": False,
         "contract_sha256": contract.config_sha256,
     }
+
+
+def confirmation_decision(
+    metrics: pd.DataFrame,
+    bootstrap: pd.DataFrame,
+    contract: V8Contract,
+    *,
+    raw_f3_arm_rows: pd.DataFrame | None = None,
+    frozen_catalog_path: Path | None = None,
+    trusted_catalog_file_sha256: str | None = None,
+) -> dict[str, object]:
+    """Authorize promotion only from independently bound raw F3 evidence."""
+
+    if (
+        raw_f3_arm_rows is None
+        or frozen_catalog_path is None
+        or trusted_catalog_file_sha256 is None
+    ):
+        raise ValueError(
+            "trusted raw F3 arm rows, frozen catalog, and independent file SHA are required"
+        )
+    recomputed_metrics, recomputed_bootstrap = recompute_trusted_confirmation_evidence(
+        raw_f3_arm_rows,
+        frozen_catalog_path,
+        trusted_catalog_file_sha256,
+        contract,
+    )
+    _assert_recomputed_metrics_match(metrics, recomputed_metrics)
+    _assert_recomputed_bootstrap_match(bootstrap, recomputed_bootstrap)
+    decision = confirmation_gate_from_recomputed_evidence(
+        recomputed_metrics, recomputed_bootstrap, contract
+    )
+    decision["trusted_catalog_file_sha256"] = trusted_catalog_file_sha256
+    decision["raw_f3_evaluation_key_sha256"] = f3_evaluation_key_sha256(
+        raw_f3_arm_rows.loc[raw_f3_arm_rows["arm"].eq("A")]
+    )
+    decision["raw_evidence_recomputed"] = True
+    return decision
 
 
 def execute_phase4_confirmation(
