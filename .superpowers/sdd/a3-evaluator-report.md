@@ -30,6 +30,11 @@ Implemented the G3 Version A family-transfer evaluator and CLI in
   hashes, selection histories, and source atomic evidence in
   `gbdt_g3_version_a_family_metrics.csv`.
 - Preserve replay-only operation when no external transfer survivor exists.
+- Treat missing external artifacts as an expected blocked branch only when the
+  same-family native replay fails; emit catalog-provenance placeholder rows
+  with `family_gate=BLOCKED_REPLAY` and unavailable numeric metrics as NaN.
+- Continue to reject missing or incomplete artifacts for replay-passing
+  families.
 
 ## Tests
 
@@ -39,6 +44,8 @@ Implemented the G3 Version A family-transfer evaluator and CLI in
 - RED observed for missing native replay schema provenance and replay-only
   catalog support.
 - GREEN: `27 passed` in `tests/test_evaluate_g3_external_version_a.py`.
+- Bugfix GREEN: missing failed-family unit/CLI cases; actual A3 CLI emitted six
+  rows including two XGBoost `BLOCKED_REPLAY` transfer placeholders.
 
 ## Integration concern
 

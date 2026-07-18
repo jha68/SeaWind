@@ -1071,6 +1071,92 @@ def test_family_transfer_blocks_external_candidate_when_replay_fails(tmp_path) -
     assert set(transfers["family_gate"]) == {"BLOCKED_REPLAY"}
 
 
+def test_family_transfer_records_missing_failed_family_as_blocked(tmp_path) -> None:
+    candidates, replays, anchors = _family_transfer_frames()
+    catalog = _family_transfer_catalog()
+    candidates = {
+        run_id: frame
+        for run_id, frame in candidates.items()
+        if not run_id.startswith("g3a_xgb_")
+    }
+    configs = {
+        row["run_id"]: {
+            "catalog_sha256": catalog["catalog_sha256"],
+            "selection_sha256": catalog["selection_sha256"],
+            "blocks_by_stage": row["blocks_by_stage"],
+            "selection_history_folds": catalog["selection_history"],
+            "feature_schema_hashes_by_stage": row[
+                "expected_schema_hashes_by_stage"
+            ],
+        }
+        for row in catalog["candidates"]
+        if row["survivor_role"] != "native"
+        and row["family"] == "catboost"
+    }
+    xgb_flags = _exact_replay_flags()
+    xgb_flags["same_training_row_fingerprint"] = False
+
+    paths = evaluate_family_transfer_phase(
+        candidates,
+        replays,
+        anchors,
+        family_transfer_catalog=catalog,
+        candidate_configs=configs,
+        replay_metadata_flags={
+            "catboost": _exact_replay_flags(),
+            "xgboost": xgb_flags,
+        },
+        output_root=tmp_path,
+    )
+
+    metrics = pd.read_csv(paths["family_metrics"])
+    blocked = metrics.loc[
+        metrics["row_type"].eq("family_transfer")
+        & metrics["family"].eq("xgboost")
+    ]
+    assert len(blocked) == 1
+    assert set(blocked["family_gate"]) == {"BLOCKED_REPLAY"}
+    assert blocked["component_delta_vs_actual"].isna().all()
+    assert set(blocked["f2_blocks"]) == {"ecmwf_enfo_g3"}
+    assert set(blocked["selection_sha256"]) == {catalog["selection_sha256"]}
+
+
+def test_family_transfer_rejects_missing_candidate_when_replay_passes(
+    tmp_path,
+) -> None:
+    candidates, replays, anchors = _family_transfer_frames()
+    catalog = _family_transfer_catalog()
+    candidates.pop("g3a_xgb_direct")
+    configs = {
+        row["run_id"]: {
+            "catalog_sha256": catalog["catalog_sha256"],
+            "selection_sha256": catalog["selection_sha256"],
+            "blocks_by_stage": row["blocks_by_stage"],
+            "selection_history_folds": catalog["selection_history"],
+            "feature_schema_hashes_by_stage": row[
+                "expected_schema_hashes_by_stage"
+            ],
+        }
+        for row in catalog["candidates"]
+        if row["survivor_role"] != "native"
+        and row["run_id"] != "g3a_xgb_direct"
+    }
+
+    with pytest.raises(ValueError, match="replay-passing.*g3a_xgb_direct"):
+        evaluate_family_transfer_phase(
+            candidates,
+            replays,
+            anchors,
+            family_transfer_catalog=catalog,
+            candidate_configs=configs,
+            replay_metadata_flags={
+                "catboost": _exact_replay_flags(),
+                "xgboost": _exact_replay_flags(),
+            },
+            output_root=tmp_path,
+        )
+
+
 def test_family_transfer_empty_stage_must_reuse_native_replay_rows(tmp_path) -> None:
     candidates, replays, anchors = _family_transfer_frames()
     catalog = _family_transfer_catalog()
@@ -1238,3 +1324,43 @@ def test_family_transfer_cli_loads_frozen_catalog_and_family_anchors(tmp_path) -
         tmp_path
         / "reports/analysis_runs/gbdt_g3_version_a_family_metrics.csv"
     ).is_file()
+
+    xgb_replay_config = (
+        artifact_root / "g3a_xgb_native_replay" / "candidate_config.json"
+    )
+    replay_payload = json.loads(xgb_replay_config.read_text(encoding="utf-8"))
+    replay_payload["replay_diagnostics"]["same_training_row_fingerprint"] = False
+    xgb_replay_config.write_text(json.dumps(replay_payload), encoding="utf-8")
+    for filename in ("candidate_config.json", "oof_predictions.parquet"):
+        (artifact_root / "g3a_xgb_direct" / filename).unlink()
+    blocked_root = tmp_path / "blocked"
+
+    assert main(
+        [
+            "--phase",
+            "family-transfer",
+            "--catalog",
+            str(catalog_path),
+            "--artifact-root",
+            str(artifact_root),
+            "--cat-anchor-oof",
+            str(anchor_paths["catboost"]),
+            "--xgb-anchor-oof",
+            str(anchor_paths["xgboost"]),
+            "--lgb-anchor-oof",
+            str(anchor_paths["lightgbm"]),
+            "--native-gap",
+            str(gap_path),
+            "--output-root",
+            str(blocked_root),
+        ]
+    ) == 0
+    blocked = pd.read_csv(
+        blocked_root
+        / "reports/analysis_runs/gbdt_g3_version_a_family_metrics.csv"
+    )
+    xgb_transfer = blocked.loc[
+        blocked["run_id"].eq("g3a_xgb_direct")
+    ].iloc[0]
+    assert xgb_transfer["family_gate"] == "BLOCKED_REPLAY"
+    assert pd.isna(xgb_transfer["component_delta_vs_actual"])

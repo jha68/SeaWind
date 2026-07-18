@@ -1463,6 +1463,85 @@ def family_transfer_gate(
     return "PASS"
 
 
+def _replay_failed(state: object) -> bool:
+    value = str(state)
+    return value == "REPLAY_FAILED" or value.startswith("FAIL_")
+
+
+def _blocked_missing_transfer_row(
+    run_id: str,
+    catalog_row: Mapping[str, object],
+    catalog: Mapping[str, object],
+    history: Mapping[str, tuple[str, ...]],
+    replay_state: str,
+) -> dict[str, object]:
+    family = str(catalog_row["family"])
+    blocks = _normalized_stage_map(catalog_row["blocks_by_stage"], run_id)
+    schemas = _normalized_stage_map(
+        catalog_row["expected_schema_hashes_by_stage"], run_id, hashes=True
+    )
+    unavailable = {
+        key: float("nan")
+        for key in (
+            "component_delta_vs_actual",
+            "component_delta_vs_replay",
+            "fixed_slot_delta_vs_actual",
+            "fixed_slot_delta_vs_replay",
+            "component_ficr_delta_vs_actual",
+            "component_ficr_delta_vs_replay",
+            "fixed_slot_ficr_delta_vs_actual",
+            "fixed_slot_ficr_delta_vs_replay",
+            "f2_component_delta_vs_actual",
+            "f3_component_delta_vs_actual",
+            "f2_component_delta_vs_replay",
+            "f3_component_delta_vs_replay",
+            "f2_fixed_slot_delta",
+            "f3_fixed_slot_delta",
+            "f2_fixed_slot_delta_vs_replay",
+            "f3_fixed_slot_delta_vs_replay",
+            "worst_hard_cohort_delta",
+            "component_worst_hard_cohort_delta",
+            "volume_shift",
+            "volume_shift_vs_actual",
+            "volume_shift_vs_replay",
+        )
+    }
+    return {
+        "row_type": "family_transfer",
+        "run_id": run_id,
+        "family": family,
+        "survivor_role": str(catalog_row["survivor_role"]),
+        "anchor_run_id": FAMILY_ANCHORS[family],
+        "replay_run_id": FAMILY_REPLAY_IDS[family],
+        "slot_weight": FAMILY_SLOT_WEIGHTS[family],
+        "catalog_sha256": str(catalog["catalog_sha256"]),
+        "parent_catalog_sha256": str(catalog["parent_catalog_sha256"]),
+        "selection_sha256": str(catalog["selection_sha256"]),
+        "source_atomic_evidence": json.dumps(
+            catalog_row.get("source_atomic_evidence", {}),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ),
+        "replay_state": replay_state,
+        "family_gate": "BLOCKED_REPLAY",
+        "hard_cohort_evidence_complete": False,
+        **unavailable,
+        **{
+            f"{stage.lower()}_blocks": "|".join(blocks[stage])
+            for stage in TRANSFER_STAGES
+        },
+        **{
+            f"{stage.lower()}_schema_hash": str(schemas[stage])
+            for stage in TRANSFER_STAGES
+        },
+        **{
+            f"{stage.lower()}_history_folds": "|".join(history[stage])
+            for stage in TRANSFER_STAGES
+        },
+    }
+
+
 def evaluate_family_transfer_phase(
     candidate_oof: Mapping[str, pd.DataFrame],
     replay_oof: Mapping[str, pd.DataFrame],
@@ -1484,10 +1563,12 @@ def evaluate_family_transfer_phase(
         for run_id, row in catalog_candidates.items()
         if str(row["survivor_role"]) != "native"
     }
-    if set(candidate_oof) != set(external_rows):
-        raise ValueError("family candidate OOF set differs from the frozen catalog")
-    if set(candidate_configs) != set(external_rows):
-        raise ValueError("family candidate configs differ from the frozen catalog")
+    provided = set(candidate_oof)
+    if provided != set(candidate_configs):
+        raise ValueError("family candidate OOF and config sets differ")
+    unexpected = sorted(provided.difference(external_rows))
+    if unexpected:
+        raise ValueError(f"family artifacts are outside the frozen catalog: {unexpected}")
     if set(replay_oof) != {"catboost", "xgboost"}:
         raise ValueError("family transfer requires CatBoost and XGBoost replays")
     if set(replay_metadata_flags) != {"catboost", "xgboost"}:
@@ -1553,8 +1634,35 @@ def evaluate_family_transfer_phase(
                 **diagnostics,
             }
         )
+    missing = sorted(set(external_rows).difference(provided))
+    missing_for_passing_replay = [
+        run_id
+        for run_id in missing
+        if not _replay_failed(
+            replay_diagnostics_by_family[str(external_rows[run_id]["family"])][
+                "replay_state"
+            ]
+        )
+    ]
+    if missing_for_passing_replay:
+        raise ValueError(
+            "replay-passing family is missing frozen artifacts: "
+            f"{missing_for_passing_replay}"
+        )
     for run_id, catalog_row in external_rows.items():
         family = str(catalog_row["family"])
+        replay_state = str(replay_diagnostics_by_family[family]["replay_state"])
+        if run_id not in provided:
+            rows.append(
+                _blocked_missing_transfer_row(
+                    run_id,
+                    catalog_row,
+                    family_transfer_catalog,
+                    history,
+                    replay_state,
+                )
+            )
+            continue
         blocks, schemas = _validate_transfer_provenance(
             run_id,
             catalog_row,
@@ -1628,7 +1736,6 @@ def evaluate_family_transfer_phase(
             "worst_hard_cohort_delta": slot_worst,
             "volume_shift": component_actual["prediction_volume_shift"],
         }
-        replay_state = str(replay_diagnostics_by_family[family]["replay_state"])
         gate = (
             family_transfer_gate(
                 gate_values,
@@ -2013,6 +2120,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         replay_frames: dict[str, pd.DataFrame] = {}
         replay_flags: dict[str, Mapping[str, object]] = {}
         for run_id, row in frozen_candidates.items():
+            if str(row["survivor_role"]) != "native":
+                continue
             run_root = args.artifact_root / run_id
             config = _read_json_object(run_root / "candidate_config.json")
             _validate_config_signature(config, run_id)
@@ -2027,12 +2136,43 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _read_frame(run_root / "oof_predictions.parquet"), gap
             )
             family = str(row["family"])
+            replay_frames[family] = frame
+            replay_flags[family] = _replay_metadata_from_config(config)
+        replay_states = {
+            family: str(
+                family_replay_diagnostics(
+                    replay_frames[family],
+                    anchors[family],
+                    metadata_flags=replay_flags[family],
+                )["replay_state"]
+            )
+            for family in ("catboost", "xgboost")
+        }
+        for run_id, row in frozen_candidates.items():
             if str(row["survivor_role"]) == "native":
-                replay_frames[family] = frame
-                replay_flags[family] = _replay_metadata_from_config(config)
-            else:
-                candidates[run_id] = frame
-                candidate_configs[run_id] = config
+                continue
+            run_root = args.artifact_root / run_id
+            config_path = run_root / "candidate_config.json"
+            oof_path = run_root / "oof_predictions.parquet"
+            available = (config_path.is_file(), oof_path.is_file())
+            family = str(row["family"])
+            if not any(available) and _replay_failed(replay_states[family]):
+                continue
+            if not all(available):
+                raise FileNotFoundError(
+                    f"{run_id}: family transfer artifact is incomplete"
+                )
+            config = _read_json_object(config_path)
+            _validate_config_signature(config, run_id)
+            _validate_transfer_provenance(
+                run_id,
+                row,
+                config,
+                family_catalog,
+                family_history,
+            )
+            candidates[run_id] = attach_native_gap(_read_frame(oof_path), gap)
+            candidate_configs[run_id] = config
         paths = evaluate_family_transfer_phase(
             candidates,
             replay_frames,
