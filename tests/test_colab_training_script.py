@@ -34,6 +34,25 @@ def test_v7_source_selection_is_a_required_colab_input() -> None:
     ) in module.V7_REQUIRED_INPUTS
 
 
+def test_g3_version_a_catalog_is_a_required_colab_input() -> None:
+    module = _load_colab_train()
+
+    assert Path("configs/gbdt_g3_version_a_catalog.json") in module.G3A_REQUIRED_INPUTS
+
+
+def test_g3_version_a_alias_expands_to_phase_command() -> None:
+    module = _load_colab_train()
+
+    assert module.expand_command_alias(["g3a-lgb-atomic"]) == [
+        "python",
+        "train_g3_external_version_a.py",
+        "--phase",
+        "lgb-atomic",
+        "--catalog",
+        "configs/gbdt_g3_version_a_catalog.json",
+    ]
+
+
 def test_v7_payload_packages_configs_external_reports_and_dereferenced_anchors(
     tmp_path, monkeypatch
 ) -> None:
@@ -61,6 +80,11 @@ def test_v7_payload_packages_configs_external_reports_and_dereferenced_anchors(
     (root / "reports" / "analysis_runs" / "gbdt_v7_external_source_selection.csv").write_text(
         "source_id\ngefs\n", encoding="utf-8"
     )
+    for relative in module.G3A_REQUIRED_INPUTS:
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.write_text("{}", encoding="utf-8")
     ensemble = root / "reports" / "artifacts" / "gbdt_weighted_ensemble_v3"
     ensemble.mkdir(parents=True)
     (ensemble / "oof_predictions.csv").write_text("ensemble", encoding="utf-8")

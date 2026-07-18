@@ -54,6 +54,36 @@ V7_REQUIRED_INPUTS = [
     Path("reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv"),
     Path("reports/analysis_runs/gbdt_v7_external_source_selection.csv"),
 ]
+G3A_REQUIRED_INPUTS = [
+    Path("configs/gbdt_g3_version_a_catalog.json"),
+    Path("configs/gbdt_v6_external_data_contract.json"),
+    Path("reports/analysis_runs/gbdt_v6_external_source_audit.csv"),
+]
+G3A_PHASE_ALIASES = {
+    "g3a-lgb-replay": "lgb-replay",
+    "g3a-lgb-atomic": "lgb-atomic",
+    "g3a-lgb-interaction": "lgb-interaction",
+    "g3a-family-transfer": "family-transfer",
+    "g3a-confirm": "confirm",
+}
+
+
+def expand_command_alias(command: list[str]) -> list[str]:
+    if not command or command[0] not in G3A_PHASE_ALIASES:
+        return command
+    if len(command) != 1:
+        raise ValueError(
+            "G3 Version A Colab phase aliases do not accept trailing arguments; "
+            "pass the explicit Python command when run filtering is required."
+        )
+    return [
+        "python",
+        "train_g3_external_version_a.py",
+        "--phase",
+        G3A_PHASE_ALIASES[command[0]],
+        "--catalog",
+        "configs/gbdt_g3_version_a_catalog.json",
+    ]
 
 
 def parse_args() -> argparse.Namespace:
@@ -119,6 +149,7 @@ def parse_args() -> argparse.Namespace:
         args.command = args.command[1:]
     if not args.command:
         args.command = DEFAULT_COMMAND
+    args.command = expand_command_alias(list(args.command))
     return args
 
 
@@ -139,7 +170,7 @@ def ensure_colab_cli() -> None:
 def ensure_required_inputs() -> None:
     missing = [
         str(path)
-        for path in [*REQUIRED_INPUTS, *V7_REQUIRED_INPUTS]
+        for path in [*REQUIRED_INPUTS, *V7_REQUIRED_INPUTS, *G3A_REQUIRED_INPUTS]
         if not (ROOT / path).exists()
     ]
     if missing:
@@ -218,6 +249,8 @@ def create_payload(args: argparse.Namespace) -> Path:
             add_path(tar, ROOT / rel, Path("SeaWind") / rel)
         for rel in V7_REQUIRED_INPUTS:
             add_path(tar, ROOT / rel, Path("SeaWind") / rel)
+        for rel in G3A_REQUIRED_INPUTS:
+            add_path(tar, ROOT / rel, Path("SeaWind") / rel)
         for rel in [Path("open/info.xlsx"), Path("open/data_description.md")]:
             add_path(tar, ROOT / rel, Path("SeaWind") / rel)
 
@@ -266,6 +299,7 @@ def remote_runner_code(config: dict[str, object]) -> str:
             configs_dir = workdir / "configs"
             if configs_dir.exists():
                 candidates.extend(configs_dir.glob("gbdt_v7*.json"))
+                candidates.extend(configs_dir.glob("gbdt_g3_version_a*.json"))
             open_dir = workdir / "open"
             if open_dir.exists():
                 candidates.extend(open_dir.glob("*_submit.csv"))
