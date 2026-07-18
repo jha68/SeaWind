@@ -14,6 +14,7 @@ from train_gbdt_v8_detectors import (
     assemble_detector_frame,
     availability_dependence_decision,
     binary_detector_metrics,
+    build_inference_only_base_feature_bundle,
     detector_calibration_table,
     detector_input_fingerprint,
     detector_evidence_floor,
@@ -22,9 +23,11 @@ from train_gbdt_v8_detectors import (
     fit_factorized_gate,
     fit_joint_gate,
     load_detector_catalog,
+    load_f2_residual_predictions,
     native_detector_features,
     normalize_detector_targets,
     resolve_detector_evidence,
+    read_training_timestamps_only,
     score_detector_operating_points,
     validate_detector_label_frame,
 )
@@ -555,4 +558,101 @@ def test_binary_detector_metrics_and_calibration_are_exact_for_perfect_scores() 
     assert metrics["ece"] == pytest.approx(0.05)
     assert calibration["row_count"].sum() == 4
     assert calibration["positive_rows"].sum() == 2
+
+
+def test_training_timestamp_reader_never_requests_target_columns(monkeypatch, tmp_path: Path) -> None:
+    observed: dict[str, object] = {}
+
+    def guarded_read_csv(path, **kwargs):
+        observed.update(kwargs)
+        if kwargs.get("usecols") != ["kst_dtm"]:
+            raise AssertionError("teacher columns were requested")
+        return pd.DataFrame({"kst_dtm": ["2024-05-01 00:00:00"]})
+
+    monkeypatch.setattr(pd, "read_csv", guarded_read_csv)
+
+    result = read_training_timestamps_only(tmp_path / "train_labels.csv")
+
+    assert observed["usecols"] == ["kst_dtm"]
+    assert list(result) == ["forecast_kst_dtm"]
+
+
+def test_inference_only_bundle_builder_masks_all_training_targets(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import features_gbdt_v2 as feature_module
+
+    train_dir = tmp_path / "open" / "train"
+    train_dir.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "kst_dtm": ["2024-05-01 00:00:00", "2024-08-01 00:00:00"],
+            "kpx_group_1": [111.0, 9111.0],
+            "kpx_group_2": [222.0, 9222.0],
+            "kpx_group_3": [333.0, 9333.0],
+        }
+    ).to_csv(train_dir / "train_labels.csv", index=False)
+
+    def fake_aux_read(path):
+        if Path(path).name == "sample_submission.csv":
+            return pd.DataFrame(
+                {
+                    "forecast_id": [1],
+                    "forecast_kst_dtm": ["2025-01-01 00:00:00"],
+                }
+            )
+        return pd.DataFrame()
+
+    monkeypatch.setattr(feature_module, "read_csv", fake_aux_read)
+    monkeypatch.setattr(feature_module, "load_turbine_info", lambda path: pd.DataFrame())
+
+    def guarded_builder(data_dir, interpolate=False):
+        raw = feature_module.load_raw_data(data_dir)
+        for target in ("kpx_group_1", "kpx_group_2", "kpx_group_3"):
+            assert raw.train_labels[target].isna().all()
+        assert 9333.0 not in raw.train_labels.to_numpy()
+        return raw
+
+    result = build_inference_only_base_feature_bundle(
+        tmp_path,
+        bundle_builder=guarded_builder,
+    )
+
+    assert result.train_labels["kpx_group_3"].isna().all()
+
+
+def test_residual_prediction_loader_pushes_down_f2_filter_and_exact_columns(
+    monkeypatch, tmp_path: Path
+) -> None:
+    observed: dict[str, object] = {}
+
+    def guarded_read_parquet(path, **kwargs):
+        observed.update(kwargs)
+        return pd.DataFrame(
+            {
+                "target": ["kpx_group_3"],
+                "fold_id": ["G3-F2"],
+                "forecast_kst_dtm": pd.to_datetime(["2024-05-01"]),
+                "actual": [3000.0],
+                "anchor_prediction": [5000.0],
+                "delta_cf_raw": [-0.01],
+                "prediction": [4790.0],
+            }
+        )
+
+    monkeypatch.setattr(pd, "read_parquet", guarded_read_parquet)
+
+    result = load_f2_residual_predictions(tmp_path / "oof.parquet")
+
+    assert observed["filters"] == [("stage", "==", "F2")]
+    assert observed["columns"] == [
+        "target",
+        "fold_id",
+        "forecast_kst_dtm",
+        "actual",
+        "anchor_prediction",
+        "delta_cf_raw",
+        "prediction",
+    ]
+    assert len(result) == 1
     assemble_detector_frame,

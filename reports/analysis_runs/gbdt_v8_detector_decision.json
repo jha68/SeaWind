@@ -2,6 +2,22 @@
   "availability_ablation_state": "NOT_RUN_PRIMARY_EVIDENCE_FLOOR_FAILED",
   "catalog_sha256": "af0c311dd6156eb84bd784c7b5234c74fb6ecd5d5577c3c4997290ca4163c113",
   "classifier_fit_count": 12,
+  "closed_path_outcome_reads": {
+    "base_feature_train_label_usecols": [
+      "kst_dtm"
+    ],
+    "f3_matched_label_outcomes": false,
+    "f3_residual_oof_rows": false,
+    "f3_training_label_values": false,
+    "prediction_context_actual_column_read": false,
+    "residual_prediction_parquet_filter": [
+      [
+        "stage",
+        "==",
+        "F2"
+      ]
+    ]
+  },
   "detector_artifact_runs": 4,
   "evidence_floor": {
     "confirmation": {

@@ -792,6 +792,86 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def read_training_timestamps_only(path: Path) -> pd.DataFrame:
+    result = pd.read_csv(
+        Path(path),
+        encoding="utf-8-sig",
+        usecols=["kst_dtm"],
+    ).rename(columns={"kst_dtm": "forecast_kst_dtm"})
+    result["forecast_kst_dtm"] = pd.to_datetime(
+        result["forecast_kst_dtm"], errors="raise"
+    ).astype("datetime64[ns]")
+    if result["forecast_kst_dtm"].duplicated().any():
+        raise ValueError("teacher-blind training timestamps contain duplicates")
+    return result
+
+
+def build_inference_only_base_feature_bundle(
+    root: Path,
+    *,
+    bundle_builder: object | None = None,
+) -> object:
+    import features_gbdt_v2 as feature_module
+
+    builder = bundle_builder or feature_module.build_feature_bundle
+    if not callable(builder):
+        raise ValueError("inference-only bundle builder must be callable")
+    original_loader = feature_module.load_raw_data
+
+    def teacher_blind_raw_loader(data_dir: Path = feature_module.DATA_DIR):
+        data_dir = Path(data_dir)
+        train_dir = data_dir / "train"
+        test_dir = data_dir / "test"
+        train_labels = read_training_timestamps_only(
+            train_dir / "train_labels.csv"
+        )
+        for target in feature_module.TARGET_COLS:
+            train_labels[target] = np.nan
+        sample_submission = feature_module.read_csv(
+            data_dir / "sample_submission.csv"
+        )
+        sample_submission["forecast_kst_dtm"] = pd.to_datetime(
+            sample_submission["forecast_kst_dtm"], errors="raise"
+        ).astype("datetime64[ns]")
+        return feature_module.RawData(
+            train_labels=train_labels,
+            sample_submission=sample_submission,
+            gfs_train=feature_module.read_csv(train_dir / "gfs_train.csv"),
+            ldaps_train=feature_module.read_csv(train_dir / "ldaps_train.csv"),
+            gfs_test=feature_module.read_csv(test_dir / "gfs_test.csv"),
+            ldaps_test=feature_module.read_csv(test_dir / "ldaps_test.csv"),
+            turbine_info=feature_module.load_turbine_info(data_dir / "info.xlsx"),
+        )
+
+    feature_module.load_raw_data = teacher_blind_raw_loader
+    try:
+        return builder(Path(root) / "open", interpolate=False)
+    finally:
+        feature_module.load_raw_data = original_loader
+
+
+def load_f2_residual_predictions(path: Path) -> pd.DataFrame:
+    columns = [
+        "target",
+        "fold_id",
+        "forecast_kst_dtm",
+        "actual",
+        "anchor_prediction",
+        "delta_cf_raw",
+        "prediction",
+    ]
+    result = pd.read_parquet(
+        Path(path),
+        filters=[("stage", "==", "F2")],
+        columns=columns,
+    )
+    return _canonical_detector_input(
+        result,
+        required=columns[3:],
+        label="F2 residual prediction",
+    )
+
+
 def _json_safe(value: object) -> object:
     if isinstance(value, Mapping):
         return {str(key): _json_safe(item) for key, item in value.items()}
@@ -964,13 +1044,68 @@ def _stage_interval(
     ].copy()
 
 
-def _load_detector_frame(root: Path, catalog: DetectorCatalog) -> pd.DataFrame:
+def _build_f2_prediction_context_without_actual(
+    root: Path,
+    contract: object,
+    f2_keys: pd.DataFrame,
+) -> pd.DataFrame:
+    keys = ["target", "fold_id", "forecast_kst_dtm"]
+    expected = f2_keys.loc[:, keys].copy()
+    expected["forecast_kst_dtm"] = pd.to_datetime(
+        expected["forecast_kst_dtm"], errors="raise"
+    ).astype("datetime64[ns]")
+    expected = expected.sort_values(keys, kind="stable").reset_index(drop=True)
+    if expected.duplicated(keys).any():
+        raise ValueError("F2 detector keys are duplicated")
+    role_frames: dict[str, pd.DataFrame] = {}
+    for role, relative in contract.prediction_context_artifacts.items():
+        frame = pd.read_csv(
+            root / relative,
+            encoding="utf-8-sig",
+            usecols=[*keys, "prediction"],
+        )
+        frame["forecast_kst_dtm"] = pd.to_datetime(
+            frame["forecast_kst_dtm"], errors="raise"
+        ).astype("datetime64[ns]")
+        frame = frame.loc[
+            frame["target"].eq(contract.target) & frame["fold_id"].eq("G3-F2")
+        ].sort_values(keys, kind="stable").reset_index(drop=True)
+        if not expected.equals(frame.loc[:, keys]):
+            raise ValueError(f"{role} F2 prediction context keys differ")
+        prediction = pd.to_numeric(frame["prediction"], errors="raise").astype(float)
+        if not np.isfinite(prediction.to_numpy()).all():
+            raise ValueError(f"{role} F2 prediction context must be finite")
+        role_frames[str(role)] = frame
+    result = expected.copy()
+    for role in ("anchor", "cat", "xgb", "lgb"):
+        result[f"{role}_prediction_cf"] = (
+            role_frames[role]["prediction"].to_numpy(dtype=float)
+            / float(contract.capacity_kwh)
+        )
+    family = result[
+        ["cat_prediction_cf", "xgb_prediction_cf", "lgb_prediction_cf"]
+    ].to_numpy(dtype=float)
+    result["family_mean_cf"] = family.mean(axis=1)
+    result["family_std_cf"] = family.std(axis=1, ddof=0)
+    result["family_range_cf"] = family.max(axis=1) - family.min(axis=1)
+    result["cat_minus_xgb_cf"] = result["cat_prediction_cf"] - result["xgb_prediction_cf"]
+    result["cat_minus_lgb_cf"] = result["cat_prediction_cf"] - result["lgb_prediction_cf"]
+    result["xgb_minus_lgb_cf"] = result["xgb_prediction_cf"] - result["lgb_prediction_cf"]
+    result["anchor_minus_family_mean_cf"] = (
+        result["anchor_prediction_cf"] - result["family_mean_cf"]
+    )
+    if tuple(result.columns[3:]) != tuple(contract.prediction_context_columns):
+        raise ValueError("F2 prediction context schema differs from frozen contract")
+    return result
+
+
+def _build_f2_inference_feature_frame(
+    root: Path,
+    catalog: DetectorCatalog,
+    f2_labels: pd.DataFrame,
+) -> pd.DataFrame:
     from train_gbdt_v8_residual_pairs import (
-        ResidualCandidate,
-        build_base_feature_bundle,
-        build_prediction_context,
         load_residual_contract,
-        prepare_residual_candidate_frame,
     )
 
     contract = load_residual_contract(root / "configs" / "gbdt_v8_residual_contract.json")
@@ -986,63 +1121,124 @@ def _load_detector_frame(root: Path, catalog: DetectorCatalog) -> pd.DataFrame:
     candidate_index = contract.external_candidates.index(
         catalog.selected_external_candidate
     )
-    candidate = ResidualCandidate(
-        contract.run_ids[candidate_index + 1],
-        tuple(contract.external_blocks[catalog.selected_external_candidate]),
+    from external_features_gbdt_v6 import load_contract as load_external_contract
+    from g3_external_version_a import G3ACandidate, build_g3a_bundle
+
+    base_bundle = build_inference_only_base_feature_bundle(root)
+    external_contract = load_external_contract(
+        root / "configs" / "gbdt_v6_external_data_contract.json"
     )
-    base_bundle = build_base_feature_bundle(root)
-    context = build_prediction_context(root, contract)
-    feature_frame, feature_columns, lineage = prepare_residual_candidate_frame(
-        root, base_bundle, context, candidate, contract
+    external_blocks = tuple(
+        contract.external_blocks[catalog.selected_external_candidate]
     )
-    expected_feature_columns = (
-        *catalog.native_features[:-2],
-        *catalog.external_physical_features,
+    candidate_bundle = build_g3a_bundle(
+        base_bundle,
+        G3ACandidate(
+            run_id=contract.run_ids[candidate_index + 1],
+            family="lightgbm",
+            blocks=external_blocks,
+        ),
+        external_contract,
     )
-    if feature_columns != expected_feature_columns:
-        raise ValueError("detector source feature schema differs from frozen contract")
-    external_lineage = lineage.loc[
-        lineage["feature"].isin(catalog.external_physical_features)
-    ]
-    if tuple(external_lineage["feature"].astype(str)) != catalog.external_physical_features:
+    audit = getattr(candidate_bundle, "audit", None)
+    if not isinstance(audit, Mapping):
+        raise ValueError("detector feature bundle lacks lineage audit")
+    raw_lineage = audit.get("g3a_feature_lineage")
+    if not isinstance(raw_lineage, list):
+        raise ValueError("detector feature bundle lacks G3A lineage")
+    lineage = pd.DataFrame(raw_lineage)
+    lineage = lineage.loc[
+        lineage["block_id"].astype(str).isin(external_blocks)
+        & ~lineage["feature"].astype(str).isin(contract.excluded_features)
+    ].reset_index(drop=True)
+    if tuple(lineage["feature"].astype(str)) != catalog.external_physical_features:
         raise ValueError("detector external lineage order differs from frozen contract")
-    if not external_lineage["source_lineage"].astype(str).str.startswith(
+    if not lineage["source_lineage"].astype(str).str.startswith(
         "EXTERNAL|EXTERNAL:ecmwf_det"
     ).all():
         raise ValueError("detector external physical lineage is invalid")
 
-    labels = pd.read_parquet(
-        root / "reports" / "analysis_runs" / "gbdt_v8_incremental_residual_help_labels.parquet",
-        filters=[
-            ("candidate", "==", catalog.selected_external_candidate),
-            ("stage", "==", "F2"),
-        ],
+    train = candidate_bundle.x_train[contract.target]
+    base_train = candidate_bundle.base.train_df
+    if len(train) != len(base_train):
+        raise ValueError("detector inference feature rows are misaligned")
+    source_columns = [
+        *contract.native_feature_columns,
+        *catalog.external_physical_features,
+    ]
+    missing = sorted(set(source_columns).difference(train.columns))
+    if missing:
+        raise ValueError(f"detector inference feature bundle lacks columns: {missing}")
+    source = train.loc[:, source_columns].copy()
+    source.insert(
+        0,
+        "forecast_kst_dtm",
+        pd.to_datetime(base_train["forecast_kst_dtm"], errors="raise").astype(
+            "datetime64[ns]"
+        ),
     )
-    labels = validate_detector_label_frame(
-        labels,
-        selected_candidate=catalog.selected_external_candidate,
-    )
-    f2_labels = labels.loc[labels["stage"].eq("F2")].copy()
+    if source["forecast_kst_dtm"].duplicated().any():
+        raise ValueError("detector inference feature timestamps are duplicated")
     keys = ["target", "fold_id", "forecast_kst_dtm"]
-    f2_feature_frame = feature_frame.merge(
-        f2_labels.loc[:, keys], on=keys, how="inner", validate="one_to_one", sort=False
+    f2_keys = f2_labels.loc[:, keys].copy()
+    context = _build_f2_prediction_context_without_actual(root, contract, f2_keys)
+    source = f2_keys.merge(
+        source, on="forecast_kst_dtm", how="left", validate="one_to_one", sort=False
     )
-    if len(f2_feature_frame) != len(f2_labels):
-        raise ValueError("detector F2 feature coverage is incomplete")
+    if source.loc[:, source_columns].isna().all(axis=1).any():
+        raise ValueError("detector F2 inference feature coverage is incomplete")
+    result = context.merge(
+        source,
+        on=keys,
+        how="inner",
+        validate="one_to_one",
+        sort=False,
+    )
+    label_values = f2_labels.loc[:, [*keys, "actual"]].copy()
+    result = result.merge(
+        label_values,
+        on=keys,
+        how="inner",
+        validate="one_to_one",
+        sort=False,
+    )
+    result["anchor_prediction"] = (
+        result["anchor_prediction_cf"] * catalog.capacity_kwh
+    )
+    expected = [
+        *keys,
+        "actual",
+        "anchor_prediction",
+        *contract.native_feature_columns,
+        *contract.prediction_context_columns,
+        *catalog.external_physical_features,
+    ]
+    return result.loc[:, expected].copy()
+
+
+def _load_detector_frame(
+    root: Path,
+    catalog: DetectorCatalog,
+    f2_labels: pd.DataFrame,
+) -> pd.DataFrame:
+    from train_gbdt_v8_residual_pairs import load_residual_contract
+
+    contract = load_residual_contract(root / "configs" / "gbdt_v8_residual_contract.json")
+    feature_frame = _build_f2_inference_feature_frame(root, catalog, f2_labels)
+
     base_run = contract.run_ids[0]
+    candidate_index = contract.external_candidates.index(
+        catalog.selected_external_candidate
+    )
     external_run = contract.run_ids[candidate_index + 1]
-    base_predictions = pd.read_parquet(
+    base_predictions = load_f2_residual_predictions(
         root / "reports" / "artifacts" / base_run / "oof_predictions.parquet"
     )
-    external_predictions = pd.read_parquet(
+    external_predictions = load_f2_residual_predictions(
         root / "reports" / "artifacts" / external_run / "oof_predictions.parquet"
     )
-    base_predictions = base_predictions.loc[base_predictions["stage"].eq("F2")]
-    external_predictions = external_predictions.loc[
-        external_predictions["stage"].eq("F2")
-    ]
     return assemble_detector_frame(
-        f2_feature_frame,
+        feature_frame,
         base_predictions,
         external_predictions,
         f2_labels,
@@ -1091,7 +1287,7 @@ def run_detector_evaluation(root: Path) -> dict[str, object]:
         minimum_days=minimum_days,
     )
 
-    frame = _load_detector_frame(root, catalog)
+    frame = _load_detector_frame(root, catalog, selected_labels)
     train = _stage_interval(frame, catalog.selection_train)
     valid = _stage_interval(frame, catalog.selection_valid)
     if len(train) != 2904 or len(valid) != 1464:
@@ -1295,6 +1491,14 @@ def run_detector_evaluation(root: Path) -> dict[str, object]:
         "f3_metric_used_for_selection": False,
         "f3_model_refit": False,
         "f3_row_scores_created": False,
+        "closed_path_outcome_reads": {
+            "f3_matched_label_outcomes": False,
+            "f3_residual_oof_rows": False,
+            "f3_training_label_values": False,
+            "base_feature_train_label_usecols": ["kst_dtm"],
+            "residual_prediction_parquet_filter": [["stage", "==", "F2"]],
+            "prediction_context_actual_column_read": False,
+        },
         "native_train_input_fingerprint": native_fingerprint,
         "external_train_input_fingerprint": external_fingerprint,
         "external_valid_input_fingerprint": valid_external_fingerprint,

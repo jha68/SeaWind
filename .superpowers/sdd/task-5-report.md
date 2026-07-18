@@ -51,13 +51,13 @@ label-integrity, input-fingerprint, evidence-floor, exact-key assembly, and
 calibration interfaces. Final focused Task 5 GREEN:
 
 ```text
-37 passed, 1 non-blocking sklearn/scipy OptimizeWarning
+40 passed, 1 non-blocking sklearn/scipy OptimizeWarning
 ```
 
 Combined V8 Task 1-5 focused GREEN:
 
 ```text
-135 passed, 1 non-blocking sklearn/scipy OptimizeWarning
+138 passed, 1 non-blocking sklearn/scipy OptimizeWarning
 ```
 
 `python -m py_compile train_gbdt_v8_detectors.py` also passed.
@@ -128,6 +128,15 @@ authorize a frozen deployment detector under the precommitted contract.
 - Actual, residual truth, error/FiCR class, SCADA, raw issue/availability time,
   collection timestamp, absolute calendar lead, stopped-v2, and Open-Meteo
   lineage are forbidden.
+- The closed F2 path reads `train_labels.csv` with
+  `usecols=["kst_dtm"]` only and replaces all target columns with dummy NaN
+  values before weather-feature construction. The feature builder therefore
+  cannot access F3 generation outcomes.
+- Anchor/family prediction-context CSVs are read without `actual`; only keys
+  and forward predictions enter the F2 inference frame.
+- Base-only and external residual Parquets use a pushed-down
+  `stage == F2` filter and an exact seven-column F2 projection. F3 residual
+  rows and actuals are never loaded on the closed path.
 - Ordered key, schema, dtype, and consumed feature-value fingerprints are
   stored in the decision artifact.
 - A full second real run reproduced all six persisted artifact hashes exactly.
@@ -142,7 +151,7 @@ authorize a frozen deployment detector under the precommitted contract.
 | `reports/analysis_runs/gbdt_v8_detector_calibration.csv` | `c5a61f1d49c1ee7bca5751783da4ed2a5d6e8688632fe93b9559f07f0305b7bf` |
 | `reports/analysis_runs/gbdt_v8_common_condition_slices.csv` | `baeb8fe052a128023c9206fb10e55e274a2fb0ba6ffb0df393b6f1e313a5efd8` |
 | `reports/analysis_runs/gbdt_v8_availability_ablation.csv` | `7f0ebf77692deea2d3c49c878c3ab2d2eefcaaefac225ebc53ea43ddec061508` |
-| `reports/analysis_runs/gbdt_v8_detector_decision.json` | `8174dc9fafea1614243e95e6de121be8987b6768c750d5833153b3bf6ab0cea6` |
+| `reports/analysis_runs/gbdt_v8_detector_decision.json` | `3147473cd150ef597523d5b2e3d263b4c7683636071e76fdeac2e034bf950f20` |
 
 The common-condition and availability files contain explicit `NOT_RUN` rows,
 not fabricated evidence. No `_submit.csv` or sample-submission-shaped file was
