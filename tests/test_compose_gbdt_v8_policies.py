@@ -229,6 +229,14 @@ def test_closed_lifecycle_never_loads_f3_and_writes_canonical_empty_artifacts(
                 "phase3_opened": False,
                 "catalog_sha256": "catalog-sha",
                 "phase2_selection_sha256": "selection-sha",
+                "evidence_floor": {
+                    "selection_valid": {
+                        "passed": False,
+                        "positive_rows": 26,
+                        "positive_days": 13,
+                        "population_rows": 1464,
+                    }
+                },
                 "source_artifact_hashes": {"labels": "labels-sha"},
                 "output_artifact_hashes": {"scores": "scores-sha"},
             }
@@ -257,7 +265,10 @@ def test_closed_lifecycle_never_loads_f3_and_writes_canonical_empty_artifacts(
 
     assert decision["execution_state"] == "EXECUTED_NOT_OPENED"
     assert decision["status"] == "NOT_OPENED_NO_SELECTED_DETECTOR"
-    assert decision["closeout_status"] == "CLOSED_UNDETECTABLE_EXTERNAL_HELP"
+    assert decision["closeout_status"] == "CLOSED_INSUFFICIENT_CONFIRMATORY_EVIDENCE"
+    assert decision["closeout_reason"] == "UPSTREAM_F2_POSITIVE_ROW_FLOOR_FAILED"
+    assert decision["upstream_evidence_floor"]["selection_valid"]["positive_rows"] == 26
+    assert decision["upstream_evidence_floor"]["selection_valid"]["passed"] is False
     assert decision["f3_actual_accessed"] is False
     assert decision["evaluated_policy_count"] == 0
     assert decision["policy_catalog_created"] is False

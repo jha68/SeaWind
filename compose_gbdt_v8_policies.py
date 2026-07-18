@@ -495,6 +495,13 @@ def derive_phase3_execution(
         "policy_metrics": _file_sha256(metrics_path),
         "policy_migration": _file_sha256(migration_path),
     }
+    upstream_status = detector.get("status")
+    if upstream_status == "INSUFFICIENT_CONFIRMATORY_EVIDENCE":
+        closeout_status = "CLOSED_INSUFFICIENT_CONFIRMATORY_EVIDENCE"
+        closeout_reason = "UPSTREAM_F2_POSITIVE_ROW_FLOOR_FAILED"
+    else:
+        closeout_status = "CLOSED_UPSTREAM_PHASE2_NOT_OPENED"
+        closeout_reason = "UPSTREAM_DETECTOR_NOT_SELECTED"
     upstream_hashes = {
         "contract_sha256": contract.config_sha256,
         "phase2_survivor_file_sha256": _file_sha256(survivor_path),
@@ -510,7 +517,8 @@ def derive_phase3_execution(
         "phase": "PHASE3",
         "execution_state": "EXECUTED_NOT_OPENED",
         "status": "NOT_OPENED_NO_SELECTED_DETECTOR",
-        "upstream_status": detector.get("status"),
+        "upstream_status": upstream_status,
+        "upstream_evidence_floor": detector.get("evidence_floor", {}),
         "phase3_opened": False,
         "selected_detector": None,
         "evaluated_policy_count": 0,
@@ -519,7 +527,8 @@ def derive_phase3_execution(
         "policy_catalog_created": False,
         "promotion_eligible": False,
         "submission_authorized": False,
-        "closeout_status": "CLOSED_UNDETECTABLE_EXTERNAL_HELP",
+        "closeout_status": closeout_status,
+        "closeout_reason": closeout_reason,
         "upstream_hashes": upstream_hashes,
         "output_artifact_hashes": output_hashes,
     }

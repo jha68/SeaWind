@@ -1,5 +1,6 @@
 {
-  "closeout_status": "CLOSED_UNDETECTABLE_EXTERNAL_HELP",
+  "closeout_reason": "UPSTREAM_F2_POSITIVE_ROW_FLOOR_FAILED",
+  "closeout_status": "CLOSED_INSUFFICIENT_CONFIRMATORY_EVIDENCE",
   "evaluated_policy_count": 0,
   "execution_state": "EXECUTED_NOT_OPENED",
   "f3_actual_accessed": false,
@@ -15,6 +16,17 @@
   "selected_detector": null,
   "status": "NOT_OPENED_NO_SELECTED_DETECTOR",
   "submission_authorized": false,
+  "upstream_evidence_floor": {
+    "confirmation": {
+      "state": "NOT_READ_F2_EVIDENCE_FLOOR_FAILED"
+    },
+    "selection_valid": {
+      "passed": false,
+      "population_rows": 1464,
+      "positive_days": 13,
+      "positive_rows": 26
+    }
+  },
   "upstream_hashes": {
     "contract_sha256": "1827cd6278b937e24fac6dec6114c2b0fc3051b289eb84f96a612032302096b8",
     "detector_catalog_sha256": "af0c311dd6156eb84bd784c7b5234c74fb6ecd5d5577c3c4997290ca4163c113",
