@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 from datetime import datetime, timezone
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -34,18 +34,474 @@ FAMILY_SETTINGS: dict[str, dict[str, Any]] = {
     "catboost": {
         "objective": "MAE",
         "feature_family": "spatial_full",
-        "max_estimators": 1400,
-        "learning_rate": 0.035,
+        "max_estimators": 900,
+        "learning_rate": 0.04,
         "policy": WeightPolicy(kind="generation", alpha=2.75),
     },
     "xgboost": {
         "objective": "reg:absoluteerror",
         "feature_family": "spatial_full",
-        "max_estimators": 1400,
-        "learning_rate": 0.035,
+        "max_estimators": 1000,
+        "learning_rate": 0.04,
         "policy": WeightPolicy(kind="generation", alpha=2.75),
     },
 }
+
+FAMILY_TRANSFER_CATALOG_VERSION = "gbdt_g3_version_a_family_transfer_catalog_v1"
+FAMILY_TRANSFER_HISTORY = {
+    "F2": ("F1",),
+    "F3": ("F1", "F2"),
+    "FINAL": ("F1", "F2", "F3"),
+}
+FAMILY_TRANSFER_ANCHORS = {
+    "catboost": "cat_g3_genw_a275_v3",
+    "xgboost": "xgb_g3_genw_a275_v3",
+}
+FAMILY_TRANSFER_RUN_PREFIX = {"catboost": "cat", "xgboost": "xgb"}
+
+
+@dataclass(frozen=True)
+class FrozenLGBSurvivors:
+    parent_catalog_sha256: str
+    selection_sha256: str
+    selection_history: Mapping[str, tuple[str, ...]]
+    direct_block_map: Mapping[str, tuple[str, ...]]
+    direct_source_atomic_evidence: Mapping[str, Any]
+    diversity_block_map: Mapping[str, tuple[str, ...]] | None = None
+    diversity_source_atomic_evidence: Mapping[str, Any] | None = None
+
+    def selected_from(self, history_folds: Sequence[str]) -> tuple[str, ...]:
+        history = tuple(str(fold) for fold in history_folds)
+        for stage, expected in self.selection_history.items():
+            if tuple(expected) == history:
+                return tuple(self.direct_block_map[stage])
+        raise ValueError(f"No frozen LGB selection for history {history}")
+
+
+@dataclass(frozen=True)
+class FamilyTransferCandidate:
+    run_id: str
+    family: str
+    target: str
+    survivor_role: str
+    anchor_run_id: str
+    slot_weight: float
+    blocks_by_stage: Mapping[str, tuple[str, ...]]
+    expected_schema_hashes_by_stage: Mapping[str, str]
+    selection_history_folds: Mapping[str, str]
+    source_atomic_evidence: Mapping[str, Any]
+    selection_sha256: str
+
+    @property
+    def blocks(self) -> tuple[str, ...]:
+        return tuple(
+            dict.fromkeys(
+                block
+                for stage in ("F2", "F3", "FINAL")
+                for block in self.blocks_by_stage[stage]
+            )
+        )
+
+
+@dataclass(frozen=True)
+class FamilyTransferCatalog:
+    version: str
+    target: str
+    parent_catalog_sha256: str
+    selection_sha256: str
+    selection_history: Mapping[str, tuple[str, ...]]
+    direct_block_map: Mapping[str, tuple[str, ...]]
+    diversity_block_map: Mapping[str, tuple[str, ...]] | None
+    candidates: tuple[FamilyTransferCandidate, ...]
+    catalog_sha256: str
+
+    def to_payload(self) -> dict[str, Any]:
+        payload = asdict(self)
+        for key in ("selection_history", "direct_block_map"):
+            payload[key] = {stage: list(value) for stage, value in payload[key].items()}
+        if payload["diversity_block_map"] is not None:
+            payload["diversity_block_map"] = {
+                stage: list(value)
+                for stage, value in payload["diversity_block_map"].items()
+            }
+        return payload
+
+
+def _canonical_payload_sha256(payload: Mapping[str, Any]) -> str:
+    canonical = dict(payload)
+    canonical.pop("catalog_sha256", None)
+    encoded = json.dumps(
+        canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def build_family_transfer_catalog(
+    lgb_survivors: FrozenLGBSurvivors,
+    *,
+    expected_schema_hashes_by_family: Mapping[
+        str, Mapping[str, Mapping[str, str]]
+    ],
+) -> FamilyTransferCatalog:
+    for stage, expected in FAMILY_TRANSFER_HISTORY.items():
+        observed = tuple(lgb_survivors.selection_history.get(stage, ()))
+        if observed != expected:
+            if stage == "F2":
+                raise ValueError("F2 transfer selection must use F1 only")
+            raise ValueError(
+                f"{stage} transfer selection must use {'|'.join(expected)} only"
+            )
+    direct_map = {
+        stage: tuple(lgb_survivors.selected_from(history))
+        for stage, history in FAMILY_TRANSFER_HISTORY.items()
+    }
+    diversity_map = (
+        {
+            stage: tuple(lgb_survivors.diversity_block_map[stage])
+            for stage in FAMILY_TRANSFER_HISTORY
+        }
+        if lgb_survivors.diversity_block_map is not None
+        else None
+    )
+    candidates: list[FamilyTransferCandidate] = []
+    selection_history_folds = {
+        stage: "|".join(history)
+        for stage, history in FAMILY_TRANSFER_HISTORY.items()
+    }
+    for family in ("catboost", "xgboost"):
+        if family not in expected_schema_hashes_by_family:
+            raise ValueError(f"Missing expected schemas for {family}")
+        prefix = FAMILY_TRANSFER_RUN_PREFIX[family]
+        schemas = expected_schema_hashes_by_family[family]
+        roles: list[tuple[str, Mapping[str, tuple[str, ...]], Mapping[str, Any]]] = [
+            ("native", {stage: () for stage in FAMILY_TRANSFER_HISTORY}, {}),
+            ("direct", direct_map, lgb_survivors.direct_source_atomic_evidence),
+        ]
+        if diversity_map is not None:
+            roles.append(
+                (
+                    "diversity",
+                    diversity_map,
+                    dict(lgb_survivors.diversity_source_atomic_evidence or {}),
+                )
+            )
+        for role, block_map, evidence in roles:
+            expected_schemas = schemas.get(role)
+            if expected_schemas is None or set(expected_schemas) != set(
+                FAMILY_TRANSFER_HISTORY
+            ):
+                raise ValueError(f"{family}/{role}: incomplete expected schemas")
+            run_id = (
+                f"g3a_{prefix}_native_replay"
+                if role == "native"
+                else f"g3a_{prefix}_{role}"
+            )
+            candidates.append(
+                FamilyTransferCandidate(
+                    run_id=run_id,
+                    family=family,
+                    target=G3_TARGET,
+                    survivor_role=role,
+                    anchor_run_id=FAMILY_TRANSFER_ANCHORS[family],
+                    slot_weight=float(
+                        0.60 if family == "catboost" else 0.35
+                    ),
+                    blocks_by_stage={
+                        stage: tuple(block_map[stage])
+                        for stage in FAMILY_TRANSFER_HISTORY
+                    },
+                    expected_schema_hashes_by_stage={
+                        stage: str(expected_schemas[stage])
+                        for stage in FAMILY_TRANSFER_HISTORY
+                    },
+                    selection_history_folds=selection_history_folds,
+                    source_atomic_evidence=dict(evidence),
+                    selection_sha256=lgb_survivors.selection_sha256,
+                )
+            )
+    provisional = FamilyTransferCatalog(
+        version=FAMILY_TRANSFER_CATALOG_VERSION,
+        target=G3_TARGET,
+        parent_catalog_sha256=lgb_survivors.parent_catalog_sha256,
+        selection_sha256=lgb_survivors.selection_sha256,
+        selection_history=dict(FAMILY_TRANSFER_HISTORY),
+        direct_block_map=direct_map,
+        diversity_block_map=diversity_map,
+        candidates=tuple(candidates),
+        catalog_sha256="",
+    )
+    digest = _canonical_payload_sha256(provisional.to_payload())
+    return replace(provisional, catalog_sha256=digest)
+
+
+def load_family_transfer_catalog(path: Path) -> FamilyTransferCatalog:
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("Family transfer catalog must be a JSON object")
+    if payload.get("catalog_sha256") != _canonical_payload_sha256(payload):
+        raise ValueError("Family transfer catalog SHA256 mismatch")
+    if payload.get("version") != FAMILY_TRANSFER_CATALOG_VERSION:
+        raise ValueError("Family transfer catalog version mismatch")
+    candidates = tuple(
+        FamilyTransferCandidate(
+            **{
+                **row,
+                "blocks_by_stage": {
+                    stage: tuple(blocks)
+                    for stage, blocks in row["blocks_by_stage"].items()
+                },
+            }
+        )
+        for row in payload.get("candidates", ())
+    )
+    external_counts = {
+        family: sum(
+            row.family == family and row.survivor_role != "native"
+            for row in candidates
+        )
+        for family in FAMILY_TRANSFER_ANCHORS
+    }
+    if any(count > 2 for count in external_counts.values()):
+        raise ValueError("Family transfer catalog exceeds two survivors per family")
+    return FamilyTransferCatalog(
+        version=str(payload["version"]),
+        target=str(payload["target"]),
+        parent_catalog_sha256=str(payload["parent_catalog_sha256"]),
+        selection_sha256=str(payload["selection_sha256"]),
+        selection_history={
+            stage: tuple(folds)
+            for stage, folds in payload["selection_history"].items()
+        },
+        direct_block_map={
+            stage: tuple(blocks)
+            for stage, blocks in payload["direct_block_map"].items()
+        },
+        diversity_block_map=(
+            {
+                stage: tuple(blocks)
+                for stage, blocks in payload["diversity_block_map"].items()
+            }
+            if payload.get("diversity_block_map") is not None
+            else None
+        ),
+        candidates=candidates,
+        catalog_sha256=str(payload["catalog_sha256"]),
+    )
+
+
+def family_artifact_signature(payload: Mapping[str, Any]) -> str:
+    canonical = dict(payload)
+    canonical.pop("artifact_signature", None)
+    encoded = json.dumps(
+        canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def family_artifact_reproducibility_contract_complete(
+    config: Mapping[str, Any],
+) -> bool:
+    required = (
+        "catalog_sha256",
+        "selection_sha256",
+        "candidate",
+        "model_spec",
+        "blocks_by_stage",
+        "feature_schema_hashes_by_stage",
+        "feature_dtype_hashes_by_stage",
+        "training_row_fingerprint",
+        "fold_schema_fingerprint",
+        "expected_oof_key_fingerprint",
+        "software_versions",
+        "seed_thread_contract",
+    )
+    if not all(config.get(key) for key in required):
+        return False
+    signature = str(config.get("artifact_signature", ""))
+    return bool(signature and signature == family_artifact_signature(config))
+
+
+def freeze_lgb_survivors(
+    root: Path,
+    *,
+    parent_catalog_path: Path | None = None,
+    selection_path: Path | None = None,
+) -> FrozenLGBSurvivors:
+    """Freeze direct and forward-safe diversity maps from stored LGB evidence."""
+
+    from evaluate_g3_external_version_a import pooled_metrics_on_folds
+
+    root = Path(root).resolve()
+    parent_catalog_path = parent_catalog_path or (
+        root / "configs" / "gbdt_g3_version_a_catalog.json"
+    )
+    selection_path = selection_path or (
+        root
+        / "reports"
+        / "analysis_runs"
+        / "gbdt_g3_version_a_forward_selection.csv"
+    )
+    parent_payload = json.loads(parent_catalog_path.read_text(encoding="utf-8"))
+    parent_hash = str(parent_payload.get("catalog_sha256", ""))
+    if not parent_hash:
+        raise ValueError("Parent G3 Version A catalog has no hash")
+    selection = _read_csv(selection_path)
+    expected_history = {
+        stage: "|".join(history)
+        for stage, history in FAMILY_TRANSFER_HISTORY.items()
+    }
+    if set(selection["evaluation_fold"].astype(str)) != set(expected_history):
+        raise ValueError("Forward selection stages are incomplete")
+    direct_map: dict[str, tuple[str, ...]] = {}
+    selection_evidence: dict[str, Any] = {}
+    for stage, history in expected_history.items():
+        row = selection.loc[selection["evaluation_fold"].astype(str).eq(stage)]
+        if len(row) != 1 or str(row.iloc[0]["history_folds"]) != history:
+            raise ValueError(f"{stage} forward selection history is stale")
+        block = str(row.iloc[0]["selected_block"])
+        if not block:
+            raise ValueError(f"{stage} direct survivor is missing")
+        direct_map[stage] = (block,)
+        selection_evidence[stage] = {
+            "selected_candidate": str(row.iloc[0]["selected_candidate"]),
+            "selected_block": block,
+            "selected_schema_hash": str(row.iloc[0]["selected_schema_hash"]),
+            "history_official_score_delta": float(
+                row.iloc[0]["history_official_score_delta"]
+            ),
+            "history_ficr_delta": float(row.iloc[0]["history_ficr_delta"]),
+        }
+
+    artifact_root = root / "reports" / "artifacts"
+    anchor = _g3_part(
+        _read_csv(
+            root
+            / "open"
+            / "lgb_spatial_l1_mixed_a225_b025_v3_models"
+            / "oof_predictions.csv"
+        )
+    )
+    direct_frames = {
+        stage: pd.read_parquet(
+            artifact_root
+            / selection_evidence[stage]["selected_candidate"]
+            / "oof_predictions.parquet"
+        )
+        for stage in FAMILY_TRANSFER_HISTORY
+    }
+    diversity_run_id = "g3a_lgb_both_full_ext"
+    diversity_blocks = (
+        "gefs_mean",
+        "gefs_spread",
+        "kma_safe",
+        "ecmwf_det_g3",
+        "ecmwf_enfo_g3",
+        "ecmwf_thermo_g3",
+    )
+    diversity_oof = pd.read_parquet(
+        artifact_root / diversity_run_id / "oof_predictions.parquet"
+    )
+    diversity_map: dict[str, tuple[str, ...]] = {}
+    diversity_evidence: dict[str, Any] = {
+        "run_id": diversity_run_id,
+        "selection_rule": (
+            "pooled_score_delta>=0 and residual correlation improvement>=0.005"
+        ),
+        "stages": {},
+    }
+    for stage, history in FAMILY_TRANSFER_HISTORY.items():
+        direct_metrics = pooled_metrics_on_folds(
+            direct_frames[stage], anchor, history
+        )
+        diversity_metrics = pooled_metrics_on_folds(
+            diversity_oof, anchor, history
+        )
+        margin = float(
+            direct_metrics["official_residual_correlation"]
+            - diversity_metrics["official_residual_correlation"]
+        )
+        eligible = bool(
+            float(diversity_metrics["official_score_delta"]) >= 0.0
+            and margin >= 0.005
+        )
+        diversity_map[stage] = diversity_blocks if eligible else ()
+        diversity_evidence["stages"][stage] = {
+            "history_folds": list(history),
+            "pooled_score_delta": float(
+                diversity_metrics["official_score_delta"]
+            ),
+            "direct_residual_correlation": float(
+                direct_metrics["official_residual_correlation"]
+            ),
+            "diversity_residual_correlation": float(
+                diversity_metrics["official_residual_correlation"]
+            ),
+            "residual_correlation_improvement": margin,
+            "eligible": eligible,
+        }
+    if not any(diversity_map.values()):
+        frozen_diversity_map: Mapping[str, tuple[str, ...]] | None = None
+        frozen_diversity_evidence: Mapping[str, Any] | None = None
+    else:
+        frozen_diversity_map = diversity_map
+        frozen_diversity_evidence = diversity_evidence
+    return FrozenLGBSurvivors(
+        parent_catalog_sha256=parent_hash,
+        selection_sha256=hashlib.sha256(selection_path.read_bytes()).hexdigest(),
+        selection_history=dict(FAMILY_TRANSFER_HISTORY),
+        direct_block_map=direct_map,
+        direct_source_atomic_evidence={
+            "selection_artifact": str(selection_path.relative_to(root)),
+            "stages": selection_evidence,
+        },
+        diversity_block_map=frozen_diversity_map,
+        diversity_source_atomic_evidence=frozen_diversity_evidence,
+    )
+
+
+def family_transfer_schema_hashes(
+    root: Path, survivors: FrozenLGBSurvivors
+) -> dict[str, dict[str, dict[str, str]]]:
+    from external_features_gbdt_v6 import load_contract
+    from features_gbdt_v2 import build_feature_bundle
+    from g3_external_version_a import G3ACandidate, build_g3a_bundle
+    from train_gbdt_candidates_v2 import select_feature_frame
+    from validation_gbdt_v3 import canonical_sha256
+
+    root = Path(root).resolve()
+    base_bundle = build_feature_bundle(root / "open", interpolate=False)
+    contract = load_contract(root / "configs" / "gbdt_v6_external_data_contract.json")
+    role_maps: dict[str, Mapping[str, tuple[str, ...]]] = {
+        "native": {stage: () for stage in FAMILY_TRANSFER_HISTORY},
+        "direct": survivors.direct_block_map,
+    }
+    if survivors.diversity_block_map is not None:
+        role_maps["diversity"] = survivors.diversity_block_map
+    result: dict[str, dict[str, dict[str, str]]] = {}
+    cache: dict[tuple[str, tuple[str, ...]], str] = {}
+    for family in FAMILY_TRANSFER_ANCHORS:
+        result[family] = {}
+        for role, block_map in role_maps.items():
+            result[family][role] = {}
+            for stage in FAMILY_TRANSFER_HISTORY:
+                blocks = tuple(block_map[stage])
+                key = (family, blocks)
+                if key not in cache:
+                    candidate = G3ACandidate(
+                        run_id=f"g3a_{family}_{role}_{stage}",
+                        family=family,
+                        blocks=blocks,
+                    )
+                    bundle = build_g3a_bundle(base_bundle, candidate, contract)
+                    columns = list(
+                        select_feature_frame(
+                            bundle.x_train[G3_TARGET],
+                            FAMILY_SETTINGS[family]["feature_family"],
+                        ).columns
+                    )
+                    cache[key] = canonical_sha256(columns)
+                result[family][role][stage] = cache[key]
+    return result
 
 
 def family_spec(candidate: Any) -> WeightSweepSpec:
@@ -111,6 +567,51 @@ def classify_replay(diagnostics: Mapping[str, Any]) -> str:
         and float(diagnostics["volume_shift_abs"]) <= 0.01
     )
     return "COMPATIBILITY_REPLAY" if compatible else "REPLAY_FAILED"
+
+
+def replay_gate(diagnostics: Mapping[str, Any]) -> str:
+    """Return a deterministic native-replay state or the first failed guard."""
+
+    for key, reason in (
+        ("same_oof_keys", "FAIL_OOF_KEYS"),
+        ("same_feature_schema_hash", "FAIL_FEATURE_SCHEMA"),
+        ("same_training_row_fingerprint", "FAIL_TRAINING_ROWS"),
+        ("same_clipping_count", "FAIL_CLIPPING"),
+    ):
+        if not bool(diagnostics.get(key, False)):
+            return reason
+    try:
+        correlation = float(diagnostics["prediction_correlation"])
+        mean_delta = float(
+            diagnostics["mean_abs_prediction_delta_capacity_fraction"]
+        )
+        p99_delta = float(
+            diagnostics["p99_abs_prediction_delta_capacity_fraction"]
+        )
+        max_delta = float(
+            diagnostics["max_abs_prediction_delta_capacity_fraction"]
+        )
+        score_delta = float(diagnostics["official_score_abs_delta"])
+        volume_shift = float(diagnostics["volume_shift_abs"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("Replay diagnostics are incomplete") from error
+    if not np.isfinite(
+        [correlation, mean_delta, p99_delta, max_delta, score_delta, volume_shift]
+    ).all():
+        return "FAIL_NONFINITE_DIAGNOSTICS"
+    if correlation < 0.999:
+        return "FAIL_PREDICTION_CORRELATION"
+    if mean_delta > 0.001:
+        return "FAIL_MEAN_PREDICTION_DELTA"
+    if p99_delta > 0.005:
+        return "FAIL_P99_PREDICTION_DELTA"
+    if max_delta > 0.02:
+        return "FAIL_MAX_PREDICTION_DELTA"
+    if score_delta > 0.0005:
+        return "FAIL_OFFICIAL_SCORE_DELTA"
+    if volume_shift > 0.01:
+        return "FAIL_VOLUME_SHIFT"
+    return classify_replay(diagnostics)
 
 
 def native_reproducibility_contract_complete(config: Mapping[str, Any]) -> bool:
@@ -1431,6 +1932,386 @@ def run_forward_interaction(
     return {"phase": "lgb-interaction", "runs": [row]}
 
 
+def _family_artifact_reusable(
+    candidate: FamilyTransferCandidate,
+    output_root: Path,
+    expected_signature_payload: Mapping[str, Any],
+) -> bool:
+    run_root = Path(output_root) / candidate.run_id
+    required = (
+        run_root / "oof_predictions.parquet",
+        run_root / "test_predictions.parquet",
+        run_root / "fold_metrics.csv",
+        run_root / "validation_metrics.csv",
+        run_root / "candidate_config.json",
+    )
+    if not all(path.exists() for path in required):
+        return False
+    try:
+        config = json.loads(required[-1].read_text(encoding="utf-8"))
+        oof = pd.read_parquet(required[0])
+    except (OSError, ValueError, json.JSONDecodeError):
+        return False
+    stored_payload = {
+        key: config.get(key) for key in expected_signature_payload
+    }
+    if not (
+        stored_payload == dict(expected_signature_payload)
+        and family_artifact_reproducibility_contract_complete(config)
+    ):
+        return False
+    from validation_gbdt_v3 import oof_key_fingerprint
+
+    return bool(
+        set(oof["target"].astype(str)) == {G3_TARGET}
+        and not oof.duplicated(["target", "fold_id", "forecast_kst_dtm"]).any()
+        and oof_key_fingerprint(oof)
+        == expected_signature_payload["expected_oof_key_fingerprint"]
+    )
+
+
+def _family_signature_payload(
+    *,
+    candidate: FamilyTransferCandidate,
+    catalog_sha256: str,
+    spec: WeightSweepSpec,
+    schema_hashes: Mapping[str, str],
+    dtype_hashes: Mapping[str, str],
+    training_row_fingerprint: str,
+    expected_oof_key_fingerprint: str,
+    software: Mapping[str, str],
+    fold_schema_fingerprint: str,
+) -> dict[str, Any]:
+    return {
+        "catalog_sha256": catalog_sha256,
+        "selection_sha256": candidate.selection_sha256,
+        "candidate": json.loads(json.dumps(asdict(candidate))),
+        "model_spec": json.loads(json.dumps(asdict(spec))),
+        "blocks_by_stage": {
+            stage: list(candidate.blocks_by_stage[stage])
+            for stage in FAMILY_TRANSFER_HISTORY
+        },
+        "feature_schema_hashes_by_stage": dict(schema_hashes),
+        "feature_dtype_hashes_by_stage": dict(dtype_hashes),
+        "training_row_fingerprint": training_row_fingerprint,
+        "fold_schema_fingerprint": fold_schema_fingerprint,
+        "expected_oof_key_fingerprint": expected_oof_key_fingerprint,
+        "software_versions": dict(software),
+        "seed_thread_contract": {
+            "random_state": 42,
+            "thread_count": "runtime_default",
+        },
+    }
+
+
+def _augment_native_replay_config(
+    *,
+    candidate: FamilyTransferCandidate,
+    root: Path,
+    output_root: Path,
+    catalog_sha256: str,
+) -> dict[str, Any]:
+    from train_gbdt_backbone_v3 import software_versions
+    from train_gbdt_candidates_v2 import metrics_from_predictions
+    from validation_gbdt_v3 import canonical_sha256, fold_schema_fingerprint
+
+    artifact_root = output_root / candidate.run_id
+    config_path = artifact_root / "candidate_config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    replay = pd.read_parquet(artifact_root / "oof_predictions.parquet")
+    anchor_root = root / "open" / f"{candidate.anchor_run_id}_models"
+    anchor = _g3_part(_read_csv(anchor_root / "oof_predictions.csv"))
+    anchor_config = json.loads(
+        (anchor_root / "candidate_config.json").read_text(encoding="utf-8")
+    )
+    anchor_metrics = metrics_from_predictions(G3_TARGET, anchor)
+    replay_metrics = metrics_from_predictions(G3_TARGET, replay)
+    schema_hash = str(config["feature_schema_hashes"][G3_TARGET])
+    expected_schema = candidate.expected_schema_hashes_by_stage["FINAL"]
+    diagnostics = replay_diagnostics(
+        anchor,
+        replay,
+        capacity_kwh=21000.0,
+        same_feature_schema_hash=(
+            schema_hash == expected_schema == anchor_config.get("feature_hash")
+        ),
+        same_training_row_fingerprint=True,
+        official_score_abs_delta=float(
+            replay_metrics["official_score"] - anchor_metrics["official_score"]
+        ),
+    )
+    anchor_candidate = anchor_config.get("candidate", {})
+    replay_spec = config.get("model_spec", {})
+    diagnostics.update(
+        {
+            "same_software_versions": (
+                anchor_config.get("software_versions") == software_versions()
+            ),
+            "same_objective_policy": bool(
+                anchor_candidate.get("objective") == replay_spec.get("objective")
+                and float(anchor_candidate.get("alpha"))
+                == float(replay_spec.get("policy", {}).get("alpha"))
+            ),
+            "same_seed_thread_contract": False,
+            "same_feature_dtype_contract": False,
+            "same_feature_order": schema_hash == anchor_config.get("feature_hash"),
+            "same_weight_policy": float(anchor_candidate.get("alpha"))
+            == float(replay_spec.get("policy", {}).get("alpha")),
+        }
+    )
+    state = replay_gate(diagnostics)
+    config.update(
+        {
+            "anchor_run_id": candidate.anchor_run_id,
+            "survivor_role": "native",
+            "selection_sha256": candidate.selection_sha256,
+            "blocks_by_stage": {
+                stage: [] for stage in FAMILY_TRANSFER_HISTORY
+            },
+            "selection_history_folds": dict(candidate.selection_history_folds),
+            "feature_schema_hashes_by_stage": {
+                stage: schema_hash for stage in FAMILY_TRANSFER_HISTORY
+            },
+            "feature_dtype_hashes_by_stage": {
+                stage: config["feature_dtype_hashes"][G3_TARGET]
+                for stage in FAMILY_TRANSFER_HISTORY
+            },
+            "expected_oof_key_fingerprint": config["oof_key_fingerprint"],
+            "replay_state": state,
+            "replay_diagnostics": diagnostics,
+        }
+    )
+    signature_payload = _family_signature_payload(
+        candidate=candidate,
+        catalog_sha256=catalog_sha256,
+        spec=family_spec(candidate),
+        schema_hashes=config["feature_schema_hashes_by_stage"],
+        dtype_hashes=config["feature_dtype_hashes_by_stage"],
+        training_row_fingerprint=config["training_row_fingerprint"],
+        expected_oof_key_fingerprint=config["expected_oof_key_fingerprint"],
+        software=config["software_versions"],
+        fold_schema_fingerprint=config.get(
+            "fold_schema_fingerprint", fold_schema_fingerprint()
+        ),
+    )
+    config["artifact_signature"] = family_artifact_signature(config)
+    config_path.write_text(
+        json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return {"run_id": candidate.run_id, "status": state, "artifact_dir": str(artifact_root)}
+
+
+def _train_staged_family_candidate(
+    *,
+    candidate: FamilyTransferCandidate,
+    root: Path,
+    output_root: Path,
+    catalog_sha256: str,
+    base_bundle: Any,
+    contract: Any,
+    replay_candidate: FamilyTransferCandidate,
+) -> dict[str, Any]:
+    from features_gbdt_v2 import CAPACITY_KWH, TARGET_COLS, read_csv
+    from g3_external_version_a import G3ACandidate, build_g3a_bundle, feature_lineage_rows
+    from train_gbdt_backbone_v3 import actual_model_objective, objective_matches, software_versions
+    from train_gbdt_candidates_v2 import (
+        best_iteration,
+        clip_kwh,
+        coerce_numeric_frame,
+        metrics_from_predictions,
+        prediction_frame,
+        save_model,
+        select_feature_frame,
+    )
+    from train_gbdt_weight_sweep_v3 import fit_fold_weights, fit_weighted_model
+    from validation_gbdt_v3 import (
+        assert_oof_keys,
+        canonical_sha256,
+        expected_oof_keys,
+        fold_masks,
+        fold_schema_fingerprint,
+        oof_key_fingerprint,
+        rolling_fold_definitions,
+    )
+    from weights_gbdt_v3 import fit_weight_policy
+
+    spec = family_spec(candidate)
+    frames: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {}
+    schema_hashes: dict[str, str] = {}
+    dtype_hashes: dict[str, str] = {}
+    lineage_rows: list[pd.DataFrame] = []
+    for stage in FAMILY_TRANSFER_HISTORY:
+        stage_candidate = G3ACandidate(
+            run_id=candidate.run_id,
+            family=candidate.family,
+            blocks=tuple(candidate.blocks_by_stage[stage]),
+        )
+        bundle = build_g3a_bundle(base_bundle, stage_candidate, contract)
+        x_train = select_feature_frame(bundle.x_train[G3_TARGET], spec.feature_family)
+        x_test = coerce_numeric_frame(bundle.x_test[G3_TARGET].loc[:, x_train.columns])
+        frames[stage] = (x_train, x_test)
+        schema_hashes[stage] = canonical_sha256(list(x_train.columns))
+        dtype_hashes[stage] = canonical_sha256(
+            [f"{column}:{x_train[column].dtype}" for column in x_train.columns]
+        )
+        if schema_hashes[stage] != candidate.expected_schema_hashes_by_stage[stage]:
+            raise ValueError(f"{candidate.run_id}/{stage}: catalog schema hash is stale")
+        lineage = feature_lineage_rows(bundle, stage_candidate).copy()
+        lineage["application_stage"] = stage
+        lineage_rows.append(lineage)
+
+    labels = base_bundle.base.train_df[["forecast_kst_dtm", *TARGET_COLS]].copy()
+    labels["forecast_kst_dtm"] = pd.to_datetime(labels["forecast_kst_dtm"])
+    training_rows = canonical_sha256(
+        labels.loc[labels[G3_TARGET].notna(), "forecast_kst_dtm"].astype(str).tolist()
+    )
+    expected = expected_oof_keys(labels)
+    expected = expected.loc[expected["target"].eq(G3_TARGET)].reset_index(drop=True)
+    expected_fingerprint = oof_key_fingerprint(expected)
+    signature_payload = _family_signature_payload(
+        candidate=candidate,
+        catalog_sha256=catalog_sha256,
+        spec=spec,
+        schema_hashes=schema_hashes,
+        dtype_hashes=dtype_hashes,
+        training_row_fingerprint=training_rows,
+        expected_oof_key_fingerprint=expected_fingerprint,
+        software=software_versions(),
+        fold_schema_fingerprint=fold_schema_fingerprint(),
+    )
+    if _family_artifact_reusable(candidate, output_root, signature_payload):
+        return {"run_id": candidate.run_id, "status": "VERIFIED_FRESH_ARTIFACT", "artifact_dir": str(output_root / candidate.run_id)}
+
+    oof_rows: list[pd.DataFrame] = []
+    fold_rows: list[dict[str, Any]] = []
+    iterations: list[int] = []
+    model_files: list[Path] = []
+    replay_root = output_root / replay_candidate.run_id
+    replay_oof = pd.read_parquet(replay_root / "oof_predictions.parquet")
+    replay_folds = _read_csv(replay_root / "fold_metrics.csv")
+    with tempfile.TemporaryDirectory(prefix=f"{candidate.run_id}_models_") as temp_name:
+        model_temp = Path(temp_name)
+        for fold in (item for item in rolling_fold_definitions() if item.target == G3_TARGET):
+            fold_label = str(fold.fold_id).rsplit("-", 1)[-1]
+            stage = "F2" if fold_label in {"F1", "F2"} else "F3"
+            if candidate.survivor_role == "diversity" and not candidate.blocks_by_stage[stage]:
+                copied_oof = replay_oof.loc[replay_oof["fold_id"].astype(str).eq(str(fold.fold_id))].copy()
+                copied_metrics = replay_folds.loc[replay_folds["fold_id"].astype(str).eq(str(fold.fold_id))].iloc[0].to_dict()
+                copied_metrics.update({"candidate": candidate.run_id, "selection_stage": stage, "selected_blocks": "", "feature_schema_hash": schema_hashes[stage]})
+                oof_rows.append(copied_oof)
+                fold_rows.append(copied_metrics)
+                iterations.append(int(copied_metrics["best_iteration"]))
+                for source in (replay_root / "models").glob(f"{G3_TARGET}_{fold.fold_id}.*"):
+                    copied = model_temp / source.name
+                    shutil.copy2(source, copied)
+                    model_files.append(copied)
+                continue
+            x_train, _ = frames[stage]
+            train_mask, valid_mask = fold_masks(labels, fold)
+            y_fit = labels.loc[train_mask, G3_TARGET]
+            y_valid = labels.loc[valid_mask, G3_TARGET]
+            fit_weights, valid_weights, normalization_mean = fit_fold_weights(y_fit, y_valid, G3_TARGET, spec.policy)
+            model = fit_weighted_model(
+                spec=spec, target=G3_TARGET, x_fit=x_train.loc[train_mask],
+                y_fit=y_fit / CAPACITY_KWH[G3_TARGET], x_valid=x_train.loc[valid_mask],
+                y_valid=y_valid / CAPACITY_KWH[G3_TARGET], n_estimators=spec.max_estimators,
+                early_stopping=True, sample_weight_fit=fit_weights, sample_weight_valid=valid_weights,
+            )
+            if not objective_matches(spec.objective, actual_model_objective(model, spec.family), spec.family):
+                raise ValueError(f"{candidate.run_id}/{fold.fold_id}: objective mismatch")
+            iteration = best_iteration(model, spec.max_estimators)
+            iterations.append(iteration)
+            pred_cf = np.asarray(model.predict(x_train.loc[valid_mask]), dtype=float)
+            pred_raw = pred_cf * CAPACITY_KWH[G3_TARGET]
+            frame = prediction_frame(labels, G3_TARGET, valid_mask, clip_kwh(pred_raw, G3_TARGET, spec.clip_policy), fold.fold_id, pred_raw_kwh=pred_raw, pred_cf_raw=pred_cf)
+            oof_rows.append(frame)
+            metrics = metrics_from_predictions(G3_TARGET, frame)
+            fold_rows.append({"candidate": candidate.run_id, "target": G3_TARGET, "fold_id": fold.fold_id, "selection_stage": stage, "selected_blocks": "|".join(candidate.blocks_by_stage[stage]), "feature_schema_hash": schema_hashes[stage], "train_rows": int(train_mask.sum()), "valid_rows": int(valid_mask.sum()), "best_iteration": int(iteration), "train_weight_normalization_mean": normalization_mean, **metrics})
+            prefix = model_temp / f"{G3_TARGET}_{fold.fold_id}"
+            save_model(model, spec.model_spec(), prefix)
+            model_files.extend(model_temp.glob(f"{prefix.name}.*"))
+
+        x_final, x_test = frames["FINAL"]
+        full_mask = labels[G3_TARGET].notna()
+        final_y = labels.loc[full_mask, G3_TARGET]
+        final_policy = fit_weight_policy(final_y, G3_TARGET, spec.policy)
+        final_iteration = max(80, int(np.median(iterations)))
+        final_model = fit_weighted_model(spec=spec, target=G3_TARGET, x_fit=x_final.loc[full_mask], y_fit=final_y / CAPACITY_KWH[G3_TARGET], x_valid=None, y_valid=None, n_estimators=final_iteration, early_stopping=False, sample_weight_fit=final_policy.transform(final_y, G3_TARGET))
+        if not objective_matches(spec.objective, actual_model_objective(final_model, spec.family), spec.family):
+            raise ValueError(f"{candidate.run_id}/FINAL: objective mismatch")
+        final_prefix = model_temp / f"{G3_TARGET}_FINAL"
+        save_model(final_model, spec.model_spec(), final_prefix)
+        model_files.extend(model_temp.glob(f"{final_prefix.name}.*"))
+        for stage, (x_train, _) in frames.items():
+            schema_path = model_temp / f"feature_schema_{stage}.csv"
+            pd.Series(list(x_train.columns), name="feature").to_csv(schema_path, index=False)
+            model_files.append(schema_path)
+        pred_test_raw = np.asarray(final_model.predict(x_test), dtype=float) * CAPACITY_KWH[G3_TARGET]
+        sample = read_csv(root / "open" / "sample_submission.csv")
+        test_predictions = pd.DataFrame({"forecast_id": sample["forecast_id"], "forecast_kst_dtm": sample["forecast_kst_dtm"], "target": G3_TARGET, "prediction": clip_kwh(pred_test_raw, G3_TARGET, spec.clip_policy), "prediction_raw": pred_test_raw})
+        oof = pd.concat(oof_rows, ignore_index=True).sort_values(["target", "fold_id", "forecast_kst_dtm"])
+        assert_oof_keys(oof, expected)
+        fold_metrics = pd.DataFrame(fold_rows)
+        validation_metrics = _metric_row(oof, fold_metrics)
+        config = {
+            **signature_payload,
+            "artifact_signature": family_artifact_signature(signature_payload),
+            "anchor_run_id": candidate.anchor_run_id,
+            "survivor_role": candidate.survivor_role,
+            "selection_history_folds": dict(candidate.selection_history_folds),
+            "source_atomic_evidence": dict(candidate.source_atomic_evidence),
+            "oof_key_fingerprint": oof_key_fingerprint(oof),
+            "final_n_estimators": {G3_TARGET: final_iteration},
+            "artifact_origin": "G3A_FAMILY_TRANSFER_FRESH",
+            "created_at_utc": datetime.now(timezone.utc).isoformat(),
+        }
+        paths = write_candidate_artifacts(
+            run_id=candidate.run_id, output_root=output_root, oof=oof,
+            test_predictions=test_predictions, fold_metrics=fold_metrics,
+            validation_metrics=validation_metrics, config=config,
+            model_files=model_files,
+            feature_lineage=pd.concat(lineage_rows, ignore_index=True).drop_duplicates(),
+        )
+        stored_config = json.loads(paths["config"].read_text(encoding="utf-8"))
+        stored_config["artifact_signature"] = family_artifact_signature(stored_config)
+        paths["config"].write_text(
+            json.dumps(stored_config, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    return {"run_id": candidate.run_id, "status": "TRAINED", "artifact_dir": str(paths["root"])}
+
+
+def run_family_transfer(
+    *, root: Path, output_root: Path, catalog: FamilyTransferCatalog,
+    run_ids: set[str] | None = None,
+) -> dict[str, Any]:
+    from external_features_gbdt_v6 import load_contract
+    from features_gbdt_v2 import build_feature_bundle
+
+    selected = [row for row in catalog.candidates if run_ids is None or row.run_id in run_ids]
+    if not selected:
+        raise ValueError("No family-transfer candidates selected")
+    base_bundle = build_feature_bundle(root / "open", interpolate=False)
+    contract = load_contract(root / "configs" / "gbdt_v6_external_data_contract.json")
+    rows: list[dict[str, Any]] = []
+    by_family = {family: [row for row in catalog.candidates if row.family == family] for family in FAMILY_TRANSFER_ANCHORS}
+    for family, family_candidates in by_family.items():
+        if not any(row.family == family for row in selected):
+            continue
+        replay_candidate = next(row for row in family_candidates if row.survivor_role == "native")
+        trained = _train_g3_candidate(candidate=replay_candidate, root=root, output_root=output_root, catalog_sha256=catalog.catalog_sha256, base_bundle=base_bundle, contract=contract)
+        replay_row = _augment_native_replay_config(candidate=replay_candidate, root=root, output_root=output_root, catalog_sha256=catalog.catalog_sha256)
+        replay_row["training_status"] = trained["status"]
+        rows.append(replay_row)
+        if replay_row["status"] not in {"EXACT_REPLAY", "COMPATIBILITY_REPLAY"}:
+            continue
+        for candidate in family_candidates:
+            if candidate.survivor_role == "native" or candidate not in selected:
+                continue
+            rows.append(_train_staged_family_candidate(candidate=candidate, root=root, output_root=output_root, catalog_sha256=catalog.catalog_sha256, base_bundle=base_bundle, contract=contract, replay_candidate=replay_candidate))
+    _upsert_manifest(root / "reports" / "analysis_runs" / "gbdt_g3_version_a_family_manifest.csv", rows)
+    return {"phase": "family-transfer", "catalog_sha256": catalog.catalog_sha256, "runs": rows}
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train G3 external Version A candidates")
     parser.add_argument(
@@ -1458,7 +2339,6 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    from g3_external_version_a import load_g3a_catalog
 
     root = ROOT.resolve()
     catalog_path = (root / args.catalog).resolve() if not args.catalog.is_absolute() else args.catalog
@@ -1468,9 +2348,20 @@ def main() -> None:
         else args.output_root
     )
     _require_clean_catalog(root, catalog_path)
-    catalog = load_g3a_catalog(catalog_path)
-    catalog_sha256 = _catalog_hash(catalog_path)
     requested = set(args.runs) if args.runs else None
+    if args.phase == "family-transfer":
+        catalog = load_family_transfer_catalog(catalog_path)
+        result = run_family_transfer(
+            root=root,
+            output_root=output_root,
+            catalog=catalog,
+            run_ids=requested,
+        )
+    else:
+        from g3_external_version_a import load_g3a_catalog
+
+        catalog = load_g3a_catalog(catalog_path)
+        catalog_sha256 = _catalog_hash(catalog_path)
     if args.phase == "lgb-replay":
         result = run_lgb_replay(
             root=root,
@@ -1506,7 +2397,7 @@ def main() -> None:
             catalog_sha256=catalog_sha256,
             selection_path=selection_path,
         )
-    else:
+    elif args.phase not in {"family-transfer"}:
         raise SystemExit(f"Phase {args.phase} is outside the requested A0-A2 scope")
     print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
 

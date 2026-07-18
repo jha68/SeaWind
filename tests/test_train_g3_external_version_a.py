@@ -1,15 +1,21 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from train_g3_external_version_a import (
+    FrozenLGBSurvivors,
+    build_family_transfer_catalog,
     classify_replay,
+    family_artifact_reproducibility_contract_complete,
+    family_artifact_signature,
     family_spec,
     native_reproducibility_contract_complete,
     phase_alias_command,
+    replay_gate,
     write_candidate_artifacts,
 )
 
@@ -51,6 +57,31 @@ def test_lgb_spec_reuses_frozen_incumbent_policy() -> None:
     assert spec.policy.kind == "mixed"
     assert spec.policy.alpha == 2.25
     assert spec.policy.beta == 0.25
+
+
+@pytest.mark.parametrize(
+    ("family", "objective", "estimators", "learning_rate"),
+    (
+        ("catboost", "MAE", 900, 0.04),
+        ("xgboost", "reg:absoluteerror", 1000, 0.04),
+    ),
+)
+def test_family_spec_matches_actual_g3_incumbent(
+    family: str,
+    objective: str,
+    estimators: int,
+    learning_rate: float,
+) -> None:
+    spec = family_spec(
+        _Candidate(run_id=f"g3a_{family}_native_replay", family=family, blocks=())
+    )
+
+    assert spec.objective == objective
+    assert spec.feature_family == "spatial_full"
+    assert spec.max_estimators == estimators
+    assert spec.learning_rate == learning_rate
+    assert spec.policy.kind == "generation"
+    assert spec.policy.alpha == 2.75
 
 
 def test_replay_classification_checks_tail_and_clipping() -> None:
@@ -101,6 +132,155 @@ def test_exact_replay_requires_near_identity() -> None:
 
     diagnostics["same_software_versions"] = False
     assert classify_replay(diagnostics) == "COMPATIBILITY_REPLAY"
+
+
+def test_replay_gate_reports_prediction_correlation_failure() -> None:
+    assert replay_gate(
+        {
+            "prediction_correlation": 0.9989,
+            "same_feature_schema_hash": True,
+            "same_training_row_fingerprint": True,
+            "same_clipping_count": True,
+            "same_oof_keys": True,
+            "official_score_abs_delta": 0.0001,
+            "mean_abs_prediction_delta_capacity_fraction": 0.0005,
+            "p99_abs_prediction_delta_capacity_fraction": 0.002,
+            "max_abs_prediction_delta_capacity_fraction": 0.01,
+            "volume_shift_abs": 0.001,
+        }
+    ) == "FAIL_PREDICTION_CORRELATION"
+
+
+def _frozen_lgb_survivors() -> FrozenLGBSurvivors:
+    return FrozenLGBSurvivors(
+        parent_catalog_sha256="a" * 64,
+        selection_sha256="b" * 64,
+        selection_history={
+            "F2": ("F1",),
+            "F3": ("F1", "F2"),
+            "FINAL": ("F1", "F2", "F3"),
+        },
+        direct_block_map={
+            "F2": ("ecmwf_det_g3",),
+            "F3": ("ecmwf_enfo_g3",),
+            "FINAL": ("ecmwf_enfo_g3",),
+        },
+        direct_source_atomic_evidence={
+            "run_id": "g3a_lgb_both_ecmwf_enfo",
+            "pooled_score_delta": 0.012,
+            "official_residual_correlation": 0.9745,
+        },
+        diversity_block_map={
+            "F2": (),
+            "F3": (
+                "gefs_mean",
+                "gefs_spread",
+                "kma_safe",
+                "ecmwf_det_g3",
+                "ecmwf_enfo_g3",
+                "ecmwf_thermo_g3",
+            ),
+            "FINAL": (
+                "gefs_mean",
+                "gefs_spread",
+                "kma_safe",
+                "ecmwf_det_g3",
+                "ecmwf_enfo_g3",
+                "ecmwf_thermo_g3",
+            ),
+        },
+        diversity_source_atomic_evidence={
+            "run_id": "g3a_lgb_both_full_ext",
+            "f2_residual_correlation_improvement": 0.003785,
+            "f3_residual_correlation_improvement": 0.005,
+        },
+    )
+
+
+def _family_schema_hashes() -> dict[str, dict[str, dict[str, str]]]:
+    return {
+        family: {
+            "native": {stage: family[0] * 64 for stage in ("F2", "F3", "FINAL")},
+            "direct": {stage: "d" * 64 for stage in ("F2", "F3", "FINAL")},
+            "diversity": {
+                stage: "v" * 64 for stage in ("F2", "F3", "FINAL")
+            },
+        }
+        for family in ("catboost", "xgboost")
+    }
+
+
+def test_transfer_catalog_caps_two_external_survivors_per_family() -> None:
+    survivors = _frozen_lgb_survivors()
+
+    catalog = build_family_transfer_catalog(
+        survivors,
+        expected_schema_hashes_by_family=_family_schema_hashes(),
+    )
+
+    for family in ("catboost", "xgboost"):
+        external = [
+            row
+            for row in catalog.candidates
+            if row.family == family and row.survivor_role != "native"
+        ]
+        assert len(external) == 2
+    assert catalog.direct_block_map["F2"] == survivors.selected_from(("F1",))
+    assert catalog.direct_block_map["F3"] == survivors.selected_from(("F1", "F2"))
+    assert catalog.direct_block_map["FINAL"] == survivors.selected_from(
+        ("F1", "F2", "F3")
+    )
+    assert {row.target for row in catalog.candidates} == {"kpx_group_3"}
+    assert {row.run_id for row in catalog.candidates if row.survivor_role == "native"} == {
+        "g3a_cat_native_replay",
+        "g3a_xgb_native_replay",
+    }
+
+
+def test_transfer_catalog_rejects_f2_selection_that_used_f2_labels() -> None:
+    survivors = _frozen_lgb_survivors()
+    survivors = replace(
+        survivors,
+        selection_history={
+            **survivors.selection_history,
+            "F2": ("F1", "F2"),
+        },
+    )
+
+    with pytest.raises(ValueError, match="F2 transfer selection must use F1 only"):
+        build_family_transfer_catalog(
+            survivors,
+            expected_schema_hashes_by_family=_family_schema_hashes(),
+        )
+
+
+def test_family_artifact_signature_binds_frozen_selection_and_reproducibility() -> None:
+    payload = {
+        "catalog_sha256": "a" * 64,
+        "selection_sha256": "b" * 64,
+        "candidate": {"run_id": "g3a_cat_direct", "family": "catboost"},
+        "model_spec": {"objective": "MAE", "max_estimators": 900},
+        "blocks_by_stage": {"F2": ["ecmwf_det_g3"]},
+        "feature_schema_hashes_by_stage": {"F2": "c" * 64},
+        "feature_dtype_hashes_by_stage": {"F2": "d" * 64},
+        "training_row_fingerprint": "e" * 64,
+        "fold_schema_fingerprint": "f" * 64,
+        "expected_oof_key_fingerprint": "1" * 64,
+        "software_versions": {"catboost": "1.2.10"},
+        "seed_thread_contract": {"random_state": 42, "thread_count": "runtime_default"},
+    }
+
+    signature = family_artifact_signature(payload)
+
+    assert len(signature) == 64
+    assert family_artifact_reproducibility_contract_complete(
+        {**payload, "artifact_signature": signature}
+    )
+    changed = {**payload, "selection_sha256": "2" * 64}
+    assert family_artifact_signature(changed) != signature
+    assert not family_artifact_reproducibility_contract_complete(
+        {key: value for key, value in payload.items() if key != "software_versions"}
+    )
 
 
 def test_artifact_contract_is_g3_only_and_not_submission(tmp_path: Path) -> None:
