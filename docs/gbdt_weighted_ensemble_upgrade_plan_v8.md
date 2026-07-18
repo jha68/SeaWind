@@ -273,20 +273,22 @@ family prediction context
 Forward evaluation은 다음으로 고정한다.
 
 ```text
-Discovery:
-  F1 OOF만 사용해 block·feature·label·policy catalog 동결
+F1 direct discovery:
+  기존 same-family direct external OOF로 block screening만 수행
+  matched residual prediction은 생성하지 않음
 
-First held-out policy evaluation:
-  F1 label과 feature로 학습 -> F2 prediction
+F2 matched-residual discovery/selection:
+  F1 OOF residual history로 matched residual pair 학습 -> F2 prediction
 
-Confirmatory evaluation:
-  F1+F2 OOF label과 feature로 재학습 -> F3 prediction
+F3 held-out accept/reject:
+  F1+F2 OOF residual history로 재학습
+  -> F2 evidence로 동결한 single policy만 F3에 적용
 
 Test inference:
   full OOF history로 frozen winner refit -> test prediction
 ```
 
-F2는 F3 model/component selection에 사용될 수 있으므로 F2+F3를 두 개의 독립 confirmation으로 부르지 않는다. F2+F3는 `prequential evidence`다.
+G3 anchor·family의 leakage-safe OOF는 F1 validation 시작점인 `2023-07-01`부터만 존재한다. 따라서 F1 matched residual을 위한 pre-F1 inner OOF를 임의로 만들지 않으며, in-sample anchor/family prediction으로 대체하지 않는다. F2는 selection evidence이고 F3만 held-out policy evidence다. F2+F3 pooled 점수는 descriptive only이며 독립 confirmation으로 해석하지 않는다.
 
 Outer-training 내부 label이 추가 prediction model을 요구하면 inner-OOF로 생성한다. Actual, residual, error rate, FiCR class는 detector inference feature에 들어갈 수 없다.
 
@@ -305,7 +307,7 @@ V8은 총 7개 Phase다.
 | 6 | 정보획득형 public 확인·closeout | 0 | 0 | 1 | 0~3 |
 | **최대 합계** | 모든 gate가 열린 경우 | **6** | **8** | gate로 축소 | **0~3** |
 
-Forecast artifact run과 내부 model fit 수를 별도로 기록한다. 각 run은 F1 label을 만들기 위한 time-respecting inner-OOF fit, F2 fit, F3 fit과 선택 후 final refit을 가질 수 있다. 따라서 `6 forecast run`을 단순히 `18 fit`으로 환산하지 않는다. Exact inner/outer/final fit budget은 Phase 0 catalog에 결과 확인 전에 고정한다. Factorized detector는 hard/help model을 별도로 가지므로 detector fit budget도 따로 기록한다.
+Forecast artifact run과 내부 model fit 수를 별도로 기록한다. Phase 1은 residual artifact `3개 × F2/F3 2 fit = 6 fit`, Phase 4는 confirm artifact `2개 × F2/F3 2 fit = 4 fit`으로 Phase 0~4 총 `5 artifact run / 10 residual LightGBM fit`이다. 여섯 번째 forecast run은 Phase 5 final refit에 남겨 둔다. V3 Cat/XGB/LGB base family nested refit은 V8 budget에 포함하지 않고 실행하지 않는다.
 
 ## 7. Phase 0 — Contract, integrity, and hypothesis freeze
 
@@ -324,6 +326,8 @@ Actual과 residual을 열기 전에 다음을 동결한다.
 - direct discovery/residual/incremental label namespace·source contract
 - A/B/C/D arm schema와 `D-B`, `D-A` primary contrast
 - residual model objective·complexity·weighting
+- `configs/gbdt_v8_residual_contract.json`의 exact 52 native/context feature order와 ECMWF physical-only delta
+- F1 matched residual `UNAVAILABLE_NO_PRE_F1_OOF_CONTEXT`, F2/F3-only fit chronology
 - blend weight와 shift cap catalog
 - F2/F3 single-policy tie-break와 F3 accept/reject-only contract
 - promotion tolerance·hard-cohort·distribution guard
@@ -347,6 +351,8 @@ Teacher-blind config hash를 만든 뒤 Phase 0B의 actual-based audit가 이를
 | opposite D-B FiCR delta | `-0.0004` |
 | opposite hard-cohort delta | `-0.0010` |
 | F3 policy count | `1` |
+
+Residual LightGBM은 `regression_l1`, fixed `200 trees`, learning rate `0.03`, leaves `15`, depth `4`, min child `96`, subsample `0.90`, colsample `0.75`, L1 `0.10`, L2 `4.0`, max bin `127`, seed `42`, deterministic/force-col-wise, `n_jobs=4`, no early stopping으로 고정한다. Weight는 mixed `A2.25/B0.25`를 stage fit history에서만 normalization한다. 정확한 feature 목록·artifact path·fit budget은 별도 residual contract hash로 동결한다.
 
 ### 7.2 Integrity audit
 
@@ -401,24 +407,24 @@ v8_g3_residual_ext_<survivor_2>_seed42
 
 Base-only 입력:
 
-- GFS·LDAPS inference-safe weather
-- V3 anchor prediction과 predicted CF
-- fold-safe Cat/LGB/XGB prediction과 disagreement
-- fold-safe stopped probability
-- time·season
+- residual contract에 동결된 GFS·LDAPS physical/time feature `41개`
+- V3 anchor prediction CF
+- fold-safe Cat/LGB/XGB prediction CF와 family disagreement `10개`
+
+`scada_stopped_classifier_v2_audit_predictions.csv`는 outer-valid stopped label이 early-stopping iteration 선택에 관여하므로 V8 residual feature에서 제외한다. Stopped probability는 별도 chronology-safe cache와 budget이 승인된 후에만 ablation으로 재검토한다.
 
 External residual model은 정확히 같은 입력·objective·hyperparameter에 frozen external block만 추가한다. Feature order와 dtype 차이도 manifest에 기록한다.
 
 각 run은 다음 prediction을 생성한다.
 
 ```text
-F1: time-respecting inner-OOF prediction, discovery label 전용
-F2: F1 history fit -> F2 held-out prediction
-F3: F1+F2 history fit -> F3 held-out prediction
+F1: UNAVAILABLE_NO_PRE_F1_OOF_CONTEXT, prediction row 0
+F2: aligned F1 OOF 4,416 rows fit -> F2 4,368 rows prediction
+F3: aligned F1+F2 OOF 8,784 rows fit -> F3 4,410 rows prediction
 FINAL: promotion 이후 full OOF history refit -> test prediction
 ```
 
-F1 inner-OOF prediction 없이 in-sample residual prediction으로 external-help label을 만들 수 없다.
+F1 inner-OOF prediction 없이 in-sample residual prediction으로 external-help label을 만들 수 없다. Training label은 repository의 signed residual 열을 재사용하지 않고 `(actual - anchor_prediction) / 21000`으로 재계산한다.
 
 ### 8.3 Oracle audit metrics
 
@@ -475,17 +481,25 @@ configs/gbdt_v8_phase2_survivors.json
 
 Detector artifact run: **최대 5개**
 
-### 9.1 F1 common-condition discovery
+### 9.1 F1 direct common-condition discovery
 
-Detector에 앞서 F1에서만 external-help 행의 공통점을 기술한다.
+Detector에 앞서 F1 direct-discovery help 행의 공통점을 descriptive로 기술한다. 이 label은 deployment detector target으로 사용하지 않는다.
 
 - predicted CF, wind speed, direction sector, hour·season
-- family disagreement와 stopped probability
+- family disagreement
 - GFS-LDAPS disagreement
 - external-native prediction delta
 - external–GFS/LDAPS distance와 ensemble spread
 
-Univariate와 사전 정의된 bivariate slice만 사용한다. 행 `>=100`, distinct day `>=20`을 만족하는 slice만 후보가 될 수 있다. 최대 5개 rule을 hash와 함께 동결하고 F2/F3에서 그대로 평가한다. `month == 특정 월`처럼 과거 사건을 직접 암기하는 rule은 금지한다. Rule gate는 learned detector의 cheap interpretable control이다.
+Univariate와 사전 정의된 bivariate slice만 사용한다. 행 `>=100`, distinct day `>=20`을 만족하는 slice만 descriptive 후보가 될 수 있다. `month == 특정 월`처럼 과거 사건을 직접 암기하는 rule은 금지한다.
+
+Deployment detector selection은 F2 matched-residual label로만 수행한다. Detector candidate 선택용 chronology는 다음으로 동결한다.
+
+```text
+F2-D1 train: 2024-01-01 <= timestamp < 2024-05-01
+F2-D1 valid: 2024-05-01 <= timestamp < 2024-07-01
+F3 refit: all F2 matched labels -> predict F3
+```
 
 ### 9.2 Hard detector
 
@@ -497,7 +511,7 @@ p_hard_under
 p_hard_any
 ```
 
-입력은 GFS·LDAPS weather, anchor/family prediction context, stopped probability와 time feature만 허용한다. GFS-LDAPS gap은 feature일 수 있지만 trigger는 아니다.
+입력은 GFS·LDAPS weather, anchor/family prediction context와 time feature만 허용한다. GFS-LDAPS gap은 feature일 수 있지만 trigger는 아니다.
 
 ### 9.3 Help detector
 
@@ -524,9 +538,9 @@ use_external
 gate_joint = P(use_external | native + external inference-safe X)
 ```
 
-두 확률의 calibration error가 곱해지는 factorized 구조와 희소 positive를 직접 학습하는 joint 구조를 forward selection으로 비교한다. F1 evidence로 F2에 들어갈 detector/policy를 하나 고르고, F1+F2 evidence로 F3에 들어갈 detector/policy를 하나 고른다. F3에서 factorized와 joint를 동시 비교해 winner를 재선정하지 않는다.
+두 확률의 calibration error가 곱해지는 factorized 구조와 희소 positive를 직접 학습하는 joint 구조를 F2-D1에서 비교한다. F2-D1 valid evidence로 detector/policy를 하나 고정하고 F2 전체로 refit해 F3에 단 한 번 적용한다. F3에서 factorized와 joint를 동시 비교해 winner를 재선정하지 않는다.
 
-Conditional third control은 F1 inner-OOF predicted-hard cohort에서 `p_help`를 학습하는 구조다. F1에서 사전 opening gate를 통과한 경우에만 최대 1개 run을 열며, actual-hard/joint 결과를 본 뒤 F3에 임의 추가할 수 없다.
+`predicted_hard_control`은 F2-D1 train 내부에서 chronological hard prediction을 생성할 수 있을 때만 열며, 최대 1개 run으로 제한한다. F3에 임의 추가할 수 없다.
 
 ### 9.4 Detector families
 
@@ -545,7 +559,6 @@ Shallow LightGBM은 leaves·depth·minimum leaf를 동결하고 inner-OOF calibr
 - GFS·LDAPS wind·direction·dispersion
 - predicted CF와 hour/month/season
 - Cat/LGB/XGB OOF prediction과 disagreement
-- fold-safe stopped probability
 - external prediction minus native prediction
 - external–GFS 및 external–LDAPS vector distance
 - GEFS/ENFO spread
@@ -574,7 +587,7 @@ Primary는 operational value이며 AUC 단독으로 승격하지 않는다.
 - each held-out PR-AUC lift `>=1.5`
 - top-10% actual-weighted `incremental_ficr_gain_mass` capture `>=0.25`
 - precision lift at 5%·10% coverage 기록, primary 10%
-- stage별로 사전 동결된 F2와 F3 policy의 external-help capture 방향이 모두 양수
+- F2-D1 valid capture 양수와 frozen F3 capture 양수
 - Brier score·ECE와 gate probability distribution 기록
 - held-out label positive가 50행 미만이거나 10일 미만이면 `INSUFFICIENT_CONFIRMATORY_EVIDENCE`
 
@@ -659,8 +672,8 @@ coverage budget = {0.05, 0.10, 0.20}
 모든 조합을 무차별 평가하지 않는다.
 
 1. `weight=0.10`, `max_shift_ratio=0.15`, `coverage=0.10` fixed control로 gate×arm을 screening한다.
-2. F1 결과만으로 F2 평가 policy를 최대 1개 선택한다.
-3. F1+F2 결과만으로 F3 평가 policy를 최대 1개 선택한다.
+2. F2-D1 train/valid에서 detector·arm·weight·cap·coverage를 평가한다.
+3. F2-D1 valid 결과만으로 F3 평가 policy를 정확히 1개 선택한다.
 4. External block·detector·arm·weight·cap·coverage의 tie-break 순서를 Phase 0에서 고정한다.
 5. F3는 frozen policy의 accept/reject만 수행한다. F3 결과로 component·weight·cap·coverage를 변경하거나 둘 중 더 높은 후보를 winner로 선택할 수 없다.
 6. 둘째 후보는 `EXPLORATORY_NEXT_LINEAGE`로 분리하며 V8 F3 winner 경쟁에 넣지 않는다.
@@ -684,7 +697,7 @@ coverage budget = {0.05, 0.10, 0.20}
 
 Detector confirmation: **최대 2개**
 
-F1+F2 history로 동결되어 F3에 단 한 번 적용된 single policy에 대해 second perturbation을 실행한다. 이 단계는 새 policy를 선택하는 confirmation이 아니라 frozen F3 policy의 seed·resampling robustness check다.
+F2-D1 valid evidence로 동결되어 F3에 단 한 번 적용된 single policy에 대해 second perturbation을 실행한다. 이 단계는 새 policy를 선택하는 confirmation이 아니라 frozen F3 policy의 seed·resampling robustness check다.
 
 ```text
 v8_g3_residual_base_only_confirm_seed20260718
@@ -703,17 +716,17 @@ v8_g3_residual_external_confirm_seed20260718
 모두 만족해야 한다.
 
 ```text
-pooled F2+F3 D-A portfolio total delta >= +0.0003
-pooled F2+F3 D-B external incremental delta >= +0.0002
-D-A FiCR delta > 0
-D-B external incremental FiCR delta > 0
-1-nMAE delta vs anchor >= -0.0002
-F2 delta >= -0.0001
-F3 delta >= -0.0001
+F3 D-A portfolio total delta >= +0.0003
+F3 D-B external incremental delta >= +0.0002
+F3 D-A FiCR delta > 0
+F3 D-B external incremental FiCR delta > 0
+F3 1-nMAE delta vs anchor >= -0.0002
 worst frozen hard-cohort delta >= -0.002
-paired day-block bootstrap D-B 95% lower bound > 0
+F3 paired day-block bootstrap D-B 95% lower bound > 0
 actual-weighted FiCR migration net value > 0
 ```
+
+F2-D1 valid 및 pooled F2+F3 점수는 descriptive/selection audit로만 보고하고 promotion threshold의 모집단으로 사용하지 않는다.
 
 Bootstrap positive rate는 descriptive metric으로만 기록한다. 두 seed/perturbation 중 하나라도 다음 중 하나를 만족하면 `HOLD_UNSTABLE_CONFIRMATION`이다.
 
@@ -871,7 +884,7 @@ Public leaderboard 결과는 fitted selection objective가 아니며, 승인된 
 - stopped probability와 family prediction이 fold-safe
 - detector inference frame에 actual/residual/error/FiCR class 열 없음
 - F2/F3 catalog가 allowed earlier-history만 사용
-- F3 catalog은 F1+F2에서 동결된 policy 정확히 1개이며 F3 metric으로 변경 불가
+- F3 catalog은 frozen F2 detector-valid evidence에서 동결된 policy 정확히 1개이며 F3 metric으로 변경 불가
 - raw issue·availability datetime과 absolute lead feature 사용 시 fail
 
 ### Attribution tests

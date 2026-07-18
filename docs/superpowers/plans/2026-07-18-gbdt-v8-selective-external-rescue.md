@@ -16,12 +16,24 @@
 - Deployment detector의 primary target은 matched external residual이 matched base-only residual보다 FiCR class를 개선하는 행이다.
 - FiCR help는 unit-price migration 자체로 정의하며 `0.005` threshold를 붙이지 않는다. `0.005`는 nMAE material label에만 쓴다.
 - Arm B의 gate와 residual model은 모두 external-free여야 한다.
-- F2 policy는 F1만, F3 policy는 F1+F2만으로 각각 하나를 동결한다. F3는 accept/reject에만 사용한다.
+- F1은 direct discovery only다. F2 matched-residual evidence의 frozen chronological detector split으로 F3 policy 하나를 동결하고, F3는 accept/reject에만 사용한다.
 - 모든 metric은 fold delta 평균이 아니라 동일 row key를 합친 뒤 공식식으로 재계산한다.
 - 모든 prediction과 oracle/policy 계산은 `clip(prediction, 0, capacity)`를 동일하게 적용한다.
 - Forecast artifact run 최대 6개, detector artifact run 최대 8개, local policy 최대 30개, 실제 제출 최대 3개다.
 - 제출용 provenance 승인 전에는 `_submit.csv` suffix 파일을 만들 수 없다.
 - 모든 LightGBM 실행은 `LD_LIBRARY_PATH=/config/workspace/.tools/seawind-lgbm/lib`를 사용한다.
+
+### Chronology amendment after Phase 0/1A audit
+
+G3 anchor·family OOF가 `2023-07-01` F1 validation부터만 존재하므로 pre-F1 matched residual training label을 leakage-safe하게 만들 수 없다. 따라서 이후 Task 3~7은 다음 계약을 원 계획의 `F1 inner-OOF` 문구보다 우선한다.
+
+```text
+F1: direct external discovery only
+F2: fit residual pair on F1 OOF -> first matched-residual discovery/selection
+F3: fit residual pair on F1+F2 -> one F2-frozen policy accept/reject
+```
+
+Residual exact feature·model·weight·artifact·fit contract는 `configs/gbdt_v8_residual_contract.json`에 동결한다. V3 base-family nested refit과 old stopped-v2 probability는 금지한다. Phase 0~4 budget은 residual artifact `5개`, fixed LightGBM fit `10회`다.
 
 ---
 
@@ -232,6 +244,7 @@ git commit -m "feat: add V8 direct external oracle audit"
 
 **Files:**
 
+- Create: `configs/gbdt_v8_residual_contract.json`
 - Create: `train_gbdt_v8_residual_pairs.py`
 - Create: `tests/test_train_gbdt_v8_residual_pairs.py`
 
@@ -242,9 +255,9 @@ git commit -m "feat: add V8 direct external oracle audit"
 - `train_residual_candidate(candidate: ResidualCandidate, stage: str, root: Path) -> dict[str, Path]`
 - `run_residual_batch(root: Path, survivors_path: Path) -> list[dict[str, object]]`
 
-- [ ] **Step 1: Write failing schema-parity and cross-fit tests**
+- [ ] **Step 1: Freeze the residual contract, then write failing schema-parity and chronology tests**
 
-Assert base-only lineage is limited to `GFS`, `LDAPS`, `PREDICTION_CONTEXT`, `TIME`, and `STATIC`; external candidates add only their frozen block. Assert identical row keys, objective, hyperparameters, seed, weighting, clipping, and feature order for matched pairs. Assert F1 labels use time-respecting inner-OOF predictions and that mutating an outer-valid target cannot alter its prediction.
+Use the exact contract in `.superpowers/sdd/task-3-context-audit.md`: 41 ordered native/time features, 11 ordered prediction-context features, physical ECMWF lineage delta with availability excluded, fixed 200-tree deterministic L1 LightGBM, mixed A2.25/B0.25 weighting, and 3 artifact runs/6 fits. Assert base-only lineage is limited to `GFS`, `LDAPS`, `PREDICTION_CONTEXT`, `TIME`, and `STATIC`; external candidates add only their frozen block. Assert identical row keys, objective, hyperparameters, seed, weighting, clipping, and feature order for matched pairs. F1 must return `UNAVAILABLE_NO_PRE_F1_OOF_CONTEXT` with zero prediction rows. Mutating F2/F3 validation actual cannot alter the corresponding prediction.
 
 - [ ] **Step 2: Run RED tests**
 
@@ -259,13 +272,13 @@ Expected: collection fails because the residual training module does not exist.
 Train target `actual - anchor_prediction` with one frozen shallow LightGBM architecture. Produce:
 
 ```text
-F1: time-respecting inner-OOF
-F2: fit F1 history, predict F2
-F3: fit F1+F2 history, predict F3
+F1: no matched residual prediction
+F2: fit 4,416 aligned F1 OOF rows, predict 4,368 F2 rows
+F3: fit 8,784 aligned F1+F2 OOF rows, predict 4,410 F3 rows
 FINAL: disabled until Phase 4 promotion
 ```
 
-Artifact runs are one base-only run plus at most two external survivors. Store raw residual prediction, clipped corrected prediction, training-row fingerprint, feature lineage, schema hash, environment fingerprint, and model files.
+Artifact runs are one base-only run plus the two approved external survivors. Training label is `(actual - anchor_prediction) / 21000`; do not reuse the repository signed residual column. Store raw residual CF prediction, clipped corrected prediction, training-row fingerprint, feature lineage, schema hash, environment fingerprint, exact weight fingerprint, and model files. Do not use stopped-v2 probability.
 
 - [ ] **Step 4: Add the Colab phase command only after local parity tests pass**
 
@@ -295,7 +308,7 @@ git commit -m "feat: train V8 matched residual pairs"
 
 - [ ] **Step 1: Add failing matched-label and pooled-metric tests**
 
-Test `help_label_source=matched_external_residual`, FiCR-any versus nMAE-material separation, and exact incremental FiCR gain mass. Verify F1/F2 row concatenation is rescored with the official metric instead of averaging fold deltas.
+Test `help_label_source=matched_external_residual`, FiCR-any versus nMAE-material separation, and exact incremental FiCR gain mass. F1 direct label may not enter this artifact. Verify F2 and F3 are scored separately on aligned rows; pooled F2+F3 is descriptive only.
 
 - [ ] **Step 2: Run the focused test and confirm RED**
 
@@ -303,7 +316,7 @@ Run the Task 2 pytest command; expected missing matched-evaluation functions.
 
 - [ ] **Step 3: Implement Phase 1B evaluation**
 
-Write `gbdt_v8_incremental_residual_help_labels.parquet` and `gbdt_v8_paired_residual_metrics.csv`. Phase 2 opens only when F2 external-minus-base score is nonnegative, actual-weighted error gain is positive, FiCR migration net value is positive, and material-help mass favors external. Store at most two survivors in `configs/gbdt_v8_phase2_survivors.json`.
+Write `gbdt_v8_incremental_residual_help_labels.parquet` and `gbdt_v8_paired_residual_metrics.csv`. Labels contain F2/F3 matched predictions only and mark F2 as selection, F3 as held-out. Phase 2 opens only when F2 external-minus-base score is nonnegative, actual-weighted error gain is positive, FiCR migration net value is positive, and material-help mass favors external. Store exactly one F2-selected survivor for F3 in `configs/gbdt_v8_phase2_survivors.json`; a second candidate is descriptive next-lineage only.
 
 - [ ] **Step 4: Run GREEN tests and commit**
 
@@ -337,7 +350,7 @@ Reject actual, residual, error, FiCR class, raw issue datetime, raw availability
 
 - [ ] **Step 2: Add failing detector target tests**
 
-Factorized help and joint gate must use `incremental_external_help_vs_base_only_ficr_any`. Test top-10% actual-weighted `incremental_ficr_gain_mass` capture and the exact `0.10` availability capture-drop block.
+Factorized help and joint gate must use F2 `incremental_external_help_vs_base_only_ficr_any`. Freeze detector selection split to train `2024-01-01..2024-04-30 23:00` and validate `2024-05-01..2024-06-30 23:00`. Test top-10% actual-weighted `incremental_ficr_gain_mass` capture and the exact `0.10` availability capture-drop block.
 
 - [ ] **Step 3: Run RED tests**
 
@@ -349,7 +362,7 @@ Expected: collection fails because detector functions do not exist.
 
 - [ ] **Step 4: Implement five-run detector catalog**
 
-Implement `factorized_logistic`, `factorized_shallow_lgb`, `joint_logistic`, `joint_shallow_lgb`, and conditional `predicted_hard_control`. Generate F1 inner-OOF, F2 from F1 history, and F3 from F1+F2 history. Evaluate AUC/PR lift for diagnostics, but gate on top-budget gain capture, precision lift, fold direction, calibration, and minimum positive row/day evidence.
+Implement `factorized_logistic`, `factorized_shallow_lgb`, `joint_logistic`, `joint_shallow_lgb`, and conditional `predicted_hard_control`. Compare candidates only on the frozen F2 detector train/valid chronology, select one, refit it on all F2 matched labels, and predict F3 once. Evaluate AUC/PR lift for diagnostics, but gate on top-budget gain capture, precision lift, calibration, and minimum positive row/day evidence. Do not use F3 to select detector family.
 
 - [ ] **Step 5: Persist detector artifacts and run GREEN**
 
@@ -379,11 +392,11 @@ git commit -m "feat: add V8 external-help detectors"
 
 - [ ] **Step 1: Write failing arm-attribution tests**
 
-Arm B must use native-only gate plus base-only residual; C external-aware gate plus base-only residual; D external-aware gate plus external residual. Assert no external lineage in B. Assert `C-B`, `D-C`, `D-B`, and `D-A` reconcile with direct official score and FiCR differences on identical keys.
+Arm B must use native-only gate plus base-only residual; C external-aware gate plus base-only residual; D external-aware gate plus external residual. Assert no external lineage in B. Assert `C-B`, `D-C`, `D-B`, and `D-A` reconcile with direct official score and FiCR differences on identical keys. F2 detector-valid rows select one F3 policy; F3 does not select anything.
 
 - [ ] **Step 2: Write failing bounded-correction and F3-freeze tests**
 
-Test shift clipping before capacity clipping, weights `{0.05,0.10,0.15,0.20}`, caps `{0.10,0.15,0.20}`, and coverage budgets `{0.05,0.10,0.20}`. F2 catalog may use F1 only; F3 catalog may use F1+F2 only and must contain exactly one policy. Mutating F3 actual or metrics after catalog creation must not change the policy hash.
+Test shift clipping before capacity clipping, weights `{0.05,0.10,0.15,0.20}`, caps `{0.10,0.15,0.20}`, and coverage budgets `{0.05,0.10,0.20}`. F3 catalog may use only frozen F2 detector-validation evidence and must contain exactly one policy. Mutating any F3 actual or metric after catalog creation must not change the policy hash.
 
 - [ ] **Step 3: Run RED tests**
 
@@ -395,7 +408,7 @@ Expected: collection fails because the policy module does not exist.
 
 - [ ] **Step 4: Implement deterministic policy evaluation**
 
-Screen the fixed control first. F1 selects at most one F2 policy; pooled F1+F2 selects exactly one F3 policy using the frozen tie-break: higher D-B total, higher D-A total, higher FiCR migration value, lower correction magnitude, lower external coverage, lexical policy id. Any second candidate is recorded as `EXPLORATORY_NEXT_LINEAGE` and cannot enter F3 competition.
+Screen the fixed control first. F2 detector-valid evidence selects exactly one F3 policy using the frozen tie-break: higher D-B total, higher D-A total, higher FiCR migration value, lower correction magnitude, lower external coverage, lexical policy id. Any second candidate is recorded as `EXPLORATORY_NEXT_LINEAGE` and cannot enter F3 competition.
 
 - [ ] **Step 5: Run GREEN tests and commit**
 
@@ -434,7 +447,7 @@ Expected: collection fails because the confirmation module does not exist.
 
 - [ ] **Step 3: Implement frozen-policy robustness**
 
-Retrain only the selected base-only and external residual pair with seed `20260718`; run matching detector perturbation or deterministic day-block resampling. Do not select a new block, detector, weight, cap, or coverage. Recompute pooled F2+F3 metrics on aligned rows and apply the Phase 4 gate exactly.
+Retrain only the selected base-only and external residual pair with seed `20260718`; run matching detector perturbation or deterministic day-block resampling. Do not select a new block, detector, weight, cap, or coverage. Apply the Phase 4 gate on F3 held-out rows only. Pooled F2+F3 is descriptive and cannot authorize promotion.
 
 - [ ] **Step 4: Run GREEN tests and commit**
 
@@ -518,7 +531,7 @@ Expected: tests fail because V8 dashboard loading does not exist.
 
 - [ ] **Step 3: Implement dashboard and docs integration**
 
-Reuse the validated G3 Version A loader pattern in `report_results.py`. Never scan unmanifested artifact directories. Display D-B and D-A separately and label F2+F3 as prequential evidence.
+Reuse the validated G3 Version A loader pattern in `report_results.py`. Never scan unmanifested artifact directories. Display D-B and D-A separately, label F2 as selection evidence and F3 as held-out evidence, and show pooled F2+F3 as descriptive only.
 
 - [ ] **Step 4: Run GREEN tests and commit**
 
