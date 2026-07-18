@@ -14,6 +14,7 @@ from v8_selective_external_rescue import (
     V8CandidateCatalog,
     V8Contract,
     build_discovery_help_labels,
+    build_incremental_residual_help_labels,
     ficr_unit_price,
     load_v8_candidate_catalog,
     load_v8_contract,
@@ -27,6 +28,14 @@ G3_FOLDS = ("G3-F1", "G3-F2", "G3-F3")
 F1_FOLD = "G3-F1"
 G3_TARGET = "kpx_group_3"
 PHASE1A_SURVIVOR_CAP = 2
+F2_FOLD = "G3-F2"
+F3_FOLD = "G3-F3"
+MATCHED_STAGES = ("F2", "F3")
+_RESIDUAL_RUN_TO_CANDIDATE = {
+    "v8_g3_residual_ext_ecmwf_det_seed42": "ecmwf_det",
+    "v8_g3_residual_ext_ecmwf_det_enfo_seed42": "ecmwf_det_enfo",
+}
+_DIRECT_DISCOVERY_MARKERS = ("discovery_", "direct_external")
 
 _DIRECT_RUNS: dict[str, tuple[str, tuple[str, ...]]] = {
     "gefs_mean": ("g3a_lgb_both_gefs_mean", ("gefs_mean",)),
@@ -657,6 +666,477 @@ def select_f1_survivors(
             "min_positive_days": int(contract.discovery_min_days),
             "oracle_gain_min": float(contract.discovery_oracle_gain_min),
         },
+    }
+
+
+def _canonical_matched_residual_oof(frame: pd.DataFrame, label: str) -> pd.DataFrame:
+    required = {
+        *OOF_KEYS,
+        "stage",
+        "actual",
+        "anchor_prediction",
+        "prediction",
+    }
+    missing = required.difference(frame.columns)
+    if missing:
+        raise ValueError(f"{label}: missing matched residual columns {sorted(missing)}")
+    forbidden = sorted(
+        column
+        for column in frame.columns
+        if any(marker in column for marker in _DIRECT_DISCOVERY_MARKERS)
+    )
+    if forbidden:
+        raise ValueError(
+            f"{label}: direct discovery columns are prohibited: {forbidden}"
+        )
+    keep = [
+        *OOF_KEYS,
+        "stage",
+        "actual",
+        "anchor_prediction",
+        "prediction",
+    ]
+    if "run_id" in frame.columns:
+        keep.insert(0, "run_id")
+    result = frame.loc[:, keep].copy()
+    result["forecast_kst_dtm"] = pd.to_datetime(
+        result["forecast_kst_dtm"], errors="raise"
+    ).astype("datetime64[ns]")
+    if result["forecast_kst_dtm"].isna().any():
+        raise ValueError(f"{label}: forecast timestamp must be non-null")
+    if not result["target"].notna().all() or not result["target"].eq(G3_TARGET).all():
+        raise ValueError(f"{label}: matched residual OOF must be G3-only")
+    expected_fold = result["stage"].map({"F2": F2_FOLD, "F3": F3_FOLD})
+    if (
+        result["stage"].isna().any()
+        or not result["stage"].isin(MATCHED_STAGES).all()
+        or not result["fold_id"].eq(expected_fold).all()
+    ):
+        raise ValueError(f"{label}: matched rows must contain only aligned F2/F3 stages")
+    if result.duplicated(list(OOF_KEYS)).any():
+        raise ValueError(f"{label}: matched residual OOF keys must be unique")
+    for column in ("actual", "anchor_prediction", "prediction"):
+        result[column] = _finite_numeric(result, column, label)
+    capacity = float(CAPACITY_KWH[G3_TARGET])
+    result["anchor_prediction"] = result["anchor_prediction"].clip(0.0, capacity)
+    result["prediction"] = result["prediction"].clip(0.0, capacity)
+    if "run_id" in result.columns:
+        run_ids = result["run_id"].dropna().astype(str).unique().tolist()
+        if len(run_ids) != 1:
+            raise ValueError(f"{label}: run_id must be one non-null constant")
+    return result.sort_values(list(OOF_KEYS)).reset_index(drop=True)
+
+
+def _matched_candidate_name(external: pd.DataFrame) -> tuple[str, str]:
+    if "run_id" not in external.columns:
+        raise ValueError("external matched residual frame requires run_id provenance")
+    run_ids = external["run_id"].dropna().astype(str).unique().tolist()
+    if len(run_ids) != 1:
+        raise ValueError("external matched residual run_id must be one non-null constant")
+    run_id = run_ids[0]
+    candidate = _RESIDUAL_RUN_TO_CANDIDATE.get(run_id)
+    if candidate is None:
+        prefix = "v8_g3_residual_ext_"
+        suffix = "_seed42"
+        if not (run_id.startswith(prefix) and run_id.endswith(suffix)):
+            raise ValueError(f"unknown matched external residual run_id: {run_id}")
+        candidate = run_id[len(prefix) : -len(suffix)]
+    return candidate, run_id
+
+
+def _matched_pair_fingerprint(frame: pd.DataFrame) -> str:
+    columns = [
+        *OOF_KEYS,
+        "actual",
+        "anchor_prediction",
+        "base_only_residual_prediction",
+        "external_residual_prediction",
+    ]
+    hashed = pd.util.hash_pandas_object(frame.loc[:, columns], index=False)
+    return hashlib.sha256(hashed.to_numpy(dtype="uint64").tobytes()).hexdigest()
+
+
+def _metric_prefix(metrics: Mapping[str, float], prefix: str) -> dict[str, float]:
+    return {f"{prefix}_{key}": float(value) for key, value in metrics.items()}
+
+
+def _matched_stage_metrics(
+    labels: pd.DataFrame,
+    *,
+    candidate: str,
+    stage: str,
+    stage_role: str,
+    contract: V8Contract,
+) -> dict[str, object]:
+    anchor_metrics = official_metrics_on_aligned_rows(labels, "anchor_prediction")
+    base_metrics = official_metrics_on_aligned_rows(
+        labels, "base_only_residual_prediction"
+    )
+    external_metrics = official_metrics_on_aligned_rows(
+        labels, "external_residual_prediction"
+    )
+    hard = labels["hard_primary"].astype(bool)
+    hard_rows = labels.loc[hard]
+    hard_actual = hard_rows["actual"].astype(float)
+    hard_actual_sum = float(hard_actual.sum())
+    gain = hard_rows["incremental_external_error_gain_vs_base_only"].astype(float)
+    material_help = gain.ge(contract.nmae_material_gain)
+    material_harm = gain.le(-contract.nmae_material_gain)
+    migration_value = float(hard_rows["incremental_ficr_gain_mass"].sum())
+    weighted_gain = (
+        float((hard_actual * gain).sum()) / hard_actual_sum
+        if hard_actual_sum > 0.0
+        else 0.0
+    )
+    return {
+        "candidate": candidate,
+        "stage": stage,
+        "stage_role": stage_role,
+        "row_count": int(len(labels)),
+        "official_rows": int(labels["official"].sum()),
+        "hard_rows": int(hard.sum()),
+        "hard_actual_mass": hard_actual_sum,
+        "actual_weighted_error_gain": weighted_gain,
+        "incremental_ficr_migration_net_value": migration_value,
+        "material_help_rows": int(material_help.sum()),
+        "material_harm_rows": int(material_harm.sum()),
+        "material_help_actual_mass": float(hard_actual.loc[material_help].sum()),
+        "material_harm_actual_mass": float(hard_actual.loc[material_harm].sum()),
+        **_metric_prefix(anchor_metrics, "anchor"),
+        **_metric_prefix(base_metrics, "base_only"),
+        **_metric_prefix(external_metrics, "external"),
+        "external_minus_base_official_score_delta": float(
+            external_metrics["official_score"] - base_metrics["official_score"]
+        ),
+        "external_minus_base_one_minus_nmae_delta": float(
+            external_metrics["official_one_minus_nmae"]
+            - base_metrics["official_one_minus_nmae"]
+        ),
+        "external_minus_base_ficr_delta": float(
+            external_metrics["official_ficr"] - base_metrics["official_ficr"]
+        ),
+    }
+
+
+def evaluate_matched_residual_pairs(
+    anchor: pd.DataFrame,
+    base_only: pd.DataFrame,
+    external: pd.DataFrame,
+    contract: V8Contract,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Build F2/F3 deployment labels and row-pooled matched metrics."""
+
+    if contract.target != G3_TARGET:
+        raise ValueError("V8 matched residual evaluation requires the frozen G3 contract")
+    for label, frame in (("anchor", anchor), ("base-only", base_only), ("external", external)):
+        forbidden = sorted(
+            column
+            for column in frame.columns
+            if any(marker in column for marker in _DIRECT_DISCOVERY_MARKERS)
+        )
+        if forbidden:
+            raise ValueError(f"{label}: direct discovery columns are prohibited: {forbidden}")
+    candidate, external_run_id = _matched_candidate_name(external)
+    base_run_ids = base_only.get("run_id", pd.Series(dtype="object")).dropna().astype(str).unique().tolist()
+    if base_run_ids != ["v8_g3_residual_base_only_seed42"]:
+        raise ValueError("base-only matched residual run_id is not the frozen seed42 control")
+
+    anchor_oof = canonical_g3_oof(anchor, "matched anchor")
+    anchor_oof = anchor_oof.loc[
+        anchor_oof["fold_id"].isin((F2_FOLD, F3_FOLD))
+    ].reset_index(drop=True)
+    base_oof = _canonical_matched_residual_oof(base_only, "base-only")
+    external_oof = _canonical_matched_residual_oof(external, "external")
+    if not _keys_equal(anchor_oof, base_oof) or not _keys_equal(anchor_oof, external_oof):
+        raise ValueError("matched residual OOF keys must exactly match the anchor")
+    if not (
+        np.array_equal(anchor_oof["actual"].to_numpy(), base_oof["actual"].to_numpy())
+        and np.array_equal(anchor_oof["actual"].to_numpy(), external_oof["actual"].to_numpy())
+    ):
+        raise ValueError("matched residual actual values must exactly match the anchor")
+    if not (
+        np.allclose(
+            anchor_oof["prediction"].to_numpy(),
+            base_oof["anchor_prediction"].to_numpy(),
+            rtol=0.0,
+            atol=1e-9,
+        )
+        and np.allclose(
+            anchor_oof["prediction"].to_numpy(),
+            external_oof["anchor_prediction"].to_numpy(),
+            rtol=0.0,
+            atol=1e-9,
+        )
+    ):
+        raise ValueError("matched residual anchor predictions must exactly match")
+
+    labels = anchor_oof.loc[:, [*OOF_KEYS, "actual"]].copy()
+    labels["stage"] = labels["fold_id"].map({F2_FOLD: "F2", F3_FOLD: "F3"})
+    labels["stage_role"] = labels["stage"].map(
+        {"F2": "selection", "F3": "held_out"}
+    )
+    labels["capacity"] = float(CAPACITY_KWH[G3_TARGET])
+    # Use the residual artifact's lossless parquet value after accepting only
+    # sub-nanowatt-hour CSV serialization noise in the canonical anchor.
+    labels["anchor_prediction"] = base_oof["anchor_prediction"].to_numpy()
+    labels["base_only_residual_prediction"] = base_oof["prediction"].to_numpy()
+    labels["external_residual_prediction"] = external_oof["prediction"].to_numpy()
+    labels["external_residual_source"] = "matched_external_residual"
+    labels = build_incremental_residual_help_labels(labels)
+    labels["official"] = labels["actual"].ge(
+        contract.official_cf_min * labels["capacity"]
+    )
+    labels["hard_primary"] = labels["official"] & labels["anchor_error_rate"].gt(
+        contract.ficr_boundaries["partial"]
+    )
+    for column in (
+        "incremental_external_help_vs_base_only_ficr_any",
+        "incremental_external_help_vs_base_only_nmae_material",
+        "incremental_external_help_vs_base_only_strong",
+    ):
+        labels[column] = labels[column].astype(bool) & labels["hard_primary"]
+    labels["incremental_ficr_gain_mass"] = (
+        labels["actual"] * labels["incremental_ficr_unit_gain"]
+    ).where(labels["hard_primary"], 0.0)
+    labels.insert(0, "candidate", candidate)
+    labels["base_only_run_id"] = base_run_ids[0]
+    labels["external_run_id"] = external_run_id
+    labels["contract_sha256"] = contract.config_sha256
+    fingerprint = _matched_pair_fingerprint(labels)
+    labels["matched_pair_fingerprint"] = fingerprint
+
+    metric_rows: list[dict[str, object]] = []
+    for stage, role in (("F2", "selection"), ("F3", "held_out")):
+        stage_labels = labels.loc[labels["stage"].eq(stage)].copy()
+        if stage_labels.empty:
+            raise ValueError(f"matched residual pair contains no {stage} rows")
+        metric_rows.append(
+            _matched_stage_metrics(
+                stage_labels,
+                candidate=candidate,
+                stage=stage,
+                stage_role=role,
+                contract=contract,
+            )
+        )
+    metric_rows.append(
+        _matched_stage_metrics(
+            labels,
+            candidate=candidate,
+            stage="F2_F3_DESCRIPTIVE",
+            stage_role="descriptive_only",
+            contract=contract,
+        )
+    )
+    metrics = pd.DataFrame(metric_rows)
+    metrics["contract_sha256"] = contract.config_sha256
+    metrics["matched_pair_fingerprint"] = fingerprint
+    metrics["base_only_run_id"] = base_run_ids[0]
+    metrics["external_run_id"] = external_run_id
+    return labels.sort_values(["candidate", *OOF_KEYS]).reset_index(drop=True), metrics
+
+
+def select_phase2_survivors(
+    f1_metrics: pd.DataFrame,
+    f2_metrics: pd.DataFrame,
+    contract: V8Contract,
+) -> dict[str, object]:
+    """Freeze one F2-selected survivor; legacy first argument is intentionally ignored."""
+
+    del f1_metrics
+    required = {
+        "candidate",
+        "stage",
+        "stage_role",
+        "external_minus_base_official_score_delta",
+        "actual_weighted_error_gain",
+        "incremental_ficr_migration_net_value",
+        "material_help_actual_mass",
+        "material_harm_actual_mass",
+    }
+    missing = required.difference(f2_metrics.columns)
+    if missing:
+        raise ValueError(f"Phase 2 selection metrics missing columns: {sorted(missing)}")
+    selection = f2_metrics.loc[
+        f2_metrics["stage"].eq("F2") & f2_metrics["stage_role"].eq("selection"),
+        list(required),
+    ].copy()
+    if selection.empty:
+        raise ValueError("Phase 2 selection requires F2 selection evidence")
+    if selection["candidate"].duplicated().any():
+        raise ValueError("Phase 2 selection contains duplicate F2 candidates")
+    numeric = sorted(required.difference({"candidate", "stage", "stage_role"}))
+    for column in numeric:
+        selection[column] = pd.to_numeric(selection[column], errors="raise")
+        if not np.isfinite(selection[column].to_numpy(dtype=float)).all():
+            raise ValueError(f"Phase 2 selection metric {column} must be finite")
+    gates = (
+        selection["external_minus_base_official_score_delta"].ge(0.0)
+        & selection["actual_weighted_error_gain"].gt(0.0)
+        & selection["incremental_ficr_migration_net_value"].gt(0.0)
+        & selection["material_help_actual_mass"].gt(
+            selection["material_harm_actual_mass"]
+        )
+    )
+    ranked = selection.loc[gates].sort_values(
+        [
+            "external_minus_base_official_score_delta",
+            "incremental_ficr_migration_net_value",
+            "actual_weighted_error_gain",
+            "candidate",
+        ],
+        ascending=[False, False, False, True],
+    )
+    candidates = ranked["candidate"].astype(str).tolist()
+    payload: dict[str, object] = {
+        "version": "gbdt_v8_phase2_survivors_v1",
+        "status": (
+            "PHASE2_OPEN_SINGLE_F2_SURVIVOR"
+            if candidates
+            else "PHASE2_CLOSED_NO_ELIGIBLE_SURVIVOR"
+        ),
+        "selection_stage": "F2",
+        "selection_role": "selection",
+        "phase2_opened": bool(candidates),
+        "selected_for_f3": candidates[0] if candidates else None,
+        "exploratory_next_lineage": candidates[1] if len(candidates) > 1 else None,
+        "eligible_candidates": candidates,
+        "evaluated_candidates": int(len(selection)),
+        "gates": {
+            "external_minus_base_official_score_delta_min": 0.0,
+            "actual_weighted_error_gain_strictly_positive": True,
+            "incremental_ficr_migration_net_value_strictly_positive": True,
+            "material_help_actual_mass_must_exceed_harm": True,
+        },
+        "contract_sha256": contract.config_sha256,
+        "f3_evidence_used": False,
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    payload["selection_sha256"] = hashlib.sha256(encoded).hexdigest()
+    return payload
+
+
+def _read_oof_path(path: Path) -> pd.DataFrame:
+    if path.suffix.lower() == ".parquet":
+        return pd.read_parquet(path)
+    return pd.read_csv(path)
+
+
+def run_phase1b_matched_residual_evaluation(
+    root: Path,
+    *,
+    anchor_path: Path | None = None,
+    external_run_ids: tuple[str, ...] = tuple(_RESIDUAL_RUN_TO_CANDIDATE),
+) -> dict[str, object]:
+    """Evaluate the three local matched residual artifacts and persist canonical evidence."""
+
+    root = Path(root).resolve()
+    contract = load_v8_contract(root / "configs" / "gbdt_v8_hard_row_contract.json")
+    base_path = (
+        root
+        / "reports"
+        / "artifacts"
+        / "v8_g3_residual_base_only_seed42"
+        / "oof_predictions.parquet"
+    )
+    if anchor_path is None:
+        anchor_path = (
+            root / "reports" / "artifacts" / "gbdt_weighted_ensemble_v3" / "oof_predictions.csv"
+        )
+    anchor_path = Path(anchor_path)
+    anchor_source = _read_oof_path(anchor_path)
+    if "target" in anchor_source.columns:
+        anchor_source = anchor_source.loc[anchor_source["target"].eq(G3_TARGET)].copy()
+    base = pd.read_parquet(base_path)
+    label_parts: list[pd.DataFrame] = []
+    metric_parts: list[pd.DataFrame] = []
+    input_hashes: dict[str, str | None] = {
+        "anchor_oof_sha256": _sha256(anchor_path),
+        "base_only_oof_sha256": _sha256(base_path),
+    }
+    for run_id in external_run_ids:
+        if run_id not in _RESIDUAL_RUN_TO_CANDIDATE:
+            raise ValueError(f"external run is outside the frozen Task 4 catalog: {run_id}")
+        external_path = root / "reports" / "artifacts" / run_id / "oof_predictions.parquet"
+        external = pd.read_parquet(external_path)
+        labels, metrics = evaluate_matched_residual_pairs(
+            anchor_source, base, external, contract
+        )
+        oof_sha = _sha256(external_path)
+        labels["anchor_oof_sha256"] = input_hashes["anchor_oof_sha256"]
+        labels["base_only_oof_sha256"] = input_hashes["base_only_oof_sha256"]
+        labels["external_oof_sha256"] = oof_sha
+        metrics["anchor_oof_sha256"] = input_hashes["anchor_oof_sha256"]
+        metrics["base_only_oof_sha256"] = input_hashes["base_only_oof_sha256"]
+        metrics["external_oof_sha256"] = oof_sha
+        input_hashes[f"{run_id}_oof_sha256"] = oof_sha
+        label_parts.append(labels)
+        metric_parts.append(metrics)
+    labels = pd.concat(label_parts, ignore_index=True).sort_values(
+        ["candidate", *OOF_KEYS]
+    ).reset_index(drop=True)
+    metrics = pd.concat(metric_parts, ignore_index=True).sort_values(
+        ["candidate", "stage"]
+    ).reset_index(drop=True)
+    selection = select_phase2_survivors(
+        metrics.loc[metrics["stage"].eq("F3")], metrics, contract
+    )
+
+    analysis = root / "reports" / "analysis_runs"
+    configs = root / "configs"
+    analysis.mkdir(parents=True, exist_ok=True)
+    configs.mkdir(parents=True, exist_ok=True)
+    labels_path = analysis / "gbdt_v8_incremental_residual_help_labels.parquet"
+    metrics_path = analysis / "gbdt_v8_paired_residual_metrics.csv"
+    survivors_path = configs / "gbdt_v8_phase2_survivors.json"
+    status_path = analysis / "gbdt_v8_phase1b_status.json"
+    labels.to_parquet(labels_path, index=False)
+    metrics.to_csv(metrics_path, index=False)
+    survivors_path.write_text(
+        json.dumps(selection, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
+        + "\n",
+        encoding="utf-8",
+    )
+    status = {
+        "version": "gbdt_v8_phase1b_status_v1",
+        "status": selection["status"],
+        "selection_sha256": selection["selection_sha256"],
+        "selected_for_f3": selection["selected_for_f3"],
+        "exploratory_next_lineage": selection["exploratory_next_lineage"],
+        "f2_is_sole_selection_evidence": True,
+        "f3_is_held_out_descriptive": True,
+        "pooled_f2_f3_is_descriptive_only": True,
+        "input_hashes": input_hashes,
+        "artifacts": {
+            "labels": str(labels_path.relative_to(root)),
+            "metrics": str(metrics_path.relative_to(root)),
+            "survivors": str(survivors_path.relative_to(root)),
+        },
+    }
+    status_path.write_text(
+        json.dumps(status, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
+        + "\n",
+        encoding="utf-8",
+    )
+    status["artifacts_sha256"] = {
+        "labels": _sha256(labels_path),
+        "metrics": _sha256(metrics_path),
+        "survivors": _sha256(survivors_path),
+        "status": _sha256(status_path),
+    }
+    return {
+        "selection": selection,
+        "labels": labels,
+        "metrics": metrics,
+        "paths": {
+            "labels": labels_path,
+            "metrics": metrics_path,
+            "survivors": survivors_path,
+            "status": status_path,
+        },
+        "hashes": status["artifacts_sha256"],
     }
 
 

@@ -1,0 +1,21 @@
+{
+  "artifacts": {
+    "labels": "reports/analysis_runs/gbdt_v8_incremental_residual_help_labels.parquet",
+    "metrics": "reports/analysis_runs/gbdt_v8_paired_residual_metrics.csv",
+    "survivors": "configs/gbdt_v8_phase2_survivors.json"
+  },
+  "exploratory_next_lineage": null,
+  "f2_is_sole_selection_evidence": true,
+  "f3_is_held_out_descriptive": true,
+  "input_hashes": {
+    "anchor_oof_sha256": "decb7f5e9fc5ded3db820c409876bf2a855050b54f59449a2a3031c0e78c3eb1",
+    "base_only_oof_sha256": "d67fe645258d38e3e719a5bc891f009f58b6d74110c53af9789271e081d42ead",
+    "v8_g3_residual_ext_ecmwf_det_enfo_seed42_oof_sha256": "cd053c1aed5476248e3e5e4bd7a9120f40b7dfaf99c979022ed9d826151958da",
+    "v8_g3_residual_ext_ecmwf_det_seed42_oof_sha256": "d76367362a70b919be753d1b495e43c8099dc251bce426f35acf56323e3bcbd5"
+  },
+  "pooled_f2_f3_is_descriptive_only": true,
+  "selected_for_f3": "ecmwf_det",
+  "selection_sha256": "dfbc1907ce059610d9e477c176f910ba998fe6d504c47ad8b9d83c590933c225",
+  "status": "PHASE2_OPEN_SINGLE_F2_SURVIVOR",
+  "version": "gbdt_v8_phase1b_status_v1"
+}

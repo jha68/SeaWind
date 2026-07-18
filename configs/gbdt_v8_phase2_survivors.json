@@ -1,0 +1,22 @@
+{
+  "contract_sha256": "1827cd6278b937e24fac6dec6114c2b0fc3051b289eb84f96a612032302096b8",
+  "eligible_candidates": [
+    "ecmwf_det"
+  ],
+  "evaluated_candidates": 2,
+  "exploratory_next_lineage": null,
+  "f3_evidence_used": false,
+  "gates": {
+    "actual_weighted_error_gain_strictly_positive": true,
+    "external_minus_base_official_score_delta_min": 0.0,
+    "incremental_ficr_migration_net_value_strictly_positive": true,
+    "material_help_actual_mass_must_exceed_harm": true
+  },
+  "phase2_opened": true,
+  "selected_for_f3": "ecmwf_det",
+  "selection_role": "selection",
+  "selection_sha256": "dfbc1907ce059610d9e477c176f910ba998fe6d504c47ad8b9d83c590933c225",
+  "selection_stage": "F2",
+  "status": "PHASE2_OPEN_SINGLE_F2_SURVIVOR",
+  "version": "gbdt_v8_phase2_survivors_v1"
+}

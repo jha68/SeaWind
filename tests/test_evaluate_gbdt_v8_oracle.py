@@ -12,19 +12,280 @@ from evaluate_gbdt_v8_oracle import (
     audit_candidate_inventory,
     audit_native_replay_compatibility,
     canonical_g3_oof,
+    evaluate_matched_residual_pairs,
     persist_phase0_phase1a_evidence,
+    run_phase1b_matched_residual_evaluation,
     run_phase0_phase1a,
     screen_direct_candidates,
+    select_phase2_survivors,
     select_f1_survivors,
 )
 from v8_selective_external_rescue import (
     V8CandidateCatalog,
     load_v8_contract,
+    official_metrics_on_aligned_rows,
 )
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = load_v8_contract(ROOT / "configs" / "gbdt_v8_hard_row_contract.json")
+
+
+def _matched_frame(
+    *,
+    run_id: str,
+    f2_predictions: tuple[float, ...],
+    f3_predictions: tuple[float, ...],
+) -> pd.DataFrame:
+    timestamps = pd.to_datetime(
+        [
+            "2024-01-01 00:00:00",
+            "2024-01-01 01:00:00",
+            "2024-07-01 00:00:00",
+            "2024-07-01 01:00:00",
+        ]
+    )
+    return pd.DataFrame(
+        {
+            "run_id": run_id,
+            "stage": ["F2", "F2", "F3", "F3"],
+            "target": ["kpx_group_3"] * 4,
+            "fold_id": ["G3-F2", "G3-F2", "G3-F3", "G3-F3"],
+            "forecast_kst_dtm": timestamps,
+            "actual": [10_000.0, 5_000.0, 12_000.0, 4_000.0],
+            "anchor_prediction": [12_100.0, 7_100.0, 14_100.0, 6_100.0],
+            "prediction": [*f2_predictions, *f3_predictions],
+        }
+    )
+
+
+def _matched_inputs() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    base = _matched_frame(
+        run_id="v8_g3_residual_base_only_seed42",
+        f2_predictions=(11_900.0, 7_000.0),
+        f3_predictions=(13_900.0, 6_000.0),
+    )
+    external = _matched_frame(
+        run_id="v8_g3_residual_ext_ecmwf_det_seed42",
+        f2_predictions=(11_500.0, 5_900.0),
+        f3_predictions=(13_700.0, 5_700.0),
+    )
+    anchor = base.loc[
+        :, ["target", "fold_id", "forecast_kst_dtm", "actual", "anchor_prediction"]
+    ].rename(columns={"anchor_prediction": "prediction"})
+    return anchor, base, external
+
+
+def _phase2_metric_row(
+    candidate: str,
+    *,
+    score_delta: float,
+    weighted_gain: float,
+    migration: float,
+    help_mass: float,
+    harm_mass: float,
+) -> dict[str, object]:
+    return {
+        "candidate": candidate,
+        "stage": "F2",
+        "stage_role": "selection",
+        "external_minus_base_official_score_delta": score_delta,
+        "actual_weighted_error_gain": weighted_gain,
+        "incremental_ficr_migration_net_value": migration,
+        "material_help_actual_mass": help_mass,
+        "material_harm_actual_mass": harm_mass,
+    }
+
+
+def test_matched_residual_evaluation_builds_deployment_labels_only() -> None:
+    anchor, base, external = _matched_inputs()
+
+    labels, metrics = evaluate_matched_residual_pairs(
+        anchor, base, external, CONTRACT
+    )
+
+    assert set(labels["stage"]) == {"F2", "F3"}
+    assert set(labels["stage_role"]) == {"selection", "held_out"}
+    assert set(labels["help_label_source"]) == {"matched_external_residual"}
+    assert labels["detector_target_eligible"].all()
+    assert not any(
+        column.startswith("discovery_") or "direct_external" in column
+        for column in labels.columns
+    )
+    assert set(metrics["stage"]) == {"F2", "F3", "F2_F3_DESCRIPTIVE"}
+    assert metrics.set_index("stage").loc["F2", "stage_role"] == "selection"
+    assert metrics.set_index("stage").loc["F3", "stage_role"] == "held_out"
+    assert (
+        metrics.set_index("stage").loc["F2_F3_DESCRIPTIVE", "stage_role"]
+        == "descriptive_only"
+    )
+
+
+def test_matched_residual_evaluation_accepts_csv_parquet_roundtrip_noise() -> None:
+    anchor, base, external = _matched_inputs()
+    anchor["prediction"] += 2e-12
+
+    labels, _ = evaluate_matched_residual_pairs(anchor, base, external, CONTRACT)
+
+    assert len(labels) == 4
+
+
+def test_matched_residual_labels_separate_ficr_any_from_nmae_material() -> None:
+    anchor, base, external = _matched_inputs()
+    # On the first F2 row, 8.2% -> 7.9% relative to actual/capacity changes
+    # FiCR class but improves nMAE by only 0.3 percentage point.
+    base.loc[0, "prediction"] = base.loc[0, "actual"] + 0.082 * 21_000.0
+    external.loc[0, "prediction"] = external.loc[0, "actual"] + 0.079 * 21_000.0
+
+    labels, _ = evaluate_matched_residual_pairs(anchor, base, external, CONTRACT)
+    row = labels.loc[
+        labels["forecast_kst_dtm"].eq(pd.Timestamp("2024-01-01 00:00:00"))
+    ].iloc[0]
+
+    assert bool(row["incremental_external_help_vs_base_only_ficr_any"])
+    assert not bool(
+        row["incremental_external_help_vs_base_only_nmae_material"]
+    )
+    assert row["incremental_ficr_gain_mass"] == pytest.approx(row["actual"] * 3.0)
+
+
+def test_non_official_rows_are_not_hard_or_detector_positive() -> None:
+    anchor, base, external = _matched_inputs()
+    for frame in (anchor, base, external):
+        frame.loc[1, "actual"] = 1_000.0
+    anchor.loc[1, "prediction"] = 4_000.0
+    base.loc[1, "anchor_prediction"] = 4_000.0
+    external.loc[1, "anchor_prediction"] = 4_000.0
+    base.loc[1, "prediction"] = 4_000.0
+    external.loc[1, "prediction"] = 1_000.0
+
+    labels, _ = evaluate_matched_residual_pairs(anchor, base, external, CONTRACT)
+    row = labels.loc[
+        labels["forecast_kst_dtm"].eq(pd.Timestamp("2024-01-01 01:00:00"))
+    ].iloc[0]
+
+    assert not bool(row["official"])
+    assert not bool(row["hard_primary"])
+    assert not bool(row["incremental_external_help_vs_base_only_ficr_any"])
+
+
+def test_pooled_metric_is_recomputed_from_rows_not_fold_delta_average() -> None:
+    anchor, base, external = _matched_inputs()
+
+    labels, metrics = evaluate_matched_residual_pairs(
+        anchor, base, external, CONTRACT
+    )
+
+    pooled = metrics.set_index("stage").loc["F2_F3_DESCRIPTIVE"]
+    expected_base = official_metrics_on_aligned_rows(
+        labels, "base_only_residual_prediction"
+    )
+    expected_external = official_metrics_on_aligned_rows(
+        labels, "external_residual_prediction"
+    )
+    assert pooled["external_minus_base_official_score_delta"] == pytest.approx(
+        expected_external["official_score"] - expected_base["official_score"]
+    )
+    fold_mean = metrics.loc[
+        metrics["stage"].isin(["F2", "F3"]),
+        "external_minus_base_official_score_delta",
+    ].mean()
+    assert pooled["external_minus_base_official_score_delta"] != pytest.approx(
+        fold_mean
+    )
+
+
+def test_matched_evaluation_rejects_direct_discovery_columns() -> None:
+    anchor, base, external = _matched_inputs()
+    external["discovery_help_vs_anchor_ficr_any"] = True
+
+    with pytest.raises(ValueError, match="direct discovery"):
+        evaluate_matched_residual_pairs(anchor, base, external, CONTRACT)
+
+
+def test_phase2_selection_uses_f2_only_and_is_f3_mutation_invariant() -> None:
+    f2 = pd.DataFrame(
+        [
+            _phase2_metric_row(
+                "ecmwf_det",
+                score_delta=0.006,
+                weighted_gain=0.01,
+                migration=30_000.0,
+                help_mass=100_000.0,
+                harm_mass=20_000.0,
+            ),
+            _phase2_metric_row(
+                "ecmwf_det_enfo",
+                score_delta=0.004,
+                weighted_gain=0.008,
+                migration=20_000.0,
+                help_mass=80_000.0,
+                harm_mass=25_000.0,
+            ),
+        ]
+    )
+    f3_a = f2.assign(stage="F3", stage_role="held_out")
+    f3_b = f3_a.copy()
+    f3_b["external_minus_base_official_score_delta"] = [-0.9, 0.9]
+    f3_b["incremental_ficr_migration_net_value"] = [-1e9, 1e9]
+
+    first = select_phase2_survivors(f3_a, f2, CONTRACT)
+    mutated = select_phase2_survivors(f3_b, f2, CONTRACT)
+
+    assert first == mutated
+    assert first["selected_for_f3"] == "ecmwf_det"
+    assert first["exploratory_next_lineage"] == "ecmwf_det_enfo"
+    assert first["selection_stage"] == "F2"
+    assert len(first["selection_sha256"]) == 64
+
+
+def test_phase2_opening_requires_all_four_frozen_gates() -> None:
+    cases = {
+        "negative_score": dict(score_delta=-1e-6, weighted_gain=0.01, migration=1.0, help_mass=2.0, harm_mass=1.0),
+        "nonpositive_weighted_gain": dict(score_delta=0.01, weighted_gain=0.0, migration=1.0, help_mass=2.0, harm_mass=1.0),
+        "nonpositive_migration": dict(score_delta=0.01, weighted_gain=0.01, migration=0.0, help_mass=2.0, harm_mass=1.0),
+        "help_mass_not_favored": dict(score_delta=0.01, weighted_gain=0.01, migration=1.0, help_mass=1.0, harm_mass=1.0),
+    }
+    for candidate, values in cases.items():
+        f2 = pd.DataFrame([_phase2_metric_row(candidate, **values)])
+        result = select_phase2_survivors(pd.DataFrame(), f2, CONTRACT)
+        assert result["status"] == "PHASE2_CLOSED_NO_ELIGIBLE_SURVIVOR"
+        assert result["selected_for_f3"] is None
+
+
+def test_real_phase1b_persistence_writes_only_small_canonical_outputs(
+    tmp_path: Path,
+) -> None:
+    anchor, base, external = _matched_inputs()
+    artifact_root = tmp_path / "reports" / "artifacts"
+    base_dir = artifact_root / "v8_g3_residual_base_only_seed42"
+    ext_dir = artifact_root / "v8_g3_residual_ext_ecmwf_det_seed42"
+    base_dir.mkdir(parents=True)
+    ext_dir.mkdir(parents=True)
+    base.to_parquet(base_dir / "oof_predictions.parquet", index=False)
+    external.to_parquet(ext_dir / "oof_predictions.parquet", index=False)
+    analysis = tmp_path / "reports" / "analysis_runs"
+    analysis.mkdir(parents=True)
+    anchor.to_parquet(analysis / "test_anchor.parquet", index=False)
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    (configs / "gbdt_v8_hard_row_contract.json").write_bytes(
+        (ROOT / "configs" / "gbdt_v8_hard_row_contract.json").read_bytes()
+    )
+
+    result = run_phase1b_matched_residual_evaluation(
+        tmp_path,
+        anchor_path=analysis / "test_anchor.parquet",
+        external_run_ids=("v8_g3_residual_ext_ecmwf_det_seed42",),
+    )
+
+    assert result["selection"]["selection_stage"] == "F2"
+    assert (analysis / "gbdt_v8_incremental_residual_help_labels.parquet").is_file()
+    assert (analysis / "gbdt_v8_paired_residual_metrics.csv").is_file()
+    assert (tmp_path / "configs" / "gbdt_v8_phase2_survivors.json").is_file()
+    assert (analysis / "gbdt_v8_phase1b_status.json").is_file()
+    forbidden = list(tmp_path.rglob("*FINAL*")) + list(tmp_path.rglob("*_submit.csv"))
+    assert forbidden == []
 
 
 def _oof_frame(
