@@ -1,0 +1,15 @@
+{
+  "version": "gbdt_v8_external_candidate_catalog_v1",
+  "target": "kpx_group_3",
+  "fold_schema": "rolling_3fold_v3_frozen",
+  "direct_blocks": [
+    "gefs_mean",
+    "gefs_spread",
+    "kma_safe",
+    "ecmwf_det",
+    "ecmwf_enfo",
+    "ecmwf_det_enfo"
+  ],
+  "max_survivors": 2,
+  "catalog_sha256": "2bb6a6427b88e1335db02201677d97c17f2230c60dc32d205830232f425dd98c"
+}

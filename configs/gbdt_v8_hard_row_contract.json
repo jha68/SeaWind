@@ -1,0 +1,39 @@
+{
+  "version": "gbdt_v8_contract_v1",
+  "target": "kpx_group_3",
+  "fold_schema": "rolling_3fold_v3_frozen",
+  "official_cf_min": 0.10,
+  "ficr_boundaries": {
+    "full": 0.06,
+    "partial": 0.08
+  },
+  "nmae_material_gain": 0.005,
+  "strong_error_gain": 0.010,
+  "discovery_min_rows": 100,
+  "discovery_min_days": 20,
+  "discovery_oracle_gain_min": 0.0003,
+  "deployment_gain_min": 0.0003,
+  "external_incremental_gain_min": 0.0002,
+  "availability_capture_drop_block": 0.10,
+  "material_opposite": {
+    "portfolio": -0.0002,
+    "ficr": -0.0004,
+    "hard_cohort": -0.0010
+  },
+  "policy": {
+    "weights": [0.05, 0.10, 0.15, 0.20],
+    "caps": [0.10, 0.15, 0.20],
+    "coverage": [0.05, 0.10, 0.20],
+    "fixed_control": {
+      "weight": 0.10,
+      "cap": 0.15,
+      "coverage": 0.10
+    },
+    "f3_policy_count": 1
+  },
+  "bootstrap": {
+    "repetitions": 1000,
+    "seed": 20260718
+  },
+  "config_sha256": "1827cd6278b937e24fac6dec6114c2b0fc3051b289eb84f96a612032302096b8"
+}
