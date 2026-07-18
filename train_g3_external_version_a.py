@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -21,7 +22,12 @@ from weights_gbdt_v3 import WeightPolicy
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_CATALOG = Path("configs/gbdt_g3_version_a_catalog.json")
+DEFAULT_FAMILY_CATALOG = Path(
+    "configs/gbdt_g3_version_a_family_transfer_catalog.json"
+)
 G3_TARGET = "kpx_group_3"
+CONFIRMATION_RANDOM_STATE = 20260718
+CONFIRMATION_BOOTSTRAP_REPLICATES = 1000
 
 FAMILY_SETTINGS: dict[str, dict[str, Any]] = {
     "lightgbm": {
@@ -58,6 +64,86 @@ FAMILY_TRANSFER_ANCHORS = {
     "xgboost": "xgb_g3_genw_a275_v3",
 }
 FAMILY_TRANSFER_RUN_PREFIX = {"catboost": "cat", "xgboost": "xgb"}
+
+
+@dataclass(frozen=True)
+class ConfirmationFit:
+    run_id: str
+    family: str
+    target: str
+    random_state: int
+    parent_run_id: str
+
+
+def confirmation_plan(decision: Mapping[str, Any]) -> tuple[ConfirmationFit, ...]:
+    """Freeze the seed pair used by A5 before outcomes are read."""
+
+    eligible = tuple(str(value) for value in decision.get("eligible_candidates", ()))
+    if not (
+        str(decision.get("status", "")) == "A4_COMPLETE"
+        and str(decision.get("final_decision", "")) == "PROMOTE_LOCAL_ONLY"
+        and str(decision.get("selected_composition", "")) == "cat_only"
+        and "cat_only" in eligible
+    ):
+        return ()
+    return (
+        ConfirmationFit(
+            run_id="g3a_cat_diversity_confirm_control_seed_42_current_env",
+            family="catboost",
+            target=G3_TARGET,
+            random_state=42,
+            parent_run_id="g3a_cat_diversity",
+        ),
+        ConfirmationFit(
+            run_id="g3a_cat_diversity_confirm_seed_20260718",
+            family="catboost",
+            target=G3_TARGET,
+            random_state=CONFIRMATION_RANDOM_STATE,
+            parent_run_id="g3a_cat_diversity",
+        ),
+    )
+
+
+def confirmation_environment_fingerprint(config: Mapping[str, Any]) -> str:
+    required = (
+        "software_versions",
+        "training_row_fingerprint",
+        "feature_schema_hashes_by_stage",
+        "feature_dtype_hashes_by_stage",
+        "fold_schema_fingerprint",
+        "catalog_sha256",
+        "selection_sha256",
+    )
+    missing = [key for key in required if not config.get(key)]
+    if missing:
+        raise ValueError(f"confirmation environment is incomplete: {missing}")
+    payload = {key: config[key] for key in required}
+    return _canonical_payload_sha256(payload)
+
+
+def require_matching_confirmation_environment(
+    control_config: Mapping[str, Any],
+    seed_config: Mapping[str, Any],
+) -> str:
+    control = confirmation_environment_fingerprint(control_config)
+    confirmation = confirmation_environment_fingerprint(seed_config)
+    if control != confirmation:
+        raise ValueError("confirmation environment mismatch between seed pair")
+    return control
+
+
+@contextmanager
+def _temporary_model_random_state(random_state: int):
+    """Temporarily override the model factory seed without widening its API."""
+
+    import train_gbdt_candidates_v2 as candidate_module
+
+    previous = int(candidate_module.RANDOM_STATE)
+    candidate_module.RANDOM_STATE = int(random_state)
+    try:
+        yield
+    finally:
+        candidate_module.RANDOM_STATE = previous
 
 
 @dataclass(frozen=True)
@@ -1987,6 +2073,7 @@ def _family_signature_payload(
     expected_oof_key_fingerprint: str,
     software: Mapping[str, str],
     fold_schema_fingerprint: str,
+    random_state: int = 42,
 ) -> dict[str, Any]:
     return {
         "catalog_sha256": catalog_sha256,
@@ -2004,7 +2091,7 @@ def _family_signature_payload(
         "expected_oof_key_fingerprint": expected_oof_key_fingerprint,
         "software_versions": dict(software),
         "seed_thread_contract": {
-            "random_state": 42,
+            "random_state": int(random_state),
             "thread_count": "runtime_default",
         },
     }
@@ -2116,6 +2203,7 @@ def _train_staged_family_candidate(
     base_bundle: Any,
     contract: Any,
     replay_candidate: FamilyTransferCandidate,
+    random_state: int = 42,
 ) -> dict[str, Any]:
     from features_gbdt_v2 import CAPACITY_KWH, TARGET_COLS, read_csv
     from g3_external_version_a import G3ACandidate, build_g3a_bundle, feature_lineage_rows
@@ -2184,6 +2272,7 @@ def _train_staged_family_candidate(
         expected_oof_key_fingerprint=expected_fingerprint,
         software=software_versions(),
         fold_schema_fingerprint=fold_schema_fingerprint(),
+        random_state=random_state,
     )
     if _family_artifact_reusable(candidate, output_root, signature_payload):
         return {"run_id": candidate.run_id, "status": "VERIFIED_FRESH_ARTIFACT", "artifact_dir": str(output_root / candidate.run_id)}
@@ -2195,7 +2284,9 @@ def _train_staged_family_candidate(
     replay_root = output_root / replay_candidate.run_id
     replay_oof = pd.read_parquet(replay_root / "oof_predictions.parquet")
     replay_folds = _read_csv(replay_root / "fold_metrics.csv")
-    with tempfile.TemporaryDirectory(prefix=f"{candidate.run_id}_models_") as temp_name:
+    with _temporary_model_random_state(random_state), tempfile.TemporaryDirectory(
+        prefix=f"{candidate.run_id}_models_"
+    ) as temp_name:
         model_temp = Path(temp_name)
         for fold in (item for item in rolling_fold_definitions() if item.target == G3_TARGET):
             fold_label = str(fold.fold_id).rsplit("-", 1)[-1]
@@ -2256,6 +2347,12 @@ def _train_staged_family_candidate(
         sample = read_csv(root / "open" / "sample_submission.csv")
         test_predictions = pd.DataFrame({"forecast_id": sample["forecast_id"], "forecast_kst_dtm": sample["forecast_kst_dtm"], "target": G3_TARGET, "prediction": clip_kwh(pred_test_raw, G3_TARGET, spec.clip_policy), "prediction_raw": pred_test_raw})
         oof = pd.concat(oof_rows, ignore_index=True).sort_values(["target", "fold_id", "forecast_kst_dtm"])
+        for key_frame in (oof, expected):
+            key_frame["target"] = key_frame["target"].astype(str)
+            key_frame["fold_id"] = key_frame["fold_id"].astype(str)
+            key_frame["forecast_kst_dtm"] = pd.to_datetime(
+                key_frame["forecast_kst_dtm"]
+            ).astype("datetime64[ns]")
         assert_oof_keys(oof, expected)
         fold_metrics = pd.DataFrame(fold_rows)
         validation_metrics = _metric_row(oof, fold_metrics)
@@ -2269,6 +2366,7 @@ def _train_staged_family_candidate(
             "oof_key_fingerprint": oof_key_fingerprint(oof),
             "final_n_estimators": {G3_TARGET: final_iteration},
             "artifact_origin": "G3A_FAMILY_TRANSFER_FRESH",
+            "confirmation_random_state": int(random_state),
             "created_at_utc": datetime.now(timezone.utc).isoformat(),
         }
         paths = write_candidate_artifacts(
@@ -2318,6 +2416,121 @@ def run_family_transfer(
     return {"phase": "family-transfer", "catalog_sha256": catalog.catalog_sha256, "runs": rows}
 
 
+def _repository_relative_artifact_path(root: Path, value: Path | str) -> str:
+    path = Path(value).resolve()
+    try:
+        return path.relative_to(Path(root).resolve()).as_posix()
+    except ValueError as exc:
+        raise ValueError(f"artifact path is outside repository: {path}") from exc
+
+
+def run_confirmation(
+    *,
+    root: Path,
+    output_root: Path,
+    catalog: FamilyTransferCatalog,
+    decision_path: Path,
+) -> dict[str, Any]:
+    """Train the single frozen second-seed CatBoost confirmation candidate."""
+
+    decision = json.loads(Path(decision_path).read_text(encoding="utf-8"))
+    plan = confirmation_plan(decision)
+    if len(plan) > 2:
+        raise ValueError("A5 forecast confirmation exceeds the remediated two-fit budget")
+    if not plan:
+        return {
+            "phase": "confirm",
+            "forecast_fit_count": 0,
+            "bootstrap_replicates": CONFIRMATION_BOOTSTRAP_REPLICATES,
+            "runs": [],
+            "status": "NO_ELIGIBLE_A4_WINNER",
+        }
+
+    by_id = {candidate.run_id: candidate for candidate in catalog.candidates}
+    parent = by_id.get(plan[0].parent_run_id)
+    replay = by_id.get("g3a_cat_native_replay")
+    if parent is None or replay is None:
+        raise ValueError("A5 requires frozen Cat diversity and native replay candidates")
+    if parent.family != "catboost" or parent.target != G3_TARGET:
+        raise ValueError("A5 confirmation parent must be G3-only CatBoost")
+    replay_config = json.loads(
+        (output_root / replay.run_id / "candidate_config.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    if replay_config.get("replay_state") not in {
+        "EXACT_REPLAY",
+        "COMPATIBILITY_REPLAY",
+    }:
+        raise ValueError("A5 confirmation requires a passing Cat native replay")
+
+    from external_features_gbdt_v6 import load_contract
+    from features_gbdt_v2 import build_feature_bundle
+
+    base_bundle = build_feature_bundle(root / "open", interpolate=False)
+    contract = load_contract(root / "configs" / "gbdt_v6_external_data_contract.json")
+    rows: list[dict[str, Any]] = []
+    for frozen in plan:
+        candidate = replace(parent, run_id=frozen.run_id)
+        row = _train_staged_family_candidate(
+            candidate=candidate,
+            root=root,
+            output_root=output_root,
+            catalog_sha256=catalog.catalog_sha256,
+            base_bundle=base_bundle,
+            contract=contract,
+            replay_candidate=replay,
+            random_state=frozen.random_state,
+        )
+        row["artifact_dir"] = _repository_relative_artifact_path(
+            root, str(row["artifact_dir"])
+        )
+        rows.append(
+            {
+                **row,
+                "family": frozen.family,
+                "target": frozen.target,
+                "parent_run_id": frozen.parent_run_id,
+                "random_state": frozen.random_state,
+                "bootstrap_seed": CONFIRMATION_RANDOM_STATE,
+                "bootstrap_replicates": CONFIRMATION_BOOTSTRAP_REPLICATES,
+                "submission_authorized": False,
+            }
+        )
+    configs = {
+        frozen.run_id: json.loads(
+            (output_root / frozen.run_id / "candidate_config.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        for frozen in plan
+    }
+    environment_fingerprint = require_matching_confirmation_environment(
+        configs["g3a_cat_diversity_confirm_control_seed_42_current_env"],
+        configs["g3a_cat_diversity_confirm_seed_20260718"],
+    )
+    for row in rows:
+        row["environment_fingerprint"] = environment_fingerprint
+    _upsert_manifest(
+        root
+        / "reports"
+        / "analysis_runs"
+        / "gbdt_g3_version_a_confirmation_fit_manifest.csv",
+        rows,
+    )
+    return {
+        "phase": "confirm",
+        "forecast_fit_count": len(rows),
+        "newly_trained_fit_count": sum(
+            str(row["status"]) == "TRAINED" for row in rows
+        ),
+        "environment_fingerprint": environment_fingerprint,
+        "bootstrap_replicates": CONFIRMATION_BOOTSTRAP_REPLICATES,
+        "runs": rows,
+        "status": "TRAINED",
+    }
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train G3 external Version A candidates")
     parser.add_argument(
@@ -2335,6 +2548,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
     parser.add_argument("--runs", nargs="*")
     parser.add_argument(
+        "--decision",
+        type=Path,
+        default=Path("reports/analysis_runs/gbdt_g3_version_a_decision.json"),
+    )
+    parser.add_argument(
         "--selection",
         type=Path,
         default=Path("reports/analysis_runs/gbdt_g3_version_a_forward_selection.csv"),
@@ -2347,6 +2565,8 @@ def main() -> None:
     args = parse_args()
 
     root = ROOT.resolve()
+    if args.phase == "confirm" and args.catalog == DEFAULT_CATALOG:
+        args.catalog = DEFAULT_FAMILY_CATALOG
     catalog_path = (root / args.catalog).resolve() if not args.catalog.is_absolute() else args.catalog
     output_root = (
         (root / args.output_root).resolve()
@@ -2355,14 +2575,27 @@ def main() -> None:
     )
     _require_clean_catalog(root, catalog_path)
     requested = set(args.runs) if args.runs else None
-    if args.phase == "family-transfer":
+    if args.phase in {"family-transfer", "confirm"}:
         catalog = load_family_transfer_catalog(catalog_path)
-        result = run_family_transfer(
-            root=root,
-            output_root=output_root,
-            catalog=catalog,
-            run_ids=requested,
-        )
+        if args.phase == "family-transfer":
+            result = run_family_transfer(
+                root=root,
+                output_root=output_root,
+                catalog=catalog,
+                run_ids=requested,
+            )
+        else:
+            decision_path = (
+                (root / args.decision).resolve()
+                if not args.decision.is_absolute()
+                else args.decision
+            )
+            result = run_confirmation(
+                root=root,
+                output_root=output_root,
+                catalog=catalog,
+                decision_path=decision_path,
+            )
     else:
         from g3_external_version_a import load_g3a_catalog
 
@@ -2403,7 +2636,7 @@ def main() -> None:
             catalog_sha256=catalog_sha256,
             selection_path=selection_path,
         )
-    elif args.phase not in {"family-transfer"}:
+    elif args.phase not in {"family-transfer", "confirm"}:
         raise SystemExit(f"Phase {args.phase} is outside the requested A0-A2 scope")
     print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
 

@@ -1,4 +1,5 @@
 import json
+import hashlib
 from pathlib import Path
 
 import pandas as pd
@@ -31,6 +32,54 @@ def _g3a_run(reports: Path) -> dict:
         row
         for row in payload["runs"]
         if row.get("analysis_type") == "gbdt_g3_version_a"
+    )
+
+
+def _write_g3a_publication_manifest(
+    root: Path, closeout: dict[str, object]
+) -> None:
+    analysis = root / "reports/analysis_runs"
+    configs = root / "configs"
+    authorization = {
+        "submission_authorized": False,
+        "final_action": "BLOCKED_PROVENANCE",
+    }
+    closeout["authorization"] = authorization
+    closeout["information_submission"] = []
+    closeout["information_queue_size"] = 0
+    paths = {
+        "analytical_manifest": configs / "gbdt_g3_version_a_artifact_manifest.json",
+        "authorization_decision": analysis
+        / "gbdt_g3_version_a_authorization_decision.json",
+        "terminal_closeout": analysis / "gbdt_g3_version_a_closeout.json",
+        "information_queue": analysis
+        / "gbdt_g3_version_a_information_queue.json",
+        "changed_target_proof": analysis
+        / "gbdt_g3_version_a_a4_changed_target_proof.json",
+    }
+    paths["analytical_manifest"].write_text("{}", encoding="utf-8")
+    paths["authorization_decision"].write_text(
+        json.dumps(authorization), encoding="utf-8"
+    )
+    paths["terminal_closeout"].write_text(json.dumps(closeout), encoding="utf-8")
+    paths["information_queue"].write_text(
+        json.dumps({"queue": [], "queue_size": 0}), encoding="utf-8"
+    )
+    paths["changed_target_proof"].write_text("{}", encoding="utf-8")
+    manifest = {
+        "version": "gbdt_g3_version_a_publication_manifest_v1",
+        "artifacts": [
+            {
+                "role": role,
+                "path": path.relative_to(root).as_posix(),
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+            for role, path in paths.items()
+        ],
+        "open_meteo_forbidden": True,
+    }
+    (configs / "gbdt_g3_version_a_publication_manifest.json").write_text(
+        json.dumps(manifest), encoding="utf-8"
     )
 
 
@@ -149,6 +198,124 @@ def test_dashboard_loads_replay_attribution_package_and_forward_tables(
     assert run["submission"]["reason"] == "BLOCKED_PROVENANCE"
 
 
+def test_dashboard_prefers_a6_closeout_and_exposes_a5_confirmation(
+    tmp_path, monkeypatch
+) -> None:
+    analysis, configs = _configure_dashboard(tmp_path, monkeypatch)
+    (configs / "gbdt_g3_version_a_catalog.json").write_text("{}", encoding="utf-8")
+    pd.DataFrame(
+        [
+            {
+                "candidate_id": "g3a_cat_diversity_confirm_seed_20260718",
+                "portfolio_score_delta": -0.00003,
+                "portfolio_ficr_delta": -0.00026,
+                "gate": "FAIL_POOLED_SCORE",
+            }
+        ]
+    ).to_csv(
+        analysis / "gbdt_g3_version_a_confirmation_metrics.csv", index=False
+    )
+    pd.DataFrame(
+        [
+            {
+                "candidate_id": "g3a_cat_diversity_confirm_seed_20260718",
+                "score_positive_rate": 0.488,
+            }
+        ]
+    ).to_csv(
+        analysis / "gbdt_g3_version_a_confirmation_bootstrap.csv", index=False
+    )
+    (analysis / "gbdt_g3_version_a_confirmation_decision.json").write_text(
+        json.dumps(
+            {
+                "status": "A5_COMPLETE",
+                "final_decision": "HOLD_LOCAL_ONLY",
+                "submission_authorized": False,
+                "submission_block_reason": "BLOCKED_PROVENANCE",
+            }
+        ),
+        encoding="utf-8",
+    )
+    closeout = {
+        "status": "A6_COMPLETE",
+        "lifecycle_status": "COMPLETE",
+        "final_decision": "HOLD_LOCAL_ONLY",
+        "selected_composition": None,
+        "submission_authorized": False,
+        "submission_block_reason": "BLOCKED_CONFIRMATION_AND_PROVENANCE",
+        "final_action": "BLOCKED_PROVENANCE",
+    }
+    _write_g3a_publication_manifest(tmp_path, closeout)
+
+    report_results.build_dashboard()
+
+    run = _g3a_run(tmp_path / "reports")
+    assert run["lifecycle_status"] == "COMPLETE"
+    assert run["final_decision"] == "HOLD_LOCAL_ONLY"
+    assert run["selected_composition"] is None
+    assert run["confirmation_metrics"][0]["gate"] == "FAIL_POOLED_SCORE"
+    assert run["confirmation_bootstrap"][0]["score_positive_rate"] == "0.488"
+    assert run["a5_decision"]["status"] == "A5_COMPLETE"
+    assert run["decision"]["status"] == "A6_COMPLETE"
+    assert run["submission"] == {
+        "eligible": False,
+        "reason": "BLOCKED_CONFIRMATION_AND_PROVENANCE",
+    }
+
+
+def test_dashboard_fails_closed_when_published_closeout_hash_is_stale(
+    tmp_path, monkeypatch
+) -> None:
+    analysis, configs = _configure_dashboard(tmp_path, monkeypatch)
+    (configs / "gbdt_g3_version_a_catalog.json").write_text("{}", encoding="utf-8")
+    closeout = {
+        "status": "A6_COMPLETE",
+        "lifecycle_status": "COMPLETE",
+        "final_decision": "HOLD_LOCAL_ONLY",
+        "selected_composition": None,
+        "submission_authorized": False,
+        "submission_block_reason": "BLOCKED_PROVENANCE",
+        "final_action": "BLOCKED_PROVENANCE",
+    }
+    _write_g3a_publication_manifest(tmp_path, closeout)
+    (analysis / "gbdt_g3_version_a_closeout.json").write_text(
+        json.dumps({**closeout, "submission_authorized": True}), encoding="utf-8"
+    )
+
+    report_results.build_dashboard()
+
+    run = _g3a_run(tmp_path / "reports")
+    assert run["final_decision"] == "BLOCKED_INCONSISTENT_CLOSEOUT"
+    assert run["submission"] == {
+        "eligible": False,
+        "reason": "BLOCKED_INCONSISTENT_CLOSEOUT",
+    }
+
+
+def test_dashboard_fails_closed_when_published_closeout_is_missing(
+    tmp_path, monkeypatch
+) -> None:
+    analysis, configs = _configure_dashboard(tmp_path, monkeypatch)
+    (configs / "gbdt_g3_version_a_catalog.json").write_text("{}", encoding="utf-8")
+    closeout = {
+        "status": "A6_COMPLETE",
+        "lifecycle_status": "COMPLETE",
+        "final_decision": "HOLD_LOCAL_ONLY",
+        "selected_composition": None,
+        "submission_authorized": False,
+        "submission_block_reason": "BLOCKED_PROVENANCE",
+        "final_action": "BLOCKED_PROVENANCE",
+    }
+    _write_g3a_publication_manifest(tmp_path, closeout)
+    (analysis / "gbdt_g3_version_a_closeout.json").unlink()
+
+    report_results.build_dashboard()
+
+    run = _g3a_run(tmp_path / "reports")
+    assert run["final_decision"] == "BLOCKED_INCONSISTENT_CLOSEOUT"
+    assert run["submission"]["eligible"] is False
+
+
 def test_dashboard_has_g3a_renderer_dispatch_and_documentation_links() -> None:
     source = Path("report_results.py").read_text(encoding="utf-8")
     for token in (
@@ -161,6 +328,8 @@ def test_dashboard_has_g3a_renderer_dispatch_and_documentation_links() -> None:
         "run.analysis_type === 'gbdt_g3_version_a'",
         "portfolio_score_delta",
         "forward-nested Cat+LGB",
+        "A5 confirmation",
+        "confirmation_metrics",
     ):
         assert token in source
 

@@ -2,6 +2,18 @@
 
 ## 기술 요약
 
+A5 확인에서는 A4 `cat_only` 개선을 재현하지 못했다. 동일한 현재 실행 환경에서
+CatBoost seed 42 대조군과 seed 20260718 확인군을 다시 학습한 결과, portfolio
+총점 delta는 각각 `-0.000134`, `-0.000028`이었고 FiCR도 각각 `-0.000443`,
+`-0.000262`였다. 일 단위 paired bootstrap의 총점 양수 비율도 `36.6%`, `48.8%`에
+그쳤다. 따라서 최종 확인 결정은 **`HOLD_LOCAL_ONLY`**이며, A4의 양수 point
+estimate를 제출 후보로 승격하지 않는다.
+
+특히 과거 A4 seed-42 artifact와 현재 seed-42 재현 run은 NumPy/Pandas 환경이
+달랐고 같은 seed인데도 부호가 바뀌었다. 이번 A5는 현재 환경 fingerprint를 두
+seed 사이에서 동일하게 고정해 seed 비교를 다시 수행했다. 두 run 모두 gate를
+통과하지 못했으므로 개선은 환경·seed 변화에 견고하지 않다는 결론이다.
+
 A4 frozen-slot composition에서는 **CatBoost diversity 단독 교체만 최종 gate를
 통과했다.** V3 전체 portfolio의 F2+F3 동일 행에서 총점 `+0.000485`, FiCR
 `+0.000753`, 1-nMAE `+0.000217`이었고, G3 내부 점수는 `+0.002195`였다.
@@ -19,6 +31,52 @@ CatBoost direct 후보는 pooled fixed-slot score가 `+0.000507`이었지만 F2�
 `-0.001256`으로 악화되어 탈락했다. XGBoost는 native replay가 prediction
 correlation과 clipping 계약을 통과하지 못했으므로 외부 feature 전이를 학습하지
 않고 `BLOCKED_REPLAY`로 종료했다.
+
+## A5 동일 환경 확인 결과
+
+| 확인 run | Portfolio Δ | 1-nMAE Δ | FiCR Δ | F2 Δ | F3 Δ | Worst hard cohort | Bootstrap 양수율 | Gate |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| seed 42 current-env control | -0.000134 | +0.000175 | -0.000443 | 0.000000 | -0.000215 | -0.006278 | 36.6% | `FAIL_TEST_DISTRIBUTION` |
+| seed 20260718 | -0.000028 | +0.000207 | -0.000262 | 0.000000 | -0.000043 | -0.003153 | 48.8% | `FAIL_TEST_DISTRIBUTION` |
+
+두 run 모두 1-nMAE는 조금 좋아졌지만 FiCR 손실이 더 커서 총점이 하락했다.
+이번에도 상위권 후보의 채택 여부를 가른 것은 평균 오차보다 FiCR이었다. F2는
+forward-nested no-op이라 정확히 0이고, 실제 차이는 F3에서 발생했다.
+
+두 run의 environment fingerprint는
+`53b3ad558b592b313fb854da0a5559623dd86b2e3554ba459357dc3c6351e682`로 동일하다.
+Test 분포는 historical fold-month 기반 volume·upper-tail guard에서도 실패했다.
+전체 기간 volume shift는 `-3.9780%`, `-3.8869%`였지만, seed-42는 월 6개,
+seed-20260718은 월 5개가 동결 envelope를 벗어났다. 따라서 종료 근거는 pooled
+score, FiCR, hard-cohort, bootstrap 재현성, 월별 distribution shift가 모두
+같은 방향이다. A5는 총 2개 forecast run과 1,000회 paired day-block bootstrap을
+사용해 동결 예산 안에서 종료했다.
+
+## A6 최종 closeout
+
+A6는 A0~A5의 29개 canonical 분석 artifact와 A4 G3-only prediction proof,
+A6 authorization decision을 합쳐 33개 항목의 analytical manifest를 생성했다.
+최종 상태는 다음과 같다.
+
+| Gate | 최종 상태 | 해석 |
+|---|---|---|
+| Provenance | `BLOCKED_PROVENANCE` | GEFS·KMA·ECMWF의 제출용 재현·라이선스 package 미완성 |
+| Integrity | `PASS` | test 8,760행 중 G1/G2 exact, G3만 8,520행 변경 |
+| Distribution | `FAIL_A5_CONFIRMATION_DISTRIBUTION` | 두 확인 run 모두 월별 fold-month guard 실패 |
+| Confirmation | `HOLD_LOCAL_ONLY` | 현재 환경의 두 seed 모두 성능·bootstrap 확인 실패 |
+| Submission grade | `BLOCKED_SUBMISSION_GRADE_EVIDENCE` | 제출용 전체 증빙 manifest 미완성 |
+
+따라서 A6 lifecycle은 `COMPLETE`, 최종 결정은 `HOLD_LOCAL_ONLY`, information
+queue는 0개다. `_submit.csv`와 자동 업로드는 생성하지 않았다. 외부 데이터가 G3에
+신호를 줄 수 있다는 A1/A3의 탐색적 인사이트는 남지만, 현 Cat-only 조합은 제출
+가능한 강건한 개선으로 확인되지 않았다.
+
+A6 무결성 감사 중 A4 test composition artifact의 `prediction`은 바뀌었지만
+`kpx_group_3` 제출 열이 anchor 값으로 남아 있던 저장 경로 결함도 발견했다.
+slot replacement가 두 열을 동시에 갱신하도록 수정하고 A4 산출물을 재생성했다.
+수정 후 G1/G2 최대 차이는 정확히 0, G3 최대 차이는 `1,842.999 kWh`, 변경 행은
+8,520개이며 `prediction == kpx_group_3` 계약도 성립한다. A4 OOF 성능 수치는 이
+저장 열 결함의 영향을 받지 않았지만, 제출 후보 proof에는 반드시 필요한 수정이었다.
 
 ## A4 frozen-slot composition 결과
 
@@ -113,14 +171,16 @@ A1 결과를 참고해야 한다.
 XGBoost branch는 성능 실패가 아니라 replay 무결성 실패로 닫혔다. 따라서 A4에서
 XGBoost 외부 후보를 임의로 복원하거나 gate를 완화해서는 안 된다.
 
-## 다음 단계
+## 최종 판단과 후속 조건
 
-1. A5에서는 `cat_only` 한 후보만 stochastic second-seed 또는 동등한 temporal/
-   resampling confirmation 대상으로 넘긴다.
-2. LGB-only와 Cat+LGB 조합은 A4에서 종료하며, F3 결과만을 근거로 다시 열지 않는다.
-3. 외부 데이터 provenance·라이선스·수집시점 증빙이 승인되기 전까지 로컬 결정은
-   `PROMOTE_LOCAL_ONLY`, 제출 상태는 `BLOCKED_PROVENANCE`로 유지한다.
-4. 승인 후 정보 제출이 필요하면 G3 Cat slot만 바뀐 파일 하나를 우선 검토한다.
+1. Version A는 제출 후보 없이 종료한다. A4 point estimate만으로 Cat-only branch를
+   다시 열지 않는다.
+2. LGB-only, Cat+LGB, XGB branch도 각각 slot 비물질성, final branch/hard-cohort,
+   replay 무결성 사유로 닫힌 상태를 유지한다.
+3. 외부 데이터 실험을 다시 열려면 새로운 독립 temporal evidence와 고정된 수치 환경,
+   그리고 GEFS·KMA·ECMWF submission-grade provenance package가 먼저 필요하다.
+4. 현재 팀 최고 제출과의 prediction diversity 비교는 가능하지만, 그 분석만으로 A5
+   confirmation 실패를 우회하거나 제출 CSV를 만들 수 없다.
 
 ## 근거 산출물
 
@@ -128,6 +188,16 @@ XGBoost 외부 후보를 임의로 복원하거나 gate를 완화해서는 안 �
 - A4 frozen-slot composition: `reports/analysis_runs/gbdt_g3_version_a_composition_metrics.csv`
 - A4 distribution audit: `reports/analysis_runs/gbdt_g3_version_a_distribution_audit.csv`
 - A4 decision: `reports/analysis_runs/gbdt_g3_version_a_decision.json`
+- A5 confirmation metrics: `reports/analysis_runs/gbdt_g3_version_a_confirmation_metrics.csv`
+- A5 bootstrap: `reports/analysis_runs/gbdt_g3_version_a_confirmation_bootstrap.csv`
+- A5 distribution audit: `reports/analysis_runs/gbdt_g3_version_a_confirmation_distribution_audit.csv`
+- A5 decision: `reports/analysis_runs/gbdt_g3_version_a_confirmation_decision.json`
+- A6 analytical manifest: `configs/gbdt_g3_version_a_artifact_manifest.json`
+- A6 publication manifest: `configs/gbdt_g3_version_a_publication_manifest.json`
+- A6 authorization: `reports/analysis_runs/gbdt_g3_version_a_authorization_decision.json`
+- A4 changed-target proof: `reports/analysis_runs/gbdt_g3_version_a_a4_changed_target_proof.json`
+- A6 terminal closeout: `reports/analysis_runs/gbdt_g3_version_a_closeout.json`
+- A6 information queue: `reports/analysis_runs/gbdt_g3_version_a_information_queue.json`
 - A3 동결 catalog: `configs/gbdt_g3_version_a_family_transfer_catalog.json`
 - LightGBM source attribution: `reports/analysis_runs/gbdt_g3_version_a_atomic_metrics.csv`
 - Forward survivor 선택: `reports/analysis_runs/gbdt_g3_version_a_forward_selection.csv`

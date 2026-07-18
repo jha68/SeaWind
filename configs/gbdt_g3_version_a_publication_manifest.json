@@ -1,0 +1,31 @@
+{
+  "artifacts": [
+    {
+      "path": "configs/gbdt_g3_version_a_artifact_manifest.json",
+      "role": "analytical_manifest",
+      "sha256": "e5d74895239a289991489623cf015280acaa70c4ba7232e8d80e4e02968e6e51"
+    },
+    {
+      "path": "reports/analysis_runs/gbdt_g3_version_a_authorization_decision.json",
+      "role": "authorization_decision",
+      "sha256": "c28a59b16c57bed78c40c40cad2f5374db35f3a7335542a382c6250e05d4b0d7"
+    },
+    {
+      "path": "reports/analysis_runs/gbdt_g3_version_a_closeout.json",
+      "role": "terminal_closeout",
+      "sha256": "15e2c4d0e8de564bde66ed5f54b4492b12c91ccc6458d4e59cce98cab618b695"
+    },
+    {
+      "path": "reports/analysis_runs/gbdt_g3_version_a_information_queue.json",
+      "role": "information_queue",
+      "sha256": "476492854371f3296327ad1cfcc8e57d0a635964d09addb931615aa13a382157"
+    },
+    {
+      "path": "reports/analysis_runs/gbdt_g3_version_a_a4_changed_target_proof.json",
+      "role": "changed_target_proof",
+      "sha256": "4e9d2b1537d0a4c599f45b8f5c10cb90b9bfd9d9f886dff008fd31e4620abd9d"
+    }
+  ],
+  "open_meteo_forbidden": true,
+  "version": "gbdt_g3_version_a_publication_manifest_v1"
+}

@@ -1,0 +1,97 @@
+{
+  "version": "gbdt_g3_version_a_a5_confirmation_v1",
+  "status": "A5_COMPLETE",
+  "final_decision": "HOLD_LOCAL_ONLY",
+  "selected_composition": "",
+  "confirmation_runs": [
+    "g3a_cat_diversity_confirm_control_seed_42_current_env",
+    "g3a_cat_diversity_confirm_seed_20260718"
+  ],
+  "forecast_run_count": 2,
+  "forecast_run_budget_max": 2,
+  "environment_fingerprint": "53b3ad558b592b313fb854da0a5559623dd86b2e3554ba459357dc3c6351e682",
+  "bootstrap_seed": 20260718,
+  "bootstrap_replicates": 1000,
+  "test_distribution": {
+    "g3a_cat_diversity_confirm_control_seed_42_current_env": {
+      "prediction_volume_shift": -0.03977979538804033,
+      "upper_tail_frequency_shift": -0.00410958904109589,
+      "guard": "FAIL_TEST_FOLD_MONTH_DISTRIBUTION",
+      "volume_abs_limit": 0.05,
+      "upper_tail_abs_limit": 0.02,
+      "evaluated_months": [
+        "2025-01",
+        "2025-02",
+        "2025-03",
+        "2025-04",
+        "2025-05",
+        "2025-06",
+        "2025-07",
+        "2025-08",
+        "2025-09",
+        "2025-10",
+        "2025-11",
+        "2025-12",
+        "2026-01"
+      ],
+      "failed_months": [
+        "2025-03",
+        "2025-07",
+        "2025-09",
+        "2025-10",
+        "2025-11",
+        "2026-01"
+      ],
+      "volume_failed_months": [
+        "2025-03",
+        "2025-07",
+        "2025-09",
+        "2025-10",
+        "2026-01"
+      ],
+      "upper_tail_failed_months": [
+        "2025-11"
+      ]
+    },
+    "g3a_cat_diversity_confirm_seed_20260718": {
+      "prediction_volume_shift": -0.03886887090622859,
+      "upper_tail_frequency_shift": -0.00410958904109589,
+      "guard": "FAIL_TEST_FOLD_MONTH_DISTRIBUTION",
+      "volume_abs_limit": 0.05,
+      "upper_tail_abs_limit": 0.02,
+      "evaluated_months": [
+        "2025-01",
+        "2025-02",
+        "2025-03",
+        "2025-04",
+        "2025-05",
+        "2025-06",
+        "2025-07",
+        "2025-08",
+        "2025-09",
+        "2025-10",
+        "2025-11",
+        "2025-12",
+        "2026-01"
+      ],
+      "failed_months": [
+        "2025-03",
+        "2025-07",
+        "2025-10",
+        "2025-11",
+        "2026-01"
+      ],
+      "volume_failed_months": [
+        "2025-03",
+        "2025-07",
+        "2025-10",
+        "2026-01"
+      ],
+      "upper_tail_failed_months": [
+        "2025-11"
+      ]
+    }
+  },
+  "submission_authorized": false,
+  "submission_block_reason": "BLOCKED_PROVENANCE"
+}

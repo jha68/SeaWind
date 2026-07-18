@@ -75,6 +75,34 @@ attribution 표도 같은 대시보드에서 확인할 수 있습니다. 실험 
   shift `+0.3653%p`는 distribution guard를 통과했습니다. 외부 provenance 승인
   전 제출 생성은 계속 차단합니다.
 
+### G3 Version A A5 확인 결과 (2026-07-18)
+
+- 동일한 현재 NumPy/Pandas 환경에서 CatBoost seed 42 대조군과 seed 20260718
+  확인군을 재학습했지만 portfolio score delta가 각각 `-0.000134`, `-0.000028`로
+  모두 음수였습니다.
+- 두 run 모두 1-nMAE는 소폭 개선됐으나 FiCR이 `-0.000443`, `-0.000262`
+  악화됐고, 1,000회 paired day-block bootstrap의 총점 양수율도 `36.6%`,
+  `48.8%`에 그쳤습니다.
+- Aggregate test volume은 약 `-3.9%`였지만 월별 fold-month envelope에서는
+  각각 6개, 5개 월이 이탈해 distribution guard도 실패했습니다.
+- A4 `cat_only`의 양수 point estimate는 실행 환경과 seed 변화에서 재현되지 않아
+  A5 최종 결정은 `HOLD_LOCAL_ONLY`입니다. 제출 후보나 information queue는
+  생성하지 않습니다.
+
+### G3 Version A A6 closeout (2026-07-18)
+
+- 33개 항목의 analytical manifest와 G3-only changed-target proof를 생성했습니다.
+  G1/G2 test prediction은 exact parity이고, G3만 8,520행 변경됐습니다.
+- 최종 gate는 provenance `BLOCKED_PROVENANCE`, integrity `PASS`, distribution
+  `FAIL_A5_CONFIRMATION_DISTRIBUTION`, confirmation `HOLD_LOCAL_ONLY`입니다.
+- lifecycle은 `COMPLETE`로 닫았지만 최종 결정은 `HOLD_LOCAL_ONLY`이며 information
+  queue는 0개입니다. 제출 CSV와 자동 업로드는 생성하지 않았습니다.
+- Dashboard는 A6 closeout·authorization·queue·changed-target proof의 SHA-256을
+  publication manifest로 재검증한 경우에만 terminal 상태를 표시합니다.
+- Closeout 감사에서 A4 test artifact의 `prediction`과 `kpx_group_3` 열 동기화
+  결함을 발견해 수정하고 A4 산출물을 재생성했습니다. OOF 점수에는 영향이 없지만
+  실제 제출 열 무결성에는 필수 수정입니다.
+
 ## 학습 실행
 
 ```bash

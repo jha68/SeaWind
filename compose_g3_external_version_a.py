@@ -19,6 +19,9 @@ FAMILY_SLOT_THRESHOLDS = {"catboost": 0.0003, "xgboost": 0.0003, "lightgbm": 0.0
 FINAL_COMPOSITION_SCORE_MIN = 0.0003
 HARD_COHORT_DELTA_MIN = -0.002
 VOLUME_SHIFT_ABS_MAX = 0.05
+CONFIRMATION_BOOTSTRAP_SEED = 20260718
+CONFIRMATION_BOOTSTRAP_REPLICATES = 1000
+CONFIRMATION_BOOTSTRAP_POSITIVE_RATE_MIN = 0.50
 HISTORY_BY_STAGE = {
     "F2": ("F1",),
     "F3": ("F1", "F2"),
@@ -208,6 +211,8 @@ def replace_test_family_slots(
         0.0,
         float(capacity),
     )
+    if G3_TARGET in result:
+        result[G3_TARGET] = result["prediction"].to_numpy(dtype=float)
     return result
 
 
@@ -244,6 +249,8 @@ def _weighted_test_composition(
         0.0,
         float(CAPACITY_KWH[G3_TARGET]),
     )
+    if G3_TARGET in result:
+        result[G3_TARGET] = result["prediction"].to_numpy(dtype=float)
     return result
 
 
@@ -399,6 +406,77 @@ def _pooled_delta(
     folds: Sequence[str],
 ) -> dict[str, float | int]:
     return _metric_delta(_subset_folds(candidate, folds), _subset_folds(anchor, folds))
+
+
+def paired_day_block_bootstrap(
+    candidate_oof: pd.DataFrame,
+    anchor_oof: pd.DataFrame,
+    *,
+    replicates: int = CONFIRMATION_BOOTSTRAP_REPLICATES,
+    seed: int = CONFIRMATION_BOOTSTRAP_SEED,
+) -> dict[str, float | int]:
+    """Paired bootstrap of confirmatory F2/F3 calendar-day blocks."""
+
+    if int(replicates) != CONFIRMATION_BOOTSTRAP_REPLICATES:
+        raise ValueError("A5 requires exactly 1,000 frozen bootstrap replicates")
+    if int(seed) != CONFIRMATION_BOOTSTRAP_SEED:
+        raise ValueError("A5 bootstrap seed is frozen at 20260718")
+    candidate = _subset_folds(
+        _canonical_oof(candidate_oof, "bootstrap candidate", g3_only=False),
+        ("F2", "F3"),
+    )
+    anchor = _subset_folds(
+        _canonical_oof(anchor_oof, "bootstrap anchor", g3_only=False),
+        ("F2", "F3"),
+    )
+    for frame in (candidate, anchor):
+        frame.sort_values(list(OOF_KEYS), kind="stable", inplace=True)
+        frame.reset_index(drop=True, inplace=True)
+    if not candidate.loc[:, OOF_KEYS].equals(anchor.loc[:, OOF_KEYS]):
+        raise ValueError("paired bootstrap candidate and anchor keys differ")
+    if not np.array_equal(
+        candidate["actual"].to_numpy(dtype=float),
+        anchor["actual"].to_numpy(dtype=float),
+    ):
+        raise ValueError("paired bootstrap actual values differ")
+    day = candidate["forecast_kst_dtm"].dt.floor("D")
+    unique_days = pd.Index(day.unique()).sort_values()
+    if unique_days.empty:
+        raise ValueError("paired bootstrap has no confirmatory days")
+    indices = {
+        value: np.flatnonzero(day.to_numpy() == value)
+        for value in unique_days
+    }
+    rng = np.random.default_rng(int(seed))
+    score_deltas = np.empty(int(replicates), dtype=float)
+    ficr_deltas = np.empty(int(replicates), dtype=float)
+    for index in range(int(replicates)):
+        sampled_days = rng.choice(unique_days.to_numpy(), size=len(unique_days), replace=True)
+        sampled_indices = np.concatenate([indices[value] for value in sampled_days])
+        candidate_metrics = summarize_official_metrics(candidate.iloc[sampled_indices])
+        anchor_metrics = summarize_official_metrics(anchor.iloc[sampled_indices])
+        score_deltas[index] = float(
+            candidate_metrics["official_score"] - anchor_metrics["official_score"]
+        )
+        ficr_deltas[index] = float(
+            candidate_metrics["official_ficr"] - anchor_metrics["official_ficr"]
+        )
+    return {
+        "replicates": int(replicates),
+        "seed": int(seed),
+        "paired_rows": int(len(candidate)),
+        "distinct_days": int(len(unique_days)),
+        "score_delta_mean": float(score_deltas.mean()),
+        "score_delta_q05": float(np.quantile(score_deltas, 0.05)),
+        "score_delta_q50": float(np.quantile(score_deltas, 0.50)),
+        "score_delta_q95": float(np.quantile(score_deltas, 0.95)),
+        "score_delta_positive_rate": float(np.mean(score_deltas > 0.0)),
+        "ficr_delta_mean": float(ficr_deltas.mean()),
+        "ficr_delta_q05": float(np.quantile(ficr_deltas, 0.05)),
+        "ficr_delta_q50": float(np.quantile(ficr_deltas, 0.50)),
+        "ficr_delta_q95": float(np.quantile(ficr_deltas, 0.95)),
+        "ficr_delta_nonnegative_rate": float(np.mean(ficr_deltas >= 0.0)),
+    }
 
 
 def _g3_rows(frame: pd.DataFrame) -> pd.DataFrame:
@@ -671,7 +749,13 @@ def _distribution_rows(
         ]
         prediction = part["prediction"].to_numpy(dtype=float)
         capacity = part["capacity"].to_numpy(dtype=float)
+        base_prediction = base["prediction"].to_numpy(dtype=float)
+        base_capacity = base["capacity"].to_numpy(dtype=float)
         base_volume = float(base["prediction"].sum())
+        upper_tail = float(np.mean(prediction / capacity >= 0.90))
+        anchor_upper_tail = float(
+            np.mean(base_prediction / base_capacity >= 0.90)
+        )
         rows.append(
             {
                 "composition": composition,
@@ -690,7 +774,9 @@ def _distribution_rows(
                 "capacity_clipping_frequency": float(
                     np.mean((prediction == 0.0) | (prediction == capacity))
                 ),
-                "upper_tail_frequency": float(np.mean(prediction / capacity >= 0.90)),
+                "upper_tail_frequency": upper_tail,
+                "anchor_upper_tail_frequency": anchor_upper_tail,
+                "upper_tail_frequency_shift": upper_tail - anchor_upper_tail,
             }
         )
     return rows
@@ -716,6 +802,8 @@ def _test_distribution_rows(
         base = anchor.loc[anchor["year_month"].eq(year_month)]
         prediction = part["prediction"].to_numpy(dtype=float)
         base_prediction = base["prediction"].to_numpy(dtype=float)
+        upper_tail = float(np.mean(prediction / capacity >= 0.90))
+        anchor_upper_tail = float(np.mean(base_prediction / capacity >= 0.90))
         rows.append(
             {
                 "composition": composition,
@@ -734,7 +822,9 @@ def _test_distribution_rows(
                 "capacity_clipping_frequency": float(
                     np.mean((prediction == 0.0) | (prediction == capacity))
                 ),
-                "upper_tail_frequency": float(np.mean(prediction / capacity >= 0.90)),
+                "upper_tail_frequency": upper_tail,
+                "anchor_upper_tail_frequency": anchor_upper_tail,
+                "upper_tail_frequency_shift": upper_tail - anchor_upper_tail,
             }
         )
     prediction = candidate["prediction"].to_numpy(dtype=float)
@@ -749,6 +839,60 @@ def _test_distribution_rows(
         "prediction_volume_shift": volume_shift,
         "upper_tail_frequency_shift": upper_tail_shift,
         "guard": "PASS" if guard else "FAIL_TEST_DISTRIBUTION",
+    }
+
+
+def historical_fold_month_distribution_guard(
+    historical_rows: pd.DataFrame,
+    test_rows: pd.DataFrame,
+) -> dict[str, object]:
+    """Apply the frozen fold-month shift envelope to every test month."""
+
+    required = {
+        "split",
+        "prediction_volume_shift",
+        "upper_tail_frequency_shift",
+    }
+    if missing := required.difference(historical_rows.columns):
+        raise ValueError(f"historical distribution rows missing: {sorted(missing)}")
+    if missing := (required | {"year_month"}).difference(test_rows.columns):
+        raise ValueError(f"test distribution rows missing: {sorted(missing)}")
+    historical = historical_rows.loc[historical_rows["split"].eq("oof")].copy()
+    test = test_rows.loc[test_rows["split"].eq("test")].copy()
+    if historical.empty or test.empty:
+        raise ValueError("fold-month distribution guard requires OOF and test rows")
+
+    def frozen_limit(values: pd.Series) -> float:
+        numeric = pd.to_numeric(values, errors="coerce").dropna().to_numpy(dtype=float)
+        if numeric.size == 0:
+            raise ValueError("fold-month distribution history is non-finite")
+        q25, q50, q75 = np.quantile(numeric, (0.25, 0.50, 0.75))
+        robust_envelope = abs(q50) + 3.0 * (q75 - q25)
+        return float(min(0.05, max(0.02, robust_envelope)))
+
+    volume_limit = frozen_limit(historical["prediction_volume_shift"])
+    upper_limit = frozen_limit(historical["upper_tail_frequency_shift"])
+    volume_failed = pd.to_numeric(
+        test["prediction_volume_shift"], errors="coerce"
+    ).abs().gt(volume_limit)
+    upper_failed = pd.to_numeric(
+        test["upper_tail_frequency_shift"], errors="coerce"
+    ).abs().gt(upper_limit)
+    failed = volume_failed | upper_failed
+    return {
+        "guard": (
+            "FAIL_TEST_FOLD_MONTH_DISTRIBUTION" if bool(failed.any()) else "PASS"
+        ),
+        "volume_abs_limit": volume_limit,
+        "upper_tail_abs_limit": upper_limit,
+        "evaluated_months": test["year_month"].astype(str).tolist(),
+        "failed_months": test.loc[failed, "year_month"].astype(str).tolist(),
+        "volume_failed_months": test.loc[
+            volume_failed, "year_month"
+        ].astype(str).tolist(),
+        "upper_tail_failed_months": test.loc[
+            upper_failed, "year_month"
+        ].astype(str).tolist(),
     }
 
 
@@ -1053,6 +1197,212 @@ def evaluate_composition_phase(
     return paths
 
 
+def evaluate_confirmation_phase(
+    ensemble_oof: pd.DataFrame,
+    cat_anchor_oof: pd.DataFrame,
+    confirmation_oof: Mapping[str, pd.DataFrame],
+    *,
+    output_root: Path,
+    ensemble_test: pd.DataFrame | None = None,
+    cat_anchor_test: pd.DataFrame | None = None,
+    confirmation_test: Mapping[str, pd.DataFrame] | None = None,
+    environment_fingerprints: Mapping[str, str] | None = None,
+) -> dict[str, Path]:
+    """Evaluate the same-environment seed-42 control and second-seed pair."""
+
+    expected_runs = {
+        "g3a_cat_diversity_confirm_control_seed_42_current_env",
+        "g3a_cat_diversity_confirm_seed_20260718",
+    }
+    if set(confirmation_oof) != expected_runs:
+        raise ValueError("A5 requires original Cat and frozen second-seed OOF only")
+    if environment_fingerprints is not None and (
+        set(environment_fingerprints) != expected_runs
+        or len(set(environment_fingerprints.values())) != 1
+    ):
+        raise ValueError("A5 seed comparison requires one matching environment")
+    ensemble = _canonical_oof(ensemble_oof, "A5 V3 ensemble", g3_only=False)
+    if "gfs_ldaps_physical_gap" not in _g3_rows(ensemble):
+        raise ValueError("A5 hard-cohort audit requires gfs_ldaps_physical_gap")
+    g12_before = ensemble.loc[
+        ensemble["target"].isin(("kpx_group_1", "kpx_group_2")),
+        [*OOF_KEYS, "prediction"],
+    ].reset_index(drop=True)
+    compositions: dict[str, pd.DataFrame] = {}
+    for run_id, frame in confirmation_oof.items():
+        candidate = replace_family_slots(
+            ensemble,
+            anchors={"catboost": cat_anchor_oof},
+            candidates={"catboost": frame},
+            weights=FAMILY_SLOT_WEIGHTS,
+        )
+        g12_after = candidate.loc[
+            candidate["target"].isin(("kpx_group_1", "kpx_group_2")),
+            [*OOF_KEYS, "prediction"],
+        ].reset_index(drop=True)
+        if not g12_before.equals(g12_after):
+            raise ValueError(f"{run_id}: G1/G2 exact parity failed")
+        compositions[run_id] = candidate
+
+    test_distribution: dict[str, dict[str, object]] = {}
+    distribution_rows: list[dict[str, object]] = []
+    historical_by_run: dict[str, pd.DataFrame] = {}
+    for run_id, candidate in compositions.items():
+        rows = _distribution_rows(run_id, candidate, ensemble)
+        distribution_rows.extend(rows)
+        historical_by_run[run_id] = pd.DataFrame(rows)
+    if any(value is not None for value in (ensemble_test, cat_anchor_test, confirmation_test)):
+        if ensemble_test is None or cat_anchor_test is None or confirmation_test is None:
+            raise ValueError("A5 test distribution audit inputs are incomplete")
+        if set(confirmation_test) != expected_runs:
+            raise ValueError("A5 test confirmations do not match OOF runs")
+        for run_id, frame in confirmation_test.items():
+            candidate_test = replace_test_family_slots(
+                ensemble_test,
+                anchors={"catboost": cat_anchor_test},
+                candidates={"catboost": frame},
+                weights=FAMILY_SLOT_WEIGHTS,
+            )
+            rows, aggregate_summary = _test_distribution_rows(
+                run_id, candidate_test, ensemble_test
+            )
+            guard_summary = historical_fold_month_distribution_guard(
+                historical_by_run[run_id], pd.DataFrame(rows)
+            )
+            failed_months = set(guard_summary["failed_months"])
+            for row in rows:
+                row["volume_abs_limit"] = guard_summary["volume_abs_limit"]
+                row["upper_tail_abs_limit"] = guard_summary[
+                    "upper_tail_abs_limit"
+                ]
+                row["fold_month_guard"] = (
+                    "FAIL" if str(row["year_month"]) in failed_months else "PASS"
+                )
+            distribution_rows.extend(rows)
+            test_distribution[run_id] = {
+                **aggregate_summary,
+                **guard_summary,
+            }
+
+    metric_rows: list[dict[str, object]] = []
+    bootstrap_rows: list[dict[str, object]] = []
+    for run_id, candidate in compositions.items():
+        portfolio = _pooled_delta(candidate, ensemble, ("F2", "F3"))
+        f2 = _pooled_delta(candidate, ensemble, ("F2",))
+        f3 = _pooled_delta(candidate, ensemble, ("F3",))
+        g3_candidate = _g3_rows(candidate)
+        g3_anchor = _g3_rows(ensemble)
+        g3 = _pooled_delta(g3_candidate, g3_anchor, ("F2", "F3"))
+        hard_complete, worst_hard, hard_deltas = _hard_cohort_summary(
+            g3_candidate, g3_anchor
+        )
+        bootstrap = paired_day_block_bootstrap(candidate, ensemble)
+        bootstrap_rows.append({"run_id": run_id, **bootstrap})
+        volume_shift = float(g3["prediction_volume_shift"])
+        gate = (
+            composition_gate(
+                {
+                    "portfolio_score_delta": portfolio["official_score_delta"],
+                    "portfolio_ficr_delta": portfolio["ficr_delta"],
+                    "f2_portfolio_score_delta": f2["official_score_delta"],
+                    "f3_portfolio_score_delta": f3["official_score_delta"],
+                    "worst_hard_cohort_delta": worst_hard,
+                    "prediction_volume_shift": volume_shift,
+                }
+            )
+            if hard_complete
+            else "FAIL_HARD_COHORT_EVIDENCE"
+        )
+        if (
+            gate == "PASS"
+            and float(bootstrap["score_delta_positive_rate"])
+            < CONFIRMATION_BOOTSTRAP_POSITIVE_RATE_MIN
+        ):
+            gate = "FAIL_BOOTSTRAP_DIRECTION"
+        if test_distribution and test_distribution[run_id]["guard"] != "PASS":
+            gate = "FAIL_TEST_DISTRIBUTION"
+        metric_rows.append(
+            {
+                "run_id": run_id,
+                "forecast_fit": True,
+                "random_state": (
+                    20260718 if run_id.endswith("confirm_seed_20260718") else 42
+                ),
+                "environment_fingerprint": (
+                    str(environment_fingerprints[run_id])
+                    if environment_fingerprints is not None
+                    else "NOT_PROVIDED"
+                ),
+                "portfolio_score_delta": portfolio["official_score_delta"],
+                "portfolio_one_minus_nmae_delta": portfolio[
+                    "one_minus_nmae_delta"
+                ],
+                "portfolio_ficr_delta": portfolio["ficr_delta"],
+                "g3_score_delta": g3["official_score_delta"],
+                "f2_portfolio_score_delta": f2["official_score_delta"],
+                "f3_portfolio_score_delta": f3["official_score_delta"],
+                "worst_hard_cohort_delta": worst_hard,
+                "prediction_volume_shift": volume_shift,
+                "bootstrap_score_positive_rate": bootstrap[
+                    "score_delta_positive_rate"
+                ],
+                "g1_g2_exact_parity": True,
+                "test_distribution_guard": (
+                    test_distribution.get(run_id, {}).get("guard", "NOT_RUN")
+                ),
+                "gate": gate,
+                **hard_deltas,
+            }
+        )
+
+    metrics = pd.DataFrame(metric_rows).sort_values("run_id", kind="stable")
+    all_pass = bool(not metrics.empty and metrics["gate"].eq("PASS").all())
+    analysis_root = Path(output_root) / "reports" / "analysis_runs"
+    analysis_root.mkdir(parents=True, exist_ok=True)
+    paths = {
+        "confirmation_metrics": analysis_root
+        / "gbdt_g3_version_a_confirmation_metrics.csv",
+        "confirmation_bootstrap": analysis_root
+        / "gbdt_g3_version_a_confirmation_bootstrap.csv",
+        "confirmation_distribution": analysis_root
+        / "gbdt_g3_version_a_confirmation_distribution_audit.csv",
+        "confirmation_decision": analysis_root
+        / "gbdt_g3_version_a_confirmation_decision.json",
+    }
+    metrics.to_csv(paths["confirmation_metrics"], index=False, lineterminator="\n")
+    pd.DataFrame(bootstrap_rows).to_csv(
+        paths["confirmation_bootstrap"], index=False, lineterminator="\n"
+    )
+    pd.DataFrame(distribution_rows).to_csv(
+        paths["confirmation_distribution"], index=False, lineterminator="\n"
+    )
+    decision = {
+        "version": "gbdt_g3_version_a_a5_confirmation_v1",
+        "status": "A5_COMPLETE",
+        "final_decision": "CONFIRMED_LOCAL_ONLY" if all_pass else "HOLD_LOCAL_ONLY",
+        "selected_composition": "cat_only" if all_pass else "",
+        "confirmation_runs": metrics["run_id"].astype(str).tolist(),
+        "forecast_run_count": int(metrics["forecast_fit"].sum()),
+        "forecast_run_budget_max": 2,
+        "environment_fingerprint": (
+            next(iter(set(environment_fingerprints.values())))
+            if environment_fingerprints
+            and len(set(environment_fingerprints.values())) == 1
+            else "NOT_PROVIDED"
+        ),
+        "bootstrap_seed": CONFIRMATION_BOOTSTRAP_SEED,
+        "bootstrap_replicates": CONFIRMATION_BOOTSTRAP_REPLICATES,
+        "test_distribution": test_distribution,
+        "submission_authorized": False,
+        "submission_block_reason": "BLOCKED_PROVENANCE",
+    }
+    paths["confirmation_decision"].write_text(
+        json.dumps(decision, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return paths
+
+
 def _read_frame(path: Path) -> pd.DataFrame:
     path = Path(path)
     if path.suffix.lower() in {".parquet", ".pq"}:
@@ -1084,6 +1434,7 @@ def _attach_native_gap(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Compose G3 Version A family slots")
+    parser.add_argument("--confirm", action="store_true")
     parser.add_argument(
         "--ensemble-oof",
         type=Path,
@@ -1155,6 +1506,40 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path("reports/artifacts/g3a_cat_diversity/test_predictions.parquet"),
     )
+    parser.add_argument(
+        "--cat-confirm-control-oof",
+        type=Path,
+        default=Path(
+            "reports/artifacts/"
+            "g3a_cat_diversity_confirm_control_seed_42_current_env/"
+            "oof_predictions.parquet"
+        ),
+    )
+    parser.add_argument(
+        "--cat-confirm-control-test",
+        type=Path,
+        default=Path(
+            "reports/artifacts/"
+            "g3a_cat_diversity_confirm_control_seed_42_current_env/"
+            "test_predictions.parquet"
+        ),
+    )
+    parser.add_argument(
+        "--cat-confirm-oof",
+        type=Path,
+        default=Path(
+            "reports/artifacts/g3a_cat_diversity_confirm_seed_20260718/"
+            "oof_predictions.parquet"
+        ),
+    )
+    parser.add_argument(
+        "--cat-confirm-test",
+        type=Path,
+        default=Path(
+            "reports/artifacts/g3a_cat_diversity_confirm_seed_20260718/"
+            "test_predictions.parquet"
+        ),
+    )
     parser.add_argument("--skip-test-audit", action="store_true")
     parser.add_argument("--output-root", type=Path, default=Path("."))
     return parser
@@ -1174,6 +1559,69 @@ def main(argv: Sequence[str] | None = None) -> int:
         "lightgbm": _g3_rows(_read_frame(args.lgb_candidate_oof)),
         "catboost": _g3_rows(_read_frame(args.cat_candidate_oof)),
     }
+    if args.confirm:
+        from train_g3_external_version_a import (
+            confirmation_environment_fingerprint,
+            require_matching_confirmation_environment,
+        )
+
+        confirm_root = Path("reports/artifacts")
+        config_paths = {
+            "g3a_cat_diversity_confirm_control_seed_42_current_env": confirm_root
+            / "g3a_cat_diversity_confirm_control_seed_42_current_env"
+            / "candidate_config.json",
+            "g3a_cat_diversity_confirm_seed_20260718": confirm_root
+            / "g3a_cat_diversity_confirm_seed_20260718"
+            / "candidate_config.json",
+        }
+        configs = {
+            run_id: json.loads(path.read_text(encoding="utf-8"))
+            for run_id, path in config_paths.items()
+        }
+        environment_fingerprint = require_matching_confirmation_environment(
+            configs["g3a_cat_diversity_confirm_control_seed_42_current_env"],
+            configs["g3a_cat_diversity_confirm_seed_20260718"],
+        )
+        environment_fingerprints = {
+            run_id: confirmation_environment_fingerprint(config)
+            for run_id, config in configs.items()
+        }
+        if set(environment_fingerprints.values()) != {environment_fingerprint}:
+            raise ValueError("A5 environment fingerprint propagation failed")
+        if args.skip_test_audit:
+            ensemble_test = None
+            cat_anchor_test = None
+            confirmation_test = None
+        else:
+            ensemble_test = _read_frame(args.ensemble_test)
+            cat_anchor_test = _read_frame(args.cat_anchor_test)
+            confirmation_test = {
+                "g3a_cat_diversity_confirm_control_seed_42_current_env": _read_frame(
+                    args.cat_confirm_control_test
+                ),
+                "g3a_cat_diversity_confirm_seed_20260718": _read_frame(
+                    args.cat_confirm_test
+                ),
+            }
+        paths = evaluate_confirmation_phase(
+            ensemble,
+            family_anchors["catboost"],
+            {
+                "g3a_cat_diversity_confirm_control_seed_42_current_env": _g3_rows(
+                    _read_frame(args.cat_confirm_control_oof)
+                ),
+                "g3a_cat_diversity_confirm_seed_20260718": _g3_rows(
+                    _read_frame(args.cat_confirm_oof)
+                ),
+            },
+            output_root=args.output_root,
+            ensemble_test=ensemble_test,
+            cat_anchor_test=cat_anchor_test,
+            confirmation_test=confirmation_test,
+            environment_fingerprints=environment_fingerprints,
+        )
+        print(json.dumps({key: str(path) for key, path in paths.items()}, indent=2))
+        return 0
     if args.skip_test_audit:
         ensemble_test = None
         family_anchor_test = None

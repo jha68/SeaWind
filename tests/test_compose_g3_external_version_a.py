@@ -4,16 +4,21 @@ import pandas as pd
 import pytest
 
 from compose_g3_external_version_a import (
+    CONFIRMATION_BOOTSTRAP_REPLICATES,
+    CONFIRMATION_BOOTSTRAP_SEED,
     FAMILY_SLOT_WEIGHTS,
     assert_nested_anchor_parity,
     branch_open_decision,
     composition_gate,
     evaluate_composition_phase,
+    evaluate_confirmation_phase,
     fixed_slot_gate,
     forward_nested_weights,
+    historical_fold_month_distribution_guard,
     main,
     replace_family_slots,
     replace_test_family_slots,
+    paired_day_block_bootstrap,
 )
 
 
@@ -221,6 +226,89 @@ def test_composition_phase_writes_lgb_cat_and_nested_combination(tmp_path) -> No
     assert not list(tmp_path.rglob("*_submit.csv"))
 
 
+def test_paired_day_block_bootstrap_is_frozen_deterministic_and_paired() -> None:
+    anchor = _g3_oof([80.0, 80.0, 80.0])
+    candidate = anchor.assign(prediction=[79.0, 78.0, 77.0])
+    first = paired_day_block_bootstrap(candidate, anchor)
+    second = paired_day_block_bootstrap(candidate, anchor)
+
+    assert CONFIRMATION_BOOTSTRAP_REPLICATES == 1000
+    assert CONFIRMATION_BOOTSTRAP_SEED == 20260718
+    assert first == second
+    assert first["replicates"] == 1000
+    assert first["paired_rows"] == 2
+    assert first["score_delta_positive_rate"] >= 0.0
+
+
+def test_a5_confirmation_keeps_g1_g2_exact_and_never_writes_submit(tmp_path) -> None:
+    g3 = _g3_oof([80.0, 80.0, 80.0])
+    g3["actual"] = 100.0
+    g3["gfs_ldaps_physical_gap"] = [1.0, 2.0, 3.0]
+    other = pd.DataFrame(
+        {
+            "target": ["kpx_group_1", "kpx_group_2"],
+            "fold_id": ["G12-F2", "G12-F3"],
+            "forecast_kst_dtm": pd.to_datetime(
+                ["2023-07-01 00:00:00", "2023-07-01 01:00:00"]
+            ),
+            "actual": [50.0, 50.0],
+            "prediction": [49.123456789, 50.987654321],
+            "capacity": [100.0, 100.0],
+            "gfs_ldaps_physical_gap": [float("nan"), float("nan")],
+        }
+    )
+    ensemble = pd.concat([other, g3], ignore_index=True)
+    cat_anchor = _g3_oof([60.0, 60.0, 60.0]).assign(actual=100.0)
+    confirmations = {
+        "g3a_cat_diversity_confirm_control_seed_42_current_env": _g3_oof(
+            [60.0, 60.0, 100.0]
+        ).assign(actual=100.0),
+        "g3a_cat_diversity_confirm_seed_20260718": _g3_oof(
+            [60.0, 60.0, 99.0]
+        ).assign(actual=100.0),
+    }
+
+    paths = evaluate_confirmation_phase(
+        ensemble,
+        cat_anchor,
+        confirmations,
+        output_root=tmp_path,
+    )
+
+    metrics = pd.read_csv(paths["confirmation_metrics"])
+    decision = pd.read_json(paths["confirmation_decision"], typ="series")
+    assert set(metrics["run_id"]) == set(confirmations)
+    assert decision["status"] == "A5_COMPLETE"
+    assert decision["forecast_run_count"] == 2
+    assert decision["bootstrap_replicates"] == 1000
+    assert decision["submission_authorized"] == False  # noqa: E712
+    assert not list(tmp_path.rglob("*_submit.csv"))
+
+
+def test_fold_month_guard_blocks_single_month_even_when_global_shift_is_small() -> None:
+    historical = pd.DataFrame(
+        {
+            "split": ["oof"] * 6,
+            "prediction_volume_shift": [-0.01, 0.00, 0.01, -0.02, 0.02, 0.00],
+            "upper_tail_frequency_shift": [0.00, 0.01, -0.01, 0.00, 0.01, 0.00],
+        }
+    )
+    test = pd.DataFrame(
+        {
+            "split": ["test", "test"],
+            "year_month": ["2025-01", "2025-02"],
+            "prediction_volume_shift": [0.02, -0.06],
+            "upper_tail_frequency_shift": [0.01, 0.00],
+        }
+    )
+
+    result = historical_fold_month_distribution_guard(historical, test)
+
+    assert result["guard"] == "FAIL_TEST_FOLD_MONTH_DISTRIBUTION"
+    assert result["failed_months"] == ["2025-02"]
+    assert result["volume_abs_limit"] == pytest.approx(0.045)
+
+
 def test_composition_cli_loads_frozen_a1_a3_artifacts(tmp_path) -> None:
     ensemble = _g3_oof([80.0, 80.0, 80.0])
     ensemble["actual"] = 100.0
@@ -319,6 +407,9 @@ def test_test_slot_replacement_uses_same_clipping_contract() -> None:
             ),
             "target": ["kpx_group_3", "kpx_group_3"],
             "prediction": [90.0, 5.0],
+            "kpx_group_1": [11.0, 12.0],
+            "kpx_group_2": [21.0, 22.0],
+            "kpx_group_3": [90.0, 5.0],
         }
     )
     anchors = {
@@ -338,3 +429,6 @@ def test_test_slot_replacement_uses_same_clipping_contract() -> None:
     )
 
     assert result["prediction"].tolist() == pytest.approx([100.0, 0.0])
+    assert result["kpx_group_3"].tolist() == pytest.approx([100.0, 0.0])
+    assert result["kpx_group_1"].tolist() == [11.0, 12.0]
+    assert result["kpx_group_2"].tolist() == [21.0, 22.0]

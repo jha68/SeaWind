@@ -7,18 +7,109 @@ import pandas as pd
 import pytest
 
 from train_g3_external_version_a import (
+    CONFIRMATION_BOOTSTRAP_REPLICATES,
+    CONFIRMATION_RANDOM_STATE,
     FrozenLGBSurvivors,
     _candidate_artifact_reusable,
+    _repository_relative_artifact_path,
     build_family_transfer_catalog,
     classify_replay,
     family_artifact_reproducibility_contract_complete,
     family_artifact_signature,
     family_spec,
+    confirmation_environment_fingerprint,
+    require_matching_confirmation_environment,
+    _temporary_model_random_state,
     native_reproducibility_contract_complete,
     phase_alias_command,
+    confirmation_plan,
     replay_gate,
     write_candidate_artifacts,
 )
+
+
+def test_confirmation_manifest_artifact_paths_are_repository_relative(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path.resolve()
+    artifact = root / "reports/artifacts/g3a_confirm"
+
+    assert _repository_relative_artifact_path(root, artifact) == (
+        "reports/artifacts/g3a_confirm"
+    )
+    with pytest.raises(ValueError, match="outside repository"):
+        _repository_relative_artifact_path(root, root.parent / "other")
+
+
+def test_a5_confirmation_contract_is_frozen_before_outcomes() -> None:
+    decision = {
+        "status": "A4_COMPLETE",
+        "final_decision": "PROMOTE_LOCAL_ONLY",
+        "selected_composition": "cat_only",
+        "eligible_candidates": ["cat_only"],
+    }
+
+    plan = confirmation_plan(decision)
+
+    assert CONFIRMATION_RANDOM_STATE == 20260718
+    assert CONFIRMATION_BOOTSTRAP_REPLICATES == 1000
+    assert len(plan) == 2
+    assert [row.run_id for row in plan] == [
+        "g3a_cat_diversity_confirm_control_seed_42_current_env",
+        "g3a_cat_diversity_confirm_seed_20260718",
+    ]
+    assert [row.random_state for row in plan] == [42, 20260718]
+    assert all(row.family == "catboost" for row in plan)
+    assert all(row.target == "kpx_group_3" for row in plan)
+
+
+def test_confirmation_environment_mismatch_is_rejected() -> None:
+    control = {
+        "software_versions": {"numpy": "2.5.1", "pandas": "3.0.3"},
+        "training_row_fingerprint": "rows",
+        "feature_schema_hashes_by_stage": {"F3": "schema"},
+        "feature_dtype_hashes_by_stage": {"F3": "dtype"},
+        "fold_schema_fingerprint": "folds",
+        "catalog_sha256": "catalog",
+        "selection_sha256": "selection",
+    }
+    confirmation = {
+        **control,
+        "software_versions": {"numpy": "2.0.2", "pandas": "2.2.2"},
+    }
+
+    with pytest.raises(ValueError, match="environment"):
+        require_matching_confirmation_environment(control, confirmation)
+    assert confirmation_environment_fingerprint(control) != (
+        confirmation_environment_fingerprint(confirmation)
+    )
+
+
+def test_confirmation_seed_reaches_catboost_constructor() -> None:
+    from train_gbdt_candidates_v2 import make_model
+
+    candidate = _Candidate(
+        run_id="g3a_cat_diversity_confirm_seed_20260718",
+        family="catboost",
+        blocks=("ecmwf_enfo_g3",),
+    )
+    spec = family_spec(candidate)
+    with _temporary_model_random_state(CONFIRMATION_RANDOM_STATE):
+        model = make_model(
+            spec.model_spec(), "kpx_group_3", n_estimators=3, early_stopping=False
+        )
+    assert model.get_params()["random_seed"] == CONFIRMATION_RANDOM_STATE
+
+
+def test_a5_confirmation_does_not_fit_when_a4_has_no_cat_winner() -> None:
+    assert confirmation_plan(
+        {
+            "status": "A4_COMPLETE",
+            "final_decision": "NO_PROMOTION",
+            "selected_composition": "",
+            "eligible_candidates": [],
+        }
+    ) == ()
 
 
 def test_native_reuse_requires_full_reproducibility_contract() -> None:

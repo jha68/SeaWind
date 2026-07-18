@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
@@ -43,8 +44,18 @@ G3_VERSION_A_TABLE_ARTIFACTS = {
     "family_transfer": "gbdt_g3_version_a_family_metrics.csv",
     "fixed_slot_composition": "gbdt_g3_version_a_composition_metrics.csv",
     "distribution_audit": "gbdt_g3_version_a_distribution_audit.csv",
+    "confirmation_metrics": "gbdt_g3_version_a_confirmation_metrics.csv",
+    "confirmation_bootstrap": "gbdt_g3_version_a_confirmation_bootstrap.csv",
+    "confirmation_distribution": "gbdt_g3_version_a_confirmation_distribution_audit.csv",
 }
 G3_VERSION_A_DECISION_NAME = "gbdt_g3_version_a_decision.json"
+G3_VERSION_A_CONFIRMATION_DECISION_NAME = (
+    "gbdt_g3_version_a_confirmation_decision.json"
+)
+G3_VERSION_A_CLOSEOUT_NAME = "gbdt_g3_version_a_closeout.json"
+G3_VERSION_A_PUBLICATION_MANIFEST_NAME = (
+    "gbdt_g3_version_a_publication_manifest.json"
+)
 G3_VERSION_A_REPORT_NAME = "gbdt_g3_version_a_report_ko.md"
 
 
@@ -132,6 +143,75 @@ def _g3_version_a_report_payload() -> dict[str, str]:
     }
 
 
+def _validated_g3_version_a_closeout(
+    closeout_path: Path,
+) -> tuple[dict[str, Any], str | None]:
+    publication_path = CONFIG_DIR / G3_VERSION_A_PUBLICATION_MANIFEST_NAME
+    if not closeout_path.exists() and not publication_path.exists():
+        return {}, None
+    if not closeout_path.exists() or not publication_path.exists():
+        return {}, "BLOCKED_INCONSISTENT_CLOSEOUT"
+    try:
+        publication = json.loads(publication_path.read_text(encoding="utf-8"))
+        if publication.get("version") != "gbdt_g3_version_a_publication_manifest_v1":
+            raise ValueError("publication manifest version mismatch")
+        raw_artifacts = publication.get("artifacts")
+        if not isinstance(raw_artifacts, list):
+            raise ValueError("publication artifacts must be a list")
+        expected = {
+            "analytical_manifest": "configs/gbdt_g3_version_a_artifact_manifest.json",
+            "authorization_decision": (
+                "reports/analysis_runs/gbdt_g3_version_a_authorization_decision.json"
+            ),
+            "terminal_closeout": (
+                "reports/analysis_runs/gbdt_g3_version_a_closeout.json"
+            ),
+            "information_queue": (
+                "reports/analysis_runs/gbdt_g3_version_a_information_queue.json"
+            ),
+            "changed_target_proof": (
+                "reports/analysis_runs/gbdt_g3_version_a_a4_changed_target_proof.json"
+            ),
+        }
+        by_role = {
+            row.get("role"): row
+            for row in raw_artifacts
+            if isinstance(row, dict)
+        }
+        if set(by_role) != set(expected):
+            raise ValueError("publication roles mismatch")
+        root = CONFIG_DIR.parent.resolve()
+        for role, relative in expected.items():
+            row = by_role[role]
+            if row.get("path") != relative:
+                raise ValueError(f"publication path mismatch: {role}")
+            path = (root / relative).resolve()
+            path.relative_to(root)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if row.get("sha256") != digest:
+                raise ValueError(f"publication sha256 mismatch: {role}")
+        closeout = json.loads(closeout_path.read_text(encoding="utf-8"))
+        authorization = json.loads(
+            (root / expected["authorization_decision"]).read_text(encoding="utf-8")
+        )
+        queue = json.loads(
+            (root / expected["information_queue"]).read_text(encoding="utf-8")
+        )
+        if not isinstance(closeout, dict) or closeout.get("authorization") != authorization:
+            raise ValueError("closeout authorization is unbound")
+        queue_rows = queue.get("queue") if isinstance(queue, dict) else None
+        if not isinstance(queue_rows, list):
+            raise ValueError("information queue is invalid")
+        if (
+            closeout.get("information_submission") != queue_rows
+            or closeout.get("information_queue_size") != len(queue_rows)
+        ):
+            raise ValueError("closeout queue is unbound")
+        return closeout, None
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return {}, "BLOCKED_INCONSISTENT_CLOSEOUT"
+
+
 def load_g3_version_a_dashboard_run() -> dict[str, Any]:
     """Build a source-backed G3 Version A dashboard run without fake artifacts."""
 
@@ -154,15 +234,41 @@ def load_g3_version_a_dashboard_run() -> dict[str, Any]:
         ]
     package_controls.extend(interaction_rows)
 
-    decision_path = ANALYSIS_RUN_DIR / G3_VERSION_A_DECISION_NAME
-    decision: dict[str, Any] = {}
-    if decision_path.exists():
-        loaded = json.loads(decision_path.read_text(encoding="utf-8"))
-        if not isinstance(loaded, dict):
-            raise ValueError(f"{decision_path} must contain a JSON object")
-        decision = loaded
+    a4_decision_path = ANALYSIS_RUN_DIR / G3_VERSION_A_DECISION_NAME
+    a5_decision_path = ANALYSIS_RUN_DIR / G3_VERSION_A_CONFIRMATION_DECISION_NAME
+    closeout_path = ANALYSIS_RUN_DIR / G3_VERSION_A_CLOSEOUT_NAME
 
-    expected_paths = [*table_paths.values(), decision_path]
+    def load_decision(path: Path) -> dict[str, Any]:
+        if not path.exists():
+            return {}
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            raise ValueError(f"{path} must contain a JSON object")
+        return loaded
+
+    a4_decision = load_decision(a4_decision_path)
+    a5_decision = load_decision(a5_decision_path)
+    closeout, closeout_error = _validated_g3_version_a_closeout(closeout_path)
+    if closeout_error:
+        closeout = {
+            "status": "A6_INCONSISTENT",
+            "lifecycle_status": "COMPLETE",
+            "final_decision": "BLOCKED_INCONSISTENT_CLOSEOUT",
+            "selected_composition": None,
+            "submission_authorized": False,
+            "submission_block_reason": closeout_error,
+            "final_action": closeout_error,
+        }
+    decision = closeout or a5_decision or a4_decision
+
+    publication_path = CONFIG_DIR / G3_VERSION_A_PUBLICATION_MANIFEST_NAME
+    expected_paths = [
+        *table_paths.values(),
+        a4_decision_path,
+        a5_decision_path,
+        closeout_path,
+        publication_path,
+    ]
     available = sum(path.exists() for path in expected_paths)
     catalog_path = CONFIG_DIR / G3_VERSION_A_CATALOG_NAME
     if decision:
@@ -198,6 +304,11 @@ def load_g3_version_a_dashboard_run() -> dict[str, Any]:
         "family_transfer": tables["family_transfer"],
         "fixed_slot_composition": tables["fixed_slot_composition"],
         "distribution_audit": tables["distribution_audit"],
+        "confirmation_metrics": tables["confirmation_metrics"],
+        "confirmation_bootstrap": tables["confirmation_bootstrap"],
+        "confirmation_distribution": tables["confirmation_distribution"],
+        "a4_decision": a4_decision,
+        "a5_decision": a5_decision,
         "decision": decision,
         "artifact_progress": {
             "available": available,
@@ -207,7 +318,13 @@ def load_g3_version_a_dashboard_run() -> dict[str, Any]:
         "artifact_paths": {
             key: str(path) for key, path in table_paths.items()
         }
-        | {"decision": str(decision_path), "catalog": str(catalog_path)},
+        | {
+            "a4_decision": str(a4_decision_path),
+            "a5_decision": str(a5_decision_path),
+            "closeout": str(closeout_path),
+            "publication_manifest": str(publication_path),
+            "catalog": str(catalog_path),
+        },
         "submission": {
             "eligible": bool(decision.get("submission_authorized", False)),
             "reason": decision.get(
@@ -3635,6 +3752,11 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       const forward = run.forward_selection || [];
       const family = run.family_transfer || [];
       const composition = run.fixed_slot_composition || [];
+      const confirmation = run.confirmation_metrics || [];
+      const finalEvidence = [
+        ...composition.map(row => ({{stage: 'A4 composition', ...row}})),
+        ...confirmation.map(row => ({{stage: 'A5 confirmation', ...row}}))
+      ];
       const progress = run.artifact_progress || {{available: 0, expected: 0}};
       const status = run.lifecycle_status || 'PLANNED';
       const recordTable = (rows, preferredKeys) => {{
@@ -3671,13 +3793,15 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       document.getElementById('analysisNotice').innerHTML =
         `G3 Version A status: <strong>${{esc(status)}}</strong>. ` +
         `Source-backed artifacts ${{num(progress.available, 0)}}/${{num(progress.expected, 0)}}. ` +
-        `information submission remains blocked by external-data provenance.`;
+        `Final decision: ${{esc(run.final_decision || 'pending')}}. ` +
+        `information submission: ${{esc(run.submission?.reason || 'final gate pending')}}.`;
       document.getElementById('analysisCards').innerHTML = [
         ['Lifecycle', status, run.final_decision || 'artifact-driven scaffold'],
         ['Replay', replay.length, 'native family checks'],
         ['Atomic attribution', attribution.length, 'source blocks'],
         ['Package controls', packages.length, 'predefined interactions'],
         ['Forward selections', forward.length, 'history-only decisions'],
+        ['A5 confirmation', confirmation.length, run.final_decision || 'pending'],
         ['information submission', run.submission?.eligible ? 'AUTHORIZED' : 'BLOCKED', run.submission?.reason || 'final gate']
       ].map(card => `<div class="card"><div class="label">${{esc(card[0])}}</div><div class="value">${{esc(card[1])}}</div><div class="sub">${{esc(card[2])}}</div></div>`).join('');
 
@@ -3702,8 +3826,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         ['family', 'run_id', 'survivor_role', 'replay_status', 'component_delta', 'fixed_slot_delta', 'gate']
       );
       document.getElementById('analysisRegimeSummary').innerHTML = recordTable(
-        composition,
-        ['composition', 'families', 'portfolio_score_delta', 'portfolio_ficr_delta', 'portfolio_one_minus_nmae_delta', 'g3_score_delta', 'f2_portfolio_score_delta', 'f3_portfolio_score_delta', 'gate']
+        finalEvidence,
+        ['stage', 'composition', 'candidate_id', 'run_id', 'portfolio_score_delta', 'portfolio_ficr_delta', 'portfolio_one_minus_nmae_delta', 'g3_score_delta', 'f2_portfolio_score_delta', 'f3_portfolio_score_delta', 'bootstrap_score_positive_rate', 'gate']
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}

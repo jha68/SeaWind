@@ -109,7 +109,17 @@ G3 Version A 화면은 `report_results.py`가 원본 집계 artifact를 읽어 �
 - family transfer: `reports/analysis_runs/gbdt_g3_version_a_family_metrics.csv`
 - fixed-slot composition: `reports/analysis_runs/gbdt_g3_version_a_composition_metrics.csv`
 - distribution guard: `reports/analysis_runs/gbdt_g3_version_a_distribution_audit.csv`
-- terminal decision과 information submission authorization: `reports/analysis_runs/gbdt_g3_version_a_decision.json`
+- A5 동일 환경 확인: `reports/analysis_runs/gbdt_g3_version_a_confirmation_metrics.csv`
+- A5 paired bootstrap: `reports/analysis_runs/gbdt_g3_version_a_confirmation_bootstrap.csv`
+- A5 월별 distribution guard: `reports/analysis_runs/gbdt_g3_version_a_confirmation_distribution_audit.csv`
+- A5 decision: `reports/analysis_runs/gbdt_g3_version_a_confirmation_decision.json`
+- A6 terminal closeout: `reports/analysis_runs/gbdt_g3_version_a_closeout.json`
+- A6 authorization: `reports/analysis_runs/gbdt_g3_version_a_authorization_decision.json`
+- A6 information queue: `reports/analysis_runs/gbdt_g3_version_a_information_queue.json`
+- A6 analytical manifest: `configs/gbdt_g3_version_a_artifact_manifest.json`
+- A6 publication manifest: `configs/gbdt_g3_version_a_publication_manifest.json`
+- A4 G3-only proof: `reports/analysis_runs/gbdt_g3_version_a_a4_changed_target_proof.json`
+- A4 composition decision: `reports/analysis_runs/gbdt_g3_version_a_decision.json`
 - 한국어 결과 보고서: `reports/gbdt_g3_version_a_report_ko.md`
 
 A3 family-transfer artifact가 도착해도 terminal decision이 없으면 lifecycle은
@@ -126,6 +136,13 @@ target×fold×month뿐 아니라 2025 test 월별 volume·upper-tail audit도 �
 Artifact가 없거나 일부만 있으면 빈 표 대신 현재 `PLANNED`/`RUNNING` 상태를
 표시합니다. 이는 결과가 0이라는 뜻이 아니라 아직 source artifact가 없다는 뜻입니다.
 Open-Meteo는 Version A feature와 attribution 범위에서 계속 금지됩니다.
+
+A5가 완료되면 같은 표 하단에 `A5 confirmation` 행이 추가됩니다. 이번 실행에서는
+동일한 현재 환경의 CatBoost seed 42와 seed 20260718이 모두 pooled score·FiCR·
+hard-cohort·bootstrap·월별 distribution gate를 통과하지 못했습니다. A6 closeout이
+존재하면 dashboard의 terminal decision은 A4의 `PROMOTE_LOCAL_ONLY` 대신 A6의
+`HOLD_LOCAL_ONLY`를 우선 표시합니다. 이 상태에서는 information queue가 비어 있고
+sample-submission 형식 CSV도 생성되지 않습니다.
 
 ## 주요 파일
 
