@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Mapping
 
@@ -39,7 +40,30 @@ _DIRECT_RUNS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
 }
 
-_FORBIDDEN_SOURCE_TOKENS = ("open_meteo", "open-meteo", "open meteo")
+_EXPECTED_PROVENANCE_COLUMNS = {
+    "run_id",
+    "target",
+    "feature",
+    "block_id",
+    "source_id",
+    "independence_family",
+    "source_lineage",
+    "dtype",
+}
+_REQUIRED_UPSTREAM_REPLAY_COLUMNS = {
+    "run_id",
+    "replay_state",
+    "same_oof_keys",
+    "same_clipping_count",
+    "same_feature_schema_hash",
+    "same_training_row_fingerprint",
+    "prediction_correlation",
+    "mean_abs_prediction_delta_kwh",
+    "p99_abs_prediction_delta_kwh",
+    "max_abs_prediction_delta_kwh",
+    "official_score_abs_delta",
+    "volume_shift_abs",
+}
 
 
 def _sha256(path: Path) -> str | None:
@@ -215,8 +239,10 @@ def audit_native_replay_compatibility(
 
 
 def _contains_forbidden_source(*values: object) -> bool:
-    text = " ".join(str(value).lower() for value in values)
-    return any(token in text for token in _FORBIDDEN_SOURCE_TOKENS)
+    normalized = (
+        re.sub(r"[^a-z0-9]+", "", str(value).lower()) for value in values
+    )
+    return any("openmeteo" in value for value in normalized)
 
 
 def audit_candidate_inventory(
@@ -293,6 +319,7 @@ def audit_candidate_inventory(
 
         forbidden = _contains_forbidden_source(
             config_text,
+            *lineage.columns.tolist(),
             *lineage.astype("string").fillna("").to_numpy().ravel().tolist(),
         )
         if forbidden:
@@ -307,6 +334,24 @@ def audit_candidate_inventory(
             )
             continue
 
+        missing_provenance_columns = sorted(
+            _EXPECTED_PROVENANCE_COLUMNS.difference(lineage.columns)
+        )
+        if missing_provenance_columns:
+            rows.append(
+                {
+                    **common,
+                    "forbidden_source_detected": False,
+                    "missing_provenance_columns": ",".join(
+                        missing_provenance_columns
+                    ),
+                    "oof_rows": 0,
+                    "audit_pass": False,
+                    "disposition": "REJECTED_PROVENANCE_SCHEMA",
+                }
+            )
+            continue
+
         candidate_config = config.get("candidate", {})
         config_valid = (
             isinstance(candidate_config, dict)
@@ -317,7 +362,7 @@ def audit_candidate_inventory(
         )
         lineage_valid = (
             not lineage.empty
-            and {"run_id", "target", "block_id"}.issubset(lineage.columns)
+            and _EXPECTED_PROVENANCE_COLUMNS.issubset(lineage.columns)
             and lineage["run_id"].eq(run_id).all()
             and lineage["target"].eq(catalog.target).all()
             and set(lineage["block_id"].dropna().astype(str)) == set(expected_blocks)
@@ -409,6 +454,16 @@ def screen_direct_candidates(
             "prediction"
         ].to_numpy()
         labels = build_discovery_help_labels(label_input)
+        official_hard = labels["actual"].ge(contract.official_cf_min * capacity) & labels[
+            "anchor_error_rate"
+        ].gt(contract.ficr_boundaries["partial"])
+        labels["hard_primary"] = official_hard
+        for help_column in (
+            "discovery_help_vs_anchor_ficr_any",
+            "discovery_help_vs_anchor_nmae_material",
+            "discovery_help_vs_anchor_strong",
+        ):
+            labels[help_column] = labels[help_column].astype(bool) & official_hard
         labels.insert(0, "candidate", candidate_name)
         labels["anchor_ficr_unit_price"] = ficr_unit_price(
             labels["anchor_error_rate"]
@@ -528,6 +583,10 @@ def select_f1_survivors(
         "help_positive_days",
         "oracle_portfolio_equivalent_gain",
         "actual_weighted_error_gain",
+        "error_gain_mean",
+        "actual_weighted_ficr_gain",
+        "material_gain_rate",
+        "material_harm_rate",
     }
     missing = required.difference(metrics.columns)
     if missing:
@@ -540,6 +599,10 @@ def select_f1_survivors(
         "help_positive_days",
         "oracle_portfolio_equivalent_gain",
         "actual_weighted_error_gain",
+        "error_gain_mean",
+        "actual_weighted_ficr_gain",
+        "material_gain_rate",
+        "material_harm_rate",
     ]
     for column in numeric_columns:
         f1[column] = pd.to_numeric(f1[column], errors="raise")
@@ -549,11 +612,17 @@ def select_f1_survivors(
     high_value = f1["oracle_portfolio_equivalent_gain"].ge(
         contract.discovery_oracle_gain_min
     )
-    eligible = (
+    frequency_eligible = (
         high_value
         & f1["help_positive_rows"].ge(contract.discovery_min_rows)
         & f1["help_positive_days"].ge(contract.discovery_min_days)
     )
+    opening_gates_pass = (
+        f1["error_gain_mean"].gt(0.0)
+        & f1["actual_weighted_ficr_gain"].gt(0.0)
+        & f1["material_gain_rate"].gt(f1["material_harm_rate"])
+    )
+    eligible = frequency_eligible & opening_gates_pass
     ranked = f1.loc[eligible].sort_values(
         [
             "oracle_portfolio_equivalent_gain",
@@ -566,6 +635,8 @@ def select_f1_survivors(
     survivors = ranked["candidate"].astype(str).head(PHASE1A_SURVIVOR_CAP).tolist()
     if survivors:
         status = "PROMOTE_F1_SURVIVORS"
+    elif bool((frequency_eligible & ~opening_gates_pass).any()):
+        status = "FAILED_OPENING_GATES_HIGH_VALUE"
     elif bool(high_value.any()):
         status = "INSUFFICIENT_FREQUENCY_HIGH_VALUE"
     else:
@@ -578,6 +649,8 @@ def select_f1_survivors(
         "survivor_cap": PHASE1A_SURVIVOR_CAP,
         "evaluated_f1_candidates": int(len(f1)),
         "high_value_candidates": int(high_value.sum()),
+        "frequency_eligible_candidates": int(frequency_eligible.sum()),
+        "opening_gate_pass_candidates": int(opening_gates_pass.sum()),
         "eligible_candidates": int(eligible.sum()),
         "thresholds": {
             "min_positive_rows": int(contract.discovery_min_rows),
@@ -722,6 +795,12 @@ def _write_phase0_failure(
         "integrity": analysis_root / "gbdt_v8_integrity_audit.json",
         "inventory": analysis_root / "gbdt_v8_candidate_inventory.csv",
     }
+    for stale_name in (
+        "gbdt_v8_hard_row_oracle_metrics.csv",
+        "gbdt_v8_hard_row_oracle_migration.csv",
+        "gbdt_v8_discovery_help_labels.parquet",
+    ):
+        (analysis_root / stale_name).unlink(missing_ok=True)
     paths["integrity"].write_text(
         json.dumps(
             dict(integrity),
@@ -750,16 +829,26 @@ def _reconcile_upstream_replay_evidence(
         / "gbdt_g3_version_a_replay_metrics.csv"
     )
     if not upstream_path.is_file():
+        result["upstream_replay_status"] = "MISSING_UPSTREAM_REPLAY_EVIDENCE"
+        result["replay_status"] = "REPLAY_FAILED"
+        result["integrity_pass"] = False
         return result
     result["upstream_replay_evidence_path"] = str(upstream_path.relative_to(root))
     result["upstream_replay_evidence_sha256"] = _sha256(upstream_path)
     try:
         upstream = pd.read_csv(upstream_path)
-        matching = upstream.loc[
-            upstream["run_id"].eq("g3a_lgb_native_replay")
-        ].reset_index(drop=True)
-    except (OSError, KeyError, pd.errors.ParserError):
-        matching = pd.DataFrame()
+    except (OSError, pd.errors.ParserError):
+        upstream = pd.DataFrame()
+    missing_columns = sorted(_REQUIRED_UPSTREAM_REPLAY_COLUMNS.difference(upstream))
+    if missing_columns:
+        result["upstream_replay_status"] = "INVALID_UPSTREAM_EVIDENCE"
+        result["missing_upstream_columns"] = missing_columns
+        result["replay_status"] = "REPLAY_FAILED"
+        result["integrity_pass"] = False
+        return result
+    matching = upstream.loc[
+        upstream["run_id"].eq("g3a_lgb_native_replay")
+    ].reset_index(drop=True)
     if len(matching) != 1:
         result["upstream_replay_status"] = "INVALID_UPSTREAM_EVIDENCE"
         result["replay_status"] = "REPLAY_FAILED"
@@ -768,13 +857,22 @@ def _reconcile_upstream_replay_evidence(
 
     row = matching.iloc[0]
     upstream_status = str(row.get("replay_state", "INVALID_UPSTREAM_EVIDENCE"))
-    upstream_keys = row.get("same_oof_keys", False)
-    upstream_keys_pass = bool(
-        upstream_keys is True
-        or isinstance(upstream_keys, (bool, np.bool_))
-        and bool(upstream_keys)
-        or isinstance(upstream_keys, str)
-        and upstream_keys.strip().lower() == "true"
+    def strict_true(value: object) -> bool:
+        return bool(
+            isinstance(value, (bool, np.bool_))
+            and bool(value)
+            or isinstance(value, str)
+            and value.strip().lower() == "true"
+        )
+
+    upstream_integrity_flags_pass = all(
+        strict_true(row[column])
+        for column in (
+            "same_oof_keys",
+            "same_clipping_count",
+            "same_feature_schema_hash",
+            "same_training_row_fingerprint",
+        )
     )
     diagnostics_match = True
     for column in (
@@ -783,18 +881,18 @@ def _reconcile_upstream_replay_evidence(
         "p99_abs_prediction_delta_kwh",
         "max_abs_prediction_delta_kwh",
         "official_score_abs_delta",
+        "volume_shift_abs",
     ):
-        if column in matching.columns:
-            diagnostics_match = diagnostics_match and bool(
-                np.isclose(
-                    float(row[column]),
-                    float(result[column]),
-                    rtol=0.0,
-                    atol=1e-12,
-                )
+        diagnostics_match = diagnostics_match and bool(
+            np.isclose(
+                float(row[column]),
+                float(result[column]),
+                rtol=0.0,
+                atol=1e-12,
             )
+        )
     upstream_pass = (
-        upstream_keys_pass
+        upstream_integrity_flags_pass
         and diagnostics_match
         and upstream_status in {"EXACT_REPLAY", "COMPATIBILITY_REPLAY"}
     )

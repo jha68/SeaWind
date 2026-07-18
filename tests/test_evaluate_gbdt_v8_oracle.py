@@ -7,6 +7,8 @@ import pandas as pd
 import pytest
 
 from evaluate_gbdt_v8_oracle import (
+    _reconcile_upstream_replay_evidence,
+    _write_phase0_failure,
     audit_candidate_inventory,
     audit_native_replay_compatibility,
     canonical_g3_oof,
@@ -122,6 +124,58 @@ def test_native_replay_compatibility_rejects_material_prediction_drift() -> None
     assert audit["integrity_pass"] is False
 
 
+def _exact_prediction_replay_audit() -> dict[str, object]:
+    return {
+        "same_oof_keys": True,
+        "same_actual": True,
+        "prediction_correlation": 1.0,
+        "mean_abs_prediction_delta_kwh": 0.0,
+        "p99_abs_prediction_delta_kwh": 0.0,
+        "max_abs_prediction_delta_kwh": 0.0,
+        "official_score_abs_delta": 0.0,
+        "volume_shift_abs": 0.0,
+        "replay_status": "EXACT_REPLAY",
+        "integrity_pass": True,
+    }
+
+
+def test_missing_upstream_replay_evidence_fails_phase0_reconciliation(
+    tmp_path: Path,
+) -> None:
+    audit = _reconcile_upstream_replay_evidence(
+        tmp_path, _exact_prediction_replay_audit()
+    )
+
+    assert audit["prediction_replay_status"] == "EXACT_REPLAY"
+    assert audit["upstream_replay_status"] == "MISSING_UPSTREAM_REPLAY_EVIDENCE"
+    assert audit["replay_status"] == "REPLAY_FAILED"
+    assert audit["integrity_pass"] is False
+
+
+def test_missing_required_upstream_columns_fail_phase0_reconciliation(
+    tmp_path: Path,
+) -> None:
+    analysis = tmp_path / "reports" / "analysis_runs"
+    analysis.mkdir(parents=True)
+    pd.DataFrame(
+        [
+            {
+                "run_id": "g3a_lgb_native_replay",
+                "replay_state": "COMPATIBILITY_REPLAY",
+            }
+        ]
+    ).to_csv(analysis / "gbdt_g3_version_a_replay_metrics.csv", index=False)
+
+    audit = _reconcile_upstream_replay_evidence(
+        tmp_path, _exact_prediction_replay_audit()
+    )
+
+    assert audit["upstream_replay_status"] == "INVALID_UPSTREAM_EVIDENCE"
+    assert "same_oof_keys" in audit["missing_upstream_columns"]
+    assert audit["replay_status"] == "REPLAY_FAILED"
+    assert audit["integrity_pass"] is False
+
+
 def test_candidate_inventory_rejects_open_meteo_provenance(tmp_path: Path) -> None:
     artifact = tmp_path / "reports" / "artifacts" / "g3a_lgb_both_gefs_mean"
     artifact.mkdir(parents=True)
@@ -165,6 +219,120 @@ def test_candidate_inventory_rejects_open_meteo_provenance(tmp_path: Path) -> No
     assert not inventory.loc[0, "audit_pass"]
 
 
+def _inventory_catalog() -> V8CandidateCatalog:
+    return V8CandidateCatalog(
+        version="test",
+        target="kpx_group_3",
+        fold_schema="rolling_3fold_v3_frozen",
+        direct_blocks=("gefs_mean",),
+        max_survivors=2,
+        catalog_sha256="test",
+    )
+
+
+def _write_inventory_candidate(
+    root: Path,
+    *,
+    source_id: str = "gefs",
+    extra_column: str | None = None,
+    drop_column: str | None = None,
+) -> None:
+    artifact = root / "reports" / "artifacts" / "g3a_lgb_both_gefs_mean"
+    artifact.mkdir(parents=True)
+    (artifact / "oof_predictions.parquet").write_bytes(b"present")
+    (artifact / "candidate_config.json").write_text(
+        json.dumps(
+            {
+                "candidate": {
+                    "run_id": "g3a_lgb_both_gefs_mean",
+                    "family": "lightgbm",
+                    "blocks": ["gefs_mean"],
+                    "target": "kpx_group_3",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    lineage = pd.DataFrame(
+        {
+            "run_id": ["g3a_lgb_both_gefs_mean"],
+            "target": ["kpx_group_3"],
+            "feature": ["gefs_feature"],
+            "block_id": ["gefs_mean"],
+            "source_id": [source_id],
+            "independence_family": ["NOAA_GFS_FAMILY"],
+            "source_lineage": ["EXTERNAL|EXTERNAL:gefs"],
+            "dtype": ["float64"],
+        }
+    )
+    if extra_column is not None:
+        lineage[extra_column] = 0
+    if drop_column is not None:
+        lineage = lineage.drop(columns=drop_column)
+    lineage.to_csv(artifact / "feature_lineage.csv", index=False)
+
+
+@pytest.mark.parametrize(
+    "variant", ["openmeteo", "open.meteo", "open_meteo", "open-meteo"]
+)
+def test_candidate_inventory_rejects_normalized_openmeteo_values(
+    tmp_path: Path, variant: str
+) -> None:
+    _write_inventory_candidate(tmp_path, source_id=variant)
+
+    inventory = audit_candidate_inventory(tmp_path, _inventory_catalog())
+
+    assert inventory.loc[0, "disposition"] == "REJECTED_FORBIDDEN_SOURCE"
+    assert not inventory.loc[0, "audit_pass"]
+
+
+@pytest.mark.parametrize(
+    "variant", ["openmeteo", "open.meteo", "open_meteo", "open-meteo"]
+)
+def test_candidate_inventory_rejects_normalized_openmeteo_column_names(
+    tmp_path: Path, variant: str
+) -> None:
+    _write_inventory_candidate(tmp_path, extra_column=f"{variant}_available")
+
+    inventory = audit_candidate_inventory(tmp_path, _inventory_catalog())
+
+    assert inventory.loc[0, "disposition"] == "REJECTED_FORBIDDEN_SOURCE"
+    assert not inventory.loc[0, "audit_pass"]
+
+
+def test_candidate_inventory_requires_complete_provenance_schema(
+    tmp_path: Path,
+) -> None:
+    _write_inventory_candidate(tmp_path, drop_column="source_lineage")
+
+    inventory = audit_candidate_inventory(tmp_path, _inventory_catalog())
+
+    assert inventory.loc[0, "disposition"] == "REJECTED_PROVENANCE_SCHEMA"
+    assert "source_lineage" in inventory.loc[0, "missing_provenance_columns"]
+    assert not inventory.loc[0, "audit_pass"]
+
+
+def test_phase0_failure_removes_all_stale_phase1a_outputs(tmp_path: Path) -> None:
+    analysis = tmp_path / "reports" / "analysis_runs"
+    analysis.mkdir(parents=True)
+    stale_names = (
+        "gbdt_v8_hard_row_oracle_metrics.csv",
+        "gbdt_v8_hard_row_oracle_migration.csv",
+        "gbdt_v8_discovery_help_labels.parquet",
+    )
+    for name in stale_names:
+        (analysis / name).write_bytes(b"stale-success-evidence")
+
+    paths = _write_phase0_failure(
+        tmp_path,
+        {"version": "gbdt_v8_integrity_audit_v1", "phase0_status": "FAIL"},
+        pd.DataFrame([{"candidate": "gefs_mean", "audit_pass": False}]),
+    )
+
+    assert set(paths) == {"integrity", "inventory"}
+    assert all(not (analysis / name).exists() for name in stale_names)
+
+
 def test_direct_screen_is_f1_only_and_uses_discovery_provenance() -> None:
     anchor = _oof_frame()
     candidates = {
@@ -188,6 +356,31 @@ def test_direct_screen_is_f1_only_and_uses_discovery_provenance() -> None:
         "actual_weighted_error_gain",
         "oracle_portfolio_equivalent_gain",
     }.issubset(metrics.columns)
+
+
+def test_below_official_row_is_not_hard_or_discovery_positive() -> None:
+    anchor = _oof_frame(
+        predictions=(3_000.0, 7_000.0, 6_000.0),
+        actuals=(1_000.0, 5_000.0, 5_000.0),
+    )
+    candidate = _oof_frame(
+        predictions=(1_000.0, 7_000.0, 6_000.0),
+        actuals=(1_000.0, 5_000.0, 5_000.0),
+    )
+
+    metrics, labels = screen_direct_candidates(
+        anchor, {"gefs_mean": candidate}, CONTRACT
+    )
+
+    row = labels.iloc[0]
+    assert row["anchor_error_rate"] > CONTRACT.ficr_boundaries["partial"]
+    assert not bool(row["hard_primary"])
+    assert not bool(row["discovery_help_vs_anchor_ficr_any"])
+    assert not bool(row["discovery_help_vs_anchor_nmae_material"])
+    assert not bool(row["discovery_help_vs_anchor_strong"])
+    assert not bool(row["oracle_use_external"])
+    assert metrics.loc[0, "hard_rows"] == 0
+    assert metrics.loc[0, "help_positive_rows"] == 0
 
 
 def test_changing_f2_f3_labels_cannot_change_phase1a_outputs() -> None:
@@ -216,7 +409,7 @@ def test_changing_f2_f3_labels_cannot_change_phase1a_outputs() -> None:
 
 
 def _selection_metrics() -> pd.DataFrame:
-    return pd.DataFrame(
+    metrics = pd.DataFrame(
         [
             {
                 "candidate": "gefs_mean",
@@ -252,6 +445,11 @@ def _selection_metrics() -> pd.DataFrame:
             },
         ]
     )
+    metrics["error_gain_mean"] = 0.01
+    metrics["actual_weighted_ficr_gain"] = 0.01
+    metrics["material_gain_rate"] = 0.60
+    metrics["material_harm_rate"] = 0.30
+    return metrics
 
 
 def test_select_f1_survivors_ignores_f2_f3_and_caps_at_two() -> None:
@@ -281,6 +479,10 @@ def test_high_value_but_fewer_than_100_positives_is_not_promoted() -> None:
                 "help_positive_days": 30,
                 "oracle_portfolio_equivalent_gain": 0.0003,
                 "actual_weighted_error_gain": 0.02,
+                "error_gain_mean": 0.01,
+                "actual_weighted_ficr_gain": 0.01,
+                "material_gain_rate": 0.60,
+                "material_harm_rate": 0.30,
             }
         ]
     )
@@ -288,6 +490,39 @@ def test_high_value_but_fewer_than_100_positives_is_not_promoted() -> None:
     result = select_f1_survivors(metrics, CONTRACT)
 
     assert result["status"] == "INSUFFICIENT_FREQUENCY_HIGH_VALUE"
+    assert result["promote_to_phase_1b"] is False
+    assert result["survivors"] == []
+
+
+def test_positive_frequency_and_oracle_do_not_override_nonpositive_mean_gain() -> None:
+    metrics = _selection_metrics().iloc[[0]].copy()
+    metrics["error_gain_mean"] = 0.0
+
+    result = select_f1_survivors(metrics, CONTRACT)
+
+    assert result["status"] == "FAILED_OPENING_GATES_HIGH_VALUE"
+    assert result["promote_to_phase_1b"] is False
+    assert result["survivors"] == []
+
+
+def test_positive_frequency_and_oracle_do_not_override_nonpositive_ficr_net() -> None:
+    metrics = _selection_metrics().iloc[[0]].copy()
+    metrics["actual_weighted_ficr_gain"] = 0.0
+
+    result = select_f1_survivors(metrics, CONTRACT)
+
+    assert result["status"] == "FAILED_OPENING_GATES_HIGH_VALUE"
+    assert result["promote_to_phase_1b"] is False
+    assert result["survivors"] == []
+
+
+def test_positive_frequency_and_oracle_require_material_improvement_dominance() -> None:
+    metrics = _selection_metrics().iloc[[0]].copy()
+    metrics["material_gain_rate"] = metrics["material_harm_rate"]
+
+    result = select_f1_survivors(metrics, CONTRACT)
+
+    assert result["status"] == "FAILED_OPENING_GATES_HIGH_VALUE"
     assert result["promote_to_phase_1b"] is False
     assert result["survivors"] == []
 
@@ -380,6 +615,15 @@ def test_run_phase0_phase1a_uses_existing_artifacts_without_training(
                 "run_id": "g3a_lgb_native_replay",
                 "replay_state": "COMPATIBILITY_REPLAY",
                 "same_oof_keys": True,
+                "same_clipping_count": True,
+                "same_feature_schema_hash": True,
+                "same_training_row_fingerprint": True,
+                "prediction_correlation": 1.0,
+                "mean_abs_prediction_delta_kwh": 0.0,
+                "p99_abs_prediction_delta_kwh": 0.0,
+                "max_abs_prediction_delta_kwh": 0.0,
+                "official_score_abs_delta": 0.0,
+                "volume_shift_abs": 0.0,
             }
         ]
     ).to_csv(
@@ -420,10 +664,12 @@ def test_run_phase0_phase1a_uses_existing_artifacts_without_training(
                 "run_id": [run_id] * len(blocks),
                 "target": ["kpx_group_3"] * len(blocks),
                 "feature": [f"{block}_feature" for block in blocks],
-                "block_id": blocks,
-                "source_id": blocks,
-                "source_lineage": [f"EXTERNAL:{block}" for block in blocks],
-            }
+                    "block_id": blocks,
+                    "source_id": blocks,
+                    "independence_family": ["TEST_EXTERNAL"] * len(blocks),
+                    "source_lineage": [f"EXTERNAL:{block}" for block in blocks],
+                    "dtype": ["float64"] * len(blocks),
+                }
         ).to_csv(artifact / "feature_lineage.csv", index=False)
 
     result = run_phase0_phase1a(tmp_path)

@@ -115,9 +115,11 @@
     "help_label_source": "direct_external_forecast",
     "metric_rows": 6,
     "selection": {
-      "eligible_candidates": 6,
+      "eligible_candidates": 4,
       "evaluated_f1_candidates": 6,
+      "frequency_eligible_candidates": 4,
       "high_value_candidates": 6,
+      "opening_gate_pass_candidates": 6,
       "promote_to_phase_1b": true,
       "selection_fold": "G3-F1",
       "status": "PROMOTE_F1_SURVIVORS",
