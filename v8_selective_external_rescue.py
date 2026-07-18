@@ -4,6 +4,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Mapping
 
 import numpy as np
@@ -58,11 +59,21 @@ _EXPECTED_CATALOG: dict[str, Any] = {
     "max_survivors": 2,
 }
 
+_FROZEN_CONTRACT_SHA256 = "1827cd6278b937e24fac6dec6114c2b0fc3051b289eb84f96a612032302096b8"
+_FROZEN_CATALOG_SHA256 = "2bb6a6427b88e1335db02201677d97c17f2230c60dc32d205830232f425dd98c"
 _FICR_FULL_BOUNDARY = float(_EXPECTED_CONTRACT["ficr_boundaries"]["full"])
 _FICR_PARTIAL_BOUNDARY = float(_EXPECTED_CONTRACT["ficr_boundaries"]["partial"])
 _NMAE_MATERIAL_GAIN = float(_EXPECTED_CONTRACT["nmae_material_gain"])
 _STRONG_ERROR_GAIN = float(_EXPECTED_CONTRACT["strong_error_gain"])
 _OFFICIAL_CF_MIN = float(_EXPECTED_CONTRACT["official_cf_min"])
+_TARGET = str(_EXPECTED_CONTRACT["target"])
+_MATCHED_EXTERNAL_RESIDUAL_SOURCE = "matched_external_residual"
+_DIRECT_DISCOVERY_EXTERNAL_COLUMNS = {
+    "direct_external_error_rate",
+    "direct_external_prediction",
+    "external_error_rate",
+    "external_prediction",
+}
 
 
 @dataclass(frozen=True)
@@ -107,22 +118,73 @@ def canonical_payload_sha256(payload: Mapping[str, Any], hash_field: str) -> str
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _strict_json_type_name(value: Any) -> str:
+    if type(value) is dict:
+        return "object"
+    return type(value).__name__
+
+
+def _validate_strict_json_types(
+    actual: Any,
+    expected: Any,
+    *,
+    label: str,
+    path: str = "",
+) -> None:
+    if type(actual) is not type(expected):
+        location = path or "root"
+        raise ValueError(
+            f"{label} field {location} must be {_strict_json_type_name(expected)}"
+        )
+    if type(expected) is dict:
+        if set(actual) != set(expected):
+            raise ValueError(f"{label} does not match the frozen V8 schema")
+        for key, expected_value in expected.items():
+            child_path = f"{path}.{key}" if path else key
+            _validate_strict_json_types(
+                actual[key],
+                expected_value,
+                label=label,
+                path=child_path,
+            )
+    elif type(expected) is list:
+        if len(actual) != len(expected):
+            raise ValueError(f"{label} does not match the frozen V8 schema")
+        for index, (actual_value, expected_value) in enumerate(zip(actual, expected)):
+            _validate_strict_json_types(
+                actual_value,
+                expected_value,
+                label=label,
+                path=f"{path}[{index}]",
+            )
+
+
+def _deep_freeze(value: Any) -> Any:
+    if type(value) is dict:
+        return MappingProxyType({key: _deep_freeze(item) for key, item in value.items()})
+    if type(value) is list:
+        return tuple(_deep_freeze(item) for item in value)
+    return value
+
+
 def _load_frozen_payload(
     path: Path,
     *,
     expected: Mapping[str, Any],
+    expected_sha256: str,
     hash_field: str,
     label: str,
 ) -> dict[str, Any]:
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(payload, dict):
+    if type(payload) is not dict:
         raise ValueError(f"{label} must be a JSON object")
-    supplied_hash = payload.get(hash_field)
-    if not isinstance(supplied_hash, str) or supplied_hash != canonical_payload_sha256(
-        payload, hash_field
-    ):
-        raise ValueError(f"{label} canonical SHA-256 mismatch")
     unhashed = {key: value for key, value in payload.items() if key != hash_field}
+    _validate_strict_json_types(unhashed, dict(expected), label=label)
+    supplied_hash = payload.get(hash_field)
+    if type(supplied_hash) is not str or supplied_hash != expected_sha256:
+        raise ValueError(f"{label} frozen SHA-256 mismatch")
+    if canonical_payload_sha256(payload, hash_field) != expected_sha256:
+        raise ValueError(f"{label} canonical SHA-256 mismatch")
     if unhashed != dict(expected):
         raise ValueError(f"{label} does not match the frozen V8 schema")
     return payload
@@ -132,16 +194,36 @@ def load_v8_contract(path: Path) -> V8Contract:
     payload = _load_frozen_payload(
         path,
         expected=_EXPECTED_CONTRACT,
+        expected_sha256=_FROZEN_CONTRACT_SHA256,
         hash_field="config_sha256",
         label="V8 contract",
     )
-    return V8Contract(**payload)
+    return V8Contract(
+        version=payload["version"],
+        target=payload["target"],
+        fold_schema=payload["fold_schema"],
+        official_cf_min=payload["official_cf_min"],
+        ficr_boundaries=_deep_freeze(payload["ficr_boundaries"]),
+        nmae_material_gain=payload["nmae_material_gain"],
+        strong_error_gain=payload["strong_error_gain"],
+        discovery_min_rows=payload["discovery_min_rows"],
+        discovery_min_days=payload["discovery_min_days"],
+        discovery_oracle_gain_min=payload["discovery_oracle_gain_min"],
+        deployment_gain_min=payload["deployment_gain_min"],
+        external_incremental_gain_min=payload["external_incremental_gain_min"],
+        availability_capture_drop_block=payload["availability_capture_drop_block"],
+        material_opposite=_deep_freeze(payload["material_opposite"]),
+        policy=_deep_freeze(payload["policy"]),
+        bootstrap=_deep_freeze(payload["bootstrap"]),
+        config_sha256=payload["config_sha256"],
+    )
 
 
 def load_v8_candidate_catalog(path: Path) -> V8CandidateCatalog:
     payload = _load_frozen_payload(
         path,
         expected=_EXPECTED_CATALOG,
+        expected_sha256=_FROZEN_CATALOG_SHA256,
         hash_field="catalog_sha256",
         label="V8 candidate catalog",
     )
@@ -157,7 +239,7 @@ def load_v8_candidate_catalog(path: Path) -> V8CandidateCatalog:
 
 def ficr_unit_price(error_rate: pd.Series) -> pd.Series:
     values = pd.to_numeric(error_rate, errors="raise").astype(float)
-    if values.isna().any() or (values < 0.0).any():
+    if not np.isfinite(values.to_numpy()).all() or (values < 0.0).any():
         raise ValueError("error_rate must contain finite non-negative values")
     unit_price = np.select(
         [
@@ -170,14 +252,18 @@ def ficr_unit_price(error_rate: pd.Series) -> pd.Series:
     return pd.Series(unit_price, index=error_rate.index, dtype="int64")
 
 
+def _require_g3_target(frame: pd.DataFrame) -> None:
+    if "target" not in frame.columns or not frame["target"].eq(_TARGET).all():
+        raise ValueError(f"V8 accepts G3-only frames with target={_TARGET}")
+
+
 def _capacity(frame: pd.DataFrame) -> pd.Series:
+    _require_g3_target(frame)
     if "capacity" in frame.columns:
         values = pd.to_numeric(frame["capacity"], errors="raise").astype(float)
-    elif "target" in frame.columns:
-        values = frame["target"].map(CAPACITY_KWH).astype(float)
     else:
-        raise ValueError("frame must contain capacity or target")
-    if values.isna().any() or (values <= 0.0).any():
+        values = frame["target"].map(CAPACITY_KWH).astype(float)
+    if not np.isfinite(values.to_numpy()).all() or (values <= 0.0).any():
         raise ValueError("capacity must contain finite positive values")
     return values
 
@@ -191,7 +277,7 @@ def _provided_or_computed_error_rate(
     for column in error_columns:
         if column in frame.columns:
             values = pd.to_numeric(frame[column], errors="raise").astype(float)
-            if values.isna().any() or (values < 0.0).any():
+            if not np.isfinite(values.to_numpy()).all() or (values < 0.0).any():
                 raise ValueError(f"{column} must contain finite non-negative values")
             return values
     for column in prediction_columns:
@@ -201,7 +287,9 @@ def _provided_or_computed_error_rate(
             capacity = _capacity(frame)
             prediction = pd.to_numeric(frame[column], errors="raise").astype(float)
             actual = pd.to_numeric(frame["actual"], errors="raise").astype(float)
-            if prediction.isna().any() or actual.isna().any():
+            if not np.isfinite(prediction.to_numpy()).all() or not np.isfinite(
+                actual.to_numpy()
+            ).all():
                 raise ValueError("actual and prediction must contain finite values")
             clipped = prediction.clip(lower=0.0, upper=capacity)
             return (clipped - actual).abs() / capacity
@@ -218,6 +306,7 @@ def _anchor_error_rate(frame: pd.DataFrame) -> pd.Series:
 
 
 def build_discovery_help_labels(frame: pd.DataFrame) -> pd.DataFrame:
+    _require_g3_target(frame)
     anchor_error = _anchor_error_rate(frame)
     external_error = _provided_or_computed_error_rate(
         frame,
@@ -232,13 +321,13 @@ def build_discovery_help_labels(frame: pd.DataFrame) -> pd.DataFrame:
     result["discovery_ficr_unit_gain_vs_anchor"] = (
         ficr_unit_price(external_error) - ficr_unit_price(anchor_error)
     )
-    result["discovery_help_vs_anchor_ficr_any"] = (
+    result["discovery_help_vs_anchor_ficr_any"] = result["hard_primary"] & (
         result["discovery_ficr_unit_gain_vs_anchor"] > 0
     )
-    result["discovery_help_vs_anchor_nmae_material"] = (
+    result["discovery_help_vs_anchor_nmae_material"] = result["hard_primary"] & (
         result["discovery_error_gain_vs_anchor"] >= _NMAE_MATERIAL_GAIN
     )
-    result["discovery_help_vs_anchor_strong"] = (
+    result["discovery_help_vs_anchor_strong"] = result["hard_primary"] & (
         result["discovery_error_gain_vs_anchor"] >= _STRONG_ERROR_GAIN
     )
     result["help_label_source"] = "direct_external_forecast"
@@ -247,6 +336,27 @@ def build_discovery_help_labels(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def build_incremental_residual_help_labels(frame: pd.DataFrame) -> pd.DataFrame:
+    _require_g3_target(frame)
+    direct_aliases = sorted(_DIRECT_DISCOVERY_EXTERNAL_COLUMNS.intersection(frame.columns))
+    if direct_aliases:
+        raise ValueError(
+            "incremental residual labels reject direct discovery alias columns: "
+            f"{direct_aliases}"
+        )
+    if "external_residual_source" not in frame.columns:
+        raise ValueError(
+            "incremental residual labels require external_residual_source provenance"
+        )
+    if not frame["external_residual_source"].eq(
+        _MATCHED_EXTERNAL_RESIDUAL_SOURCE
+    ).all():
+        raise ValueError(
+            "external_residual_source must be matched_external_residual on every row"
+        )
+    if "help_label_source" in frame.columns and not frame["help_label_source"].eq(
+        _MATCHED_EXTERNAL_RESIDUAL_SOURCE
+    ).all():
+        raise ValueError("direct discovery provenance cannot enter incremental labels")
     anchor_error = _anchor_error_rate(frame)
     base_error = _provided_or_computed_error_rate(
         frame,
@@ -259,11 +369,10 @@ def build_incremental_residual_help_labels(frame: pd.DataFrame) -> pd.DataFrame:
     )
     external_error = _provided_or_computed_error_rate(
         frame,
-        error_columns=("external_residual_error_rate", "external_error_rate"),
+        error_columns=("external_residual_error_rate",),
         prediction_columns=(
             "external_residual_prediction",
-            "external_prediction",
-            "matched_external_prediction",
+            "matched_external_residual_prediction",
         ),
     )
     result = frame.copy()
@@ -275,19 +384,27 @@ def build_incremental_residual_help_labels(frame: pd.DataFrame) -> pd.DataFrame:
     result["incremental_ficr_unit_gain"] = (
         ficr_unit_price(external_error) - ficr_unit_price(base_error)
     )
-    result["incremental_external_help_vs_base_only_ficr_any"] = (
+    result["incremental_external_help_vs_base_only_ficr_any"] = result[
+        "hard_primary"
+    ] & (
         result["incremental_ficr_unit_gain"] > 0
     )
-    result["incremental_external_help_vs_base_only_nmae_material"] = (
+    result["incremental_external_help_vs_base_only_nmae_material"] = result[
+        "hard_primary"
+    ] & (
         result["incremental_external_error_gain_vs_base_only"] >= _NMAE_MATERIAL_GAIN
     )
-    result["incremental_external_help_vs_base_only_strong"] = (
+    result["incremental_external_help_vs_base_only_strong"] = result[
+        "hard_primary"
+    ] & (
         result["incremental_external_error_gain_vs_base_only"] >= _STRONG_ERROR_GAIN
     )
     if "actual" in frame.columns:
         actual = pd.to_numeric(frame["actual"], errors="raise").astype(float)
+        if not np.isfinite(actual.to_numpy()).all():
+            raise ValueError("actual must contain finite values")
         result["incremental_ficr_gain_mass"] = actual * result["incremental_ficr_unit_gain"]
-    result["help_label_source"] = "matched_external_residual"
+    result["help_label_source"] = _MATCHED_EXTERNAL_RESIDUAL_SOURCE
     result["detector_target_eligible"] = True
     return result
 
@@ -302,6 +419,7 @@ def assert_valid_detector_target(label_name: str, source: str) -> None:
 def official_metrics_on_aligned_rows(
     frame: pd.DataFrame, prediction_column: str
 ) -> dict[str, float]:
+    _require_g3_target(frame)
     required = {"actual", prediction_column}
     missing = required.difference(frame.columns)
     if missing:
@@ -309,7 +427,9 @@ def official_metrics_on_aligned_rows(
     capacity = _capacity(frame)
     actual = pd.to_numeric(frame["actual"], errors="raise").astype(float)
     prediction = pd.to_numeric(frame[prediction_column], errors="raise").astype(float)
-    if actual.isna().any() or prediction.isna().any():
+    if not np.isfinite(actual.to_numpy()).all() or not np.isfinite(
+        prediction.to_numpy()
+    ).all():
         raise ValueError("actual and prediction must contain finite values")
     clipped_prediction = prediction.clip(lower=0.0, upper=capacity)
     official_mask = actual >= _OFFICIAL_CF_MIN * capacity
