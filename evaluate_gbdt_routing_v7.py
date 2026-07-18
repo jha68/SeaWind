@@ -20,6 +20,9 @@ import numpy as np
 import pandas as pd
 
 from metrics_gbdt_v5 import ficr_class, summarize_official_metrics
+from source_quality_gbdt_v7 import contract_config_sha256
+from train_gbdt_source_experts_v7 import feature_lineage_content_sha256
+from validation_gbdt_v3 import canonical_sha256
 
 
 SAFETY_ONLY = "SAFETY_ONLY"
@@ -40,6 +43,7 @@ DECISION_FILE = (
     "reports/analysis_runs/gbdt_v7_forward_nested_decisions.json"
 )
 ARTIFACT_MANIFEST_FILE = "configs/gbdt_v7_artifact_manifest.json"
+EXPERT_OUTPUT_MANIFEST_FILE = "configs/gbdt_v7_expert_output_manifest.json"
 PHASE0_REPORT_FILE = "reports/gbdt_v7_phase0_report_ko.md"
 PHASE1_REPORT_FILE = "reports/gbdt_v7_phase1_report_ko.md"
 PHASE2_4_REPORT_FILE = "reports/gbdt_v7_phase2_4_report_ko.md"
@@ -62,12 +66,20 @@ _MANIFEST_ARTIFACTS = {
             "reports/analysis_runs/gbdt_v7_external_source_selection.csv",
             "gbdt_v7_external_source_selection_v1",
         ),
+        "source_availability": (
+            "reports/analysis_runs/gbdt_v7_source_availability.csv",
+            "gbdt_v7_source_availability_v1",
+        ),
     },
     "phase0b": {
         "phase0_decision": (
             "reports/analysis_runs/gbdt_v7_phase0_decision.json",
             "gbdt_v7_phase0_decision_v1",
-        )
+        ),
+        "evaluation_coverage": (
+            "reports/analysis_runs/gbdt_v7_evaluation_coverage.csv",
+            "gbdt_v7_evaluation_coverage_v1",
+        ),
     },
     "phase1": {
         "expert_catalog": (
@@ -77,6 +89,10 @@ _MANIFEST_ARTIFACTS = {
         "feature_lineage": (
             "reports/analysis_runs/gbdt_v7_feature_lineage_manifest.csv",
             "gbdt_v7_feature_lineage_manifest_v1",
+        ),
+        "expert_outputs": (
+            EXPERT_OUTPUT_MANIFEST_FILE,
+            "gbdt_v7_expert_output_manifest_v1",
         ),
     },
     "phase2": {
@@ -806,7 +822,10 @@ def arbitration_promotion_decision(
 
 
 def build_forward_nested_decision(
-    all_results: Mapping[str, Any], catalog_hash: str, contract_hash: str
+    all_results: Mapping[str, Any],
+    catalog_hash: str,
+    contract_hash: str,
+    contract_file_hash: str | None = None,
 ) -> dict[str, Any]:
     if not isinstance(all_results, Mapping):
         raise TypeError("all_results must be a mapping")
@@ -818,10 +837,18 @@ def build_forward_nested_decision(
         raise ValueError("catalog_hash must be a non-empty string")
     if not isinstance(contract_hash, str) or not contract_hash:
         raise ValueError("contract_hash must be a non-empty string")
+    if contract_file_hash is not None and (
+        not isinstance(contract_file_hash, str) or not contract_file_hash
+    ):
+        raise ValueError("contract_file_hash must be a non-empty string")
     return {
         "version": "gbdt_v7_forward_nested_decision_v1",
         "catalog_hash": catalog_hash,
         "contract_hash": contract_hash,
+        "routing_catalog_sha256": catalog_hash,
+        "contract_sha256": contract_hash,
+        "contract_file_sha256": contract_file_hash or contract_hash,
+        "final_submission_path": None,
         "selection_contract": {
             "F1": "descriptive_only",
             "F2": ["F1"],
@@ -927,8 +954,12 @@ def _natural_evidence_rows(phase0: Mapping[str, Any]) -> pd.DataFrame:
             fold_evidence = raw.get(fold, {})
             if not isinstance(fold_evidence, Mapping):
                 raise ValueError(f"Phase 0 {fold} route evidence must be an object")
-            row[f"{fold}_days"] = int(fold_evidence.get("distinct_days", 0))
-            row[f"{fold}_rows"] = int(fold_evidence.get("official_rows", 0))
+            row[f"{fold}_days"] = int(
+                fold_evidence.get("days", fold_evidence.get("distinct_days", 0))
+            )
+            row[f"{fold}_rows"] = int(
+                fold_evidence.get("rows", fold_evidence.get("official_rows", 0))
+            )
             row[f"{fold}_actual_mass"] = float(
                 fold_evidence.get("actual_mass", 0.0)
             )
@@ -1013,10 +1044,29 @@ def _synthetic_evaluation(
         "predictions": replay_root / "masked_predictions.csv",
     }
     if not all(path.is_file() for path in paths.values()):
+        closure_path = replay_root / "closure.json"
+        reason = "artifact_missing"
+        if closure_path.is_file():
+            closure = _read_json_object(
+                closure_path, "gbdt_v7_masked_replay_closure_v1"
+            )
+            if (
+                closure.get("state") != "SYNTHETIC_BASELINE_UNAVAILABLE"
+                or closure.get("fit_count") != 0
+                or closure.get("final_refit_count") != 0
+                or closure.get("eligible_sources") != []
+            ):
+                raise ValueError("masked replay closure contradicts missing artifacts")
+            reason = str(closure.get("reason", ""))
+            if not reason:
+                raise ValueError("masked replay closure lacks reason")
         frame = pd.DataFrame(
-            [{"status": "SYNTHETIC_BASELINE_UNAVAILABLE", "reason": "artifact_missing"}]
+            [{"status": "SYNTHETIC_BASELINE_UNAVAILABLE", "reason": reason}]
         )
-        return frame, {"status": "SYNTHETIC_BASELINE_UNAVAILABLE"}
+        return frame, {
+            "status": "SYNTHETIC_BASELINE_UNAVAILABLE",
+            "reason": reason,
+        }
 
     from route_gbdt_sources_v7 import build_synthetic_fallback_rows
 
@@ -1159,7 +1209,152 @@ def validate_v7_artifact_manifest(manifest: Mapping[str, Any], root: Path) -> No
         raise ValueError("V7 submission must remain blocked")
 
 
+def _active_expert_candidates(catalog: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    candidates = catalog.get("candidates")
+    if not isinstance(candidates, list) or any(
+        not isinstance(row, Mapping) for row in candidates
+    ):
+        raise ValueError("expert catalog candidates must be a list of objects")
+    return [row for row in candidates if bool(row.get("target_scope"))]
+
+
+def freeze_v7_expert_output_manifest(output_root: Path) -> Path:
+    """Freeze trained OOF/metric bytes before routing evaluation reads them."""
+
+    root = Path(output_root)
+    catalog = _read_json_object(
+        root / _MANIFEST_ARTIFACTS["phase1"]["expert_catalog"][0],
+        "gbdt_v7_expert_catalog_v1",
+    )
+    catalog_without_hash = copy.deepcopy(catalog)
+    declared_catalog_hash = catalog_without_hash.pop("catalog_sha256", None)
+    if declared_catalog_hash != canonical_sha256(catalog_without_hash):
+        raise ValueError("expert catalog catalog_sha256 mismatch")
+    runs: list[dict[str, Any]] = []
+    executed_fit_budget = {
+        "artifact_runs": 0,
+        "outer_fold_fits": 0,
+        "final_refits": 0,
+    }
+    for candidate in _active_expert_candidates(catalog):
+        paths = candidate.get("artifact_paths")
+        if not isinstance(paths, Mapping):
+            raise ValueError("active expert candidate lacks artifact paths")
+        artifacts: dict[str, dict[str, str]] = {}
+        for name in ("oof", "metrics", "config"):
+            if not paths.get(name):
+                raise ValueError(f"active expert candidate lacks {name} path")
+            path = _resolved_artifact_path(root, paths[name])
+            if not path.is_file():
+                raise FileNotFoundError(path)
+            artifacts[name] = {
+                "path": str(path.relative_to(root)),
+                "sha256": _sha256(path),
+            }
+        config = _read_json_object(
+            _resolved_artifact_path(root, paths["config"]),
+            "gbdt_v7_expert_catalog_v1",
+        )
+        if (
+            config.get("run_id") != candidate.get("run_id")
+            or config.get("role") != candidate.get("role")
+            or config.get("target_scope") != candidate.get("target_scope")
+        ):
+            raise ValueError("trained expert config identity differs from catalog")
+        budget = config.get("fit_budget")
+        if not isinstance(budget, Mapping) or set(budget) != {
+            "artifact_runs",
+            "outer_fold_fits",
+            "final_refits",
+        }:
+            raise ValueError("trained expert config fit budget is invalid")
+        for key in executed_fit_budget:
+            value = budget[key]
+            if type(value) is not int or value < 0:
+                raise ValueError("trained expert config fit budget must be nonnegative integers")
+            executed_fit_budget[key] += value
+        runs.append(
+            {
+                "run_id": str(candidate.get("run_id", "")),
+                "role": str(candidate.get("role", "")),
+                "target_scope": [str(value) for value in candidate["target_scope"]],
+                "artifacts": artifacts,
+            }
+        )
+    payload = {
+        "version": "gbdt_v7_expert_output_manifest_v1",
+        "catalog_sha256": declared_catalog_hash,
+        "runs": runs,
+        "executed_fit_budget": executed_fit_budget,
+    }
+    expected_budget = catalog.get("fit_budget")
+    expected = {
+        "artifact_runs": expected_budget.get("new_source_expert_roles"),
+        "outer_fold_fits": expected_budget.get("source_expert_outer_fold_fits"),
+        "final_refits": expected_budget.get("source_expert_final_refits"),
+    } if isinstance(expected_budget, Mapping) else {}
+    if executed_fit_budget != expected:
+        raise ValueError(
+            f"trained expert fit budget mismatch: executed={executed_fit_budget}, expected={expected}"
+        )
+    destination = root / EXPERT_OUTPUT_MANIFEST_FILE
+    _atomic_json(destination, payload)
+    return destination
+
+
+def _validate_v7_expert_output_manifest(
+    root: Path, catalog: Mapping[str, Any]
+) -> None:
+    manifest = _read_json_object(
+        root / EXPERT_OUTPUT_MANIFEST_FILE,
+        "gbdt_v7_expert_output_manifest_v1",
+    )
+    if manifest.get("catalog_sha256") != catalog.get("catalog_sha256"):
+        raise ValueError("expert output manifest catalog SHA256 mismatch")
+    expected_budget = catalog.get("fit_budget")
+    expected_executed = {
+        "artifact_runs": expected_budget.get("new_source_expert_roles"),
+        "outer_fold_fits": expected_budget.get("source_expert_outer_fold_fits"),
+        "final_refits": expected_budget.get("source_expert_final_refits"),
+    } if isinstance(expected_budget, Mapping) else {}
+    if manifest.get("executed_fit_budget") != expected_executed:
+        raise ValueError("expert output manifest executed fit budget mismatch")
+    observed = manifest.get("runs")
+    if not isinstance(observed, list):
+        raise ValueError("expert output manifest runs must be a list")
+    expected_candidates = _active_expert_candidates(catalog)
+    if len(observed) != len(expected_candidates):
+        raise ValueError("expert output manifest run count mismatch")
+    for record, candidate in zip(observed, expected_candidates, strict=True):
+        if not isinstance(record, Mapping):
+            raise ValueError("expert output manifest run must be an object")
+        if (
+            str(record.get("run_id", "")) != str(candidate.get("run_id", ""))
+            or str(record.get("role", "")) != str(candidate.get("role", ""))
+            or record.get("target_scope") != candidate.get("target_scope")
+        ):
+            raise ValueError("expert output manifest run identity mismatch")
+        artifacts = record.get("artifacts")
+        paths = candidate.get("artifact_paths")
+        if not isinstance(artifacts, Mapping) or not isinstance(paths, Mapping):
+            raise ValueError("expert output manifest artifact contract is invalid")
+        if set(artifacts) != {"oof", "metrics", "config"}:
+            raise ValueError("expert output manifest artifact set is invalid")
+        for name in ("oof", "metrics", "config"):
+            entry = artifacts[name]
+            if not isinstance(entry, Mapping) or set(entry) != {"path", "sha256"}:
+                raise ValueError("expert output manifest entry is invalid")
+            expected_path = _resolved_artifact_path(root, paths[name])
+            if str(entry["path"]) != str(expected_path.relative_to(root)):
+                raise ValueError("expert output manifest path mismatch")
+            if str(entry["sha256"]) != _sha256(expected_path):
+                raise ValueError(
+                    f"expert output {candidate.get('role')}/{name} SHA256 mismatch"
+                )
+
+
 def _build_v7_artifact_manifest(root: Path) -> dict[str, Any]:
+    _validate_v7_upstream_integrity(root)
     manifest: dict[str, Any] = {"version": "gbdt_v7_artifact_manifest_v1"}
     for phase, artifacts in _MANIFEST_ARTIFACTS.items():
         manifest[phase] = {
@@ -1169,6 +1364,98 @@ def _build_v7_artifact_manifest(root: Path) -> dict[str, Any]:
     manifest["submission"] = copy.deepcopy(SUBMISSION_BLOCK)
     validate_v7_artifact_manifest(manifest, root)
     return manifest
+
+
+def _validate_v7_upstream_integrity(root: Path) -> None:
+    """Reject publication-time rebaselining of frozen upstream artifacts."""
+
+    contract_path = root / _MANIFEST_ARTIFACTS["phase0a"][
+        "source_quality_contract"
+    ][0]
+    contract = _read_json_object(
+        contract_path, "gbdt_v7_source_quality_contract_v1"
+    )
+    expected_contract_hash = contract.get("config_sha256")
+    if expected_contract_hash != contract_config_sha256(contract):
+        raise ValueError("source-quality contract config_sha256 mismatch")
+
+    source_selection_path = root / _MANIFEST_ARTIFACTS["phase0a"][
+        "source_selection"
+    ][0]
+    if not source_selection_path.is_file():
+        raise FileNotFoundError(source_selection_path)
+    if contract.get("source_selection_sha256") != _sha256(source_selection_path):
+        raise ValueError("source-selection SHA256 differs from frozen contract")
+    availability_path = root / _MANIFEST_ARTIFACTS["phase0a"][
+        "source_availability"
+    ][0]
+    if contract.get("availability_sha256") != _sha256(availability_path):
+        raise ValueError("source-availability SHA256 differs from frozen contract")
+
+    phase0 = _read_json_object(
+        root / _MANIFEST_ARTIFACTS["phase0b"]["phase0_decision"][0],
+        "gbdt_v7_phase0_decision_v1",
+    )
+    coverage_path = root / _MANIFEST_ARTIFACTS["phase0b"][
+        "evaluation_coverage"
+    ][0]
+    if phase0.get("coverage_sha256") != _sha256(coverage_path):
+        raise ValueError("evaluation-coverage SHA256 differs from Phase 0 decision")
+    if phase0.get("phase0a_config_sha256") != contract.get("config_sha256"):
+        raise ValueError("Phase 0B decision config SHA256 differs from Phase 0A")
+    if phase0.get("phase0a_contract_file_sha256") != _sha256(contract_path):
+        raise ValueError("Phase 0B decision contract file SHA256 differs from Phase 0A")
+    if phase0.get("availability_sha256") != contract.get("availability_sha256"):
+        raise ValueError("Phase 0B decision availability SHA256 differs from Phase 0A")
+
+    catalog_path = root / _MANIFEST_ARTIFACTS["phase1"]["expert_catalog"][0]
+    catalog = _read_json_object(catalog_path, "gbdt_v7_expert_catalog_v1")
+    catalog_without_hash = copy.deepcopy(catalog)
+    declared_catalog_hash = catalog_without_hash.pop("catalog_sha256", None)
+    if declared_catalog_hash != canonical_sha256(catalog_without_hash):
+        raise ValueError("expert catalog catalog_sha256 mismatch")
+    _validate_v7_expert_output_manifest(root, catalog)
+
+    lineage_path = root / _MANIFEST_ARTIFACTS["phase1"]["feature_lineage"][0]
+    if not lineage_path.is_file():
+        raise FileNotFoundError(lineage_path)
+    lineage = pd.read_csv(lineage_path)
+    if catalog.get("feature_lineage_content_sha256") != (
+        feature_lineage_content_sha256(lineage)
+    ):
+        raise ValueError("feature lineage content SHA256 differs from expert catalog")
+    required = {"role", "target", "schema_hash"}
+    missing = required.difference(lineage.columns)
+    if missing:
+        raise ValueError(
+            f"feature lineage is missing schema hash columns: {sorted(missing)}"
+        )
+    candidates = catalog.get("candidates")
+    if not isinstance(candidates, list):
+        raise ValueError("expert catalog candidates must be a list")
+    for candidate in candidates:
+        if not isinstance(candidate, Mapping):
+            raise ValueError("expert catalog candidate must be an object")
+        role = str(candidate.get("role", ""))
+        target_scope = candidate.get("target_scope", [])
+        schema_hashes = candidate.get("feature_schema_hashes", {})
+        if not isinstance(target_scope, list) or not isinstance(
+            schema_hashes, Mapping
+        ):
+            raise ValueError("expert catalog target/schema contract is invalid")
+        for target in target_scope:
+            expected = str(schema_hashes.get(str(target), ""))
+            observed = set(
+                lineage.loc[
+                    lineage["role"].astype(str).eq(role)
+                    & lineage["target"].astype(str).eq(str(target)),
+                    "schema_hash",
+                ].astype(str)
+            )
+            if not expected or observed != {expected}:
+                raise ValueError(
+                    f"lineage schema hash mismatch for {role}/{target}"
+                )
 
 
 def _json_records(frame: pd.DataFrame) -> list[dict[str, Any]]:
@@ -1222,6 +1509,122 @@ def _final_v7_decision(decision: Mapping[str, Any]) -> str:
     return "RETAIN_V3"
 
 
+def _collect_decision_evidence(
+    value: object, field: str, path: str = "decision"
+) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    if isinstance(value, Mapping):
+        if field in value:
+            records.append(
+                {"path": path, "value": copy.deepcopy(value[field])}
+            )
+        for key, item in value.items():
+            records.extend(
+                _collect_decision_evidence(item, field, f"{path}.{key}")
+            )
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            records.extend(
+                _collect_decision_evidence(item, field, f"{path}[{index}]")
+            )
+    return records
+
+
+def _selected_policy_records(decision: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"path": row["path"], "selected_policy": row["value"]}
+        for row in _collect_decision_evidence(decision, "selected_policy")
+    ]
+
+
+def _report_json_section(title: str, value: object) -> str:
+    rendered = json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
+    return f"## {title}\n\n```json\n{rendered}\n```\n"
+
+
+def _source_availability_summary(frame: pd.DataFrame) -> list[dict[str, Any]]:
+    required = {"target", "source", "source_state", "split"}
+    missing = required.difference(frame.columns)
+    if missing:
+        raise ValueError(
+            "source availability is missing dashboard columns: "
+            + ", ".join(sorted(missing))
+        )
+    grouped = (
+        frame.groupby(sorted(required), dropna=False, sort=True)
+        .size()
+        .rename("row_count")
+        .reset_index()
+    )
+    return _json_records(grouped)
+
+
+def _resolved_artifact_path(root: Path, value: object) -> Path:
+    path = Path(str(value))
+    return path if path.is_absolute() else root / path
+
+
+def _role_metric_records(
+    root: Path,
+    experts: Mapping[str, Any],
+    synthetic: pd.DataFrame,
+) -> list[dict[str, Any]]:
+    candidates = experts.get("candidates")
+    if not isinstance(candidates, list):
+        raise ValueError("expert catalog candidates must be a list")
+    records: list[dict[str, Any]] = []
+    for raw in candidates:
+        if not isinstance(raw, Mapping):
+            raise ValueError("expert catalog candidate must be an object")
+        row = copy.deepcopy(dict(raw))
+        role = str(row.get("role", ""))
+        target_scope = row.get("target_scope", [])
+        if not isinstance(target_scope, list):
+            raise ValueError(f"{role} target_scope must be a list")
+        if not target_scope:
+            row["state"] = "BLOCKED_SOURCE_UNAVAILABLE"
+            row["descriptive_metrics"] = {}
+            row["training_metrics"] = []
+            row["route_specific_metrics"] = []
+            records.append(row)
+            continue
+        paths = row.get("artifact_paths")
+        if not isinstance(paths, Mapping) or not paths.get("oof") or not paths.get(
+            "metrics"
+        ):
+            raise ValueError(f"{role} lacks OOF/metric artifact paths")
+        oof_path = _resolved_artifact_path(root, paths["oof"])
+        metric_path = _resolved_artifact_path(root, paths["metrics"])
+        if not oof_path.is_file():
+            raise FileNotFoundError(oof_path)
+        if not metric_path.is_file():
+            raise FileNotFoundError(metric_path)
+        oof = (
+            pd.read_parquet(oof_path)
+            if oof_path.suffix == ".parquet"
+            else pd.read_csv(oof_path)
+        )
+        pooled = summarize_official_metrics(oof)
+        pooled["by_target"] = [
+            {
+                "target": str(target),
+                **summarize_official_metrics(group),
+            }
+            for target, group in oof.groupby("target", sort=True)
+        ]
+        route_rows: list[dict[str, Any]] = []
+        if "route_role" in synthetic:
+            route_rows = _json_records(
+                synthetic.loc[synthetic["route_role"].astype(str).eq(role)]
+            )
+        row["state"] = "TRAINED"
+        row["descriptive_metrics"] = pooled
+        row["training_metrics"] = _json_records(pd.read_csv(metric_path))
+        row["route_specific_metrics"] = route_rows
+        records.append(row)
+    return records
+
+
 def publish_v7_review_artifacts(output_root: Path) -> dict[str, Path]:
     """Publish strict V7 manifest, Korean reports, and dashboard analysis runs."""
 
@@ -1239,29 +1642,92 @@ def publish_v7_review_artifacts(output_root: Path) -> dict[str, Path]:
         root / _MANIFEST_ARTIFACTS["phase1"]["expert_catalog"][0],
         "gbdt_v7_expert_catalog_v1",
     )
+    expert_outputs = _read_json_object(
+        root / EXPERT_OUTPUT_MANIFEST_FILE,
+        "gbdt_v7_expert_output_manifest_v1",
+    )
+    model_fit_budget = {
+        "planned": copy.deepcopy(experts.get("fit_budget", {})),
+        "executed_source_experts": copy.deepcopy(
+            expert_outputs.get("executed_fit_budget", {})
+        ),
+    }
+    replay_closure_path = (
+        root / "reports/artifacts/gbdt_v7_lgb_masked_replay/closure.json"
+    )
+    if replay_closure_path.is_file():
+        replay_closure = _read_json_object(
+            replay_closure_path, "gbdt_v7_masked_replay_closure_v1"
+        )
+        model_fit_budget["executed_masked_replay"] = {
+            "artifact_runs": 1,
+            "outer_fold_fits": int(replay_closure.get("fit_count", 0)),
+            "final_refits": int(replay_closure.get("final_refit_count", 0)),
+            "state": replay_closure.get("state"),
+            "reason": replay_closure.get("reason"),
+        }
     decision = _read_json_object(root / DECISION_FILE, "gbdt_v7_forward_nested_decision_v1")
     source_selection = pd.read_csv(root / _MANIFEST_ARTIFACTS["phase0a"]["source_selection"][0])
+    source_availability = pd.read_csv(
+        root / _MANIFEST_ARTIFACTS["phase0a"]["source_availability"][0]
+    )
+    evaluation_coverage = pd.read_csv(
+        root / _MANIFEST_ARTIFACTS["phase0b"]["evaluation_coverage"][0]
+    )
     lineage = pd.read_csv(root / _MANIFEST_ARTIFACTS["phase1"]["feature_lineage"][0])
     natural = pd.read_csv(root / NATURAL_SCORE_FILE)
     synthetic = pd.read_csv(root / SYNTHETIC_SCORE_FILE)
     arbitration = pd.read_parquet(root / ARBITRATION_AUDIT_FILE)
+    candidates = _role_metric_records(root, experts, synthetic)
 
     phase0_report = (
         "# V7 Phase 0 소스 품질 보고서\n\n"
         "Fallback usable과 consensus ready는 독립 상태로 검토했습니다. "
-        "Raw missing/degraded coverage와 F2/F3 표본은 Phase 0 결정에 고정됩니다.\n\n"
-        "제출 상태: **BLOCKED** — provenance 또는 승격 branch가 완결되지 않았습니다.\n"
+        "F2/F3 자연 결측 표본은 Phase 0 결정에 고정됩니다.\n\n"
+        + _report_json_section(
+            "외부 소스 선택", _json_records(source_selection)
+        )
+        + "\n"
+        + _report_json_section(
+            "Target-route evidence", phase0.get("target_route_evidence", [])
+        )
+        + "\n"
+        + _report_json_section(
+            "Raw source availability", _source_availability_summary(source_availability)
+        )
+        + "\n"
+        + _report_json_section(
+            "Official evaluation coverage", _json_records(evaluation_coverage)
+        )
+        + "\n"
+        + _report_json_section(
+            "Arbitration readiness",
+            phase0.get(
+                "arbitration_readiness", contract.get("external_consensus", {})
+            ),
+        )
+        + "\n제출 상태: **BLOCKED** — provenance 또는 승격 branch가 완결되지 않았습니다.\n"
     )
     phase1_report = (
         "# V7 Phase 1 소스 Expert 보고서\n\n"
         "역할별 descriptive metric과 route-specific metric, exact artifact/model fit budget, "
-        "feature lineage를 분리해 기록했습니다.\n\n제출 상태: **BLOCKED**.\n"
+        "feature lineage를 분리해 기록했습니다.\n\n"
+        + _report_json_section("모델 fit budget", model_fit_budget)
+        + "\n"
+        + _report_json_section("Expert 학습·평가 evidence", candidates)
+        + f"\nFeature lineage row 수: **{len(lineage):,}**\n\n"
+        + "제출 상태: **BLOCKED**.\n"
     )
     phase2_4_report = (
         "# V7 Phase 2~4 라우팅 결정 보고서\n\n"
         "Natural fallback과 synthetic stress를 분리하고 F2/F3 forward-nested 선택, "
         "pooled delta, promotion guard, coverage shift와 provenance를 검토했습니다.\n\n"
-        f"최종 결정: **{_final_v7_decision(decision)}**\n\n제출 상태: **BLOCKED**.\n"
+        + _report_json_section("Natural evidence", _json_records(natural))
+        + "\n"
+        + _report_json_section("Synthetic evidence", _json_records(synthetic))
+        + "\n"
+        + _report_json_section("Forward-nested 결정", decision)
+        + f"\n최종 결정: **{_final_v7_decision(decision)}**\n\n제출 상태: **BLOCKED**.\n"
     )
 
     phase0_review = {
@@ -1276,13 +1742,16 @@ def publish_v7_review_artifacts(output_root: Path) -> dict[str, Path]:
             "arbitration_readiness", contract.get("external_consensus", {})
         ),
         "raw_coverage": copy.deepcopy(phase0.get("target_route_evidence", [])),
+        "source_availability_summary": _source_availability_summary(
+            source_availability
+        ),
+        "evaluation_coverage": _json_records(evaluation_coverage),
         "confirmatory_f2_f3_samples": copy.deepcopy(
             phase0.get("target_route_evidence", [])
         ),
         "provenance": {"manifest_path": ARTIFACT_MANIFEST_FILE},
         "report_markdown_ko": phase0_report,
     }
-    candidates = copy.deepcopy(experts.get("candidates", []))
     phase1_review = {
         **_review_base(
             "gbdt_v7_phase1_review",
@@ -1290,9 +1759,14 @@ def publish_v7_review_artifacts(output_root: Path) -> dict[str, Path]:
             "gbdt_v7_source_experts",
             PHASE1_REPORT_FILE,
         ),
-        "model_fit_budget": copy.deepcopy(experts.get("fit_budget", {})),
+        "model_fit_budget": model_fit_budget,
         "role_metrics": candidates,
-        "feature_lineage": _json_records(lineage),
+        "feature_lineage_summary": {
+            "manifest_path": _MANIFEST_ARTIFACTS["phase1"]["feature_lineage"][0],
+            "row_count": int(len(lineage)),
+            "role_count": int(lineage["role"].astype(str).nunique()),
+            "target_count": int(lineage["target"].astype(str).nunique()),
+        },
         "provenance": {"manifest_path": ARTIFACT_MANIFEST_FILE},
         "report_markdown_ko": phase1_report,
     }
@@ -1307,9 +1781,14 @@ def publish_v7_review_artifacts(output_root: Path) -> dict[str, Path]:
         "synthetic_evidence": _json_records(synthetic),
         "arbitration_audit": _json_records(arbitration),
         "forward_selection": copy.deepcopy(decision.get("selection_contract", {})),
-        "pooled_delta": copy.deepcopy(decision.get("pooled", {})),
-        "promotion_guards": copy.deepcopy(decision.get("promotion_guards", {})),
-        "coverage_shift": copy.deepcopy(decision.get("coverage_shift", {})),
+        "selected_policies": _selected_policy_records(decision),
+        "pooled_delta": _collect_decision_evidence(decision, "pooled"),
+        "promotion_guards": _collect_decision_evidence(
+            decision, "promotion_guards"
+        ),
+        "coverage_shift": _collect_decision_evidence(
+            decision, "coverage_shift"
+        ),
         "provenance": {"manifest_path": ARTIFACT_MANIFEST_FILE},
         "final_decision": _final_v7_decision(decision),
         "report_markdown_ko": phase2_4_report,
@@ -1394,6 +1873,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "arbitration": arbitration_result,
         },
         _sha256(args.routing_catalog),
+        str(contract["config_sha256"]),
         _sha256(args.contract),
     )
     _atomic_frame(args.output_root / NATURAL_SCORE_FILE, natural)
@@ -1418,6 +1898,7 @@ __all__ = [
     "build_forward_nested_decision",
     "coverage_shift_guard",
     "evaluate_selected_policy",
+    "freeze_v7_expert_output_manifest",
     "hard_cohort_guard",
     "missingness_promotion_decision",
     "official_metrics_on_keys",

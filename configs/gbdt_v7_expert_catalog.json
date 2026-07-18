@@ -1,0 +1,306 @@
+{
+  "version": "gbdt_v7_expert_catalog_v1",
+  "seed_version": "gbdt_v7_expert_catalog_seed_v1",
+  "anchor_lgb_run_id": "lgb_spatial_l1_mixed_a225_b025_v3",
+  "anchor_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+  "fold_schema": "rolling_3fold_v3_frozen",
+  "candidates": [
+    {
+      "run_id": "gbdt_v7_gfs_lgb",
+      "role": "P_gfs_lgb",
+      "family": "lightgbm",
+      "objective": "regression_l1",
+      "max_estimators": 1400,
+      "learning_rate": 0.035,
+      "weight_policy": {
+        "kind": "mixed",
+        "alpha": 2.25,
+        "beta": 0.25
+      },
+      "target_scope": [
+        "kpx_group_1",
+        "kpx_group_2",
+        "kpx_group_3"
+      ],
+      "target_status": {
+        "kpx_group_1": "READY",
+        "kpx_group_2": "READY",
+        "kpx_group_3": "READY"
+      },
+      "blocked_targets": [],
+      "feature_schema_hashes": {
+        "kpx_group_1": "11c59b27c411c020c6137f757dcbe85ec9739041905ef1588833252a1794c1f3",
+        "kpx_group_2": "11c59b27c411c020c6137f757dcbe85ec9739041905ef1588833252a1794c1f3",
+        "kpx_group_3": "11c59b27c411c020c6137f757dcbe85ec9739041905ef1588833252a1794c1f3"
+      },
+      "external_sources": {
+        "kpx_group_1": [],
+        "kpx_group_2": [],
+        "kpx_group_3": []
+      },
+      "anchor_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+      "scope_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+      "local_test_artifact_name": "test_predictions.parquet",
+      "submission_output_allowed": false,
+      "artifact_paths": {
+        "oof": "reports/artifacts/gbdt_v7_gfs_lgb/oof_predictions.parquet",
+        "metrics": "reports/artifacts/gbdt_v7_gfs_lgb/fold_metrics.csv",
+        "lineage": "reports/artifacts/gbdt_v7_gfs_lgb/feature_lineage.csv",
+        "config": "reports/artifacts/gbdt_v7_gfs_lgb/candidate_config.json",
+        "test": "reports/artifacts/gbdt_v7_gfs_lgb/test_predictions.parquet",
+        "models": "reports/artifacts/gbdt_v7_gfs_lgb/models"
+      }
+    },
+    {
+      "run_id": "gbdt_v7_ldaps_lgb",
+      "role": "P_ldaps_lgb",
+      "family": "lightgbm",
+      "objective": "regression_l1",
+      "max_estimators": 1400,
+      "learning_rate": 0.035,
+      "weight_policy": {
+        "kind": "mixed",
+        "alpha": 2.25,
+        "beta": 0.25
+      },
+      "target_scope": [
+        "kpx_group_1",
+        "kpx_group_2",
+        "kpx_group_3"
+      ],
+      "target_status": {
+        "kpx_group_1": "READY",
+        "kpx_group_2": "READY",
+        "kpx_group_3": "READY"
+      },
+      "blocked_targets": [],
+      "feature_schema_hashes": {
+        "kpx_group_1": "19a4eb408356796ae0b4525620f6c4cad86a7b0674390df7e46c9189d1faca0a",
+        "kpx_group_2": "be2645aba521f1a73cb06da6e6f0f85b6c24d09043887e1568fdd265657b5008",
+        "kpx_group_3": "9bd4f468b2bf42527fc7fef80bf6a953bb0c323eda931c5ba6b244a1c5abbb5d"
+      },
+      "external_sources": {
+        "kpx_group_1": [],
+        "kpx_group_2": [],
+        "kpx_group_3": []
+      },
+      "anchor_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+      "scope_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+      "local_test_artifact_name": "test_predictions.parquet",
+      "submission_output_allowed": false,
+      "artifact_paths": {
+        "oof": "reports/artifacts/gbdt_v7_ldaps_lgb/oof_predictions.parquet",
+        "metrics": "reports/artifacts/gbdt_v7_ldaps_lgb/fold_metrics.csv",
+        "lineage": "reports/artifacts/gbdt_v7_ldaps_lgb/feature_lineage.csv",
+        "config": "reports/artifacts/gbdt_v7_ldaps_lgb/candidate_config.json",
+        "test": "reports/artifacts/gbdt_v7_ldaps_lgb/test_predictions.parquet",
+        "models": "reports/artifacts/gbdt_v7_ldaps_lgb/models"
+      }
+    },
+    {
+      "run_id": "gbdt_v7_gfs_ext_lgb",
+      "role": "P_gfs_ext_lgb",
+      "family": "lightgbm",
+      "objective": "regression_l1",
+      "max_estimators": 1400,
+      "learning_rate": 0.035,
+      "weight_policy": {
+        "kind": "mixed",
+        "alpha": 2.25,
+        "beta": 0.25
+      },
+      "target_scope": [
+        "kpx_group_1",
+        "kpx_group_2",
+        "kpx_group_3"
+      ],
+      "target_status": {
+        "kpx_group_1": "READY",
+        "kpx_group_2": "READY",
+        "kpx_group_3": "READY"
+      },
+      "blocked_targets": [],
+      "feature_schema_hashes": {
+        "kpx_group_1": "f428a7c5d8dcb2a20c7c8e4c555ebcc96274b15da12244a698180ef3b3704440",
+        "kpx_group_2": "f428a7c5d8dcb2a20c7c8e4c555ebcc96274b15da12244a698180ef3b3704440",
+        "kpx_group_3": "8d9568a75f567c5285233d113b7550d946904e7e666ce644ac8d7e525519a90c"
+      },
+      "external_sources": {
+        "kpx_group_1": [
+          "gefs",
+          "kma_safe"
+        ],
+        "kpx_group_2": [
+          "gefs",
+          "kma_safe"
+        ],
+        "kpx_group_3": [
+          "ecmwf_det",
+          "ecmwf_enfo",
+          "ecmwf_thermo",
+          "gefs",
+          "kma_safe"
+        ]
+      },
+      "anchor_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+      "scope_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+      "local_test_artifact_name": "test_predictions.parquet",
+      "submission_output_allowed": false,
+      "artifact_paths": {
+        "oof": "reports/artifacts/gbdt_v7_gfs_ext_lgb/oof_predictions.parquet",
+        "metrics": "reports/artifacts/gbdt_v7_gfs_ext_lgb/fold_metrics.csv",
+        "lineage": "reports/artifacts/gbdt_v7_gfs_ext_lgb/feature_lineage.csv",
+        "config": "reports/artifacts/gbdt_v7_gfs_ext_lgb/candidate_config.json",
+        "test": "reports/artifacts/gbdt_v7_gfs_ext_lgb/test_predictions.parquet",
+        "models": "reports/artifacts/gbdt_v7_gfs_ext_lgb/models"
+      }
+    },
+    {
+      "run_id": "gbdt_v7_ldaps_ext_lgb",
+      "role": "P_ldaps_ext_lgb",
+      "family": "lightgbm",
+      "objective": "regression_l1",
+      "max_estimators": 1400,
+      "learning_rate": 0.035,
+      "weight_policy": {
+        "kind": "mixed",
+        "alpha": 2.25,
+        "beta": 0.25
+      },
+      "target_scope": [
+        "kpx_group_1",
+        "kpx_group_2",
+        "kpx_group_3"
+      ],
+      "target_status": {
+        "kpx_group_1": "READY",
+        "kpx_group_2": "READY",
+        "kpx_group_3": "READY"
+      },
+      "blocked_targets": [],
+      "feature_schema_hashes": {
+        "kpx_group_1": "677f919152aa61757d3c950346530e9e9ed9b88d88a284827f6082a099fc05ad",
+        "kpx_group_2": "a875e9ab5457d672a0a7d2f49308bfb40874798f80a3b644d6958c1e29332440",
+        "kpx_group_3": "a413aef1fa496b90c7ec38707cd227e64189851024401606d69a311d572095c4"
+      },
+      "external_sources": {
+        "kpx_group_1": [
+          "gefs",
+          "kma_safe"
+        ],
+        "kpx_group_2": [
+          "gefs",
+          "kma_safe"
+        ],
+        "kpx_group_3": [
+          "ecmwf_det",
+          "ecmwf_enfo",
+          "ecmwf_thermo",
+          "gefs",
+          "kma_safe"
+        ]
+      },
+      "anchor_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+      "scope_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+      "local_test_artifact_name": "test_predictions.parquet",
+      "submission_output_allowed": false,
+      "artifact_paths": {
+        "oof": "reports/artifacts/gbdt_v7_ldaps_ext_lgb/oof_predictions.parquet",
+        "metrics": "reports/artifacts/gbdt_v7_ldaps_ext_lgb/fold_metrics.csv",
+        "lineage": "reports/artifacts/gbdt_v7_ldaps_ext_lgb/feature_lineage.csv",
+        "config": "reports/artifacts/gbdt_v7_ldaps_ext_lgb/candidate_config.json",
+        "test": "reports/artifacts/gbdt_v7_ldaps_ext_lgb/test_predictions.parquet",
+        "models": "reports/artifacts/gbdt_v7_ldaps_ext_lgb/models"
+      }
+    },
+    {
+      "run_id": "gbdt_v7_ext_only_lgb",
+      "role": "P_ext_only_lgb",
+      "family": "lightgbm",
+      "objective": "regression_l1",
+      "max_estimators": 1400,
+      "learning_rate": 0.035,
+      "weight_policy": {
+        "kind": "mixed",
+        "alpha": 2.25,
+        "beta": 0.25
+      },
+      "target_scope": [
+        "kpx_group_1",
+        "kpx_group_2",
+        "kpx_group_3"
+      ],
+      "target_status": {
+        "kpx_group_1": "READY",
+        "kpx_group_2": "READY",
+        "kpx_group_3": "READY"
+      },
+      "blocked_targets": [],
+      "feature_schema_hashes": {
+        "kpx_group_1": "f88afa03f6af8b86812d3cc0d9bcc2f4efb04e2ab26756ee27e53ddedc23fe06",
+        "kpx_group_2": "f88afa03f6af8b86812d3cc0d9bcc2f4efb04e2ab26756ee27e53ddedc23fe06",
+        "kpx_group_3": "7a4bfe83fac8acf236b512185228f454883cae1b28ba6bddf7acaa5f0e52bbb4"
+      },
+      "external_sources": {
+        "kpx_group_1": [
+          "gefs",
+          "kma_safe"
+        ],
+        "kpx_group_2": [
+          "gefs",
+          "kma_safe"
+        ],
+        "kpx_group_3": [
+          "ecmwf_det",
+          "ecmwf_enfo",
+          "ecmwf_thermo",
+          "gefs",
+          "kma_safe"
+        ]
+      },
+      "anchor_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+      "scope_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+      "local_test_artifact_name": "test_predictions.parquet",
+      "submission_output_allowed": false,
+      "artifact_paths": {
+        "oof": "reports/artifacts/gbdt_v7_ext_only_lgb/oof_predictions.parquet",
+        "metrics": "reports/artifacts/gbdt_v7_ext_only_lgb/fold_metrics.csv",
+        "lineage": "reports/artifacts/gbdt_v7_ext_only_lgb/feature_lineage.csv",
+        "config": "reports/artifacts/gbdt_v7_ext_only_lgb/candidate_config.json",
+        "test": "reports/artifacts/gbdt_v7_ext_only_lgb/test_predictions.parquet",
+        "models": "reports/artifacts/gbdt_v7_ext_only_lgb/models"
+      }
+    }
+  ],
+  "fit_budget": {
+    "artifact_runs_total": 6,
+    "reused_anchor_roles": 1,
+    "reused_anchor_artifact_runs": 0,
+    "new_source_expert_roles": 5,
+    "masked_replay_controls": 1,
+    "source_expert_outer_fold_fits": 45,
+    "masked_replay_outer_fold_fits": 9,
+    "outer_fold_fits": 54,
+    "source_expert_final_refits": 15,
+    "masked_replay_final_refits": 0,
+    "final_refits": 15
+  },
+  "planned_fit_budget": {
+    "artifact_runs_total": 6,
+    "reused_anchor_roles": 1,
+    "reused_anchor_artifact_runs": 0,
+    "new_source_expert_roles": 5,
+    "masked_replay_controls": 1,
+    "source_expert_outer_fold_fits": 45,
+    "masked_replay_outer_fold_fits": 9,
+    "outer_fold_fits": 54,
+    "source_expert_final_refits": 15,
+    "masked_replay_final_refits": 0,
+    "final_refits": 15
+  },
+  "feature_lineage_content_sha256": "67c99e32c058e42e5946e031ed73f8a8df79a78d26bbe3918d9b1197f5503d19",
+  "local_test_artifact_name": "test_predictions.parquet",
+  "submission_output_allowed": false,
+  "state": "READY",
+  "catalog_sha256": "63f9a8c094d659805d5338d9f7bffd1d34af2253a88adeec0b4427fc063f7108"
+}

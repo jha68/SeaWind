@@ -24,6 +24,122 @@ def _module():
     return replay
 
 
+def test_replay_cli_closes_normally_when_no_teacher_blind_outage_prototype(
+    tmp_path, monkeypatch, capsys
+):
+    replay = _module()
+    anchor_config = tmp_path / "candidate_config.json"
+    anchor_config.write_text("{}", encoding="utf-8")
+    anchor_oof = tmp_path / "oof.csv"
+    pd.DataFrame([{"target": "kpx_group_1"}]).to_csv(anchor_oof, index=False)
+    monkeypatch.setattr(replay, "load_frozen_lgb_spec", lambda path: object())
+    monkeypatch.setattr(
+        replay,
+        "load_teacher_blind_replay_availability",
+        lambda *args, **kwargs: pd.DataFrame(),
+    )
+    monkeypatch.setattr(
+        replay,
+        "run_masked_replay_control",
+        lambda *args, **kwargs: pytest.fail("no prototype must not train replay"),
+    )
+
+    assert (
+        replay.main(
+            [
+                "--anchor-config",
+                str(anchor_config),
+                "--anchor-oof",
+                str(anchor_oof),
+                "--contract",
+                str(tmp_path / "contract.json"),
+                "--data-dir",
+                str(tmp_path / "open"),
+                "--output-root",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    output = json.loads(capsys.readouterr().out)
+    assert output == {
+        "fit_count": 0,
+        "final_refit_count": 0,
+        "state": "SYNTHETIC_BASELINE_UNAVAILABLE",
+    }
+    closure = json.loads(
+        (
+            tmp_path
+            / "reports/artifacts/gbdt_v7_lgb_masked_replay/closure.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert closure == {
+        "eligible_sources": [],
+        "fit_count": 0,
+        "final_refit_count": 0,
+        "reason": "NO_TEACHER_BLIND_OUTAGE_PROTOTYPE",
+        "state": "SYNTHETIC_BASELINE_UNAVAILABLE",
+        "version": "gbdt_v7_masked_replay_closure_v1",
+    }
+
+
+def test_replay_cli_executes_one_frozen_teacher_blind_source(
+    tmp_path, monkeypatch, capsys
+):
+    replay = _module()
+    anchor_config = tmp_path / "candidate_config.json"
+    anchor_config.write_text("{}", encoding="utf-8")
+    anchor_oof = tmp_path / "oof.csv"
+    pd.DataFrame([{"target": "kpx_group_1"}]).to_csv(anchor_oof, index=False)
+    availability = pd.DataFrame([{"source": "GFS"}])
+    sentinel_spec = object()
+    sentinel_builder = object()
+    monkeypatch.setattr(replay, "load_frozen_lgb_spec", lambda path: sentinel_spec)
+    monkeypatch.setattr(
+        replay,
+        "load_teacher_blind_replay_availability",
+        lambda *args, **kwargs: availability,
+    )
+    monkeypatch.setattr(replay, "eligible_replay_sources", lambda rows: ["GFS"])
+    monkeypatch.setattr(
+        replay, "V3RawReplayFeatureBuilder", lambda data_dir: sentinel_builder
+    )
+
+    def fake_run(anchor, spec, natural, builder, **kwargs):
+        assert spec is sentinel_spec
+        assert natural is availability
+        assert builder is sentinel_builder
+        assert kwargs["source"] == "GFS"
+        return {
+            "fit_count": 9,
+            "final_refit_count": 0,
+            "artifact_root": str(tmp_path / "reports/artifacts/replay"),
+        }
+
+    monkeypatch.setattr(replay, "run_masked_replay_control", fake_run)
+    assert (
+        replay.main(
+            [
+                "--anchor-config",
+                str(anchor_config),
+                "--anchor-oof",
+                str(anchor_oof),
+                "--contract",
+                str(tmp_path / "contract.json"),
+                "--data-dir",
+                str(tmp_path / "open"),
+                "--output-root",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    output = json.loads(capsys.readouterr().out)
+    assert output["state"] == "TRAINED"
+    assert output["source"] == "GFS"
+    assert output["fit_count"] == 9
+
+
 def test_load_frozen_lgb_spec_matches_anchor_objective_schema_and_weights(tmp_path):
     replay = _module()
 

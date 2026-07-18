@@ -15,7 +15,7 @@ REPORTS = ROOT / "reports"
 def is_supported_gbdt_run_id(run_id: str) -> bool:
     return any(
         version in run_id
-        for version in ("_v2", "_v3", "_v4", "_v5", "_v6")
+        for version in ("_v2", "_v3", "_v4", "_v5", "_v6", "_v7")
     )
 
 
@@ -84,7 +84,7 @@ class V2V3DashboardScopeTests(unittest.TestCase):
             for path in submissions
             if not any(
                 version in path.name
-                for version in ("_v2", "_v3", "_v4", "_v5", "_v6")
+                for version in ("_v2", "_v3", "_v4", "_v5", "_v6", "_v7")
             )
         ]
         self.assertEqual(offenders, [])

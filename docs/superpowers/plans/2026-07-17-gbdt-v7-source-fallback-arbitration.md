@@ -1147,9 +1147,16 @@ assert not Path("submission.csv").exists()
 contract = json.loads(
     Path("configs/gbdt_v7_source_quality_contract.json").read_text(encoding="utf-8")
 )
-serialized = json.dumps(contract, ensure_ascii=False).lower()
-assert "open_meteo" not in serialized
-assert "open-meteo" not in serialized
+assert contract["open_meteo_forbidden"] is True
+assert "open_meteo_history" in contract["forbidden_v7_sources"]
+for artifact in (
+    "reports/analysis_runs/gbdt_v7_external_source_selection.csv",
+    "reports/analysis_runs/gbdt_v7_feature_lineage_manifest.csv",
+    "configs/gbdt_v7_expert_catalog.json",
+):
+    serialized = Path(artifact).read_text(encoding="utf-8").lower()
+    assert "open_meteo" not in serialized
+    assert "open-meteo" not in serialized
 
 decision = json.loads(
     Path("reports/analysis_runs/gbdt_v7_forward_nested_decisions.json").read_text(

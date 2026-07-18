@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 
@@ -5,6 +6,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from source_quality_gbdt_v7 import contract_config_sha256
+from train_gbdt_source_experts_v7 import feature_lineage_content_sha256
+from validation_gbdt_v3 import canonical_sha256
 from evaluate_gbdt_routing_v7 import (
     INDEPENDENT_CONSENSUS_UNAVAILABLE,
     SAFETY_ONLY,
@@ -13,6 +17,7 @@ from evaluate_gbdt_routing_v7 import (
     assert_same_evaluation_keys,
     build_forward_nested_decision,
     coverage_shift_guard,
+    freeze_v7_expert_output_manifest,
     hard_cohort_guard,
     missingness_promotion_decision,
     main,
@@ -348,10 +353,19 @@ def test_build_decision_separates_natural_and_synthetic_and_hashes_inputs():
         "arbitration": {"status": INDEPENDENT_CONSENSUS_UNAVAILABLE},
     }
 
-    decision = build_forward_nested_decision(all_results, "catalog-sha", "contract-sha")
+    decision = build_forward_nested_decision(
+        all_results,
+        "catalog-sha",
+        "contract-sha",
+        "contract-file-sha",
+    )
 
     assert decision["catalog_hash"] == "catalog-sha"
     assert decision["contract_hash"] == "contract-sha"
+    assert decision["routing_catalog_sha256"] == "catalog-sha"
+    assert decision["contract_sha256"] == "contract-sha"
+    assert decision["contract_file_sha256"] == "contract-file-sha"
+    assert decision["final_submission_path"] is None
     assert set(decision["score_files"]) == {"natural", "synthetic"}
     assert decision["score_files"]["natural"] != decision["score_files"]["synthetic"]
     assert decision["natural"]["F1"]["status"] == SAFETY_ONLY
@@ -364,32 +378,16 @@ def _write_closure_cli_inputs(root):
     configs.mkdir(parents=True)
     analysis.mkdir(parents=True)
     contract = configs / "gbdt_v7_source_quality_contract.json"
-    contract.write_text(
-        json.dumps(
-            {
-                "version": "gbdt_v7_source_quality_contract_v1",
-                "external_consensus": {
-                    "kpx_group_1": {
-                        "state": INDEPENDENT_CONSENSUS_UNAVAILABLE,
-                        "independent_family_vote_count": 1,
-                    }
-                },
+    contract_payload = {
+        "version": "gbdt_v7_source_quality_contract_v1",
+        "external_consensus": {
+            "kpx_group_1": {
+                "state": INDEPENDENT_CONSENSUS_UNAVAILABLE,
+                "independent_family_vote_count": 1,
             }
-        ),
-        encoding="utf-8",
-    )
+        },
+    }
     expert = configs / "gbdt_v7_expert_catalog.json"
-    expert.write_text(
-        json.dumps(
-            {
-                "version": "gbdt_v7_expert_catalog_v1",
-                "state": "READY",
-                "candidates": [],
-                "submission_output_allowed": False,
-            }
-        ),
-        encoding="utf-8",
-    )
     routing = configs / "gbdt_v7_routing_catalog.json"
     routing.write_text(
         (Path("configs/gbdt_v7_routing_catalog.json")).read_text(encoding="utf-8"),
@@ -422,24 +420,112 @@ def _write_closure_cli_inputs(root):
         ),
         encoding="utf-8",
     )
+    source_selection = analysis / "gbdt_v7_external_source_selection.csv"
     pd.DataFrame(
         [
             {
-                "source": "ECMWF",
-                "fallback_usable": True,
-                "consensus_ready": False,
+                "source_id": "ECMWF",
+                "eligible_for_fallback": True,
+                "eligible_for_consensus": False,
             }
         ]
-    ).to_csv(analysis / "gbdt_v7_external_source_selection.csv", index=False)
+    ).to_csv(source_selection, index=False)
+    availability = analysis / "gbdt_v7_source_availability.csv"
     pd.DataFrame(
+        [
+            {
+                "target": "kpx_group_1",
+                "source": "GFS",
+                "source_state": "usable",
+                "split": "train",
+            }
+        ]
+    ).to_csv(availability, index=False)
+    coverage = analysis / "gbdt_v7_evaluation_coverage.csv"
+    pd.DataFrame(
+        [
+            {
+                "target": "kpx_group_1",
+                "route": "LDAPS_UNAVAILABLE",
+                "fold": "F2",
+                "year_month": "2024-01",
+                "official_rows": 0,
+                "distinct_days": 0,
+                "actual_mass": 0.0,
+                "target_fold_actual_mass": 0.0,
+                "actual_mass_fraction": 0.0,
+            }
+        ]
+    ).to_csv(coverage, index=False)
+    decision_payload = json.loads(decision.read_text(encoding="utf-8"))
+    decision_payload["coverage_sha256"] = hashlib.sha256(
+        coverage.read_bytes()
+    ).hexdigest()
+    decision.write_text(json.dumps(decision_payload), encoding="utf-8")
+    contract_payload["source_selection_sha256"] = hashlib.sha256(
+        source_selection.read_bytes()
+    ).hexdigest()
+    contract_payload["availability_sha256"] = hashlib.sha256(
+        availability.read_bytes()
+    ).hexdigest()
+    contract_payload["config_sha256"] = contract_config_sha256(contract_payload)
+    contract.write_text(json.dumps(contract_payload), encoding="utf-8")
+    decision_payload = json.loads(decision.read_text(encoding="utf-8"))
+    decision_payload["phase0a_config_sha256"] = contract_payload["config_sha256"]
+    decision_payload["phase0a_contract_file_sha256"] = hashlib.sha256(
+        contract.read_bytes()
+    ).hexdigest()
+    decision_payload["availability_sha256"] = contract_payload[
+        "availability_sha256"
+    ]
+    decision.write_text(json.dumps(decision_payload), encoding="utf-8")
+    lineage = pd.DataFrame(
         [
             {
                 "role": "P_gfs_lgb",
                 "target": "kpx_group_1",
                 "feature": "gfs_u10",
+                "source_lineage": "GFS",
+                "external_source_id": "",
+                "independence_family": "",
+                "dtype": "float64",
+                "train_missing_rate": 0.0,
+                "test_missing_rate": 0.0,
+                "schema_hash": "a" * 64,
             }
         ]
-    ).to_csv(analysis / "gbdt_v7_feature_lineage_manifest.csv", index=False)
+    )
+    lineage.to_csv(analysis / "gbdt_v7_feature_lineage_manifest.csv", index=False)
+    expert_payload = {
+        "version": "gbdt_v7_expert_catalog_v1",
+        "state": "READY",
+        "candidates": [],
+        "fit_budget": {
+            "new_source_expert_roles": 0,
+            "source_expert_outer_fold_fits": 0,
+            "source_expert_final_refits": 0,
+        },
+        "feature_lineage_content_sha256": feature_lineage_content_sha256(lineage),
+        "submission_output_allowed": False,
+    }
+    expert_payload["catalog_sha256"] = canonical_sha256(expert_payload)
+    expert.write_text(json.dumps(expert_payload), encoding="utf-8")
+    freeze_v7_expert_output_manifest(root)
+    replay = root / "reports/artifacts/gbdt_v7_lgb_masked_replay"
+    replay.mkdir(parents=True)
+    (replay / "closure.json").write_text(
+        json.dumps(
+            {
+                "version": "gbdt_v7_masked_replay_closure_v1",
+                "state": "SYNTHETIC_BASELINE_UNAVAILABLE",
+                "reason": "NO_TEACHER_BLIND_OUTAGE_PROTOTYPE",
+                "eligible_sources": [],
+                "fit_count": 0,
+                "final_refit_count": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
     anchor = root / "anchor.csv"
     _rows("anchor", "F1", [100.0]).to_csv(anchor, index=False)
     anchor_lgb = root / "anchor_lgb.csv"
@@ -480,6 +566,7 @@ def test_cli_derives_closure_and_writes_separate_evidence_artifacts(tmp_path):
     )
     assert natural.loc[0, "status"].startswith("SAFETY_ONLY")
     assert synthetic.loc[0, "status"] == "SYNTHETIC_BASELINE_UNAVAILABLE"
+    assert synthetic.loc[0, "reason"] == "NO_TEACHER_BLIND_OUTAGE_PROTOTYPE"
     assert set(arbitration["status"]) == {INDEPENDENT_CONSENSUS_UNAVAILABLE}
     assert decision["natural"]["status"] == SAFETY_ONLY
     assert decision["arbitration"]["status"] == INDEPENDENT_CONSENSUS_UNAVAILABLE

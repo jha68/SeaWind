@@ -52,6 +52,7 @@ V7_REQUIRED_INPUTS = [
         "open/lgb_spatial_l1_mixed_a225_b025_v3_models/oof_predictions.csv"
     ),
     Path("reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv"),
+    Path("reports/analysis_runs/gbdt_v7_external_source_selection.csv"),
 ]
 
 
@@ -257,31 +258,26 @@ def remote_runner_code(config: dict[str, object]) -> str:
             return subprocess.run(cmd, cwd=cwd, env=env, check=check)
 
 
-        def add_tree(tar, path, arcname):
-            if not path.exists():
-                return
-            if path.is_file():
-                tar.add(path, arcname=str(arcname))
-                return
-            for child in sorted(path.rglob("*")):
-                if "__pycache__" in child.parts or ".ipynb_checkpoints" in child.parts:
-                    continue
-                tar.add(child, arcname=str(arcname / child.relative_to(path)))
-
-
-        def build_result_archive(workdir, archive_path):
-            archive_path.parent.mkdir(parents=True, exist_ok=True)
-            with tarfile.open(archive_path, "w:gz") as tar:
-                add_tree(tar, workdir / "reports", Path("reports"))
-                configs_dir = workdir / "configs"
-                for path in sorted(configs_dir.glob("gbdt_v7*.json")):
-                    tar.add(path, arcname=str(Path("configs") / path.name))
-                open_dir = workdir / "open"
-                for path in sorted(open_dir.glob("*_submit.csv")):
-                    tar.add(path, arcname=str(Path("open") / path.name))
-                for path in sorted(open_dir.glob("*_models")):
-                    add_tree(tar, path, Path("open") / path.name)
-            print(f"Created result archive: {{archive_path}}", flush=True)
+        def result_files(workdir):
+            candidates = []
+            reports_dir = workdir / "reports"
+            if reports_dir.exists():
+                candidates.extend(reports_dir.rglob("*"))
+            configs_dir = workdir / "configs"
+            if configs_dir.exists():
+                candidates.extend(configs_dir.glob("gbdt_v7*.json"))
+            open_dir = workdir / "open"
+            if open_dir.exists():
+                candidates.extend(open_dir.glob("*_submit.csv"))
+                for model_dir in sorted(open_dir.glob("*_models")):
+                    candidates.extend(model_dir.rglob("*"))
+            return sorted({{
+                path
+                for path in candidates
+                if path.is_file()
+                and "__pycache__" not in path.parts
+                and ".ipynb_checkpoints" not in path.parts
+            }})
 
 
         def file_sha256(path):
@@ -293,6 +289,25 @@ def remote_runner_code(config: dict[str, object]) -> str:
                         break
                     digest.update(chunk)
             return digest.hexdigest()
+
+
+        def snapshot_result_files(workdir):
+            return {{
+                str(path.relative_to(workdir)): file_sha256(path)
+                for path in result_files(workdir)
+            }}
+
+
+        def build_result_archive(workdir, archive_path, baseline=None):
+            baseline = baseline or {{}}
+            archive_path.parent.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(archive_path, "w:gz") as tar:
+                for path in result_files(workdir):
+                    relative = path.relative_to(workdir)
+                    if baseline.get(str(relative)) == file_sha256(path):
+                        continue
+                    tar.add(path, arcname=str(relative), recursive=False)
+            print(f"Created result archive: {{archive_path}}", flush=True)
 
 
         def split_result_archive(archive_path):
@@ -348,6 +363,7 @@ def remote_runner_code(config: dict[str, object]) -> str:
                 shutil.rmtree(workdir)
             with tarfile.open(archive_path, "r:gz") as tar:
                 tar.extractall(remote_root)
+            result_baseline = snapshot_result_files(workdir)
 
             print(f"Remote workdir: {{workdir}}", flush=True)
             print(f"Python: {{sys.version}}", flush=True)
@@ -363,7 +379,7 @@ def remote_runner_code(config: dict[str, object]) -> str:
                 env["SEAWIND_USE_GPU"] = "1"
             run(CONFIG["command"], cwd=workdir, env=env)
             result_archive = Path(CONFIG["remote_result_archive"])
-            build_result_archive(workdir, result_archive)
+            build_result_archive(workdir, result_archive, result_baseline)
             split_result_archive(result_archive)
 
 

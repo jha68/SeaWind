@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +31,119 @@ ANCHOR_OOF_KEY_FINGERPRINT = (
 def _trainer():
     assert MODULE_PATH.exists(), "Task 5 trainer module has not been implemented"
     return importlib.import_module("train_gbdt_source_experts_v7")
+
+
+def test_training_cli_builds_bundle_once_and_executes_active_catalog_rows(
+    tmp_path, monkeypatch, capsys
+):
+    module = _trainer()
+    catalog_path = tmp_path / "configs/gbdt_v7_expert_catalog.json"
+    catalog_path.parent.mkdir(parents=True)
+    catalog_payload = {
+                "version": "gbdt_v7_expert_catalog_v1",
+                "state": "READY",
+                "anchor_oof_key_fingerprint": ANCHOR_OOF_KEY_FINGERPRINT,
+                "feature_lineage_content_sha256": "lineage-sha",
+                "candidates": [
+                    {"run_id": "active", "role": "P_gfs_lgb", "target_scope": ["kpx_group_1"]},
+                    {"run_id": "other", "role": "P_ldaps_lgb", "target_scope": ["kpx_group_1"]},
+                    {"run_id": "closed", "role": "P_ext_only_lgb", "target_scope": []},
+                ],
+                "submission_output_allowed": False,
+            }
+    catalog_payload["catalog_sha256"] = canonical_sha256(catalog_payload)
+    catalog_path.write_text(json.dumps(catalog_payload), encoding="utf-8")
+    contract_path = tmp_path / "configs/gbdt_v7_source_quality_contract.json"
+    contract_path.write_text("{}", encoding="utf-8")
+    selection_path = tmp_path / "reports/analysis_runs/gbdt_v7_external_source_selection.csv"
+    selection_path.parent.mkdir(parents=True)
+    selection_path.write_text("source_id\nsource\n", encoding="utf-8")
+    external_contract_path = tmp_path / "configs/gbdt_v6_external_data_contract.json"
+    external_contract_path.write_text("{}", encoding="utf-8")
+    sentinel_bundle = SimpleNamespace(lineage_manifest=pd.DataFrame())
+    calls = {"build": 0, "lineage": 0, "train": []}
+
+    monkeypatch.setattr(
+        module,
+        "load_frozen_phase0a_contract",
+        lambda path: {
+            "contract": str(path),
+            "source_selection_sha256": hashlib.sha256(
+                selection_path.read_bytes()
+            ).hexdigest(),
+        },
+    )
+    monkeypatch.setattr(module, "load_external_contract", lambda path: {"external": str(path)})
+
+    def fake_build(data_dir, external_contract, selection):
+        calls["build"] += 1
+        assert external_contract["external"].endswith("gbdt_v6_external_data_contract.json")
+        assert list(selection["source_id"]) == ["source"]
+        return sentinel_bundle
+
+    monkeypatch.setattr(module, "build_v7_feature_bundle", fake_build)
+
+    def fake_lineage_hash(frame):
+        assert frame is sentinel_bundle.lineage_manifest
+        calls["lineage"] += 1
+        return "lineage-sha"
+
+    monkeypatch.setattr(module, "feature_lineage_content_sha256", fake_lineage_hash)
+
+    def fake_train(row, bundle, output_root, **kwargs):
+        assert bundle is sentinel_bundle
+        calls["train"].append((row["run_id"], Path(output_root)))
+        return {"run_id": row["run_id"], "fit_budget": {"outer_fold_fits": 3}}
+
+    monkeypatch.setattr(module, "train_source_expert", fake_train)
+
+    result = module.main(
+        [
+            "--catalog",
+            str(catalog_path),
+            "--contract",
+            str(contract_path),
+            "--source-selection",
+            str(selection_path),
+            "--external-contract",
+            str(external_contract_path),
+            "--data-dir",
+            str(tmp_path / "open"),
+            "--output-root",
+            str(tmp_path),
+            "--roles",
+            "P_gfs_lgb",
+        ]
+    )
+
+    assert result == 0
+    assert calls == {"build": 1, "lineage": 1, "train": [("active", tmp_path)]}
+    output = json.loads(capsys.readouterr().out)
+    assert output["state"] == "TRAINED"
+    assert output["trained_run_ids"] == ["active"]
+
+
+def test_training_cli_closes_without_building_when_catalog_has_no_active_roles(
+    tmp_path, monkeypatch, capsys
+):
+    module = _trainer()
+    catalog_path = tmp_path / "catalog.json"
+    catalog_payload = {
+                "version": "gbdt_v7_expert_catalog_v1",
+                "state": "CLOSED_NO_USABLE_FALLBACK_SOURCE",
+                "candidates": [],
+                "submission_output_allowed": False,
+            }
+    catalog_payload["catalog_sha256"] = canonical_sha256(catalog_payload)
+    catalog_path.write_text(json.dumps(catalog_payload), encoding="utf-8")
+    monkeypatch.setattr(
+        module,
+        "build_v7_feature_bundle",
+        lambda *args, **kwargs: pytest.fail("closed catalog must not build features"),
+    )
+
+    assert module.main(["--catalog", str(catalog_path), "--output-root", str(tmp_path)]) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "CLOSED_NO_USABLE_FALLBACK_SOURCE"
 
 
 def _phase0_decision() -> dict[str, object]:

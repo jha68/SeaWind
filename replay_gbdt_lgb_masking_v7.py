@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import ast
 import json
 import math
@@ -1568,6 +1569,156 @@ class V3RawReplayFeatureBuilder:
         )
 
 
+def eligible_replay_sources(natural_availability_rows: pd.DataFrame) -> list[str]:
+    """Return sources with one teacher-blind outage prototype for every outer fold."""
+
+    if not isinstance(natural_availability_rows, pd.DataFrame):
+        raise TypeError("natural_availability_rows must be a DataFrame")
+    if natural_availability_rows.empty:
+        return []
+    _reject_teacher_columns(natural_availability_rows, "natural availability")
+    if "source" not in natural_availability_rows:
+        raise ValueError("natural availability is missing source")
+    eligible: list[str] = []
+    for source in ("GFS", "LDAPS"):
+        source_rows = natural_availability_rows.loc[
+            natural_availability_rows["source"].astype(str).str.upper().eq(source)
+        ]
+        if source_rows.empty:
+            continue
+        complete = True
+        for fold in rolling_fold_definitions():
+            history = REPLAY_HISTORY_FOLDS[fold.fold_id.rsplit("-", 1)[-1]]
+            target_rows = source_rows.loc[
+                source_rows["target"].astype(str).eq(fold.target)
+            ]
+            try:
+                prototypes = derive_mask_blocks(target_rows, history)
+            except ValueError:
+                complete = False
+                break
+            if prototypes.empty:
+                complete = False
+                break
+        if complete:
+            eligible.append(source)
+    return eligible
+
+
+def _write_replay_closure(output_root: Path, payload: Mapping[str, Any]) -> Path:
+    destination = (
+        Path(output_root)
+        / "reports/artifacts"
+        / ARTIFACT_RUN_ID
+        / "closure.json"
+    )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(
+        prefix=".closure.", suffix=".tmp", dir=destination.parent
+    )
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump(
+                dict(payload),
+                stream,
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+                allow_nan=False,
+            )
+            stream.write("\n")
+        os.replace(temporary, destination)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+    return destination
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run GBDT V7 masked LGB replay")
+    parser.add_argument("--anchor-config", type=Path, required=True)
+    parser.add_argument("--anchor-oof", type=Path, required=True)
+    parser.add_argument(
+        "--contract",
+        type=Path,
+        default=Path("configs/gbdt_v7_source_quality_contract.json"),
+    )
+    parser.add_argument("--data-dir", type=Path, default=Path("open"))
+    parser.add_argument("--output-root", type=Path, default=Path("."))
+    args = parser.parse_args(argv)
+    frozen_spec = load_frozen_lgb_spec(args.anchor_config)
+    anchor_oof = pd.read_csv(args.anchor_oof, encoding="utf-8-sig")
+    availability = load_teacher_blind_replay_availability(
+        args.data_dir, args.contract
+    )
+    sources = eligible_replay_sources(availability)
+    if not sources:
+        _write_replay_closure(
+            args.output_root,
+            {
+                "version": "gbdt_v7_masked_replay_closure_v1",
+                "state": "SYNTHETIC_BASELINE_UNAVAILABLE",
+                "reason": "NO_TEACHER_BLIND_OUTAGE_PROTOTYPE",
+                "eligible_sources": [],
+                "fit_count": 0,
+                "final_refit_count": 0,
+            },
+        )
+        print(
+            json.dumps(
+                {
+                    "state": "SYNTHETIC_BASELINE_UNAVAILABLE",
+                    "fit_count": 0,
+                    "final_refit_count": 0,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                allow_nan=False,
+            )
+        )
+        return 0
+    source = sources[0]
+    builder = V3RawReplayFeatureBuilder(args.data_dir)
+    result = run_masked_replay_control(
+        anchor_oof,
+        frozen_spec,
+        availability,
+        builder,
+        output_root=args.output_root,
+        source=source,
+    )
+    _write_replay_closure(
+        args.output_root,
+        {
+            "version": "gbdt_v7_masked_replay_closure_v1",
+            "state": "TRAINED",
+            "reason": "TEACHER_BLIND_OUTAGE_PROTOTYPE_AVAILABLE",
+            "eligible_sources": sources,
+            "selected_source": source,
+            "fit_count": int(result["fit_count"]),
+            "final_refit_count": int(result["final_refit_count"]),
+        },
+    )
+    print(
+        json.dumps(
+            {
+                "state": "TRAINED",
+                "source": source,
+                "fit_count": int(result["fit_count"]),
+                "final_refit_count": int(result["final_refit_count"]),
+                "artifact_root": str(result["artifact_root"]),
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            allow_nan=False,
+        )
+    )
+    return 0
+
+
 __all__ = [
     "ARTIFACT_RUN_ID",
     "FrozenLGBReplaySpec",
@@ -1579,8 +1730,14 @@ __all__ = [
     "assert_replay_parity",
     "build_masked_slot_baseline",
     "derive_mask_blocks",
+    "eligible_replay_sources",
     "load_frozen_lgb_spec",
     "load_teacher_blind_replay_availability",
+    "main",
     "run_masked_replay_control",
     "train_unmasked_replay",
 ]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

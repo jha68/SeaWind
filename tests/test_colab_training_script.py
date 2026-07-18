@@ -26,6 +26,14 @@ def test_colab_launcher_makes_repository_modules_importable(monkeypatch) -> None
     assert str(ROOT) in module.sys.path
 
 
+def test_v7_source_selection_is_a_required_colab_input() -> None:
+    module = _load_colab_train()
+
+    assert Path(
+        "reports/analysis_runs/gbdt_v7_external_source_selection.csv"
+    ) in module.V7_REQUIRED_INPUTS
+
+
 def test_v7_payload_packages_configs_external_reports_and_dereferenced_anchors(
     tmp_path, monkeypatch
 ) -> None:
@@ -49,6 +57,9 @@ def test_v7_payload_packages_configs_external_reports_and_dereferenced_anchors(
     (root / "reports" / "analysis_runs").mkdir(parents=True)
     (root / "reports" / "analysis_runs" / "phase0.json").write_text(
         "{}", encoding="utf-8"
+    )
+    (root / "reports" / "analysis_runs" / "gbdt_v7_external_source_selection.csv").write_text(
+        "source_id\ngefs\n", encoding="utf-8"
     )
     ensemble = root / "reports" / "artifacts" / "gbdt_weighted_ensemble_v3"
     ensemble.mkdir(parents=True)
@@ -87,6 +98,10 @@ def test_v7_payload_packages_configs_external_reports_and_dereferenced_anchors(
         assert "SeaWind/configs/gbdt_v7_routing_catalog.json" in names
         assert "SeaWind/data/processed/api_checks/external_data/gefs.csv" in names
         assert "SeaWind/reports/analysis_runs/phase0.json" in names
+        assert (
+            "SeaWind/reports/analysis_runs/gbdt_v7_external_source_selection.csv"
+            in names
+        )
         assert not any("open_meteo" in name.lower() for name in names)
         for name, content in (
             (
@@ -131,3 +146,37 @@ def test_remote_result_archive_includes_generated_v7_configs(tmp_path) -> None:
     assert "configs/gbdt_v7_source_quality_contract.json" in names
     assert "configs/unrelated.json" not in names
     assert "reports/phase.json" in names
+
+
+def test_remote_result_archive_excludes_unchanged_payload_inputs(tmp_path) -> None:
+    module = _load_colab_train()
+    config = {
+        "remote_result_chunk_dir": str(tmp_path / "chunks"),
+        "result_chunk_mb": 20,
+        "remote_result_manifest": str(tmp_path / "manifest.json"),
+    }
+    code = module.remote_runner_code(config).rsplit("\nmain()", maxsplit=1)[0]
+    namespace: dict[str, object] = {}
+    exec(compile(code, "remote_runner.py", "exec"), namespace)
+
+    workdir = tmp_path / "SeaWind"
+    anchor = workdir / "open" / "anchor_models" / "candidate_config.json"
+    anchor.parent.mkdir(parents=True)
+    anchor.write_text("payload-input", encoding="utf-8")
+    existing_report = workdir / "reports" / "analysis_runs" / "phase0.csv"
+    existing_report.parent.mkdir(parents=True)
+    existing_report.write_text("payload-input", encoding="utf-8")
+
+    baseline = namespace["snapshot_result_files"](workdir)
+
+    new_run = workdir / "reports" / "artifacts" / "new_run" / "metrics.csv"
+    new_run.parent.mkdir(parents=True)
+    new_run.write_text("new-output", encoding="utf-8")
+    archive_path = tmp_path / "results.tar.gz"
+    namespace["build_result_archive"](workdir, archive_path, baseline)
+
+    with tarfile.open(archive_path, "r:gz") as archive:
+        names = set(archive.getnames())
+    assert "reports/artifacts/new_run/metrics.csv" in names
+    assert "reports/analysis_runs/phase0.csv" not in names
+    assert "open/anchor_models/candidate_config.json" not in names

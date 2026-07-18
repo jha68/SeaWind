@@ -1,0 +1,44 @@
+{
+  "version": "gbdt_v7_expert_catalog_v1",
+  "run_id": "gbdt_v7_gfs_lgb",
+  "role": "P_gfs_lgb",
+  "family": "lightgbm",
+  "objective": "regression_l1",
+  "max_estimators": 1400,
+  "learning_rate": 0.035,
+  "weight_policy": {
+    "kind": "mixed",
+    "alpha": 2.25,
+    "beta": 0.25
+  },
+  "target_scope": [
+    "kpx_group_1",
+    "kpx_group_2",
+    "kpx_group_3"
+  ],
+  "feature_schema_hashes": {
+    "kpx_group_1": "11c59b27c411c020c6137f757dcbe85ec9739041905ef1588833252a1794c1f3",
+    "kpx_group_2": "11c59b27c411c020c6137f757dcbe85ec9739041905ef1588833252a1794c1f3",
+    "kpx_group_3": "11c59b27c411c020c6137f757dcbe85ec9739041905ef1588833252a1794c1f3"
+  },
+  "fold_schema": "rolling_3fold_v3_frozen",
+  "anchor_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+  "scope_oof_key_fingerprint": "25382f80b81c835dbfedf4713ce8375014cc9598d4cc74159db2d42c18dce100",
+  "actual_model_objectives": {
+    "kpx_group_1": "regression_l1",
+    "kpx_group_2": "regression_l1",
+    "kpx_group_3": "regression_l1"
+  },
+  "final_n_estimators": {
+    "kpx_group_1": 256,
+    "kpx_group_2": 740,
+    "kpx_group_3": 206
+  },
+  "fit_budget": {
+    "artifact_runs": 1,
+    "outer_fold_fits": 9,
+    "final_refits": 3
+  },
+  "submission_output_allowed": false,
+  "local_test_artifact_name": "test_predictions.parquet"
+}

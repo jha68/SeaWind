@@ -1,0 +1,85 @@
+{
+  "phase0a": {
+    "source_availability": {
+      "path": "reports/analysis_runs/gbdt_v7_source_availability.csv",
+      "schema_version": "gbdt_v7_source_availability_v1",
+      "sha256": "648a314afd4180029f36ecd1bb9ff27826c74b7ab19d33099430bc7139488abb"
+    },
+    "source_quality_contract": {
+      "path": "configs/gbdt_v7_source_quality_contract.json",
+      "schema_version": "gbdt_v7_source_quality_contract_v1",
+      "sha256": "94548936a4b567b9faa1df3e8d62c0f31992cf514f4e3f3e38c2e5009b500975"
+    },
+    "source_selection": {
+      "path": "reports/analysis_runs/gbdt_v7_external_source_selection.csv",
+      "schema_version": "gbdt_v7_external_source_selection_v1",
+      "sha256": "b6e53130fa625b082adf1cc92d21503f86ef0464ba575068bec911a7bc394cd2"
+    }
+  },
+  "phase0b": {
+    "evaluation_coverage": {
+      "path": "reports/analysis_runs/gbdt_v7_evaluation_coverage.csv",
+      "schema_version": "gbdt_v7_evaluation_coverage_v1",
+      "sha256": "cce8d297138b1bb50bde5698bc18b941348e1b4637c3b0dbccdf3e758bfbec36"
+    },
+    "phase0_decision": {
+      "path": "reports/analysis_runs/gbdt_v7_phase0_decision.json",
+      "schema_version": "gbdt_v7_phase0_decision_v1",
+      "sha256": "c621ab73bd69649a6837dc3980c6e088b44c5c9e951acf83d57eb8c36ac40705"
+    }
+  },
+  "phase1": {
+    "expert_catalog": {
+      "path": "configs/gbdt_v7_expert_catalog.json",
+      "schema_version": "gbdt_v7_expert_catalog_v1",
+      "sha256": "c4759e6f83e537f463ce3d4f6fca55c82584fce47b5e0fd688d1eaf16ba05cfb"
+    },
+    "expert_outputs": {
+      "path": "configs/gbdt_v7_expert_output_manifest.json",
+      "schema_version": "gbdt_v7_expert_output_manifest_v1",
+      "sha256": "414f25194760ad42bd28fb1e5f1198f18b29cf66387405f3ca97897edc14bfe5"
+    },
+    "feature_lineage": {
+      "path": "reports/analysis_runs/gbdt_v7_feature_lineage_manifest.csv",
+      "schema_version": "gbdt_v7_feature_lineage_manifest_v1",
+      "sha256": "9961013c9aa08f91e5bcd754161784db2ca9c6de29ef6b4ea466f34b62edf85f"
+    }
+  },
+  "phase2": {
+    "natural_fallback": {
+      "path": "reports/analysis_runs/gbdt_v7_natural_fallback_evaluation.csv",
+      "schema_version": "gbdt_v7_natural_fallback_evaluation_v1",
+      "sha256": "6bc792b9d9180f419f6004e6c9ac7ea3445d15b184481dfaca471fe735b1fa6a"
+    },
+    "synthetic_fallback": {
+      "path": "reports/analysis_runs/gbdt_v7_synthetic_fallback_evaluation.csv",
+      "schema_version": "gbdt_v7_synthetic_fallback_evaluation_v1",
+      "sha256": "443efc2142fd11dafa782f130b6d532b5a5f771fa71452ebbe1707d5be757088"
+    }
+  },
+  "phase3": {
+    "arbitration_audit": {
+      "path": "reports/analysis_runs/gbdt_v7_arbitration_row_audit.parquet",
+      "schema_version": "gbdt_v7_arbitration_row_audit_v1",
+      "sha256": "f7a87d2f3493d634eb6df995b9b985a85471d0be840972c745e8c299a4bdf587"
+    },
+    "routing_catalog": {
+      "path": "configs/gbdt_v7_routing_catalog.json",
+      "schema_version": "gbdt_v7_routing_catalog_v1",
+      "sha256": "518924817f8f9f1d1bab37a23d347198c51e607bdea4d4f862db4d46e4b3667d"
+    }
+  },
+  "phase4": {
+    "forward_decision": {
+      "path": "reports/analysis_runs/gbdt_v7_forward_nested_decisions.json",
+      "schema_version": "gbdt_v7_forward_nested_decision_v1",
+      "sha256": "f02280d9e068eb3c8daf48c97a0852d83288da7e824df25de6a33e3f3482b862"
+    }
+  },
+  "submission": {
+    "eligible": false,
+    "path": null,
+    "reason": "BLOCKED_PROVENANCE_OR_NO_PROMOTED_BRANCH"
+  },
+  "version": "gbdt_v7_artifact_manifest_v1"
+}

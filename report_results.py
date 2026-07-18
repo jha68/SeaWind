@@ -3347,6 +3347,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
     function renderGbdtV7SourceQuality(run) {{
       showRunView('analysis');
       const coverage = run.raw_coverage || [];
+      const sourceAvailability = run.source_availability_summary || [];
+      const evaluationCoverage = run.evaluation_coverage || [];
       const readiness = run.consensus_readiness || {{}};
       const sources = run.fallback_usability || [];
       setAnalysisSectionText({{
@@ -3368,22 +3370,22 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         'V7 Phase 0는 actual을 보지 않고 source contract를 동결한 뒤, 별도 Phase 0B에서 자연 결측 표본만 평가했습니다.';
       const readyCount = Object.values(readiness).filter(row => row?.state === 'READY').length;
       document.getElementById('analysisCards').innerHTML = [
-        ['Fallback usable', sources.filter(row => row.fallback_usable === true).length, 'source entries'],
+        ['Fallback usable', sources.filter(row => row.eligible_for_fallback === true).length, 'source entries'],
         ['Consensus ready', readyCount, `${{Object.keys(readiness).length}} targets`],
         ['Route cells', coverage.length, 'target × missing route'],
         ['Submission', run.submission?.eligible ? 'ELIGIBLE' : 'BLOCKED', run.submission?.reason || 'provenance gate']
       ].map(card => `<div class="card"><div class="label">${{esc(card[0])}}</div><div class="value">${{esc(card[1])}}</div><div class="sub">${{esc(card[2])}}</div></div>`).join('');
       document.getElementById('analysisRegimeDistributionChart').innerHTML = table(
         ['Source', 'Fallback usable', 'Consensus ready'],
-        sources.map(row => [esc(row.source || row.source_id), esc(row.fallback_usable), esc(row.consensus_ready)])
+        sources.map(row => [esc(row.source_id), esc(row.eligible_for_fallback), esc(row.eligible_for_consensus)])
       );
       document.getElementById('analysisGenerationByRegimeChart').innerHTML = table(
-        ['Target', 'Route', 'Status', 'Raw missing', 'Raw degraded'],
-        coverage.map(row => [esc(row.target), esc(row.route), esc(row.status), num(row.raw_missing_rows, 0), num(row.raw_degraded_rows, 0)])
+        ['Target', 'Source', 'Split', 'Raw state', 'Rows'],
+        sourceAvailability.map(row => [esc(row.target), esc(row.source), esc(row.split), esc(row.source_state), num(row.row_count, 0)])
       );
       document.getElementById('analysisCorrelationChart').innerHTML = table(
-        ['Target', 'Route', 'F2 rows', 'F3 rows'],
-        coverage.map(row => [esc(row.target), esc(row.route), num(row.F2?.official_rows, 0), num(row.F3?.official_rows, 0)])
+        ['Target', 'Route', 'Fold', 'Month', 'Official rows', 'Days', 'Actual mass'],
+        evaluationCoverage.map(row => [esc(row.target), esc(row.route), esc(row.fold), esc(row.year_month), num(row.official_rows, 0), num(row.distinct_days, 0), num(row.actual_mass, 2)])
       );
       document.getElementById('analysisPowerCurveChart').innerHTML = table(
         ['Manifest', 'Submission'],
@@ -3391,11 +3393,11 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       document.getElementById('analysisGroupRelationSummary').innerHTML = table(
         ['Source', 'Fallback', 'Consensus'],
-        sources.map(row => [esc(row.source || row.source_id), esc(row.fallback_usable), esc(row.consensus_ready)])
+        sources.map(row => [esc(row.source_id), esc(row.eligible_for_fallback), esc(row.eligible_for_consensus)])
       );
       document.getElementById('analysisRegimeSummary').innerHTML = table(
         ['Target', 'Route', 'Status', 'F2', 'F3'],
-        coverage.map(row => [esc(row.target), esc(row.route), esc(row.status), num(row.F2?.official_rows, 0), num(row.F3?.official_rows, 0)])
+        coverage.map(row => [esc(row.target), esc(row.route), esc(row.status), num(row.F2?.rows, 0), num(row.F3?.rows, 0)])
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
@@ -3421,7 +3423,14 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       ].map(card => `<div class="card"><div class="label">${{esc(card[0])}}</div><div class="value">${{esc(card[1])}}</div><div class="sub">${{esc(card[2])}}</div></div>`).join('');
       const roleRows = roles.map(row => [esc(row.role), esc((row.target_scope || []).join(', ')), esc(row.family || 'lightgbm'), esc(row.objective || '')]);
       document.getElementById('analysisRegimeDistributionChart').innerHTML = table(['Role', 'Targets', 'Family', 'Objective'], roleRows);
-      document.getElementById('analysisGenerationByRegimeChart').innerHTML = table(['Role', 'Descriptive'], roles.map(row => [esc(row.role), esc(JSON.stringify(row.descriptive_metrics || {{}}))]));
+      document.getElementById('analysisGenerationByRegimeChart').innerHTML = table(
+        ['Role', 'Descriptive official metrics', 'Fold training metrics'],
+        roles.map(row => [
+          esc(row.role),
+          esc(JSON.stringify(row.descriptive_metrics || {{}})),
+          esc(JSON.stringify(row.training_metrics || []))
+        ])
+      );
       document.getElementById('analysisCorrelationChart').innerHTML = table(['Role', 'Route-specific'], roles.map(row => [esc(row.role), esc(JSON.stringify(row.route_specific_metrics || {{}}))]));
       document.getElementById('analysisPowerCurveChart').innerHTML = table(['Budget field', 'Value'], Object.entries(budget).map(([key, value]) => [esc(key), num(value, 0)]));
       document.getElementById('analysisGroupRelationSummary').innerHTML = table(['Role', 'Targets'], roles.map(row => [esc(row.role), esc((row.target_scope || []).join(', '))]));
@@ -3433,6 +3442,10 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       const natural = run.natural_evidence || [];
       const synthetic = run.synthetic_evidence || [];
       const arbitration = run.arbitration_audit || [];
+      const pooled = run.pooled_delta || [];
+      const coverageShift = run.coverage_shift || [];
+      const selectedPolicies = run.selected_policies || [];
+      const guards = run.promotion_guards || [];
       setAnalysisSectionText({{
         analysisChart1Title: 'Natural fallback evidence', analysisChart1Tip: '자연 결측과 synthetic stress는 별도 evidence로 유지합니다.',
         analysisChart2Title: 'Synthetic outage stress', analysisChart2Tip: 'Masked V3 baseline 대비 fallback 안전성 진단입니다.',
@@ -3452,9 +3465,25 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       document.getElementById('analysisRegimeDistributionChart').innerHTML = table(['Target', 'Route', 'Status', 'F2 rows', 'F3 rows'], natural.map(row => [esc(row.target), esc(row.route), esc(row.status), num(row.F2_rows, 0), num(row.F3_rows, 0)]));
       document.getElementById('analysisGenerationByRegimeChart').innerHTML = table(['Target', 'Fold', 'Source', 'Status', 'Score Δ', 'FiCR Δ'], synthetic.map(row => [esc(row.target), esc(row.fold_id), esc(row.masked_source), esc(row.status), num(row.official_delta, 6), num(row.ficr_delta, 6)]));
       document.getElementById('analysisCorrelationChart').innerHTML = table(['Target', 'Status', 'Reason', 'Applied'], arbitration.map(row => [esc(row.target), esc(row.status), esc(row.no_op_reason), esc(row.arbitration_applied)]));
-      document.getElementById('analysisPowerCurveChart').innerHTML = table(['Evaluation', 'History'], Object.entries(run.forward_selection || {{}}).map(([key, value]) => [esc(key), esc(Array.isArray(value) ? value.join(', ') : value)]));
-      document.getElementById('analysisGroupRelationSummary').innerHTML = table(['Guard', 'Value'], Object.entries(run.promotion_guards || {{}}).map(([key, value]) => [esc(key), esc(value)]));
-      document.getElementById('analysisRegimeSummary').innerHTML = table(['Final decision', 'Submission', 'Manifest'], [[esc(run.final_decision), esc(run.submission?.reason), esc(run.provenance?.manifest_path)]]);
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Evidence', 'Path', 'Value'],
+        [
+          ...Object.entries(run.forward_selection || {{}}).map(([key, value]) => ['selection contract', key, Array.isArray(value) ? value.join(', ') : value]),
+          ...selectedPolicies.map(row => ['selected policy', row.path, row.selected_policy]),
+          ...pooled.map(row => ['pooled delta', row.path, JSON.stringify(row.value)])
+        ].map(row => row.map(esc))
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Guard type', 'Path', 'Value'],
+        [
+          ...guards.map(row => ['promotion guard', row.path, JSON.stringify(row.value)]),
+          ...coverageShift.map(row => ['coverage shift', row.path, JSON.stringify(row.value)])
+        ].map(row => row.map(esc))
+      );
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Final decision', 'Selected policies', 'Submission', 'Manifest'],
+        [[esc(run.final_decision), esc(selectedPolicies.map(row => row.selected_policy).join(', ') || 'N/A'), esc(run.submission?.reason), esc(run.provenance?.manifest_path)]]
+      );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
     function renderGbdtV6Phase4A(run) {{
@@ -4072,10 +4101,11 @@ def create_run_report(
     return run
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Create SeaWind prediction report and dashboard artifacts.")
-    parser.add_argument("--run-name", required=True, help="Human-readable run name.")
-    parser.add_argument("--prediction", required=True, type=Path, help="Submission-style prediction CSV.")
+    parser.add_argument("--dashboard-only", action="store_true", help="Rebuild the dashboard from existing prediction and analysis artifacts.")
+    parser.add_argument("--run-name", help="Human-readable run name.")
+    parser.add_argument("--prediction", type=Path, help="Submission-style prediction CSV.")
     parser.add_argument("--validation-metrics", type=Path, help="Optional validation_metrics.csv.")
     parser.add_argument("--validation-predictions", type=Path, help="Optional validation_predictions.csv.")
     parser.add_argument("--run-id", help="Stable run id. Existing run with the same id is overwritten.")
@@ -4086,11 +4116,27 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--official-one-minus-nmae", type=float, help="Official DACON 1-nMAE after submission.")
     parser.add_argument("--official-ficr", type=float, help="Official DACON FiCR after submission.")
     parser.add_argument("--official-score", type=float, help="Official DACON total score after submission.")
-    return parser.parse_args()
+    args = parser.parse_args(argv)
+    if not args.dashboard_only:
+        missing = [
+            flag
+            for flag, value in (
+                ("--run-name", args.run_name),
+                ("--prediction", args.prediction),
+            )
+            if value is None
+        ]
+        if missing:
+            parser.error("missing required arguments: " + ", ".join(missing))
+    return args
 
 
-def main() -> None:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    if args.dashboard_only:
+        build_dashboard()
+        print(f"Updated dashboard: {DASHBOARD_PATH}")
+        return
     run = create_run_report(
         run_name=args.run_name,
         prediction_path=args.prediction,

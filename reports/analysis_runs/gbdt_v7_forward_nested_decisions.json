@@ -1,0 +1,35 @@
+{
+  "arbitration": {
+    "status": "INDEPENDENT_CONSENSUS_UNAVAILABLE"
+  },
+  "arbitration_row_audit": "reports/analysis_runs/gbdt_v7_arbitration_row_audit.parquet",
+  "catalog_hash": "518924817f8f9f1d1bab37a23d347198c51e607bdea4d4f862db4d46e4b3667d",
+  "contract_file_sha256": "94548936a4b567b9faa1df3e8d62c0f31992cf514f4e3f3e38c2e5009b500975",
+  "contract_hash": "a97b31354cf04476f235c47b086cbdf27d75039482707ce66ffab6e1208a092d",
+  "contract_sha256": "a97b31354cf04476f235c47b086cbdf27d75039482707ce66ffab6e1208a092d",
+  "final_submission_path": null,
+  "natural": {
+    "route_count": 9,
+    "status": "SAFETY_ONLY"
+  },
+  "routing_catalog_sha256": "518924817f8f9f1d1bab37a23d347198c51e607bdea4d4f862db4d46e4b3667d",
+  "score_files": {
+    "natural": "reports/analysis_runs/gbdt_v7_natural_fallback_evaluation.csv",
+    "synthetic": "reports/analysis_runs/gbdt_v7_synthetic_fallback_evaluation.csv"
+  },
+  "selection_contract": {
+    "F1": "descriptive_only",
+    "F2": [
+      "F1"
+    ],
+    "F3": [
+      "F1",
+      "F2"
+    ]
+  },
+  "synthetic": {
+    "reason": "NO_TEACHER_BLIND_OUTAGE_PROTOTYPE",
+    "status": "SYNTHETIC_BASELINE_UNAVAILABLE"
+  },
+  "version": "gbdt_v7_forward_nested_decision_v1"
+}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -21,9 +22,12 @@ from features_gbdt_v7 import (
     MANIFEST_COLUMNS,
     ROLE_ALLOWLISTS,
     V7FeatureBundle,
+    build_v7_feature_bundle,
     feature_schema_hash,
     validate_role_allowlist,
 )
+from external_features_gbdt_v6 import load_contract as load_external_contract
+from evaluate_source_quality_gbdt_v7 import load_frozen_phase0a_contract
 from train_gbdt_backbone_v3 import actual_model_objective, objective_matches
 from train_gbdt_candidates_v2 import best_iteration, clip_kwh, coerce_numeric_frame
 from train_gbdt_weight_sweep_v3 import (
@@ -276,10 +280,13 @@ def _validated_manifest(
 ) -> pd.DataFrame:
     if not isinstance(feature_manifest, pd.DataFrame):
         raise ValueError("feature_manifest must be a DataFrame")
-    missing = set(MANIFEST_COLUMNS).difference(feature_manifest.columns)
-    if missing:
+    columns = set(feature_manifest.columns)
+    expected_columns = set(MANIFEST_COLUMNS)
+    if columns != expected_columns:
         raise ValueError(
-            "feature manifest is missing columns: " + ", ".join(sorted(missing))
+            "feature manifest requires exact canonical columns; "
+            f"missing={sorted(expected_columns - columns)}, "
+            f"extra={sorted(columns - expected_columns)}"
         )
     manifest = feature_manifest.loc[:, MANIFEST_COLUMNS].copy()
     _reject_open_meteo(manifest.astype(str).to_dict("records"), "feature manifest")
@@ -346,6 +353,37 @@ def _validated_manifest(
         elif source_id or family:
             raise ValueError("non-external feature has external provenance metadata")
     return manifest
+
+
+def feature_lineage_content_sha256(feature_manifest: pd.DataFrame) -> str:
+    """Hash every canonical lineage field so publication cannot rebaseline drift."""
+
+    columns = set(feature_manifest.columns)
+    expected_columns = set(MANIFEST_COLUMNS)
+    if columns != expected_columns:
+        raise ValueError(
+            "feature lineage hash requires exact canonical columns; "
+            f"missing={sorted(expected_columns - columns)}, "
+            f"extra={sorted(columns - expected_columns)}"
+        )
+    canonical = feature_manifest.loc[:, MANIFEST_COLUMNS].copy().sort_values(
+        ["role", "target", "feature"], kind="stable"
+    )
+    if canonical.duplicated(["role", "target", "feature"]).any():
+        raise ValueError("feature lineage hash contains duplicate feature identities")
+    text_columns = [
+        column
+        for column in MANIFEST_COLUMNS
+        if column not in {"train_missing_rate", "test_missing_rate"}
+    ]
+    for column in text_columns:
+        canonical[column] = canonical[column].map(_clean_optional_text)
+    for column in ("train_missing_rate", "test_missing_rate"):
+        values = pd.to_numeric(canonical[column], errors="coerce")
+        if values.isna().any() or (~values.between(0.0, 1.0)).any():
+            raise ValueError(f"feature lineage hash has invalid {column}")
+        canonical[column] = values.astype(float)
+    return canonical_sha256(canonical.reset_index(drop=True).to_dict("records"))
 
 
 def _target_pair_contract(
@@ -517,6 +555,9 @@ def finalize_expert_catalog(
         "candidates": candidates,
         "fit_budget": fit_budget,
         "planned_fit_budget": dict(planned_budget),
+        "feature_lineage_content_sha256": feature_lineage_content_sha256(
+            manifest
+        ),
         "local_test_artifact_name": seed["local_test_artifact_name"],
         "submission_output_allowed": False,
         "state": (
@@ -1250,6 +1291,15 @@ def _write_catalog(catalog: Mapping[str, Any], path: Path) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Finalize/train GBDT V7 source experts")
+    parser.add_argument("--catalog")
+    parser.add_argument("--contract")
+    parser.add_argument("--external-contract")
+    parser.add_argument("--data-dir", default="open")
+    parser.add_argument("--output-root", default=".")
+    parser.add_argument(
+        "--roles",
+        help="Optional comma-separated execution subset from the frozen catalog.",
+    )
     parser.add_argument("--phase0-decision")
     parser.add_argument("--source-selection")
     parser.add_argument("--feature-lineage")
@@ -1257,6 +1307,119 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--output-catalog")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
+    if args.catalog:
+        for label, value in vars(args).items():
+            if isinstance(value, str):
+                _reject_open_meteo(value, f"CLI {label}")
+        catalog = _read_json(Path(args.catalog))
+        catalog_without_hash = deepcopy(catalog)
+        declared_catalog_sha256 = catalog_without_hash.pop("catalog_sha256", None)
+        if declared_catalog_sha256 != canonical_sha256(catalog_without_hash):
+            raise ValueError("V7 expert execution catalog SHA256 mismatch")
+        if catalog.get("version") != CATALOG_VERSION:
+            raise ValueError("V7 expert execution catalog version is invalid")
+        if catalog.get("submission_output_allowed") is not False:
+            raise ValueError("V7 source expert submission output must remain disabled")
+        candidates = catalog.get("candidates")
+        if not isinstance(candidates, list):
+            raise ValueError("V7 expert execution catalog lacks candidates")
+        if any(not isinstance(row, Mapping) for row in candidates):
+            raise ValueError("V7 expert execution catalog contains an invalid candidate")
+        requested_roles: set[str] | None = None
+        if args.roles:
+            requested = [role.strip() for role in args.roles.split(",") if role.strip()]
+            if not requested or len(requested) != len(set(requested)):
+                raise ValueError("--roles must contain unique non-empty role names")
+            catalog_roles = {str(row.get("role", "")) for row in candidates}
+            unknown = sorted(set(requested).difference(catalog_roles))
+            if unknown:
+                raise ValueError(f"--roles are absent from frozen catalog: {unknown}")
+            requested_roles = set(requested)
+        active = [
+            row
+            for row in candidates
+            if bool(row.get("target_scope"))
+            and (
+                requested_roles is None
+                or str(row.get("role", "")) in requested_roles
+            )
+        ]
+        if not active:
+            print(
+                json.dumps(
+                    {
+                        "version": CATALOG_VERSION,
+                        "state": (
+                            "CLOSED_NO_USABLE_FALLBACK_SOURCE"
+                            if requested_roles is None
+                            else "CLOSED_NO_SELECTED_ACTIVE_ROLE"
+                        ),
+                        "trained_run_ids": [],
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    allow_nan=False,
+                )
+            )
+            return 0
+        required_training = {
+            "--contract": args.contract,
+            "--source-selection": args.source_selection,
+            "--external-contract": args.external_contract,
+        }
+        missing_training = [
+            flag for flag, value in required_training.items() if not value
+        ]
+        if missing_training:
+            parser.error(
+                "training mode missing required arguments: "
+                + ", ".join(missing_training)
+            )
+        contract = load_frozen_phase0a_contract(Path(args.contract))
+        source_selection_path = Path(args.source_selection)
+        actual_selection_sha256 = hashlib.sha256(
+            source_selection_path.read_bytes()
+        ).hexdigest()
+        if contract.get("source_selection_sha256") != actual_selection_sha256:
+            raise ValueError("V7 source selection SHA256 mismatch")
+        selection = pd.read_csv(source_selection_path, encoding="utf-8-sig")
+        external_contract = load_external_contract(Path(args.external_contract))
+        bundle = build_v7_feature_bundle(
+            Path(args.data_dir), external_contract, selection
+        )
+        actual_lineage_sha256 = feature_lineage_content_sha256(
+            bundle.lineage_manifest
+        )
+        if catalog.get("feature_lineage_content_sha256") != actual_lineage_sha256:
+            raise ValueError("V7 execution feature lineage content SHA256 mismatch")
+        results = [
+            train_source_expert(
+                row,
+                bundle,
+                Path(args.output_root),
+                expected_anchor_oof_fingerprint=str(
+                    catalog.get(
+                        "anchor_oof_key_fingerprint",
+                        V3_ANCHOR_OOF_KEY_FINGERPRINT,
+                    )
+                ),
+            )
+            for row in active
+        ]
+        print(
+            json.dumps(
+                {
+                    "version": CATALOG_VERSION,
+                    "state": "TRAINED",
+                    "trained_run_ids": [str(row["run_id"]) for row in results],
+                    "results": results,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                allow_nan=False,
+            )
+        )
+        return 0
     required = {
         "--phase0-decision": args.phase0_decision,
         "--feature-lineage": args.feature_lineage,
