@@ -28,6 +28,25 @@ attribution 표도 같은 대시보드에서 확인할 수 있습니다. 실험 
 [`G3 Version A design`](docs/superpowers/specs/2026-07-18-g3-external-upgrade-version-a-design.md),
 상태와 artifact 표 설명은 [`dashboard_usage.md`](docs/dashboard_usage.md#g3-external-upgrade-version-a)에서 확인합니다.
 
+### G3 Version A A0–A2 결과 (2026-07-18)
+
+- A0 native replay는 실제 Version A zero-block 경로로 재학습했으며 V3 LGB
+  anchor와 수치적으로 동일했습니다(OOF score delta `0.000000`, 최대 예측 차이
+  `2.0e-11 kWh`). 다만 V3 artifact에 seed/thread·dtype 계약이 없고 실행 환경의
+  NumPy/Pandas 버전도 달라 상태는 보수적으로 `COMPATIBILITY_REPLAY`입니다.
+- A1의 6개 source attribution 후보 중 `ECMWF ENFO`만 confirmatory gate를
+  통과했습니다(F2+F3 pooled score `+0.012269`, FiCR `+0.022566`).
+- ECMWF 3개 후보는 Colab CPU와 로컬 CPU에서 독립 재학습했고 OOF key·schema·
+  dtype·training-row fingerprint가 일치했으며 최대 예측 차이는 `2.0e-11 kWh`
+  이하였습니다.
+- A2에서는 full external package가 package gate를 통과했습니다(score
+  `+0.008909`, FiCR `+0.014128`). 다만 ENFO atomic보다 score가
+  `-0.003359` 낮아 새 component champion으로 승격하지 않습니다.
+- F2=DET, F3/FINAL=ENFO를 사용한 forward-nested interaction은 score
+  `+0.005289`였지만 native-gap hard-cohort guard를 통과하지 못했습니다.
+- 모든 외부 source는 현재 `local experiment only`이며 provenance가 승인되기
+  전까지 submission 생성은 차단됩니다.
+
 ## 학습 실행
 
 ```bash

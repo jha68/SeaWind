@@ -1,0 +1,4 @@
+run_id,status,artifact_dir
+g3a_lgb_both_common_external_package_control,TRAINED,/config/workspace/SeaWind/.worktrees/gbdt-v7-sdd/reports/artifacts/g3a_lgb_both_common_external_package_control
+g3a_lgb_both_ecmwf_det_enfo,TRAINED,/config/workspace/SeaWind/.worktrees/gbdt-v7-sdd/reports/artifacts/g3a_lgb_both_ecmwf_det_enfo
+g3a_lgb_both_full_ext,TRAINED,/config/workspace/SeaWind/.worktrees/gbdt-v7-sdd/reports/artifacts/g3a_lgb_both_full_ext

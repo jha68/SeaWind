@@ -47,6 +47,10 @@ def test_dashboard_shows_planned_when_g3a_artifacts_are_absent(
     assert run["source_attribution"] == []
     assert run["package_controls"] == []
     assert run["forward_selection"] == []
+    assert run["submission"] == {
+        "eligible": False,
+        "reason": "BLOCKED_PROVENANCE",
+    }
     assert not list((tmp_path / "reports/analysis_runs").glob("gbdt_g3_version_a*"))
 
 
@@ -160,3 +164,30 @@ def test_dashboard_has_g3a_renderer_dispatch_and_documentation_links() -> None:
     assert "G3 External Upgrade Version A" in usage
     assert "g3-external-upgrade-version-a-design.md" in readme
     assert "dashboard_usage.md" in readme
+
+
+def test_dashboard_appends_forward_interaction_to_package_controls(
+    tmp_path, monkeypatch
+) -> None:
+    analysis, configs = _configure_dashboard(tmp_path, monkeypatch)
+    (configs / "gbdt_g3_version_a_catalog.json").write_text("{}", encoding="utf-8")
+    pd.DataFrame([{"run_id": "atomic"}]).to_csv(
+        analysis / "gbdt_g3_version_a_atomic_metrics.csv", index=False
+    )
+    pd.DataFrame([{"run_id": "full", "package_gate": "PASS"}]).to_csv(
+        analysis / "gbdt_g3_version_a_package_metrics.csv", index=False
+    )
+    pd.DataFrame(
+        [{"run_id": "forward", "interaction_gate": "FAIL_HARD_COHORT"}]
+    ).to_csv(
+        analysis / "gbdt_g3_version_a_interaction_metrics.csv", index=False
+    )
+
+    report_results.build_dashboard()
+
+    run = _g3a_run(tmp_path / "reports")
+    assert [row["run_id"] for row in run["package_controls"]] == [
+        "full",
+        "forward",
+    ]
+    assert run["artifact_progress"]["available"] == 3

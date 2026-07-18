@@ -37,7 +37,9 @@ G3_VERSION_A_TABLE_ARTIFACTS = {
     "source_scope": "gbdt_g3_version_a_source_scope.csv",
     "replay_metrics": "gbdt_g3_version_a_replay_metrics.csv",
     "atomic_metrics": "gbdt_g3_version_a_atomic_metrics.csv",
+    "package_metrics": "gbdt_g3_version_a_package_metrics.csv",
     "forward_selection": "gbdt_g3_version_a_forward_selection.csv",
+    "interaction_metrics": "gbdt_g3_version_a_interaction_metrics.csv",
     "family_transfer": "gbdt_g3_version_a_family_metrics.csv",
     "fixed_slot_composition": "gbdt_g3_version_a_composition_metrics.csv",
     "distribution_audit": "gbdt_g3_version_a_distribution_audit.csv",
@@ -126,10 +128,8 @@ def load_g3_version_a_dashboard_run() -> dict[str, Any]:
     }
     tables = {key: _read_dashboard_csv(path) for key, path in table_paths.items()}
     atomic_rows = tables.pop("atomic_metrics")
-    optional_package_path = (
-        ANALYSIS_RUN_DIR / "gbdt_g3_version_a_package_metrics.csv"
-    )
-    package_controls = _read_dashboard_csv(optional_package_path)
+    package_controls = tables.pop("package_metrics")
+    interaction_rows = tables.pop("interaction_metrics")
     if package_controls:
         source_attribution = atomic_rows
     else:
@@ -139,6 +139,7 @@ def load_g3_version_a_dashboard_run() -> dict[str, Any]:
         source_attribution = [
             row for row in atomic_rows if not _is_g3_version_a_package_row(row)
         ]
+    package_controls.extend(interaction_rows)
 
     decision_path = ANALYSIS_RUN_DIR / G3_VERSION_A_DECISION_NAME
     decision: dict[str, Any] = {}
@@ -197,7 +198,7 @@ def load_g3_version_a_dashboard_run() -> dict[str, Any]:
             "eligible": bool(decision.get("submission_authorized", False)),
             "reason": decision.get(
                 "submission_reason",
-                "AWAITING_FINAL_AUTHORIZATION",
+                "BLOCKED_PROVENANCE",
             ),
         },
         "information_submission": decision.get("information_submission", []),
@@ -3656,7 +3657,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       document.getElementById('analysisNotice').innerHTML =
         `G3 Version A status: <strong>${{esc(status)}}</strong>. ` +
         `Source-backed artifacts ${{num(progress.available, 0)}}/${{num(progress.expected, 0)}}. ` +
-        `information submission remains blocked until final authorization.`;
+        `information submission remains blocked by external-data provenance.`;
       document.getElementById('analysisCards').innerHTML = [
         ['Lifecycle', status, run.final_decision || 'artifact-driven scaffold'],
         ['Replay', replay.length, 'native family checks'],

@@ -1,0 +1,2 @@
+run_id,status,artifact_dir,selection_sha256
+g3a_lgb_both_common_plus_selected_ecmwf,TRAINED,/config/workspace/SeaWind/.worktrees/gbdt-v7-sdd/reports/artifacts/g3a_lgb_both_common_plus_selected_ecmwf,21df3df8cbbd1969cf716bd194d8a687cd2ff98fd0024b7d95a31e4d9962525d

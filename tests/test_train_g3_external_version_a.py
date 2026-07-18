@@ -8,9 +8,25 @@ import pandas as pd
 from train_g3_external_version_a import (
     classify_replay,
     family_spec,
+    native_reproducibility_contract_complete,
     phase_alias_command,
     write_candidate_artifacts,
 )
+
+
+def test_native_reuse_requires_full_reproducibility_contract() -> None:
+    complete = {
+        "training_row_fingerprint": "rows",
+        "feature_dtype_hashes": {"kpx_group_3": "dtypes"},
+        "seed_thread_contract": {"random_state": 42},
+        "software_versions": {"lightgbm": "4.6.0"},
+    }
+
+    assert native_reproducibility_contract_complete(complete)
+    for key in complete:
+        assert not native_reproducibility_contract_complete(
+            {name: value for name, value in complete.items() if name != key}
+        )
 
 
 @dataclass(frozen=True)
@@ -75,9 +91,16 @@ def test_exact_replay_requires_near_identity() -> None:
         "same_feature_schema_hash": True,
         "same_training_row_fingerprint": True,
         "same_oof_keys": True,
+        "same_software_versions": True,
+        "same_objective_policy": True,
+        "same_seed_thread_contract": True,
+        "same_feature_dtype_contract": True,
     }
 
     assert classify_replay(diagnostics) == "EXACT_REPLAY"
+
+    diagnostics["same_software_versions"] = False
+    assert classify_replay(diagnostics) == "COMPATIBILITY_REPLAY"
 
 
 def test_artifact_contract_is_g3_only_and_not_submission(tmp_path: Path) -> None:

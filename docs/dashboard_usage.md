@@ -101,7 +101,10 @@ G3 Version A 화면은 `report_results.py`가 원본 집계 artifact를 읽어 �
 
 - source eligibility: `reports/analysis_runs/gbdt_g3_version_a_source_scope.csv`
 - native replay: `reports/analysis_runs/gbdt_g3_version_a_replay_metrics.csv`
-- source attribution 및 package control: `reports/analysis_runs/gbdt_g3_version_a_atomic_metrics.csv`
+- source attribution: `reports/analysis_runs/gbdt_g3_version_a_atomic_metrics.csv`
+- package controls: `reports/analysis_runs/gbdt_g3_version_a_package_metrics.csv`
+- forward-nested interaction: `reports/analysis_runs/gbdt_g3_version_a_interaction_metrics.csv`
+- Colab/local 재현성 감사: `reports/analysis_runs/gbdt_g3_version_a_colab_local_parity.csv`
 - forward selection: `reports/analysis_runs/gbdt_g3_version_a_forward_selection.csv`
 - family transfer: `reports/analysis_runs/gbdt_g3_version_a_family_metrics.csv`
 - fixed-slot composition: `reports/analysis_runs/gbdt_g3_version_a_composition_metrics.csv`
