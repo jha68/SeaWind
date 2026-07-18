@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from metrics_gbdt_v5 import reconcile_migration_delta, summarize_official_metrics
+from validation_gbdt_v2 import CAPACITY_KWH
 from v8_selective_external_rescue import V8Contract, load_v8_contract
 
 
@@ -67,6 +68,44 @@ def _canonical_sha256(payload: Mapping[str, Any], hash_field: str) -> str:
     return hashlib.sha256(
         json.dumps(
             canonical,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def canonical_evaluation_key_sha256(rows: pd.DataFrame) -> str:
+    missing = set(KEY_COLUMNS).difference(rows.columns)
+    if missing:
+        raise ValueError(f"evaluation keys are missing: {sorted(missing)}")
+    if rows.empty:
+        raise ValueError("evaluation keys must not be empty")
+    keys = rows.loc[:, KEY_COLUMNS].copy()
+    for column in ("target", "fold_id"):
+        if keys[column].isna().any() or keys[column].astype(str).str.strip().eq("").any():
+            raise ValueError(f"evaluation key {column} must be populated")
+        keys[column] = keys[column].astype(str)
+    keys["forecast_kst_dtm"] = pd.to_datetime(
+        keys["forecast_kst_dtm"], errors="raise"
+    )
+    if keys["forecast_kst_dtm"].isna().any():
+        raise ValueError("evaluation key timestamps must be populated")
+    if keys.duplicated(KEY_COLUMNS).any():
+        raise ValueError("evaluation keys contain duplicate rows")
+    keys = keys.sort_values(KEY_COLUMNS, kind="stable").reset_index(drop=True)
+    records = [
+        {
+            "target": str(row.target),
+            "fold_id": str(row.fold_id),
+            "forecast_kst_dtm": pd.Timestamp(row.forecast_kst_dtm).isoformat(),
+        }
+        for row in keys.itertuples(index=False)
+    ]
+    return hashlib.sha256(
+        json.dumps(
+            records,
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
@@ -428,28 +467,263 @@ def select_single_policy(
     return by_id[str(ranked.iloc[0]["policy_id"])]
 
 
+def _validated_inference_key_frame(
+    rows: pd.DataFrame,
+    *,
+    label: str,
+    expected_targets: set[str],
+) -> pd.DataFrame:
+    required = [*KEY_COLUMNS, "capacity"]
+    if set(rows.columns) != set(required):
+        raise ValueError(
+            f"{label} must be inference-safe and contain exactly {required}"
+        )
+    result = rows.loc[:, required].copy()
+    canonical_evaluation_key_sha256(result)
+    targets = result["target"].astype(str)
+    if set(targets) != expected_targets:
+        expected = "G1/G2" if expected_targets == {"kpx_group_1", "kpx_group_2"} else "G3"
+        raise ValueError(f"{label} must contain exactly {expected} targets")
+    if not result["fold_id"].astype(str).eq("F3").all():
+        raise ValueError(f"{label} must contain F3 rows only")
+    capacity = pd.to_numeric(result["capacity"], errors="raise").astype(float)
+    if not np.isfinite(capacity.to_numpy()).all():
+        raise ValueError(f"{label} capacity must be finite")
+    expected_capacity = targets.map(CAPACITY_KWH).astype(float)
+    if not np.array_equal(capacity.to_numpy(), expected_capacity.to_numpy()):
+        raise ValueError(f"{label} capacity must match canonical target capacity")
+    result["capacity"] = capacity
+    result["forecast_kst_dtm"] = pd.to_datetime(
+        result["forecast_kst_dtm"], errors="raise"
+    )
+    return result
+
+
+def _validate_portfolio_alignment(
+    f3_keys: pd.DataFrame,
+    portfolio_keys: pd.DataFrame,
+) -> None:
+    expected_timestamps = set(f3_keys["forecast_kst_dtm"])
+    for target in ("kpx_group_1", "kpx_group_2"):
+        observed = set(
+            portfolio_keys.loc[
+                portfolio_keys["target"].astype(str).eq(target), "forecast_kst_dtm"
+            ]
+        )
+        if observed != expected_timestamps:
+            raise ValueError(
+                "G1/G2 portfolio context keys must align exactly with G3 F3 timestamps"
+            )
+
+
+def _row_count_quantile_contract(
+    rows: pd.DataFrame,
+    *,
+    loss: pd.Series,
+    definition: str,
+) -> dict[str, Any]:
+    if len(rows) == 0:
+        raise ValueError("F2 hard-cohort rows must not be empty")
+    values = pd.to_numeric(loss, errors="raise").astype(float)
+    if not np.isfinite(values.to_numpy()).all() or (values < 0.0).any():
+        raise ValueError("F2 hard-cohort loss must be finite and non-negative")
+    selected_count = max(1, int(np.ceil(len(rows) * 0.20)))
+    ranked = pd.DataFrame(
+        {
+            "loss": values.to_numpy(),
+            "forecast_kst_dtm": pd.to_datetime(
+                rows["forecast_kst_dtm"], errors="raise"
+            ).to_numpy(),
+            "position": np.arange(len(rows)),
+        }
+    ).sort_values(
+        ["loss", "forecast_kst_dtm", "position"],
+        ascending=[False, True, True],
+        kind="stable",
+    )
+    threshold = float(ranked.iloc[selected_count - 1]["loss"])
+    greater_count = int(values.gt(threshold).sum())
+    tie_count = int(values.eq(threshold).sum())
+    return {
+        "definition": definition,
+        "threshold": threshold,
+        "selected_row_count": selected_count,
+        "greater_than_threshold_row_count": greater_count,
+        "threshold_tie_row_count": tie_count,
+        "selected_threshold_tie_row_count": selected_count - greater_count,
+        "comparison": "loss_desc_then_timestamp_asc_top_row_count",
+    }
+
+
+def _freeze_hard_cohort_contract(rows: pd.DataFrame) -> dict[str, Any]:
+    required = [*KEY_COLUMNS, "capacity", "actual", "anchor_prediction"]
+    missing = set(required).difference(rows.columns)
+    if missing:
+        raise ValueError(f"F2 hard-cohort rows are missing: {sorted(missing)}")
+    if set(rows.columns) != set(required):
+        raise ValueError(f"F2 hard-cohort rows must contain exactly {required}")
+    result = rows.loc[:, required].copy()
+    source_key_sha256 = canonical_evaluation_key_sha256(result)
+    if not result["target"].astype(str).eq("kpx_group_3").all():
+        raise ValueError("F2 hard-cohort rows must contain G3 only")
+    if not result["fold_id"].astype(str).eq("F2").all():
+        raise ValueError("F2 hard-cohort rows must contain F2 only")
+    numeric_columns = ["capacity", "actual", "anchor_prediction"]
+    numeric = result[numeric_columns].apply(pd.to_numeric, errors="raise").astype(float)
+    if not np.isfinite(numeric.to_numpy()).all():
+        raise ValueError("F2 hard-cohort numeric values must be finite")
+    if not numeric["capacity"].eq(float(CAPACITY_KWH["kpx_group_3"])).all():
+        raise ValueError("F2 hard-cohort capacity must match canonical G3 capacity")
+    if (numeric["actual"] < 0.10 * numeric["capacity"]).any():
+        raise ValueError("F2 hard-cohort rows must all be official evaluation rows")
+    if (numeric["actual"] > numeric["capacity"]).any():
+        raise ValueError("F2 hard-cohort actual must not exceed capacity")
+    if (
+        (numeric["anchor_prediction"] < 0.0).any()
+        or (numeric["anchor_prediction"] > numeric["capacity"]).any()
+    ):
+        raise ValueError("F2 anchor prediction must be capacity clipped")
+    error_rate = (
+        numeric["anchor_prediction"] - numeric["actual"]
+    ).abs() / numeric["capacity"]
+    anchor_unit_price = np.select(
+        [error_rate.to_numpy() <= 0.06, error_rate.to_numpy() <= 0.08],
+        [4, 3],
+        default=0,
+    )
+    ficr_loss = numeric["actual"] * (4 - anchor_unit_price)
+    return {
+        "version": "gbdt_v8_hard_cohort_contract_v1",
+        "source_stage": "F2",
+        "source_target": "kpx_group_3",
+        "source_key_sha256": source_key_sha256,
+        "source_row_count": int(len(result)),
+        "quantile": 0.8,
+        "tie_break": ["loss_desc", "forecast_kst_dtm_asc"],
+        "nmae_loss": _row_count_quantile_contract(
+            result,
+            loss=error_rate,
+            definition="abs(anchor_prediction-actual)/capacity",
+        ),
+        "ficr_loss": _row_count_quantile_contract(
+            result,
+            loss=ficr_loss,
+            definition="actual*(4-anchor_unit_price)",
+        ),
+    }
+
+
 def freeze_stage_catalog(
     stage: str,
     history_folds: tuple[str, ...],
     policy: PolicySpec,
     output: Path,
+    *,
+    contract: V8Contract,
+    f3_evaluation_keys: pd.DataFrame,
+    portfolio_context_keys: pd.DataFrame,
+    f2_hard_cohort_rows: pd.DataFrame,
 ) -> Path:
     if stage != "F3":
         raise ValueError("only an F3 policy catalog may be frozen")
     if history_folds != ("F2",):
         raise ValueError("F3 catalog history must contain F2 only")
-    _validate_policy(policy)
+    _validate_policy(policy, contract)
+    f3_keys = _validated_inference_key_frame(
+        f3_evaluation_keys,
+        label="F3 evaluation keys",
+        expected_targets={"kpx_group_3"},
+    )
+    portfolio_keys = _validated_inference_key_frame(
+        portfolio_context_keys,
+        label="portfolio context keys",
+        expected_targets={"kpx_group_1", "kpx_group_2"},
+    )
+    _validate_portfolio_alignment(f3_keys, portfolio_keys)
+    hard_cohort_contract = _freeze_hard_cohort_contract(f2_hard_cohort_rows)
     payload: dict[str, Any] = {
         "version": "gbdt_v8_f3_policy_catalog_v1",
         "stage": "F3",
         "history_folds": ["F2"],
         "allowed_history_role": policy.allowed_history_role,
         "policy_count": 1,
+        "f3_evaluation_key_sha256": canonical_evaluation_key_sha256(f3_keys),
+        "portfolio_context_key_sha256": canonical_evaluation_key_sha256(
+            portfolio_keys
+        ),
+        "hard_cohort_contract": hard_cohort_contract,
         "policy": asdict(policy),
     }
     payload["catalog_sha256"] = _canonical_sha256(payload, "catalog_sha256")
     _write_json(Path(output), payload)
     return Path(output)
+
+
+def load_frozen_stage_catalog(path: Path, contract: V8Contract) -> dict[str, Any]:
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    required = {
+        "version",
+        "stage",
+        "history_folds",
+        "allowed_history_role",
+        "policy_count",
+        "f3_evaluation_key_sha256",
+        "portfolio_context_key_sha256",
+        "hard_cohort_contract",
+        "policy",
+        "catalog_sha256",
+    }
+    if type(payload) is not dict or set(payload) != required:
+        raise ValueError("frozen stage catalog schema mismatch")
+    if payload.get("catalog_sha256") != _canonical_sha256(payload, "catalog_sha256"):
+        raise ValueError("frozen stage catalog canonical SHA mismatch")
+    if (
+        payload["version"] != "gbdt_v8_f3_policy_catalog_v1"
+        or payload["stage"] != "F3"
+        or payload["history_folds"] != ["F2"]
+        or payload["allowed_history_role"] != "F2_DETECTOR_VALID"
+        or type(payload["policy_count"]) is not int
+        or payload["policy_count"] != 1
+    ):
+        raise ValueError("frozen stage catalog chronology mismatch")
+    for field in ("f3_evaluation_key_sha256", "portfolio_context_key_sha256"):
+        if not isinstance(payload[field], str) or len(payload[field]) != 64:
+            raise ValueError(f"frozen stage catalog {field} is invalid")
+    hard = payload["hard_cohort_contract"]
+    hard_required = {
+        "version",
+        "source_stage",
+        "source_target",
+        "source_key_sha256",
+        "source_row_count",
+        "quantile",
+        "tie_break",
+        "nmae_loss",
+        "ficr_loss",
+    }
+    if type(hard) is not dict or set(hard) != hard_required:
+        raise ValueError("frozen hard-cohort contract schema mismatch")
+    if (
+        hard["version"] != "gbdt_v8_hard_cohort_contract_v1"
+        or hard["source_stage"] != "F2"
+        or hard["source_target"] != "kpx_group_3"
+        or hard["quantile"] != 0.8
+        or hard["tie_break"] != ["loss_desc", "forecast_kst_dtm_asc"]
+        or type(hard["source_row_count"]) is not int
+        or hard["source_row_count"] <= 0
+        or not isinstance(hard["source_key_sha256"], str)
+        or len(hard["source_key_sha256"]) != 64
+    ):
+        raise ValueError("frozen hard-cohort contract values are invalid")
+    policy_payload = payload["policy"]
+    if type(policy_payload) is not dict:
+        raise ValueError("frozen stage policy must be an object")
+    try:
+        policy = PolicySpec(**policy_payload)
+    except TypeError as exc:
+        raise ValueError("frozen stage policy schema mismatch") from exc
+    _validate_policy(policy, contract)
+    return payload
 
 
 def derive_phase3_execution(
@@ -577,9 +851,11 @@ __all__ = [
     "POLICY_METRICS_COLUMNS",
     "POLICY_MIGRATION_COLUMNS",
     "PolicySpec",
+    "canonical_evaluation_key_sha256",
     "compose_policy_arms",
     "derive_phase3_execution",
     "freeze_stage_catalog",
+    "load_frozen_stage_catalog",
     "paired_arm_metrics",
     "select_single_policy",
 ]

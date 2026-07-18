@@ -13,9 +13,11 @@ from compose_gbdt_v8_policies import (
     POLICY_METRICS_COLUMNS,
     POLICY_MIGRATION_COLUMNS,
     PolicySpec,
+    canonical_evaluation_key_sha256,
     compose_policy_arms,
     derive_phase3_execution,
     freeze_stage_catalog,
+    load_frozen_stage_catalog,
     paired_arm_metrics,
     select_single_policy,
 )
@@ -28,6 +30,19 @@ CONTRACT_PATH = ROOT / "configs" / "gbdt_v8_hard_row_contract.json"
 
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _canonical_catalog_sha(payload: dict[str, object]) -> str:
+    canonical = {key: value for key, value in payload.items() if key != "catalog_sha256"}
+    return hashlib.sha256(
+        json.dumps(
+            canonical,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
 
 
 def _policy(**overrides: object) -> PolicySpec:
@@ -67,6 +82,68 @@ def _frame() -> pd.DataFrame:
             "native_gate_score": [0.9, 0.9, 0.7, 0.6, 0.5],
             "external_gate_score": [0.8, 0.8, 0.7, 0.6, 0.5],
         }
+    )
+
+
+def _f3_evaluation_keys() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "target": ["kpx_group_3"] * 3,
+            "fold_id": ["F3"] * 3,
+            "forecast_kst_dtm": pd.to_datetime(
+                ["2024-07-01 00:00", "2024-07-01 01:00", "2024-07-01 02:00"]
+            ),
+            "capacity": [21_000.0] * 3,
+        }
+    )
+
+
+def _portfolio_context_keys() -> pd.DataFrame:
+    timestamps = pd.to_datetime(
+        ["2024-07-01 00:00", "2024-07-01 01:00", "2024-07-01 02:00"]
+    )
+    rows = []
+    for target in ("kpx_group_1", "kpx_group_2"):
+        for timestamp in timestamps:
+            rows.append(
+                {
+                    "target": target,
+                    "fold_id": "F3",
+                    "forecast_kst_dtm": timestamp,
+                    "capacity": 21_600.0,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _f2_hard_cohort_rows() -> pd.DataFrame:
+    rows = []
+    for index in range(10):
+        actual = 6_000.0 + 100.0 * index
+        rows.append(
+            {
+                "target": "kpx_group_3",
+                "fold_id": "F2",
+                "forecast_kst_dtm": pd.Timestamp("2024-05-01")
+                + pd.Timedelta(hours=index),
+                "capacity": 21_000.0,
+                "actual": actual,
+                "anchor_prediction": actual + 210.0 * index,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _freeze_catalog(path: Path, policy: PolicySpec | None = None) -> Path:
+    return freeze_stage_catalog(
+        "F3",
+        ("F2",),
+        policy or _policy(),
+        path,
+        contract=load_v8_contract(CONTRACT_PATH),
+        f3_evaluation_keys=_f3_evaluation_keys(),
+        portfolio_context_keys=_portfolio_context_keys(),
+        f2_hard_cohort_rows=_f2_hard_cohort_rows(),
     )
 
 
@@ -189,13 +266,13 @@ def test_f3_catalog_is_one_policy_and_hash_is_independent_of_f3_outcomes(
 ) -> None:
     policy = _policy()
     path = tmp_path / "catalog.json"
-    freeze_stage_catalog("F3", ("F2",), policy, path)
+    _freeze_catalog(path, policy)
     first = json.loads(path.read_text())
 
     # No F3 actual/metric object is an input to catalog freezing.
     synthetic_f3 = pd.DataFrame({"actual": [1.0], "score": [0.1]})
     synthetic_f3.loc[0, ["actual", "score"]] = [999.0, -999.0]
-    freeze_stage_catalog("F3", ("F2",), policy, path)
+    _freeze_catalog(path, policy)
     second = json.loads(path.read_text())
 
     assert first == second
@@ -206,14 +283,113 @@ def test_f3_catalog_is_one_policy_and_hash_is_independent_of_f3_outcomes(
 
 def test_freeze_rejects_missing_upstream_hash_or_non_f2_history(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="hash"):
+        _freeze_catalog(
+            tmp_path / "bad.json", replace(_policy(), detector_decision_sha256="")
+        )
+    with pytest.raises(ValueError, match="F2"):
+        freeze_stage_catalog(
+            "F3",
+            ("F2", "F3"),
+            _policy(),
+            tmp_path / "bad2.json",
+            contract=load_v8_contract(CONTRACT_PATH),
+            f3_evaluation_keys=_f3_evaluation_keys(),
+            portfolio_context_keys=_portfolio_context_keys(),
+            f2_hard_cohort_rows=_f2_hard_cohort_rows(),
+        )
+
+
+def test_official_catalog_freezes_population_and_hard_cohort_evidence(
+    tmp_path: Path,
+) -> None:
+    path = _freeze_catalog(tmp_path / "catalog.json")
+    payload = load_frozen_stage_catalog(path, load_v8_contract(CONTRACT_PATH))
+
+    assert payload["f3_evaluation_key_sha256"] == canonical_evaluation_key_sha256(
+        _f3_evaluation_keys()
+    )
+    assert payload["portfolio_context_key_sha256"] == canonical_evaluation_key_sha256(
+        _portfolio_context_keys()
+    )
+    hard = payload["hard_cohort_contract"]
+    assert hard["source_stage"] == "F2"
+    assert hard["quantile"] == 0.8
+    assert hard["source_key_sha256"] == canonical_evaluation_key_sha256(
+        _f2_hard_cohort_rows()
+    )
+    assert hard["source_row_count"] == 10
+    assert hard["nmae_loss"]["selected_row_count"] == 2
+    assert hard["ficr_loss"]["selected_row_count"] == 2
+    assert hard["tie_break"] == ["loss_desc", "forecast_kst_dtm_asc"]
+    assert payload["catalog_sha256"] == _canonical_catalog_sha(payload)
+
+
+def test_shared_key_hash_is_order_invariant_and_detects_key_tampering() -> None:
+    keys = _f3_evaluation_keys()
+    assert canonical_evaluation_key_sha256(keys) == canonical_evaluation_key_sha256(
+        keys.iloc[::-1]
+    )
+    tampered = keys.copy()
+    tampered.loc[0, "forecast_kst_dtm"] += pd.Timedelta(hours=1)
+    with pytest.raises(ValueError, match="duplicate"):
+        canonical_evaluation_key_sha256(tampered)
+
+
+def test_catalog_loader_rejects_payload_tampering(tmp_path: Path) -> None:
+    path = _freeze_catalog(tmp_path / "catalog.json")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["hard_cohort_contract"]["quantile"] = 0.9
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="canonical SHA"):
+        load_frozen_stage_catalog(path, load_v8_contract(CONTRACT_PATH))
+
+
+@pytest.mark.parametrize(
+    ("input_name", "mutation", "error"),
+    [
+        ("f3", "duplicate", "duplicate"),
+        ("f3", "capacity", "capacity"),
+        ("f3", "actual", "inference-safe"),
+        ("portfolio", "target", "G1/G2"),
+        ("portfolio", "capacity", "capacity"),
+        ("f2", "stage", "F2"),
+        ("f2", "nonofficial", "official"),
+        ("f2", "nonfinite", "finite"),
+    ],
+)
+def test_catalog_freeze_rejects_invalid_population_evidence(
+    input_name: str, mutation: str, error: str, tmp_path: Path
+) -> None:
+    f3 = _f3_evaluation_keys()
+    portfolio = _portfolio_context_keys()
+    f2 = _f2_hard_cohort_rows()
+    if input_name == "f3" and mutation == "duplicate":
+        f3 = pd.concat([f3, f3.iloc[[0]]], ignore_index=True)
+    elif input_name == "f3" and mutation == "capacity":
+        f3.loc[0, "capacity"] = 22_000.0
+    elif input_name == "f3" and mutation == "actual":
+        f3["actual"] = 1.0
+    elif input_name == "portfolio" and mutation == "target":
+        portfolio.loc[0, "target"] = "kpx_group_3"
+    elif input_name == "portfolio" and mutation == "capacity":
+        portfolio.loc[0, "capacity"] = 21_000.0
+    elif input_name == "f2" and mutation == "stage":
+        f2.loc[0, "fold_id"] = "F3"
+    elif input_name == "f2" and mutation == "nonofficial":
+        f2.loc[0, "actual"] = 1.0
+    elif input_name == "f2" and mutation == "nonfinite":
+        f2.loc[0, "anchor_prediction"] = np.inf
+    with pytest.raises(ValueError, match=error):
         freeze_stage_catalog(
             "F3",
             ("F2",),
-            replace(_policy(), detector_decision_sha256=""),
+            _policy(),
             tmp_path / "bad.json",
+            contract=load_v8_contract(CONTRACT_PATH),
+            f3_evaluation_keys=f3,
+            portfolio_context_keys=portfolio,
+            f2_hard_cohort_rows=f2,
         )
-    with pytest.raises(ValueError, match="F2"):
-        freeze_stage_catalog("F3", ("F2", "F3"), _policy(), tmp_path / "bad2.json")
 
 
 def test_closed_lifecycle_never_loads_f3_and_writes_canonical_empty_artifacts(
