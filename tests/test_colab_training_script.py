@@ -3,17 +3,131 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 import sys
+import tarfile
+from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_colab_launcher_makes_repository_modules_importable(monkeypatch) -> None:
+def _load_colab_train():
     script = ROOT / "scripts" / "colab_train.py"
-    monkeypatch.setattr(sys, "path", [entry for entry in sys.path if entry != str(ROOT)])
     spec = importlib.util.spec_from_file_location("seawind_colab_train", script)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def test_colab_launcher_makes_repository_modules_importable(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "path", [entry for entry in sys.path if entry != str(ROOT)])
+    module = _load_colab_train()
 
     assert str(ROOT) in module.sys.path
+
+
+def test_v7_payload_packages_configs_external_reports_and_dereferenced_anchors(
+    tmp_path, monkeypatch
+) -> None:
+    module = _load_colab_train()
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.setattr(module, "ROOT", root)
+    monkeypatch.setattr(module, "COLAB_DIR", root / ".colab")
+
+    for relative in module.REQUIRED_INPUTS:
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("required", encoding="utf-8")
+
+    (root / "config").mkdir()
+    (root / "config" / "legacy.json").write_text("{}", encoding="utf-8")
+    (root / "configs").mkdir()
+    (root / "configs" / "gbdt_v7_routing_catalog.json").write_text(
+        "{}", encoding="utf-8"
+    )
+    (root / "reports" / "analysis_runs").mkdir(parents=True)
+    (root / "reports" / "analysis_runs" / "phase0.json").write_text(
+        "{}", encoding="utf-8"
+    )
+    ensemble = root / "reports" / "artifacts" / "gbdt_weighted_ensemble_v3"
+    ensemble.mkdir(parents=True)
+    (ensemble / "oof_predictions.csv").write_text("ensemble", encoding="utf-8")
+
+    external_source = tmp_path / "teacher_blind_external"
+    external_source.mkdir()
+    (external_source / "gefs.csv").write_text("teacher-blind", encoding="utf-8")
+    forbidden = external_source / "open_meteo_history"
+    forbidden.mkdir()
+    (forbidden / "forbidden.csv").write_text("forbidden", encoding="utf-8")
+    external_link = root / "data" / "processed" / "api_checks" / "external_data"
+    external_link.parent.mkdir(parents=True)
+    external_link.symlink_to(external_source, target_is_directory=True)
+
+    anchor_source = tmp_path / "anchor"
+    anchor_source.mkdir()
+    anchor_dir = root / "open" / "lgb_spatial_l1_mixed_a225_b025_v3_models"
+    anchor_dir.mkdir()
+    for name, content in (
+        ("candidate_config.json", "anchor-config"),
+        ("oof_predictions.csv", "anchor-oof"),
+    ):
+        source = anchor_source / name
+        source.write_text(content, encoding="utf-8")
+        (anchor_dir / name).symlink_to(source)
+
+    payload = module.create_payload(
+        SimpleNamespace(include_existing_outputs=False, include_reports=True)
+    )
+
+    with tarfile.open(payload, "r:gz") as archive:
+        members = {member.name: member for member in archive.getmembers()}
+        names = set(members)
+        assert "SeaWind/config/legacy.json" in names
+        assert "SeaWind/configs/gbdt_v7_routing_catalog.json" in names
+        assert "SeaWind/data/processed/api_checks/external_data/gefs.csv" in names
+        assert "SeaWind/reports/analysis_runs/phase0.json" in names
+        assert not any("open_meteo" in name.lower() for name in names)
+        for name, content in (
+            (
+                "SeaWind/open/lgb_spatial_l1_mixed_a225_b025_v3_models/candidate_config.json",
+                b"anchor-config",
+            ),
+            (
+                "SeaWind/open/lgb_spatial_l1_mixed_a225_b025_v3_models/oof_predictions.csv",
+                b"anchor-oof",
+            ),
+        ):
+            assert members[name].isfile()
+            extracted = archive.extractfile(members[name])
+            assert extracted is not None and extracted.read() == content
+
+
+def test_remote_result_archive_includes_generated_v7_configs(tmp_path) -> None:
+    module = _load_colab_train()
+    config = {
+        "remote_result_chunk_dir": str(tmp_path / "chunks"),
+        "result_chunk_mb": 20,
+        "remote_result_manifest": str(tmp_path / "manifest.json"),
+    }
+    code = module.remote_runner_code(config).rsplit("\nmain()", maxsplit=1)[0]
+    namespace: dict[str, object] = {}
+    exec(compile(code, "remote_runner.py", "exec"), namespace)
+
+    workdir = tmp_path / "SeaWind"
+    (workdir / "configs").mkdir(parents=True)
+    (workdir / "configs" / "gbdt_v7_source_quality_contract.json").write_text(
+        "{}", encoding="utf-8"
+    )
+    (workdir / "configs" / "unrelated.json").write_text("{}", encoding="utf-8")
+    (workdir / "reports").mkdir()
+    (workdir / "reports" / "phase.json").write_text("{}", encoding="utf-8")
+    archive_path = tmp_path / "results.tar.gz"
+
+    namespace["build_result_archive"](workdir, archive_path)
+
+    with tarfile.open(archive_path, "r:gz") as archive:
+        names = set(archive.getnames())
+    assert "configs/gbdt_v7_source_quality_contract.json" in names
+    assert "configs/unrelated.json" not in names
+    assert "reports/phase.json" in names

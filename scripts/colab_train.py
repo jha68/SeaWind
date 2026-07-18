@@ -43,6 +43,16 @@ REQUIRED_INPUTS = [
     Path("open/test/ldaps_test.csv"),
     Path("open/sample_submission.csv"),
 ]
+V7_REQUIRED_INPUTS = [
+    Path("data/processed/api_checks/external_data"),
+    Path(
+        "open/lgb_spatial_l1_mixed_a225_b025_v3_models/candidate_config.json"
+    ),
+    Path(
+        "open/lgb_spatial_l1_mixed_a225_b025_v3_models/oof_predictions.csv"
+    ),
+    Path("reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv"),
+]
 
 
 def parse_args() -> argparse.Namespace:
@@ -126,7 +136,11 @@ def ensure_colab_cli() -> None:
 
 
 def ensure_required_inputs() -> None:
-    missing = [str(path) for path in REQUIRED_INPUTS if not (ROOT / path).exists()]
+    missing = [
+        str(path)
+        for path in [*REQUIRED_INPUTS, *V7_REQUIRED_INPUTS]
+        if not (ROOT / path).exists()
+    ]
     if missing:
         joined = "\n  - ".join(missing)
         raise SystemExit(f"Missing required training inputs:\n  - {joined}")
@@ -143,20 +157,45 @@ def should_exclude(path: Path) -> bool:
         ".ruff_cache",
         ".ipynb_checkpoints",
     }
-    return any(part in excluded_names for part in path.parts)
+    if any(part in excluded_names for part in path.parts):
+        return True
+    return any(_is_open_meteo_part(part) for part in path.parts)
+
+
+def _is_open_meteo_part(part: str) -> bool:
+    normalized = part.lower().replace("-", "_").replace(" ", "_")
+    return "open_meteo" in normalized or "openmeteo" in normalized
+
+
+def source_is_open_meteo(path: Path) -> bool:
+    """Reject forbidden data even when a safe-looking symlink points to it."""
+
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError:
+        resolved = path
+    return any(_is_open_meteo_part(part) for part in resolved.parts)
 
 
 def add_path(tar: tarfile.TarFile, path: Path, arcname: Path) -> None:
-    if not path.exists() or should_exclude(path.relative_to(ROOT)):
+    if (
+        not path.exists()
+        or should_exclude(path.relative_to(ROOT))
+        or source_is_open_meteo(path)
+    ):
         return
     if path.is_file():
-        tar.add(path, arcname=str(arcname))
+        tar.add(path, arcname=str(arcname), recursive=False)
         return
     for child in sorted(path.rglob("*")):
         rel = child.relative_to(ROOT)
-        if should_exclude(rel):
+        if should_exclude(rel) or source_is_open_meteo(child):
             continue
-        tar.add(child, arcname=str(Path("SeaWind") / rel))
+        tar.add(
+            child,
+            arcname=str(Path("SeaWind") / rel),
+            recursive=False,
+        )
 
 
 def create_payload(args: argparse.Namespace) -> Path:
@@ -166,15 +205,17 @@ def create_payload(args: argparse.Namespace) -> Path:
     stamp = time.strftime("%Y%m%d_%H%M%S")
     payload = payload_dir / f"seawind_payload_{stamp}.tar.gz"
 
-    with tarfile.open(payload, "w:gz") as tar:
+    with tarfile.open(payload, "w:gz", dereference=True) as tar:
         for file_path in sorted(ROOT.glob("*.py")):
             add_path(tar, file_path, Path("SeaWind") / file_path.name)
         for name in ["pyproject.toml", "README.md", "nixpacks.toml"]:
             add_path(tar, ROOT / name, Path("SeaWind") / name)
-        for name in ["src", "scripts", "config", "docs"]:
+        for name in ["src", "scripts", "config", "configs", "docs"]:
             add_path(tar, ROOT / name, Path("SeaWind") / name)
 
         for rel in REQUIRED_INPUTS:
+            add_path(tar, ROOT / rel, Path("SeaWind") / rel)
+        for rel in V7_REQUIRED_INPUTS:
             add_path(tar, ROOT / rel, Path("SeaWind") / rel)
         for rel in [Path("open/info.xlsx"), Path("open/data_description.md")]:
             add_path(tar, ROOT / rel, Path("SeaWind") / rel)
@@ -232,6 +273,9 @@ def remote_runner_code(config: dict[str, object]) -> str:
             archive_path.parent.mkdir(parents=True, exist_ok=True)
             with tarfile.open(archive_path, "w:gz") as tar:
                 add_tree(tar, workdir / "reports", Path("reports"))
+                configs_dir = workdir / "configs"
+                for path in sorted(configs_dir.glob("gbdt_v7*.json")):
+                    tar.add(path, arcname=str(Path("configs") / path.name))
                 open_dir = workdir / "open"
                 for path in sorted(open_dir.glob("*_submit.csv")):
                     tar.add(path, arcname=str(Path("open") / path.name))
