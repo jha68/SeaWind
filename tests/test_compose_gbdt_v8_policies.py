@@ -392,6 +392,126 @@ def test_catalog_freeze_rejects_invalid_population_evidence(
         )
 
 
+@pytest.mark.parametrize(
+    ("population", "timestamp", "error"),
+    [
+        ("f3", "2024-06-30 23:00", "frozen F3 calendar"),
+        ("f3", "2025-01-01 00:00", "frozen F3 calendar"),
+        ("portfolio", "2024-05-01 00:00", "frozen F3 calendar"),
+        ("portfolio", "2025-01-01 00:00", "frozen F3 calendar"),
+        ("f2", "2023-12-31 23:00", "frozen F2 calendar"),
+        ("f2", "2024-07-01 00:00", "frozen F2 calendar"),
+    ],
+)
+def test_catalog_freeze_rejects_relabelled_or_boundary_timestamp_rows(
+    population: str,
+    timestamp: str,
+    error: str,
+    tmp_path: Path,
+) -> None:
+    f3 = _f3_evaluation_keys()
+    portfolio = _portfolio_context_keys()
+    f2 = _f2_hard_cohort_rows()
+    if population == "f3":
+        f3.loc[0, "forecast_kst_dtm"] = pd.Timestamp(timestamp)
+    elif population == "portfolio":
+        portfolio.loc[0, "forecast_kst_dtm"] = pd.Timestamp(timestamp)
+    else:
+        f2.loc[0, "forecast_kst_dtm"] = pd.Timestamp(timestamp)
+    with pytest.raises(ValueError, match=error):
+        freeze_stage_catalog(
+            "F3",
+            ("F2",),
+            _policy(),
+            tmp_path / "bad-chronology.json",
+            contract=load_v8_contract(CONTRACT_PATH),
+            f3_evaluation_keys=f3,
+            portfolio_context_keys=portfolio,
+            f2_hard_cohort_rows=f2,
+        )
+
+
+@pytest.mark.parametrize("population", ["f3", "portfolio", "f2"])
+def test_catalog_freeze_rejects_nat_timestamps(
+    population: str, tmp_path: Path
+) -> None:
+    f3 = _f3_evaluation_keys()
+    portfolio = _portfolio_context_keys()
+    f2 = _f2_hard_cohort_rows()
+    target = {"f3": f3, "portfolio": portfolio, "f2": f2}[population]
+    target.loc[0, "forecast_kst_dtm"] = pd.NaT
+    with pytest.raises(ValueError, match="timestamp"):
+        freeze_stage_catalog(
+            "F3",
+            ("F2",),
+            _policy(),
+            tmp_path / "bad-nat.json",
+            contract=load_v8_contract(CONTRACT_PATH),
+            f3_evaluation_keys=f3,
+            portfolio_context_keys=portfolio,
+            f2_hard_cohort_rows=f2,
+        )
+
+
+@pytest.mark.parametrize("population", ["f3", "portfolio", "f2"])
+def test_catalog_freeze_rejects_timezone_aware_or_mismatched_timestamps(
+    population: str, tmp_path: Path
+) -> None:
+    f3 = _f3_evaluation_keys()
+    portfolio = _portfolio_context_keys()
+    f2 = _f2_hard_cohort_rows()
+    target = {"f3": f3, "portfolio": portfolio, "f2": f2}[population]
+    target["forecast_kst_dtm"] = pd.to_datetime(
+        target["forecast_kst_dtm"], utc=True
+    )
+    with pytest.raises(ValueError, match="timezone"):
+        freeze_stage_catalog(
+            "F3",
+            ("F2",),
+            _policy(),
+            tmp_path / "bad-timezone.json",
+            contract=load_v8_contract(CONTRACT_PATH),
+            f3_evaluation_keys=f3,
+            portfolio_context_keys=portfolio,
+            f2_hard_cohort_rows=f2,
+        )
+
+
+def test_catalog_freeze_accepts_exact_half_open_calendar_interior_boundaries(
+    tmp_path: Path,
+) -> None:
+    f3 = _f3_evaluation_keys().iloc[:2].copy()
+    f3["forecast_kst_dtm"] = pd.to_datetime(
+        ["2024-07-01 00:00", "2024-12-31 23:00"]
+    )
+    portfolio_rows = []
+    for target in ("kpx_group_1", "kpx_group_2"):
+        for timestamp in f3["forecast_kst_dtm"]:
+            portfolio_rows.append(
+                {
+                    "target": target,
+                    "fold_id": "F3",
+                    "forecast_kst_dtm": timestamp,
+                    "capacity": 21_600.0,
+                }
+            )
+    f2 = _f2_hard_cohort_rows().copy()
+    f2.loc[0, "forecast_kst_dtm"] = pd.Timestamp("2024-01-01 00:00")
+    f2.loc[1, "forecast_kst_dtm"] = pd.Timestamp("2024-06-30 23:00")
+
+    path = freeze_stage_catalog(
+        "F3",
+        ("F2",),
+        _policy(),
+        tmp_path / "valid-boundaries.json",
+        contract=load_v8_contract(CONTRACT_PATH),
+        f3_evaluation_keys=f3,
+        portfolio_context_keys=pd.DataFrame(portfolio_rows),
+        f2_hard_cohort_rows=f2,
+    )
+    assert path.exists()
+
+
 def test_closed_lifecycle_never_loads_f3_and_writes_canonical_empty_artifacts(
     tmp_path: Path,
 ) -> None:

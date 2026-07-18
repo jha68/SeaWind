@@ -18,6 +18,10 @@ from v8_selective_external_rescue import V8Contract, load_v8_contract
 
 
 KEY_COLUMNS = ["target", "fold_id", "forecast_kst_dtm"]
+F2_CONFIRMATION_HISTORY_START = pd.Timestamp("2024-01-01 00:00:00")
+F2_CONFIRMATION_HISTORY_END = pd.Timestamp("2024-07-01 00:00:00")
+F3_CONFIRMATION_START = pd.Timestamp("2024-07-01 00:00:00")
+F3_CONFIRMATION_END = pd.Timestamp("2025-01-01 00:00:00")
 POLICY_METRICS_COLUMNS = [
     "policy_id",
     "stage",
@@ -493,10 +497,34 @@ def _validated_inference_key_frame(
     if not np.array_equal(capacity.to_numpy(), expected_capacity.to_numpy()):
         raise ValueError(f"{label} capacity must match canonical target capacity")
     result["capacity"] = capacity
-    result["forecast_kst_dtm"] = pd.to_datetime(
-        result["forecast_kst_dtm"], errors="raise"
+    result["forecast_kst_dtm"] = _frozen_naive_timestamps(
+        result["forecast_kst_dtm"],
+        label=label,
+        start=F3_CONFIRMATION_START,
+        end=F3_CONFIRMATION_END,
+        calendar_label="frozen F3 calendar",
     )
     return result
+
+
+def _frozen_naive_timestamps(
+    values: pd.Series,
+    *,
+    label: str,
+    start: pd.Timestamp,
+    end: pd.Timestamp,
+    calendar_label: str,
+) -> pd.Series:
+    timestamps = pd.to_datetime(values, errors="raise")
+    if timestamps.isna().any():
+        raise ValueError(f"{label} timestamps must be populated")
+    if timestamps.dt.tz is not None:
+        raise ValueError(f"{label} timezone-aware timestamps are not allowed")
+    if timestamps.lt(start).any() or timestamps.ge(end).any():
+        raise ValueError(
+            f"{label} must satisfy {calendar_label} [{start}, {end})"
+        )
+    return timestamps
 
 
 def _validate_portfolio_alignment(
@@ -563,11 +591,18 @@ def _freeze_hard_cohort_contract(rows: pd.DataFrame) -> dict[str, Any]:
     if set(rows.columns) != set(required):
         raise ValueError(f"F2 hard-cohort rows must contain exactly {required}")
     result = rows.loc[:, required].copy()
-    source_key_sha256 = canonical_evaluation_key_sha256(result)
     if not result["target"].astype(str).eq("kpx_group_3").all():
         raise ValueError("F2 hard-cohort rows must contain G3 only")
     if not result["fold_id"].astype(str).eq("F2").all():
         raise ValueError("F2 hard-cohort rows must contain F2 only")
+    result["forecast_kst_dtm"] = _frozen_naive_timestamps(
+        result["forecast_kst_dtm"],
+        label="F2 hard-cohort rows",
+        start=F2_CONFIRMATION_HISTORY_START,
+        end=F2_CONFIRMATION_HISTORY_END,
+        calendar_label="frozen F2 calendar",
+    )
+    source_key_sha256 = canonical_evaluation_key_sha256(result)
     numeric_columns = ["capacity", "actual", "anchor_prediction"]
     numeric = result[numeric_columns].apply(pd.to_numeric, errors="raise").astype(float)
     if not np.isfinite(numeric.to_numpy()).all():
