@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import hashlib
-from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -15,13 +14,16 @@ from confirm_gbdt_v8_policy import (
     CONFIRMATION_MIGRATION_COLUMNS,
     confirmation_gate_from_recomputed_evidence,
     confirmation_decision,
-    f3_evaluation_key_sha256,
     recompute_trusted_confirmation_evidence,
     execute_phase4_confirmation,
     material_opposite,
     paired_day_block_bootstrap,
 )
-from compose_gbdt_v8_policies import PolicySpec, compose_policy_arms
+from compose_gbdt_v8_policies import (
+    PolicySpec,
+    compose_policy_arms,
+    freeze_stage_catalog,
+)
 from v8_selective_external_rescue import V8Contract, load_v8_contract
 
 
@@ -143,38 +145,68 @@ def _trusted_raw_arm_rows(contract: V8Contract) -> pd.DataFrame:
     return pd.concat(long_parts, ignore_index=True)
 
 
-def _canonical_catalog_sha(payload: dict[str, object]) -> str:
-    canonical = {key: value for key, value in payload.items() if key != "catalog_sha256"}
-    return hashlib.sha256(
-        json.dumps(
-            canonical,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
-    ).hexdigest()
+def _unchanged_portfolio_rows(raw: pd.DataFrame) -> pd.DataFrame:
+    timestamps = sorted(
+        raw.loc[raw["arm"].eq("A"), "forecast_kst_dtm"].unique()
+    )
+    rows = []
+    for target in ("kpx_group_1", "kpx_group_2"):
+        for timestamp in timestamps:
+            rows.append(
+                {
+                    "target": target,
+                    "fold_id": "F3",
+                    "forecast_kst_dtm": timestamp,
+                    "capacity": 21_600.0,
+                    "actual": 8_000.0,
+                    "anchor_prediction": 8_200.0,
+                    "stage": "F3",
+                    "stage_role": "heldout_confirmation",
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _f2_hard_cohort_rows() -> pd.DataFrame:
+    rows = []
+    for index in range(20):
+        actual = 5_000.0 + 200.0 * index
+        rows.append(
+            {
+                "target": "kpx_group_3",
+                "fold_id": "F2",
+                "forecast_kst_dtm": pd.Timestamp("2024-05-01")
+                + pd.Timedelta(hours=index),
+                "capacity": 21_000.0,
+                "actual": actual,
+                "anchor_prediction": min(actual + 100.0 * index, 21_000.0),
+            }
+        )
+    return pd.DataFrame(rows)
 
 
 def _write_trusted_catalog(
-    tmp_path: Path, raw: pd.DataFrame, contract: V8Contract
+    tmp_path: Path,
+    raw: pd.DataFrame,
+    portfolio: pd.DataFrame,
+    contract: V8Contract,
 ) -> tuple[Path, str]:
-    payload: dict[str, object] = {
-        "version": "gbdt_v8_f3_policy_catalog_v1",
-        "stage": "F3",
-        "history_folds": ["F2"],
-        "allowed_history_role": "F2_DETECTOR_VALID",
-        "policy_count": 1,
-        "f3_evaluation_key_sha256": f3_evaluation_key_sha256(
-            raw.loc[raw["arm"].eq("A")]
-        ),
-        "policy": asdict(_trusted_policy(contract)),
-    }
-    payload["catalog_sha256"] = _canonical_catalog_sha(payload)
     path = tmp_path / "gbdt_v8_f3_policy_catalog.json"
-    path.write_text(
-        json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
-        encoding="utf-8",
+    g3_keys = raw.loc[
+        raw["arm"].eq("A"), ["target", "fold_id", "forecast_kst_dtm", "capacity"]
+    ]
+    context_keys = portfolio[
+        ["target", "fold_id", "forecast_kst_dtm", "capacity"]
+    ]
+    freeze_stage_catalog(
+        "F3",
+        ("F2",),
+        _trusted_policy(contract),
+        path,
+        contract=contract,
+        f3_evaluation_keys=g3_keys,
+        portfolio_context_keys=context_keys,
+        f2_hard_cohort_rows=_f2_hard_cohort_rows(),
     )
     file_sha = hashlib.sha256(path.read_bytes()).hexdigest()
     return path, file_sha
@@ -182,16 +214,20 @@ def _write_trusted_catalog(
 
 def _trusted_confirmation_inputs(
     tmp_path: Path, contract: V8Contract
-) -> tuple[pd.DataFrame, Path, str, pd.DataFrame, pd.DataFrame]:
+) -> tuple[pd.DataFrame, pd.DataFrame, Path, str, pd.DataFrame, pd.DataFrame]:
     raw = _trusted_raw_arm_rows(contract)
-    catalog_path, catalog_file_sha = _write_trusted_catalog(tmp_path, raw, contract)
+    portfolio = _unchanged_portfolio_rows(raw)
+    catalog_path, catalog_file_sha = _write_trusted_catalog(
+        tmp_path, raw, portfolio, contract
+    )
     metrics, bootstrap = recompute_trusted_confirmation_evidence(
         raw,
+        portfolio,
         catalog_path,
         catalog_file_sha,
         contract,
     )
-    return raw, catalog_path, catalog_file_sha, metrics, bootstrap
+    return raw, portfolio, catalog_path, catalog_file_sha, metrics, bootstrap
 
 
 def test_public_confirmation_requires_raw_rows_and_trusted_catalog(
@@ -204,8 +240,8 @@ def test_public_confirmation_requires_raw_rows_and_trusted_catalog(
 def test_public_confirmation_rejects_same_forged_hash_in_all_aggregate_inputs(
     tmp_path: Path, contract: V8Contract
 ) -> None:
-    raw, catalog_path, file_sha, metrics, bootstrap = _trusted_confirmation_inputs(
-        tmp_path, contract
+    raw, portfolio, catalog_path, file_sha, metrics, bootstrap = (
+        _trusted_confirmation_inputs(tmp_path, contract)
     )
     metrics = metrics.assign(policy_hash="forged", frozen_policy_hash="forged")
     bootstrap = bootstrap.assign(policy_hash="forged")
@@ -216,6 +252,7 @@ def test_public_confirmation_rejects_same_forged_hash_in_all_aggregate_inputs(
             bootstrap,
             contract,
             raw_f3_arm_rows=raw,
+            unchanged_portfolio_rows=portfolio,
             frozen_catalog_path=catalog_path,
             trusted_catalog_file_sha256=file_sha,
         )
@@ -225,8 +262,8 @@ def test_public_confirmation_rejects_same_forged_hash_in_all_aggregate_inputs(
 def test_public_confirmation_recomputes_duplicate_and_arm_key_alignment(
     mutation: str, tmp_path: Path, contract: V8Contract
 ) -> None:
-    raw, catalog_path, file_sha, metrics, bootstrap = _trusted_confirmation_inputs(
-        tmp_path, contract
+    raw, portfolio, catalog_path, file_sha, metrics, bootstrap = (
+        _trusted_confirmation_inputs(tmp_path, contract)
     )
     if mutation == "duplicate":
         raw = pd.concat([raw, raw.loc[raw["arm"].eq("A")].iloc[[0]]], ignore_index=True)
@@ -239,6 +276,7 @@ def test_public_confirmation_recomputes_duplicate_and_arm_key_alignment(
             bootstrap,
             contract,
             raw_f3_arm_rows=raw,
+            unchanged_portfolio_rows=portfolio,
             frozen_catalog_path=catalog_path,
             trusted_catalog_file_sha256=file_sha,
         )
@@ -247,8 +285,8 @@ def test_public_confirmation_recomputes_duplicate_and_arm_key_alignment(
 def test_public_confirmation_rejects_raw_prediction_and_metric_mismatch(
     tmp_path: Path, contract: V8Contract
 ) -> None:
-    raw, catalog_path, file_sha, metrics, bootstrap = _trusted_confirmation_inputs(
-        tmp_path, contract
+    raw, portfolio, catalog_path, file_sha, metrics, bootstrap = (
+        _trusted_confirmation_inputs(tmp_path, contract)
     )
     forged_metrics = metrics.copy()
     forged_metrics.loc[
@@ -260,6 +298,7 @@ def test_public_confirmation_rejects_raw_prediction_and_metric_mismatch(
             bootstrap,
             contract,
             raw_f3_arm_rows=raw,
+            unchanged_portfolio_rows=portfolio,
             frozen_catalog_path=catalog_path,
             trusted_catalog_file_sha256=file_sha,
         )
@@ -275,6 +314,7 @@ def test_public_confirmation_rejects_raw_prediction_and_metric_mismatch(
             bootstrap,
             contract,
             raw_f3_arm_rows=raw,
+            unchanged_portfolio_rows=portfolio,
             frozen_catalog_path=catalog_path,
             trusted_catalog_file_sha256=file_sha,
         )
@@ -287,6 +327,7 @@ def test_public_confirmation_rejects_raw_prediction_and_metric_mismatch(
             bootstrap,
             contract,
             raw_f3_arm_rows=forged_raw,
+            unchanged_portfolio_rows=portfolio,
             frozen_catalog_path=catalog_path,
             trusted_catalog_file_sha256=file_sha,
         )
@@ -295,8 +336,8 @@ def test_public_confirmation_rejects_raw_prediction_and_metric_mismatch(
 def test_public_confirmation_rejects_catalog_payload_or_file_tampering(
     tmp_path: Path, contract: V8Contract
 ) -> None:
-    raw, catalog_path, file_sha, metrics, bootstrap = _trusted_confirmation_inputs(
-        tmp_path, contract
+    raw, portfolio, catalog_path, file_sha, metrics, bootstrap = (
+        _trusted_confirmation_inputs(tmp_path, contract)
     )
     payload = json.loads(catalog_path.read_text(encoding="utf-8"))
     payload["policy"]["weight"] = 0.10
@@ -308,6 +349,65 @@ def test_public_confirmation_rejects_catalog_payload_or_file_tampering(
             bootstrap,
             contract,
             raw_f3_arm_rows=raw,
+            unchanged_portfolio_rows=portfolio,
+            frozen_catalog_path=catalog_path,
+            trusted_catalog_file_sha256=file_sha,
+        )
+
+
+def test_official_task6_catalog_drives_full_portfolio_confirmation(
+    tmp_path: Path, contract: V8Contract
+) -> None:
+    raw, portfolio, catalog_path, file_sha, metrics, bootstrap = (
+        _trusted_confirmation_inputs(tmp_path, contract)
+    )
+
+    result = confirmation_decision(
+        metrics,
+        bootstrap,
+        contract,
+        raw_f3_arm_rows=raw,
+        unchanged_portfolio_rows=portfolio,
+        frozen_catalog_path=catalog_path,
+        trusted_catalog_file_sha256=file_sha,
+    )
+
+    assert result["status"] == "PASS_F3_CONFIRMATION"
+    assert result["raw_evidence_recomputed"] is True
+    assert metrics["g3_official_score_delta"].abs().gt(
+        metrics["official_score_delta"].abs()
+    ).all()
+    assert metrics["hard_cohort_source_stage"].eq("F2").all()
+
+
+def test_confirmation_rejects_noncanonical_g3_capacity_and_portfolio_context(
+    tmp_path: Path, contract: V8Contract
+) -> None:
+    raw, portfolio, catalog_path, file_sha, metrics, bootstrap = (
+        _trusted_confirmation_inputs(tmp_path, contract)
+    )
+    forged_capacity = raw.copy()
+    forged_capacity["capacity"] = 22_000.0
+    with pytest.raises(ValueError, match="canonical.*capacity"):
+        confirmation_decision(
+            metrics,
+            bootstrap,
+            contract,
+            raw_f3_arm_rows=forged_capacity,
+            unchanged_portfolio_rows=portfolio,
+            frozen_catalog_path=catalog_path,
+            trusted_catalog_file_sha256=file_sha,
+        )
+
+    mismatched_context = portfolio.copy()
+    mismatched_context.loc[0, "forecast_kst_dtm"] += pd.Timedelta(hours=1)
+    with pytest.raises(ValueError, match="portfolio.*key|aligned"):
+        confirmation_decision(
+            metrics,
+            bootstrap,
+            contract,
+            raw_f3_arm_rows=raw,
+            unchanged_portfolio_rows=mismatched_context,
             frozen_catalog_path=catalog_path,
             trusted_catalog_file_sha256=file_sha,
         )

@@ -14,7 +14,9 @@ import pandas as pd
 from compose_gbdt_v8_policies import (
     KEY_COLUMNS,
     PolicySpec,
+    canonical_evaluation_key_sha256,
     compose_policy_arms,
+    load_frozen_stage_catalog,
     paired_arm_metrics,
 )
 from metrics_gbdt_v5 import summarize_official_metrics
@@ -105,6 +107,8 @@ class FrozenF3PolicyCatalog:
     catalog_sha256: str
     file_sha256: str
     f3_evaluation_key_sha256: str
+    portfolio_context_key_sha256: str
+    hard_cohort_contract: Mapping[str, Any]
 
 
 def _single_non_null_string(values: pd.Series, name: str) -> str:
@@ -141,43 +145,8 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _canonical_catalog_sha256(payload: Mapping[str, object]) -> str:
-    canonical = {key: value for key, value in payload.items() if key != "catalog_sha256"}
-    return _canonical_sha256(canonical)
-
-
 def f3_evaluation_key_sha256(rows: pd.DataFrame) -> str:
-    missing = set(KEY_COLUMNS).difference(rows.columns)
-    if missing:
-        raise ValueError(f"F3 evidence keys are missing: {sorted(missing)}")
-    if rows.empty:
-        raise ValueError("F3 evidence keys must not be empty")
-    keys = rows.loc[:, KEY_COLUMNS].copy()
-    keys["forecast_kst_dtm"] = pd.to_datetime(
-        keys["forecast_kst_dtm"], errors="raise"
-    )
-    if keys.isna().any().any():
-        raise ValueError("F3 evidence keys must not contain missing values")
-    if keys.duplicated(KEY_COLUMNS).any():
-        raise ValueError("F3 evidence contains duplicate evaluation keys")
-    keys = keys.sort_values(KEY_COLUMNS, kind="stable").reset_index(drop=True)
-    records = [
-        {
-            "target": str(row.target),
-            "fold_id": str(row.fold_id),
-            "forecast_kst_dtm": pd.Timestamp(row.forecast_kst_dtm).isoformat(),
-        }
-        for row in keys.itertuples(index=False)
-    ]
-    return hashlib.sha256(
-        json.dumps(
-            records,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
-    ).hexdigest()
+    return canonical_evaluation_key_sha256(rows)
 
 
 def _load_frozen_f3_catalog(
@@ -191,37 +160,9 @@ def _load_frozen_f3_catalog(
     actual_file_sha = _file_sha256(path)
     if actual_file_sha != trusted_file_sha256:
         raise ValueError("frozen catalog file SHA-256 mismatch")
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    required = {
-        "version",
-        "stage",
-        "history_folds",
-        "allowed_history_role",
-        "policy_count",
-        "f3_evaluation_key_sha256",
-        "policy",
-        "catalog_sha256",
-    }
-    if type(payload) is not dict or set(payload) != required:
-        raise ValueError("frozen catalog payload schema mismatch")
-    if (
-        payload["version"] != "gbdt_v8_f3_policy_catalog_v1"
-        or payload["stage"] != "F3"
-        or payload["history_folds"] != ["F2"]
-        or payload["allowed_history_role"] != "F2_DETECTOR_VALID"
-        or type(payload["policy_count"]) is not int
-        or payload["policy_count"] != 1
-    ):
-        raise ValueError("frozen catalog chronology is invalid")
+    payload = load_frozen_stage_catalog(path, contract)
     supplied_catalog_sha = payload["catalog_sha256"]
-    if (
-        not isinstance(supplied_catalog_sha, str)
-        or supplied_catalog_sha != _canonical_catalog_sha256(payload)
-    ):
-        raise ValueError("frozen catalog canonical SHA-256 mismatch")
     key_sha = payload["f3_evaluation_key_sha256"]
-    if not isinstance(key_sha, str) or len(key_sha) != 64:
-        raise ValueError("frozen catalog F3 key fingerprint is invalid")
     policy_payload = payload["policy"]
     if type(policy_payload) is not dict:
         raise ValueError("frozen catalog policy payload must be an object")
@@ -246,6 +187,8 @@ def _load_frozen_f3_catalog(
         catalog_sha256=supplied_catalog_sha,
         file_sha256=actual_file_sha,
         f3_evaluation_key_sha256=key_sha,
+        portfolio_context_key_sha256=payload["portfolio_context_key_sha256"],
+        hard_cohort_contract=payload["hard_cohort_contract"],
     )
 
 
@@ -444,6 +387,14 @@ def _recompose_trusted_arm_rows(
         raise ValueError("trusted raw evidence must be held-out confirmation rows")
     if not raw_f3_arm_rows["target"].eq(contract.target).all():
         raise ValueError("trusted raw evidence target differs from V8 contract")
+    capacity_values = pd.to_numeric(
+        raw_f3_arm_rows["capacity"], errors="raise"
+    ).to_numpy(dtype=float)
+    expected_capacity = float(CAPACITY_KWH[contract.target])
+    if not np.isfinite(capacity_values).all() or not np.equal(
+        capacity_values, expected_capacity
+    ).all():
+        raise ValueError("trusted raw G3 capacity must match canonical target capacity")
 
     arms: dict[str, pd.DataFrame] = {}
     for arm in "ABCD":
@@ -491,6 +442,66 @@ def _recompose_trusted_arm_rows(
     return composed
 
 
+def _validated_unchanged_portfolio_rows(
+    rows: pd.DataFrame,
+    catalog: FrozenF3PolicyCatalog,
+    g3_rows: pd.DataFrame,
+) -> pd.DataFrame:
+    required = {
+        *KEY_COLUMNS,
+        "capacity",
+        "actual",
+        "anchor_prediction",
+        "stage",
+        "stage_role",
+    }
+    missing = required.difference(rows.columns)
+    if missing:
+        raise ValueError(f"unchanged portfolio rows are missing: {sorted(missing)}")
+    result = rows.loc[:, list(required)].copy()
+    result["forecast_kst_dtm"] = pd.to_datetime(
+        result["forecast_kst_dtm"], errors="raise"
+    )
+    if result.duplicated(KEY_COLUMNS).any():
+        raise ValueError("unchanged portfolio rows contain duplicate keys")
+    if set(result["target"].astype(str)) != {"kpx_group_1", "kpx_group_2"}:
+        raise ValueError("unchanged portfolio must contain exactly G1/G2")
+    if not result["stage"].eq("F3").all() or not result["stage_role"].eq(
+        "heldout_confirmation"
+    ).all():
+        raise ValueError("unchanged portfolio rows must be held-out F3 evidence")
+    numeric_columns = ["capacity", "actual", "anchor_prediction"]
+    numeric = result[numeric_columns].apply(pd.to_numeric, errors="raise").astype(float)
+    if not np.isfinite(numeric.to_numpy()).all():
+        raise ValueError("unchanged portfolio numeric values must be finite")
+    expected_capacity = result["target"].map(CAPACITY_KWH).to_numpy(dtype=float)
+    if not np.equal(numeric["capacity"].to_numpy(), expected_capacity).all():
+        raise ValueError("unchanged portfolio capacity must match canonical target capacity")
+    if (
+        (numeric["actual"] < 0.0).any()
+        or (numeric["actual"] > numeric["capacity"]).any()
+        or (numeric["anchor_prediction"] < 0.0).any()
+        or (numeric["anchor_prediction"] > numeric["capacity"]).any()
+    ):
+        raise ValueError("unchanged portfolio actual/prediction must be capacity bounded")
+    result[numeric_columns] = numeric
+    if (
+        canonical_evaluation_key_sha256(result)
+        != catalog.portfolio_context_key_sha256
+    ):
+        raise ValueError("unchanged portfolio key fingerprint differs from frozen catalog")
+    g3_timestamps = set(pd.to_datetime(g3_rows["forecast_kst_dtm"]))
+    for target in ("kpx_group_1", "kpx_group_2"):
+        observed = set(
+            result.loc[result["target"].eq(target), "forecast_kst_dtm"]
+        )
+        if observed != g3_timestamps:
+            raise ValueError("unchanged portfolio keys are not aligned to G3 F3 timestamps")
+    for arm in "ABCD":
+        result[f"prediction_{arm}"] = numeric["anchor_prediction"].to_numpy()
+    return result
+
+
 def _metric_delta(rows: pd.DataFrame, after: str, before: str) -> float:
     before_frame = rows[["target", "capacity", "actual", before]].rename(
         columns={before: "prediction"}
@@ -504,23 +515,29 @@ def _metric_delta(rows: pd.DataFrame, after: str, before: str) -> float:
     )
 
 
-def _worst_hard_cohort_delta(rows: pd.DataFrame) -> float:
+def _worst_hard_cohort_delta(
+    rows: pd.DataFrame,
+    hard_contract: Mapping[str, Any],
+) -> float:
     capacity = rows["capacity"].to_numpy(dtype=float)
     actual = rows["actual"].to_numpy(dtype=float)
     anchor = rows["prediction_A"].to_numpy(dtype=float)
     error = np.abs(anchor - actual) / capacity
     signed = (anchor - actual) / capacity
     official = actual >= 0.10 * capacity
-    official_error = pd.Series(error[official])
-    top20_cutoff = (
-        float(official_error.quantile(0.80)) if not official_error.empty else np.inf
+    nmae_threshold = float(hard_contract["nmae_loss"]["threshold"])
+    ficr_threshold = float(hard_contract["ficr_loss"]["threshold"])
+    anchor_price = np.select(
+        [error <= 0.06, error <= 0.08], [4.0, 3.0], default=0.0
     )
+    ficr_loss = actual * (4.0 - anchor_price)
     cohorts = (
         official & (signed > 0.08),
         official & (signed < -0.08),
         official & (error > 0.07) & (error <= 0.09),
         official & (error > 0.12),
-        official & (error >= top20_cutoff),
+        official & (error >= nmae_threshold),
+        official & (ficr_loss >= ficr_threshold),
     )
     deltas = [
         _metric_delta(rows.loc[mask], "prediction_D", "prediction_A")
@@ -532,6 +549,7 @@ def _worst_hard_cohort_delta(rows: pd.DataFrame) -> float:
 
 def recompute_trusted_confirmation_evidence(
     raw_f3_arm_rows: pd.DataFrame,
+    unchanged_portfolio_rows: pd.DataFrame,
     frozen_catalog_path: Path,
     trusted_catalog_file_sha256: str,
     contract: V8Contract,
@@ -539,14 +557,29 @@ def recompute_trusted_confirmation_evidence(
     catalog = _load_frozen_f3_catalog(
         frozen_catalog_path, trusted_catalog_file_sha256, contract
     )
-    rows = _recompose_trusted_arm_rows(raw_f3_arm_rows, catalog, contract)
-    paired = paired_arm_metrics(rows)
-    worst_hard = _worst_hard_cohort_delta(rows)
+    g3_rows = _recompose_trusted_arm_rows(raw_f3_arm_rows, catalog, contract)
+    unchanged = _validated_unchanged_portfolio_rows(
+        unchanged_portfolio_rows, catalog, g3_rows
+    )
+    unchanged["policy_id"] = catalog.policy.policy_id
+    unchanged["policy_hash"] = catalog.catalog_sha256
+    portfolio_rows = pd.concat(
+        [g3_rows, unchanged], ignore_index=True, sort=False
+    )
+    portfolio_paired = paired_arm_metrics(portfolio_rows)
+    g3_paired = paired_arm_metrics(g3_rows)
+    worst_hard = _worst_hard_cohort_delta(
+        g3_rows, catalog.hard_cohort_contract
+    )
     records: list[dict[str, object]] = []
     for contrast in ("D-A", "D-B"):
-        source = paired.loc[
-            paired["record_type"].eq("CONTRAST")
-            & paired["contrast"].eq(contrast)
+        source = portfolio_paired.loc[
+            portfolio_paired["record_type"].eq("CONTRAST")
+            & portfolio_paired["contrast"].eq(contrast)
+        ].iloc[0]
+        g3_source = g3_paired.loc[
+            g3_paired["record_type"].eq("CONTRAST")
+            & g3_paired["contrast"].eq(contrast)
         ].iloc[0]
         records.append(
             {
@@ -566,10 +599,26 @@ def recompute_trusted_confirmation_evidence(
                 "actual_weighted_migration_net": float(
                     source["ficr_migration_delta"]
                 ),
+                "g3_official_score_delta": float(
+                    g3_source["official_score_delta"]
+                ),
+                "g3_one_minus_nmae_delta": float(
+                    g3_source["one_minus_nmae_delta"]
+                ),
+                "g3_ficr_delta": float(g3_source["ficr_delta"]),
+                "hard_cohort_source_stage": str(
+                    catalog.hard_cohort_contract["source_stage"]
+                ),
+                "hard_cohort_nmae_threshold": float(
+                    catalog.hard_cohort_contract["nmae_loss"]["threshold"]
+                ),
+                "hard_cohort_ficr_threshold": float(
+                    catalog.hard_cohort_contract["ficr_loss"]["threshold"]
+                ),
             }
         )
     metrics = pd.DataFrame(records)
-    bootstrap_rows = rows[
+    bootstrap_rows = portfolio_rows[
         [
             "target",
             "forecast_kst_dtm",
@@ -580,8 +629,12 @@ def recompute_trusted_confirmation_evidence(
             "policy_hash",
         ]
     ].copy()
-    bootstrap_rows["prediction_b"] = rows["prediction_B"].to_numpy(dtype=float)
-    bootstrap_rows["prediction_d"] = rows["prediction_D"].to_numpy(dtype=float)
+    bootstrap_rows["prediction_b"] = portfolio_rows["prediction_B"].to_numpy(
+        dtype=float
+    )
+    bootstrap_rows["prediction_d"] = portfolio_rows["prediction_D"].to_numpy(
+        dtype=float
+    )
     bootstrap = paired_day_block_bootstrap(
         bootstrap_rows,
         repetitions=int(contract.bootstrap["repetitions"]),
@@ -605,6 +658,7 @@ def _assert_recomputed_metrics_match(
         "policy_hash",
         "frozen_policy_hash",
         "contrast",
+        "hard_cohort_source_stage",
     }
     for column in left.columns:
         if column in string_columns:
@@ -817,6 +871,7 @@ def confirmation_decision(
     contract: V8Contract,
     *,
     raw_f3_arm_rows: pd.DataFrame | None = None,
+    unchanged_portfolio_rows: pd.DataFrame | None = None,
     frozen_catalog_path: Path | None = None,
     trusted_catalog_file_sha256: str | None = None,
 ) -> dict[str, object]:
@@ -824,14 +879,16 @@ def confirmation_decision(
 
     if (
         raw_f3_arm_rows is None
+        or unchanged_portfolio_rows is None
         or frozen_catalog_path is None
         or trusted_catalog_file_sha256 is None
     ):
         raise ValueError(
-            "trusted raw F3 arm rows, frozen catalog, and independent file SHA are required"
+            "trusted raw F3 arm rows, unchanged portfolio rows, frozen catalog, and independent file SHA are required"
         )
     recomputed_metrics, recomputed_bootstrap = recompute_trusted_confirmation_evidence(
         raw_f3_arm_rows,
+        unchanged_portfolio_rows,
         frozen_catalog_path,
         trusted_catalog_file_sha256,
         contract,
@@ -844,6 +901,9 @@ def confirmation_decision(
     decision["trusted_catalog_file_sha256"] = trusted_catalog_file_sha256
     decision["raw_f3_evaluation_key_sha256"] = f3_evaluation_key_sha256(
         raw_f3_arm_rows.loc[raw_f3_arm_rows["arm"].eq("A")]
+    )
+    decision["unchanged_portfolio_key_sha256"] = canonical_evaluation_key_sha256(
+        unchanged_portfolio_rows
     )
     decision["raw_evidence_recomputed"] = True
     return decision
