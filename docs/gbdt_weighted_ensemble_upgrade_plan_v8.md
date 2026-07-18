@@ -177,33 +177,84 @@ error_gain <= -0.005 -> harmed_material
 - actual-weighted error gain
 - FiCR migration count와 actual-weighted migration value
 
-### 4.6 External-help labels
+### 4.6 External-help label namespaces
 
-FiCR와 nMAE label을 분리한다.
+Direct external forecast와 matched residual pair의 label을 섞지 않는다. 모든 label row에는 `help_label_source`를 저장한다.
 
-```text
-external_help_ficr = (
-    hard_primary
-    & (external_unit_price > anchor_unit_price)
-    & (error_gain_external_vs_anchor >= 0.005)
-)
+#### Phase 1A discovery labels
 
-external_help_nmae = (
-    hard_primary
-    & (error_gain_external_vs_anchor >= 0.005)
-)
-```
-
-다음 overlap도 별도 보고한다.
+기존 same-family direct model의 잠재력 screening 전용이다.
 
 ```text
-FiCR + nMAE 모두 개선
-FiCR만 개선
-nMAE만 개선
-둘 다 개선 없음 또는 악화
+discovery_help_vs_anchor_ficr_any = (
+    hard_primary
+    & (direct_external_unit_price > native_anchor_unit_price)
+)
+
+discovery_help_vs_anchor_nmae_material = (
+    hard_primary
+    & (
+        native_anchor_error_rate
+        - direct_external_error_rate
+        >= 0.005
+    )
+)
+
+help_label_source = direct_external_forecast
 ```
 
-Primary detector target은 `external_help_ficr`, secondary target은 `external_help_nmae`다.
+이 label은 external block screening에만 사용하며 deployment detector target이 될 수 없다.
+
+#### Phase 1B residual labels
+
+Matched base-only/external residual prediction으로 다시 만든다.
+
+```text
+residual_help_vs_anchor_ficr_any = (
+    hard_primary
+    & (external_residual_unit_price > anchor_unit_price)
+)
+
+residual_help_vs_anchor_nmae_material = (
+    hard_primary
+    & (
+        anchor_error_rate
+        - external_residual_error_rate
+        >= 0.005
+    )
+)
+
+incremental_external_help_vs_base_only_ficr_any = (
+    hard_primary
+    & (
+        external_residual_unit_price
+        > base_only_residual_unit_price
+    )
+)
+
+incremental_external_help_vs_base_only_nmae_material = (
+    hard_primary
+    & (
+        base_only_residual_error_rate
+        - external_residual_error_rate
+        >= 0.005
+    )
+)
+
+help_label_source = matched_external_residual
+```
+
+Primary detector target은 `incremental_external_help_vs_base_only_ficr_any`다. FiCR label에는 `0.005` error-gain 조건을 붙이지 않는다. 실제 발전량 가중 FiCR gain은 다음 continuous value로 학습·평가한다.
+
+```text
+incremental_ficr_gain_mass
+  = actual * (
+      external_residual_unit_price
+      - base_only_residual_unit_price
+    )
+```
+
+Secondary detector target은 `incremental_external_help_vs_base_only_nmae_material`이다. Direct/residual 및 FiCR/nMAE label overlap을 별도 보고한다.
 
 ## 5. Prediction·cross-fitting contract
 
@@ -270,12 +321,32 @@ Actual과 residual을 열기 전에 다음을 동결한다.
 - `0.005`, `0.010` error-gain threshold
 - candidate discovery pool과 최대 survivor `2개`
 - detector feature allowlist
+- direct discovery/residual/incremental label namespace·source contract
+- A/B/C/D arm schema와 `D-B`, `D-A` primary contrast
 - residual model objective·complexity·weighting
 - blend weight와 shift cap catalog
+- F2/F3 single-policy tie-break와 F3 accept/reject-only contract
 - promotion tolerance·hard-cohort·distribution guard
+- seed robustness의 material opposite threshold
 - Open-Meteo forbidden scan
 
 Teacher-blind config hash를 만든 뒤 Phase 0B의 actual-based audit가 이를 바꾸지 못하게 한다.
+
+다음 수치는 candidate 결과를 보기 전 contract에 고정한다.
+
+| 계약 | 동결값 |
+|---|---:|
+| nMAE material error gain | `0.005` |
+| strong error gain | `0.010` |
+| Phase 1 discovery positive | `100 rows`, `20 days` |
+| discovery oracle portfolio gain | `+0.0003` |
+| D-A promotion gain | `+0.0003` |
+| D-B incremental promotion gain | `+0.0002` |
+| availability flag capture-drop block | `0.10` |
+| opposite D-B portfolio delta | `-0.0002` |
+| opposite D-B FiCR delta | `-0.0004` |
+| opposite hard-cohort delta | `-0.0010` |
+| F3 policy count | `1` |
 
 ### 7.2 Integrity audit
 
@@ -316,7 +387,7 @@ native LGB vs ECMWF ENFO LGB
 native LGB vs ECMWF DET+ENFO LGB
 ```
 
-F1 hard row에서만 external-help prevalence, gain·harm, FiCR recovery mass와 oracle policy upper bound를 계산한다. F1 결과로 최대 2개 external block을 동결한다. F2/F3 결과를 보고 Phase 1 candidate를 추가할 수 없다.
+F1 hard row에서 `discovery_help_vs_anchor_*` prevalence, gain·harm, FiCR recovery mass와 oracle policy upper bound를 계산한다. F1 결과로 최대 2개 external block을 동결한다. F2/F3 결과를 보고 Phase 1 candidate를 추가할 수 없다.
 
 ### 8.2 Matched residual forecast runs
 
@@ -370,7 +441,7 @@ Oracle은 가능성 진단일 뿐 promotion evidence가 아니다.
 
 Phase 1A의 F1 discovery gate는 다음과 같다.
 
-- `external_help_ficr` positive `>=100 rows`와 `>=20 distinct days`
+- `discovery_help_vs_anchor_ficr_any` positive `>=100 rows`와 `>=20 distinct days`
 - mean error gain `>0`
 - actual-weighted FiCR migration net value `>0`
 - `improved_material_rate > harmed_material_rate`
@@ -383,6 +454,8 @@ Phase 1B의 첫 held-out F2 progression gate는 다음과 같다.
 - external incremental FiCR migration net value `>0`
 - material-help mass에서 `External - Base-only >0`
 
+Positive가 100행 또는 20일에 못 미치지만 oracle portfolio-equivalent gain이 `+0.0003` 이상이면 승격하지 않고 `INSUFFICIENT_FREQUENCY_HIGH_VALUE`로 기록한다. 희소 고가치 사건은 현재 V8 제출 정책이 아니라 다음 lineage의 descriptive evidence다.
+
 후보가 하나도 통과하지 못하면 `CLOSED_NO_ORACLE_EXTERNAL_BENEFIT`로 종료한다.
 
 ### 8.5 산출물
@@ -390,7 +463,8 @@ Phase 1B의 첫 held-out F2 progression gate는 다음과 같다.
 ```text
 reports/analysis_runs/gbdt_v8_hard_row_oracle_metrics.csv
 reports/analysis_runs/gbdt_v8_hard_row_oracle_migration.csv
-reports/analysis_runs/gbdt_v8_external_help_labels.parquet
+reports/analysis_runs/gbdt_v8_discovery_help_labels.parquet
+reports/analysis_runs/gbdt_v8_incremental_residual_help_labels.parquet
 reports/analysis_runs/gbdt_v8_paired_residual_metrics.csv
 configs/gbdt_v8_phase2_survivors.json
 ```
@@ -434,7 +508,10 @@ p_hard_any
 ```text
 gate_factorized
   = P(hard | native inference-safe X)
-  * P(external_help | hard, native + external inference-safe X)
+  * P(
+      incremental external help vs base-only
+      | hard, native + external inference-safe X
+    )
 ```
 
 `p_help`는 actual hard row에서 학습한다. Train/inference cohort shift를 보고한다.
@@ -442,11 +519,12 @@ gate_factorized
 #### Joint gate
 
 ```text
-use_external = hard_primary & external_help_ficr
+use_external
+  = incremental_external_help_vs_base_only_ficr_any
 gate_joint = P(use_external | native + external inference-safe X)
 ```
 
-두 확률의 calibration error가 곱해지는 factorized 구조와 희소 positive를 직접 학습하는 joint 구조를 F2/F3에서 비교한다.
+두 확률의 calibration error가 곱해지는 factorized 구조와 희소 positive를 직접 학습하는 joint 구조를 forward selection으로 비교한다. F1 evidence로 F2에 들어갈 detector/policy를 하나 고르고, F1+F2 evidence로 F3에 들어갈 detector/policy를 하나 고른다. F3에서 factorized와 joint를 동시 비교해 winner를 재선정하지 않는다.
 
 Conditional third control은 F1 inner-OOF predicted-hard cohort에서 `p_help`를 학습하는 구조다. F1에서 사전 opening gate를 통과한 경우에만 최대 1개 run을 열며, actual-hard/joint 결과를 본 뒤 F3에 임의 추가할 수 없다.
 
@@ -471,9 +549,21 @@ Shallow LightGBM은 leaves·depth·minimum leaf를 동결하고 inner-OOF calibr
 - external prediction minus native prediction
 - external–GFS 및 external–LDAPS vector distance
 - GEFS/ENFO spread
-- source availability와 lead time
+- `external_available_flag`
+- `fallback_cycle_flag`
+- bounded forecast-lead category
 
 SCADA actual state, actual output band, residual, error rate, FiCR class와 target-time observation은 금지한다.
+
+다음 metadata는 detector feature로 금지한다.
+
+- raw issue datetime
+- raw availability datetime
+- absolute calendar lead
+- source collection timestamp
+- provider file sequence처럼 기간 identity를 직접 나타내는 값
+
+Primary detector는 availability flag를 제외한 physical feature로 평가한다. Secondary ablation만 bounded availability flag를 추가한다. Availability-aware model만 detector gate를 통과하고 physical-only model은 통과하지 못하거나, flag 제거 시 top-10% incremental FiCR gain-mass capture가 `0.10` 이상 하락하면 `BLOCKED_AVAILABILITY_PATTERN_DEPENDENCE`로 닫는다.
 
 ### 9.6 Detector gate
 
@@ -482,9 +572,9 @@ Primary는 operational value이며 AUC 단독으로 승격하지 않는다.
 - mean ROC-AUC `>=0.65`
 - each held-out ROC-AUC `>=0.60`
 - each held-out PR-AUC lift `>=1.5`
-- top-10% actual-weighted external-help value capture `>=0.25`
+- top-10% actual-weighted `incremental_ficr_gain_mass` capture `>=0.25`
 - precision lift at 5%·10% coverage 기록, primary 10%
-- F2와 F3의 external-help capture 방향이 모두 양수
+- stage별로 사전 동결된 F2와 F3 policy의 external-help capture 방향이 모두 양수
 - Brier score·ECE와 gate probability distribution 기록
 - held-out label positive가 50행 미만이거나 10일 미만이면 `INSUFFICIENT_CONFIRMATORY_EVIDENCE`
 
@@ -498,6 +588,7 @@ reports/analysis_runs/gbdt_v8_detector_operating_points.csv
 reports/analysis_runs/gbdt_v8_detector_row_scores.parquet
 reports/analysis_runs/gbdt_v8_detector_calibration.csv
 reports/analysis_runs/gbdt_v8_common_condition_slices.csv
+reports/analysis_runs/gbdt_v8_availability_ablation.csv
 reports/analysis_runs/gbdt_v8_detector_decision.json
 ```
 
@@ -509,16 +600,34 @@ Deterministic policy: **최대 30개**
 
 ### 10.1 Prediction mechanisms
 
-동일 gate와 동일 held-out row에서 세 mechanism을 비교한다.
+External feature가 gate와 residual model 중 어디에서 기여했는지 분리하기 위해 동일 held-out row에서 네 arm을 비교한다.
 
 ```text
-A. Anchor no-op
-B. Matched base-only residual correction
-C. Matched external residual correction
-D. Direct external expert shift control
+A. Anchor
+
+B. Native-only gate
+   + Base-only residual
+   # gate와 residual 모두 external-free
+
+C. External-aware gate
+   + Base-only residual
+   # external gate contribution
+
+D. External-aware gate
+   + External residual
+   # full V8 policy
 ```
 
-Primary causal contrast는 `C - B`, deployment contrast는 `C - A`다. `D`는 external residual model이 아닌 기존 external expert 자체의 가치 진단용이다.
+효과는 다음으로 분해한다.
+
+```text
+External gate contribution     = C - B
+External residual contribution = D - C
+Total external contribution    = D - B
+Deployment improvement         = D - A
+```
+
+Primary causal contrast는 `D - B`, deployment contrast는 `D - A`다. Phase 1A direct external forecast는 discovery control일 뿐 Phase 3 promotion arm이 아니다.
 
 ### 10.2 Bounded correction
 
@@ -549,16 +658,19 @@ coverage budget = {0.05, 0.10, 0.20}
 
 모든 조합을 무차별 평가하지 않는다.
 
-1. `weight=0.10`, `max_shift_ratio=0.15`, `coverage=0.10` fixed control로 gate×mechanism을 screening한다.
-2. Earlier-history에서 통과한 최대 2개 policy만 weight×cap grid를 연다.
-3. F2용 catalog는 F1만, F3용 catalog는 F1+F2만 사용해 고정한다.
-4. F2/F3 결과를 본 뒤 새로운 threshold·weight·cap을 추가하면 별도 exploratory lineage다.
+1. `weight=0.10`, `max_shift_ratio=0.15`, `coverage=0.10` fixed control로 gate×arm을 screening한다.
+2. F1 결과만으로 F2 평가 policy를 최대 1개 선택한다.
+3. F1+F2 결과만으로 F3 평가 policy를 최대 1개 선택한다.
+4. External block·detector·arm·weight·cap·coverage의 tie-break 순서를 Phase 0에서 고정한다.
+5. F3는 frozen policy의 accept/reject만 수행한다. F3 결과로 component·weight·cap·coverage를 변경하거나 둘 중 더 높은 후보를 winner로 선택할 수 없다.
+6. 둘째 후보는 `EXPLORATORY_NEXT_LINEAGE`로 분리하며 V8 F3 winner 경쟁에 넣지 않는다.
+7. F2/F3 결과를 본 뒤 새로운 threshold·weight·cap을 추가하면 별도 exploratory lineage다.
 
 ### 10.3 Policy metrics
 
 - official total, 1-nMAE, FiCR
 - G3 score와 full portfolio score를 분리
-- `External - Base-only` incremental delta
+- `C-B`, `D-C`, `D-B`, `D-A` paired delta
 - hard_over/hard_under/near_8/severe/top20 cohort
 - actual-weighted FiCR migration matrix
 - correction coverage·magnitude·sign
@@ -572,7 +684,7 @@ coverage budget = {0.05, 0.10, 0.20}
 
 Detector confirmation: **최대 2개**
 
-Phase 3의 best paired configuration에 대해 second perturbation을 실행한다.
+F1+F2 history로 동결되어 F3에 단 한 번 적용된 single policy에 대해 second perturbation을 실행한다. 이 단계는 새 policy를 선택하는 confirmation이 아니라 frozen F3 policy의 seed·resampling robustness check다.
 
 ```text
 v8_g3_residual_base_only_confirm_seed20260718
@@ -591,20 +703,25 @@ v8_g3_residual_external_confirm_seed20260718
 모두 만족해야 한다.
 
 ```text
-pooled F2+F3 portfolio total delta vs anchor >= +0.0003
-pooled F2+F3 external incremental delta vs base-only >= +0.0002
-FiCR delta vs anchor > 0
-external incremental FiCR delta vs base-only > 0
+pooled F2+F3 D-A portfolio total delta >= +0.0003
+pooled F2+F3 D-B external incremental delta >= +0.0002
+D-A FiCR delta > 0
+D-B external incremental FiCR delta > 0
 1-nMAE delta vs anchor >= -0.0002
 F2 delta >= -0.0001
 F3 delta >= -0.0001
 worst frozen hard-cohort delta >= -0.002
-paired day-block bootstrap positive rate >= 0.70
-paired bootstrap 95% lower bound > 0
+paired day-block bootstrap D-B 95% lower bound > 0
 actual-weighted FiCR migration net value > 0
 ```
 
-두 seed/perturbation 중 하나라도 material하게 반대 방향이면 `HOLD_UNSTABLE_CONFIRMATION`이다.
+Bootstrap positive rate는 descriptive metric으로만 기록한다. 두 seed/perturbation 중 하나라도 다음 중 하나를 만족하면 `HOLD_UNSTABLE_CONFIRMATION`이다.
+
+```text
+D-B external incremental portfolio delta <= -0.0002
+OR D-B external incremental FiCR delta <= -0.0004
+OR worst frozen hard-cohort delta <= -0.0010
+```
 
 ### 산출물
 
@@ -626,7 +743,7 @@ Final detector refit: **1개**
 ```text
 G1 = exact V3 anchor
 G2 = exact V3 anchor
-G3 = V3 anchor + frozen conditional external correction
+G3 = V3 anchor + frozen arm D conditional external correction
 ```
 
 필수 proof:
@@ -665,6 +782,18 @@ OR abs(candidate_volume / anchor_volume - 1) > 0.05
 
 Low-base-rate route는 별도 absolute threshold를 사용한다. Warning/block 수치는 Phase 0 contract에 exact value로 고정한다.
 
+```text
+For OOF median coverage m >= 0.01:
+  warning if abs(test - m) > max(0.02, 2 * IQR)
+          OR coverage ratio outside [0.5, 2.0]
+  block   if abs(test - m) > max(0.05, 3 * IQR)
+          OR coverage ratio outside [1/3, 3]
+
+For m < 0.01:
+  warning if abs(test - m) > 0.02
+  block   if abs(test - m) > 0.05
+```
+
 ## 13. Phase 6 — Information-gain submissions and closeout
 
 신규 forecast 학습: **0개**
@@ -683,9 +812,9 @@ Low-base-rate route는 별도 absolute threshold를 사용한다. Warning/block 
 
 | 우선순위 | 제출 후보 | 변경점 | 얻는 정보 |
 |---:|---|---|---|
-| 1 | `v8_g3_conditional_external_primary` | G3 conditional external correction | V8 전체 정책의 public 재현성 |
-| 2 | `v8_g3_conditional_base_only_control` | 같은 gate·cap, external feature 제외 | 외부 데이터의 순수 public incremental value |
-| 3 | `v8_g3_external_always_on_control` | 같은 external candidate를 gate 없이 제한 혼합 | 조건 탐지 자체의 public 가치 |
+| 1 | `v8_g3_conditional_external_primary` | arm D: external-aware gate + external residual | V8 전체 정책의 public 재현성 |
+| 2 | `v8_g3_conditional_base_only_control` | arm B: native-only gate + base-only residual | external-free conditional correction 대비 `D-B` 총 external value |
+| 3 | `v8_g3_external_gate_base_residual_control` | arm C: external-aware gate + base-only residual | `C-B` gate 기여와 `D-C` residual 기여 분리 |
 
 각 제출은 G1/G2 exact parity와 changed-target proof를 가져야 한다. Local gate를 통과하지 못한 control은 정보가치만으로 제출하지 않는다. 자동 업로드는 금지한다.
 
@@ -693,8 +822,10 @@ Closeout status:
 
 ```text
 CLOSED_NO_ORACLE_EXTERNAL_BENEFIT
+INSUFFICIENT_FREQUENCY_HIGH_VALUE
 CLOSED_UNDETECTABLE_EXTERNAL_HELP
 CLOSED_NO_INCREMENTAL_EXTERNAL_GAIN
+BLOCKED_AVAILABILITY_PATTERN_DEPENDENCE
 HOLD_UNSTABLE_CONFIRMATION
 HOLD_TEST_DISTRIBUTION
 BLOCKED_PROVENANCE
@@ -707,8 +838,8 @@ READY_FOR_INFORMATION_SUBMISSION
 V8 primary objective는 다음 lexicographic rule이다.
 
 1. Leakage·provenance·integrity PASS
-2. `External conditional - Base-only conditional` incremental official score 양수
-3. V3 anchor 대비 pooled official total material 개선
+2. `D-B` total external incremental official score 양수
+3. `D-A` V3 anchor 대비 pooled official total material 개선
 4. FiCR actual-weighted migration net positive
 5. F2/F3 direction·bootstrap·hard cohort 안정성
 6. test gate coverage·volume guard PASS
@@ -725,6 +856,9 @@ Public leaderboard 결과는 fitted selection objective가 아니며, 승인된 
 - top20가 row-count quantile인지 확인
 - FiCR loss mass 단위와 actual weighting
 - error gain `0`, `0.005`, `0.010` boundary
+- `8.2% -> 7.9%` FiCR migration은 error gain `0.005` 미만이어도 FiCR-help positive
+- anchor `12%`, base-only `6%`, external `7%`인 행은 discovery-help positive일 수 있지만 incremental-help negative
+- `help_label_source` 값과 direct/residual namespace 분리
 - migration matrix delta와 직접 FiCR delta reconciliation
 - oracle gain cap monotonicity
 
@@ -733,20 +867,25 @@ Public leaderboard 결과는 fitted selection objective가 아니며, 승인된 
 - held-out label mutation이 held-out prediction을 바꾸지 않음
 - outer-valid actual 접근 시 fail
 - external-help label의 anchor/external prediction이 모두 OOF
+- direct discovery label을 deployment detector target으로 넣으면 fail
 - stopped probability와 family prediction이 fold-safe
 - detector inference frame에 actual/residual/error/FiCR class 열 없음
 - F2/F3 catalog가 allowed earlier-history만 사용
+- F3 catalog은 F1+F2에서 동결된 policy 정확히 1개이며 F3 metric으로 변경 불가
+- raw issue·availability datetime과 absolute lead feature 사용 시 fail
 
 ### Attribution tests
 
 - base-only와 external residual의 schema difference가 frozen external block과 availability 열뿐임
+- arm B의 gate와 residual schema에 external lineage가 하나도 없음
 - objective·hyperparameter·seed·weighting·row key exact parity
 - same-family native/external replay contract
-- `External - Base-only` metric이 동일 evaluation key에서 재계산됨
+- `C-B`, `D-C`, `D-B`, `D-A` metric이 동일 evaluation key에서 재계산되고 직접 score delta와 일치
 
 ### Policy·submission tests
 
 - correction cap과 capacity clipping 동시 적용
+- material-opposite exact boundary `-0.0002`, `-0.0004`, `-0.0010`
 - G1/G2 exact parity
 - G3 concrete change
 - `prediction == kpx_group_3`
