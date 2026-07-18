@@ -24,6 +24,7 @@ from train_gbdt_v8_detectors import (
     load_detector_catalog,
     native_detector_features,
     normalize_detector_targets,
+    resolve_detector_evidence,
     score_detector_operating_points,
     validate_detector_label_frame,
 )
@@ -156,7 +157,7 @@ def test_catalog_hash_rejects_any_post_freeze_mutation(tmp_path: Path) -> None:
 
 
 def _toy_detector_rows() -> pd.DataFrame:
-    return pd.DataFrame(
+    rows = pd.DataFrame(
         {
             "forecast_kst_dtm": pd.date_range("2024-05-01", periods=20, freq="h"),
             "x_native": np.linspace(-1.0, 1.0, 20),
@@ -170,6 +171,10 @@ def _toy_detector_rows() -> pd.DataFrame:
             "actual": np.arange(1, 21, dtype=float),
         }
     )
+    catalog = load_detector_catalog(CATALOG_PATH)
+    for index, feature in enumerate(catalog.external_primary_features):
+        rows[feature] = rows["x_native"] + index / 1000.0
+    return rows
 
 
 def test_operating_points_rank_all_rows_and_capture_positive_gain_only() -> None:
@@ -236,12 +241,13 @@ def test_availability_ablation_cannot_rescue_failing_primary() -> None:
 def test_joint_gate_fails_closed_on_single_class_training_target() -> None:
     rows = _toy_detector_rows()
     rows["incremental_external_help_vs_base_only_ficr_any"] = False
+    catalog = load_detector_catalog(CATALOG_PATH)
     spec = DetectorSpec(
         model_id="joint_logistic",
         structure="joint",
         estimator="logistic",
-        native_features=("x_native",),
-        external_features=("x_native", "x_external"),
+        native_features=catalog.native_features,
+        external_features=catalog.external_primary_features,
     )
 
     result = fit_joint_gate(rows.iloc[:15], rows.iloc[15:], spec)
@@ -253,12 +259,13 @@ def test_joint_gate_fails_closed_on_single_class_training_target() -> None:
 def test_factorized_gate_fails_closed_on_single_class_conditional_help() -> None:
     rows = _toy_detector_rows()
     rows.loc[rows["hard_primary"], "incremental_external_help_vs_base_only_ficr_any"] = True
+    catalog = load_detector_catalog(CATALOG_PATH)
     spec = DetectorSpec(
         model_id="factorized_logistic",
         structure="factorized",
         estimator="logistic",
-        native_features=("x_native",),
-        external_features=("x_native", "x_external"),
+        native_features=catalog.native_features,
+        external_features=catalog.external_primary_features,
     )
 
     result = fit_factorized_gate(rows.iloc[:15], rows.iloc[15:], spec)
@@ -272,12 +279,13 @@ def test_factorized_gate_fails_closed_on_single_class_conditional_help() -> None
 def test_fit_rejects_direct_discovery_or_teacher_target_columns() -> None:
     rows = _toy_detector_rows()
     rows["discovery_help_vs_anchor_ficr_any"] = False
+    catalog = load_detector_catalog(CATALOG_PATH)
     spec = DetectorSpec(
         model_id="joint_logistic",
         structure="joint",
         estimator="logistic",
-        native_features=("x_native",),
-        external_features=("x_native", "actual"),
+        native_features=catalog.native_features,
+        external_features=(*catalog.external_primary_features[:-1], "actual"),
     )
 
     with pytest.raises(ValueError, match="forbidden detector feature"):
@@ -334,16 +342,9 @@ def test_detector_input_fingerprint_changes_with_feature_value_not_row_order() -
 
 def test_evidence_floor_closes_selection_without_f3_and_is_metric_invariant() -> None:
     evidence = {
-        "selection_valid": {
-            "positive_rows": 26,
-            "positive_days": 13,
-            "passed": False,
-        },
-        "confirmation": {
-            "positive_rows": 54,
-            "positive_days": 36,
-            "passed": True,
-        },
+        "positive_rows": 26,
+        "positive_days": 13,
+        "passed": False,
     }
     metrics = pd.DataFrame(
         {
@@ -365,6 +366,80 @@ def test_evidence_floor_closes_selection_without_f3_and_is_metric_invariant() ->
     assert first["f3_prediction_state"] == (
         "NOT_RUN_INSUFFICIENT_CONFIRMATORY_EVIDENCE"
     )
+
+
+def test_f2_floor_failure_never_calls_confirmation_loader() -> None:
+    f2 = pd.DataFrame(
+        {
+            "forecast_kst_dtm": pd.date_range("2024-05-01", periods=40, freq="D"),
+            "incremental_external_help_vs_base_only_ficr_any": [True] * 26
+            + [False] * 14,
+        }
+    )
+
+    def forbidden_confirmation_loader() -> pd.DataFrame:
+        raise AssertionError("F3 labels must not be loaded on F2-floor failure")
+
+    evidence = resolve_detector_evidence(
+        f2,
+        confirmation_loader=forbidden_confirmation_loader,
+        minimum_rows=50,
+        minimum_days=10,
+    )
+
+    assert evidence["selection_valid"]["passed"] is False
+    assert evidence["confirmation"] == {
+        "state": "NOT_READ_F2_EVIDENCE_FLOOR_FAILED"
+    }
+
+
+@pytest.mark.parametrize("mutation", ["extra", "omitted", "reordered"])
+def test_detector_spec_requires_exact_ordered_catalog_allowlists(mutation: str) -> None:
+    rows = _toy_detector_rows()
+    catalog = load_detector_catalog(CATALOG_PATH)
+    native = catalog.native_features
+    external = catalog.external_primary_features
+    if mutation == "extra":
+        external = (*external, "benign_extra")
+        rows["benign_extra"] = 0.0
+    elif mutation == "omitted":
+        external = external[:-1]
+    else:
+        external = (*external[1:], external[0])
+    spec = DetectorSpec(
+        model_id="joint_logistic",
+        structure="joint",
+        estimator="logistic",
+        native_features=native,
+        external_features=external,
+    )
+
+    with pytest.raises(ValueError, match="exact ordered allowlist"):
+        fit_joint_gate(rows.iloc[:15], rows.iloc[15:], spec)
+
+
+@pytest.mark.parametrize("mutation", ["extra", "omitted", "reordered"])
+def test_native_detector_spec_rejects_safe_schema_drift(mutation: str) -> None:
+    rows = _toy_detector_rows()
+    catalog = load_detector_catalog(CATALOG_PATH)
+    native = catalog.native_features
+    if mutation == "extra":
+        native = (*native, "benign_native_extra")
+        rows["benign_native_extra"] = 0.0
+    elif mutation == "omitted":
+        native = native[:-1]
+    else:
+        native = (*native[1:], native[0])
+    spec = DetectorSpec(
+        model_id="factorized_logistic",
+        structure="factorized",
+        estimator="logistic",
+        native_features=native,
+        external_features=catalog.external_primary_features,
+    )
+
+    with pytest.raises(ValueError, match="exact ordered allowlist"):
+        fit_factorized_gate(rows.iloc[:15], rows.iloc[15:], spec)
 
 
 def test_assemble_detector_frame_uses_forward_predictions_and_exact_keys() -> None:

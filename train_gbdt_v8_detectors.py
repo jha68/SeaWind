@@ -198,6 +198,10 @@ def _validate_spec_features(spec: DetectorSpec) -> None:
     )
     _validate_feature_names(spec.native_features, catalog.forbidden_feature_tokens)
     _validate_feature_names(spec.external_features, catalog.forbidden_feature_tokens)
+    if spec.native_features != catalog.native_features:
+        raise ValueError("native detector features differ from exact ordered allowlist")
+    if spec.external_features != catalog.external_primary_features:
+        raise ValueError("external detector features differ from exact ordered allowlist")
 
 
 def _single_class_result(valid: pd.DataFrame, status: str) -> pd.DataFrame:
@@ -533,12 +537,12 @@ def detector_input_fingerprint(
 
 def detector_selection_decision(
     metrics: pd.DataFrame,
-    evidence: Mapping[str, Mapping[str, object]],
+    evidence: Mapping[str, object],
 ) -> dict[str, object]:
-    required_evidence = {"selection_valid", "confirmation"}
-    if set(evidence) != required_evidence:
-        raise ValueError("detector evidence floor must contain valid and confirmation")
-    if not all(bool(evidence[key].get("passed", False)) for key in required_evidence):
+    required = {"positive_rows", "positive_days", "passed"}
+    if not required.issubset(evidence):
+        raise ValueError("detector selection evidence must contain the F2 floor")
+    if not bool(evidence.get("passed", False)):
         return {
             "status": "INSUFFICIENT_CONFIRMATORY_EVIDENCE",
             "selected_detector": None,
@@ -572,6 +576,35 @@ def detector_selection_decision(
         "selected_detector": selected,
         "phase3_opened": True,
         "f3_prediction_state": "PENDING_SINGLE_FROZEN_APPLICATION",
+    }
+
+
+def resolve_detector_evidence(
+    f2_selection_valid: pd.DataFrame,
+    *,
+    confirmation_loader: object,
+    minimum_rows: int,
+    minimum_days: int,
+) -> dict[str, Mapping[str, object]]:
+    if not callable(confirmation_loader):
+        raise ValueError("confirmation loader must be callable")
+    f2 = detector_evidence_floor(
+        f2_selection_valid,
+        minimum_rows=minimum_rows,
+        minimum_days=minimum_days,
+    )
+    if not bool(f2["passed"]):
+        return {
+            "selection_valid": f2,
+            "confirmation": {
+                "state": "NOT_READ_F2_EVIDENCE_FLOOR_FAILED"
+            },
+        }
+    # F3 labels are not a prerequisite for F2 detector selection. They can be
+    # loaded only after exactly one F2 detector/policy is frozen and applied.
+    return {
+        "selection_valid": f2,
+        "confirmation": {"state": "PENDING_NOT_READ_BEFORE_F2_SELECTION"},
     }
 
 
@@ -979,10 +1012,14 @@ def _load_detector_frame(root: Path, catalog: DetectorCatalog) -> pd.DataFrame:
         raise ValueError("detector external physical lineage is invalid")
 
     labels = pd.read_parquet(
-        root / "reports" / "analysis_runs" / "gbdt_v8_incremental_residual_help_labels.parquet"
+        root / "reports" / "analysis_runs" / "gbdt_v8_incremental_residual_help_labels.parquet",
+        filters=[
+            ("candidate", "==", catalog.selected_external_candidate),
+            ("stage", "==", "F2"),
+        ],
     )
     labels = validate_detector_label_frame(
-        labels.loc[labels["candidate"].eq(catalog.selected_external_candidate)],
+        labels,
         selected_candidate=catalog.selected_external_candidate,
     )
     f2_labels = labels.loc[labels["stage"].eq("F2")].copy()
@@ -1023,25 +1060,36 @@ def run_detector_evaluation(root: Path) -> dict[str, object]:
         / "analysis_runs"
         / "gbdt_v8_incremental_residual_help_labels.parquet"
     )
-    all_labels = pd.read_parquet(labels_path)
-    selected_labels = validate_detector_label_frame(
-        all_labels.loc[
-            all_labels["candidate"].eq(catalog.selected_external_candidate)
+    all_labels = pd.read_parquet(
+        labels_path,
+        filters=[
+            ("candidate", "==", catalog.selected_external_candidate),
+            ("stage", "==", "F2"),
         ],
+    )
+    selected_labels = validate_detector_label_frame(
+        all_labels,
         selected_candidate=catalog.selected_external_candidate,
     )
     valid_labels = _stage_interval(selected_labels, catalog.selection_valid)
-    confirmation_labels = _stage_interval(selected_labels, catalog.confirmation)
     minimum_rows = int(catalog.gates["minimum_positive_rows"])
     minimum_days = int(catalog.gates["minimum_positive_days"])
-    evidence = {
-        "selection_valid": detector_evidence_floor(
-            valid_labels, minimum_rows=minimum_rows, minimum_days=minimum_days
-        ),
-        "confirmation": detector_evidence_floor(
-            confirmation_labels, minimum_rows=minimum_rows, minimum_days=minimum_days
-        ),
-    }
+
+    def load_confirmation_labels_after_f2_selection() -> pd.DataFrame:
+        return pd.read_parquet(
+            labels_path,
+            filters=[
+                ("candidate", "==", catalog.selected_external_candidate),
+                ("stage", "==", "F3"),
+            ],
+        )
+
+    evidence = resolve_detector_evidence(
+        valid_labels,
+        confirmation_loader=load_confirmation_labels_after_f2_selection,
+        minimum_rows=minimum_rows,
+        minimum_days=minimum_days,
+    )
 
     frame = _load_detector_frame(root, catalog)
     train = _stage_interval(frame, catalog.selection_train)
@@ -1141,7 +1189,9 @@ def run_detector_evaluation(root: Path) -> dict[str, object]:
                 "precision_lift_10pct": float(op10["precision_lift"]),
                 "gain_mass_capture_10pct": float(op10["gain_mass_capture"]),
                 "technical_gate_pass": technical,
-                "eligible": bool(technical and evidence["selection_valid"]["passed"]),
+                "eligible": bool(
+                    technical and evidence["selection_valid"]["passed"]
+                ),
             }
         )
 
@@ -1161,7 +1211,9 @@ def run_detector_evaluation(root: Path) -> dict[str, object]:
         )
     )
     metrics_frame = pd.DataFrame(metric_rows).sort_values("model_id", kind="stable")
-    selection = detector_selection_decision(metrics_frame, evidence)
+    selection = detector_selection_decision(
+        metrics_frame, evidence["selection_valid"]
+    )
     if selection["selected_detector"] is not None:
         raise ValueError("evidence floor was expected to fail before F3 refit")
 

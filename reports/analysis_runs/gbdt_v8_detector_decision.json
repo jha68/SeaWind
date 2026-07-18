@@ -5,10 +5,7 @@
   "detector_artifact_runs": 4,
   "evidence_floor": {
     "confirmation": {
-      "passed": true,
-      "population_rows": 4410,
-      "positive_days": 36,
-      "positive_rows": 54
+      "state": "NOT_READ_F2_EVIDENCE_FLOOR_FAILED"
     },
     "selection_valid": {
       "passed": false,

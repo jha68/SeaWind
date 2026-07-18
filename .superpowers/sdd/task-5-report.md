@@ -7,9 +7,10 @@
 The frozen four-family F2-D1 detector comparison completed, but the F2
 selection-valid population contained only 26 positive rows. The committed
 minimum is 50 rows and 10 distinct days. The 13-day condition passed, but the
-row floor did not, so no detector was selected and no F3 refit, prediction,
-metric, availability ablation, Phase 3 policy, FINAL artifact, test prediction,
-or submission artifact was created.
+row floor did not. The implementation therefore short-circuited before reading
+any F3 matched-label outcome, and no detector was selected. No F3 refit,
+prediction, metric, availability ablation, Phase 3 policy, FINAL artifact, test
+prediction, or submission artifact was created.
 
 ## Pre-outcome catalog freeze
 
@@ -50,13 +51,13 @@ label-integrity, input-fingerprint, evidence-floor, exact-key assembly, and
 calibration interfaces. Final focused Task 5 GREEN:
 
 ```text
-30 passed, 1 non-blocking sklearn/scipy OptimizeWarning
+37 passed, 1 non-blocking sklearn/scipy OptimizeWarning
 ```
 
 Combined V8 Task 1-5 focused GREEN:
 
 ```text
-128 passed, 1 non-blocking sklearn/scipy OptimizeWarning
+135 passed, 1 non-blocking sklearn/scipy OptimizeWarning
 ```
 
 `python -m py_compile train_gbdt_v8_detectors.py` also passed.
@@ -81,10 +82,12 @@ kept in the inference population as negative rows with zero gain mass.
 | Interval | Rows | Positive rows | Positive days | Floor |
 |---|---:|---:|---:|---|
 | F2-D1 valid | 1,464 | 26 | 13 | **FAIL** (`26 < 50`) |
-| F3 confirmation label inventory | 4,410 | 54 | 36 | PASS |
+| F3 confirmation | — | — | — | `NOT_READ_F2_EVIDENCE_FLOOR_FAILED` |
 
-The F3 count was used only for the pre-fit evidence-floor inventory. No F3
-feature, score, model, or outcome metric was used to select a detector.
+F3 matched-label outcomes were not loaded or counted. An injected loader guard
+test raises immediately if the F2-fail branch attempts to access them; the test
+passes. Detector selection depends only on the F2-D1 evidence floor and F2
+descriptive metrics.
 
 Final machine decision:
 
@@ -139,7 +142,7 @@ authorize a frozen deployment detector under the precommitted contract.
 | `reports/analysis_runs/gbdt_v8_detector_calibration.csv` | `c5a61f1d49c1ee7bca5751783da4ed2a5d6e8688632fe93b9559f07f0305b7bf` |
 | `reports/analysis_runs/gbdt_v8_common_condition_slices.csv` | `baeb8fe052a128023c9206fb10e55e274a2fb0ba6ffb0df393b6f1e313a5efd8` |
 | `reports/analysis_runs/gbdt_v8_availability_ablation.csv` | `7f0ebf77692deea2d3c49c878c3ab2d2eefcaaefac225ebc53ea43ddec061508` |
-| `reports/analysis_runs/gbdt_v8_detector_decision.json` | `0bf8104391a18ae47fbe90d160de9439ddd4ab328fa5fc7da13847fc9f451a59` |
+| `reports/analysis_runs/gbdt_v8_detector_decision.json` | `8174dc9fafea1614243e95e6de121be8987b6768c750d5833153b3bf6ab0cea6` |
 
 The common-condition and availability files contain explicit `NOT_RUN` rows,
 not fabricated evidence. No `_submit.csv` or sample-submission-shaped file was
