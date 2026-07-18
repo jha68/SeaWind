@@ -167,6 +167,15 @@ LINEAGE_COLUMNS = (
     "dtype",
 )
 ECMWF_SHARED_FEATURES = ("v6_ecmwf_available",)
+COMMON_BLOCKS = ("gefs_mean", "gefs_spread", "kma_safe")
+INTERACTION_HISTORY_FOLDS = {
+    "F2": "F1",
+    "F3": "F1|F2",
+    "FINAL": "F1|F2|F3",
+}
+INTERACTION_ECMWF_BLOCKS = frozenset(
+    {"ecmwf_det_g3", "ecmwf_enfo_g3", "ecmwf_thermo_g3"}
+)
 
 
 @dataclass(frozen=True)
@@ -360,6 +369,39 @@ def reconcile_source_scope(
         else base_available & result["feature_implemented_for_target"] & local_allowed
     )
     result["exclusion_reason"] = reasons
+    return result
+
+
+def interaction_fold_plan(
+    selection: pd.DataFrame,
+) -> dict[str, tuple[str, ...]]:
+    if not isinstance(selection, pd.DataFrame):
+        raise TypeError("selection must be a DataFrame")
+    required = {"evaluation_fold", "history_folds", "selected_block"}
+    missing = sorted(required.difference(selection.columns))
+    if missing:
+        raise ValueError(f"interaction selection is missing columns: {missing}")
+    if selection.empty:
+        raise ValueError("interaction selection must not be empty")
+    result: dict[str, tuple[str, ...]] = {}
+    for fold_id, expected_history in INTERACTION_HISTORY_FOLDS.items():
+        rows = selection.loc[selection["evaluation_fold"].eq(fold_id)]
+        if len(rows) != 1:
+            raise ValueError(
+                f"{fold_id} must have exactly one frozen interaction selection"
+            )
+        row = rows.iloc[0]
+        history = row["history_folds"]
+        if pd.isna(history) or str(history) != expected_history:
+            raise ValueError(
+                f"{fold_id} history_folds must equal {expected_history}"
+            )
+        block = row["selected_block"]
+        if pd.isna(block) or str(block) not in INTERACTION_ECMWF_BLOCKS:
+            raise ValueError(
+                f"{fold_id} selected ECMWF block is empty or unauthorized"
+            )
+        result[fold_id] = (*COMMON_BLOCKS, str(block))
     return result
 
 
@@ -567,6 +609,7 @@ def feature_lineage_rows(
 
 
 __all__ = [
+    "COMMON_BLOCKS",
     "G3ACandidate",
     "G3ACatalog",
     "build_g3a_bundle",
@@ -574,6 +617,7 @@ __all__ = [
     "clone_feature_bundle",
     "feature_lineage_rows",
     "fingerprint_bundle",
+    "interaction_fold_plan",
     "load_g3a_catalog",
     "reconcile_source_scope",
 ]

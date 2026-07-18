@@ -8,17 +8,120 @@ import pytest
 
 from features_gbdt_v2 import BaseFeatureFrames, FeatureBundle
 from g3_external_version_a import (
+    COMMON_BLOCKS,
     build_g3a_bundle,
     catalog_sha256,
     clone_feature_bundle,
     feature_lineage_rows,
     fingerprint_bundle,
+    interaction_fold_plan,
     load_g3a_catalog,
     reconcile_source_scope,
 )
 
 
 CATALOG_PATH = Path("configs/gbdt_g3_version_a_catalog.json")
+
+
+def _interaction_selection() -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "evaluation_fold": "F2",
+                "history_folds": "F1",
+                "selected_block": "ecmwf_det_g3",
+            },
+            {
+                "evaluation_fold": "F3",
+                "history_folds": "F1|F2",
+                "selected_block": "ecmwf_enfo_g3",
+            },
+            {
+                "evaluation_fold": "FINAL",
+                "history_folds": "F1|F2|F3",
+                "selected_block": "ecmwf_thermo_g3",
+            },
+        ]
+    )
+
+
+def test_interaction_uses_history_selected_block_per_fold() -> None:
+    assert COMMON_BLOCKS == ("gefs_mean", "gefs_spread", "kma_safe")
+
+    plan = interaction_fold_plan(_interaction_selection())
+
+    assert plan == {
+        "F2": (*COMMON_BLOCKS, "ecmwf_det_g3"),
+        "F3": (*COMMON_BLOCKS, "ecmwf_enfo_g3"),
+        "FINAL": (*COMMON_BLOCKS, "ecmwf_thermo_g3"),
+    }
+
+
+def test_interaction_rejects_empty_selection() -> None:
+    selection = pd.DataFrame(
+        columns=["evaluation_fold", "history_folds", "selected_block"]
+    )
+
+    with pytest.raises(ValueError, match="must not be empty"):
+        interaction_fold_plan(selection)
+
+
+@pytest.mark.parametrize("fold_id", ["F2", "F3", "FINAL"])
+def test_interaction_requires_exactly_one_row_per_stage(fold_id: str) -> None:
+    selection = _interaction_selection()
+    missing = selection.loc[selection["evaluation_fold"].ne(fold_id)]
+    duplicate = pd.concat(
+        [selection, selection.loc[selection["evaluation_fold"].eq(fold_id)]],
+        ignore_index=True,
+    )
+
+    with pytest.raises(ValueError, match=f"{fold_id}.*exactly one"):
+        interaction_fold_plan(missing)
+    with pytest.raises(ValueError, match=f"{fold_id}.*exactly one"):
+        interaction_fold_plan(duplicate)
+
+
+@pytest.mark.parametrize("selected_block", ["", "gefs_mean", "ecmwf_unknown_g3"])
+def test_interaction_rejects_empty_or_unauthorized_selected_block(
+    selected_block: str,
+) -> None:
+    selection = _interaction_selection()
+    selection.loc[selection["evaluation_fold"].eq("F2"), "selected_block"] = (
+        selected_block
+    )
+
+    with pytest.raises(ValueError, match="selected ECMWF block"):
+        interaction_fold_plan(selection)
+
+
+@pytest.mark.parametrize(
+    ("fold_id", "history_folds"),
+    [
+        ("F2", "F1|F2"),
+        ("F3", "F2|F1"),
+        ("FINAL", "F1|F2"),
+    ],
+)
+def test_interaction_rejects_history_fold_drift(
+    fold_id: str, history_folds: str
+) -> None:
+    selection = _interaction_selection()
+    selection.loc[selection["evaluation_fold"].eq(fold_id), "history_folds"] = (
+        history_folds
+    )
+
+    with pytest.raises(ValueError, match=f"{fold_id}.*history_folds"):
+        interaction_fold_plan(selection)
+
+
+def test_predefined_det_enfo_interaction_is_isolated() -> None:
+    candidate = load_g3a_catalog(CATALOG_PATH).by_run_id[
+        "g3a_lgb_both_ecmwf_det_enfo"
+    ]
+
+    assert candidate.blocks == ("ecmwf_det_g3", "ecmwf_enfo_g3")
+    assert "ecmwf_thermo_g3" not in candidate.blocks
+    assert "gefs_mean" not in candidate.blocks
 
 
 def _write_rehashed_catalog(tmp_path: Path, mutate) -> Path:
