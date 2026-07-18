@@ -480,7 +480,7 @@ def _require_local_source_eligibility(
         root
         / "reports"
         / "analysis_runs"
-        / "gbdt_g3_version_a_source_eligibility.csv"
+        / "gbdt_g3_version_a_source_scope.csv"
     )
     g3.sort_values("source_id").to_csv(path, index=False)
     return g3
@@ -563,7 +563,12 @@ def _train_g3_candidate(
         }
 
     from external_features_gbdt_v6 import load_contract
-    from features_gbdt_v2 import CAPACITY_KWH, build_feature_bundle, read_csv
+    from features_gbdt_v2 import (
+        CAPACITY_KWH,
+        TARGET_COLS,
+        build_feature_bundle,
+        read_csv,
+    )
     from g3_external_version_a import build_g3a_bundle, feature_lineage_rows
     from train_gbdt_backbone_v3 import (
         actual_model_objective,
@@ -596,7 +601,7 @@ def _train_g3_candidate(
     bundle = build_g3a_bundle(base_bundle, candidate, contract)
     lineage = feature_lineage_rows(bundle, candidate)
     spec = family_spec(candidate)
-    labels = base_bundle.base.train_df[["forecast_kst_dtm", G3_TARGET]].copy()
+    labels = base_bundle.base.train_df[["forecast_kst_dtm", *TARGET_COLS]].copy()
     labels["forecast_kst_dtm"] = pd.to_datetime(labels["forecast_kst_dtm"])
     x_train = select_feature_frame(bundle.x_train[G3_TARGET], spec.feature_family)
     x_test = coerce_numeric_frame(bundle.x_test[G3_TARGET].loc[:, x_train.columns])
@@ -727,7 +732,7 @@ def _train_g3_candidate(
             ["target", "fold_id", "forecast_kst_dtm"]
         )
         expected = expected_oof_keys(
-            base_bundle.base.train_df[["forecast_kst_dtm", G3_TARGET]]
+            labels
         )
         expected = expected.loc[expected["target"].eq(G3_TARGET)].reset_index(
             drop=True
