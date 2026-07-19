@@ -5,6 +5,7 @@ import shutil
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -22,6 +23,7 @@ from train_gbdt_v9 import (
     fit_row_masks,
     train_v9_candidate,
     train_v9_fold,
+    train_v9_stage,
     v9_lgb_spec,
 )
 
@@ -732,3 +734,60 @@ def test_candidate_artifact_is_a_frozen_fold_collection() -> None:
 
     with pytest.raises(Exception):
         artifact.folds += ()
+
+
+def test_train_v9_stage_validates_surface_before_any_candidate_training(
+    tmp_path: Path,
+) -> None:
+    import train_gbdt_v9 as trainer
+
+    decision = {"selected_candidate_id": "C0"}
+    with patch.object(
+        trainer,
+        "validate_surface_authorization",
+        side_effect=PermissionError("surface denied"),
+    ) as authorize, patch.object(trainer, "train_v9_candidate") as train:
+        with pytest.raises(PermissionError, match="surface denied"):
+            train_v9_stage(
+                ["C2"], ["F1"], decision, ROOT, tmp_path
+            )
+        authorize.assert_called_once()
+        train.assert_not_called()
+
+
+def test_train_v9_stage_dispatches_cumulative_candidates_on_frozen_surface(
+    tmp_path: Path,
+) -> None:
+    import train_gbdt_v9 as trainer
+
+    decision = {"selected_candidate_id": "C1"}
+    artifacts = [
+        CandidateArtifact("C2", "v9_lgb_kma_compact", ()),
+        CandidateArtifact("C3", "v9_lgb_kma_gefs", ()),
+    ]
+    with patch.object(
+        trainer,
+        "validate_surface_authorization",
+        return_value={"selected_candidate_id": "C1"},
+    ), patch.object(trainer, "train_v9_candidate", side_effect=artifacts) as train:
+        result = train_v9_stage(
+            ["C2", "C3"], ["F1"], decision, ROOT, tmp_path
+        )
+
+    assert result == artifacts
+    assert [call.args[:2] for call in train.call_args_list] == [
+        ("C2", ("F1",)),
+        ("C3", ("F1",)),
+    ]
+    assert all(
+        call.kwargs["surface_decision"] is decision for call in train.call_args_list
+    )
+
+
+def test_train_v9_stage_allows_only_one_forward_candidate_after_f1(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="single forward-selected"):
+        train_v9_stage(
+            ["C2", "C3"], ["F2"], {"selected_candidate_id": "C0"}, ROOT, tmp_path
+        )

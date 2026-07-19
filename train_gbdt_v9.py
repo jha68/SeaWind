@@ -64,6 +64,13 @@ TASK4_CANDIDATES = {
     "C0": "v9_lgb_native_replay",
     "C1": "v9_lgb_official_only_control",
 }
+TASK5_CANDIDATES = {
+    "C2": "v9_lgb_kma_compact",
+    "C3": "v9_lgb_kma_gefs",
+    "C4": "v9_lgb_full_source",
+    "C5": "v9_lgb_full_interaction",
+}
+DIRECT_CANDIDATES = {**TASK4_CANDIDATES, **TASK5_CANDIDATES}
 FOLD_PARTITIONS = ("F1", "F2", "F3")
 SURFACE_RUN_IDS = TASK4_CANDIDATES
 V9_REPLAY_LIMITS = {
@@ -164,6 +171,32 @@ def _candidate_identity(
     return identity
 
 
+def _direct_candidate_identity(
+    candidate: V9Candidate | Mapping[str, Any] | str,
+) -> tuple[str, str]:
+    if isinstance(candidate, V9Candidate):
+        identity = candidate.candidate_id, candidate.run_id
+    elif isinstance(candidate, Mapping):
+        identity = str(candidate.get("candidate_id", "")), str(
+            candidate.get("run_id", "")
+        )
+    elif isinstance(candidate, str):
+        if candidate in DIRECT_CANDIDATES:
+            identity = candidate, DIRECT_CANDIDATES[candidate]
+        else:
+            matches = [
+                (candidate_id, run_id)
+                for candidate_id, run_id in DIRECT_CANDIDATES.items()
+                if run_id == candidate
+            ]
+            identity = matches[0] if len(matches) == 1 else ("", "")
+    else:
+        identity = "", ""
+    if DIRECT_CANDIDATES.get(identity[0]) != identity[1]:
+        raise ValueError("V9 direct training supports only frozen C0-C5 candidates")
+    return identity
+
+
 def v9_lgb_spec(
     candidate: V9Candidate | Mapping[str, Any] | str,
     seed: int = 42,
@@ -178,6 +211,36 @@ def v9_lgb_spec(
             if candidate_id == "C0"
             else "GBDT V9 official-only fit-row control"
         ),
+        family="lightgbm",
+        objective="regression_l1",
+        feature_family="spatial_full_hardened",
+        max_estimators=1400,
+        learning_rate=0.035,
+        policy=WeightPolicy(kind="mixed", alpha=2.25, beta=0.25),
+        reference_run_id=None,
+        regularization_profile="default",
+        clip_policy="capacity",
+        seed=seed,
+    )
+
+
+def _v9_direct_lgb_spec(
+    candidate: V9Candidate | Mapping[str, Any] | str,
+    seed: int = 42,
+) -> V9LGBSpec:
+    candidate_id, run_id = _direct_candidate_identity(candidate)
+    if candidate_id in TASK4_CANDIDATES:
+        return v9_lgb_spec(candidate, seed=seed)
+    if type(seed) is not int or seed < 0:
+        raise ValueError("V9 LightGBM seed must be a nonnegative integer")
+    return V9LGBSpec(
+        run_id=run_id,
+        run_name={
+            "C2": "GBDT V9 compact KMA fusion",
+            "C3": "GBDT V9 compact KMA and GEFS fusion",
+            "C4": "GBDT V9 full target-scoped source fusion",
+            "C5": "GBDT V9 full multi-source interaction fusion",
+        }[candidate_id],
         family="lightgbm",
         objective="regression_l1",
         feature_family="spatial_full_hardened",
@@ -373,10 +436,10 @@ def _validate_candidate(
     candidate: V9Candidate | Mapping[str, Any] | str,
     gate: _TrainingGate,
 ) -> V9Candidate:
-    candidate_id, run_id = _candidate_identity(candidate)
+    candidate_id, run_id = _direct_candidate_identity(candidate)
     frozen = gate.catalog.by_id(candidate_id)
-    if frozen.run_id != run_id or TASK4_CANDIDATES.get(candidate_id) != run_id:
-        raise ValueError("C0/C1 candidate differs from the frozen catalog")
+    if frozen.run_id != run_id or DIRECT_CANDIDATES.get(candidate_id) != run_id:
+        raise ValueError("C0-C5 candidate differs from the frozen catalog")
     return frozen
 
 
@@ -417,6 +480,36 @@ def _current_training_labels(root: Path) -> pd.DataFrame:
         labels[FORECAST_TIME_COLUMN], errors="raise"
     )
     return labels
+
+
+def _load_external_source_frames(root: Path) -> dict[str, pd.DataFrame]:
+    inventory_path = Path(root) / "reports/analysis_runs/gbdt_v9_source_inventory.csv"
+    try:
+        inventory = pd.read_csv(inventory_path, encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
+        raise ValueError(f"invalid V9 source inventory: {inventory_path}") from error
+    required = {"source_id", "wide_path", "model_scope_state"}
+    if not required.issubset(inventory.columns):
+        raise ValueError("V9 source inventory lacks source path/scope evidence")
+    frames: dict[str, pd.DataFrame] = {}
+    for source_id in ("kma_safe", "gefs", "ecmwf_det"):
+        eligible = inventory.loc[
+            inventory["source_id"].eq(source_id)
+            & inventory["model_scope_state"].eq("MODEL_ELIGIBLE")
+        ]
+        paths = tuple(dict.fromkeys(eligible["wide_path"].dropna().astype(str)))
+        if len(paths) != 1:
+            raise ValueError(f"{source_id} lacks one frozen model-eligible wide path")
+        path = Path(paths[0])
+        if not path.is_absolute():
+            path = Path(root) / path
+        _reject_symlink_components(path, f"{source_id} source frame")
+        try:
+            frame = pd.read_csv(path, encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
+            raise ValueError(f"invalid {source_id} source frame: {path}") from error
+        frames[source_id] = frame
+    return frames
 
 
 def _oof_content_identity(frame: pd.DataFrame) -> str:
@@ -1021,14 +1114,20 @@ def train_v9_fold(
     partition = frozen_fold.fold_id.rsplit("-", 1)[-1]
     if partition not in FOLD_PARTITIONS:
         raise ValueError("fold ID must end in F1, F2, or F3")
-    if partition != "F1":
+    surface_candidate = frozen_candidate
+    if frozen_candidate.candidate_id in TASK5_CANDIDATES or partition != "F1":
         if surface_decision is None:
             raise PermissionError(
-                "non-F1 fold training requires a frozen surface authorization"
+                "source/future fold training requires a frozen surface authorization"
             )
+        surface_payload = _surface_payload(surface_decision)
+        selected_surface_id = str(surface_payload.get("selected_candidate_id", ""))
+        if frozen_candidate.candidate_id in TASK4_CANDIDATES:
+            selected_surface_id = frozen_candidate.candidate_id
         validate_surface_authorization(
-            surface_decision, frozen_candidate.candidate_id, root=Path(root)
+            surface_decision, selected_surface_id, root=Path(root)
         )
+        surface_candidate = gate.catalog.by_id(selected_surface_id)
     schema = _validate_bundle_schema(bundle, frozen_candidate, target, gate)
     destination = _artifact_dir(
         output_root, frozen_candidate.run_id, frozen_fold.fold_id, target
@@ -1042,7 +1141,7 @@ def train_v9_fold(
         labels[FORECAST_TIME_COLUMN], errors="raise"
     )
     train_mask, valid_mask = fit_row_masks(
-        labels, frozen_fold, target, frozen_candidate
+        labels, frozen_fold, target, surface_candidate
     )
     if not train_mask.any() or not valid_mask.any():
         raise ValueError(f"{target}/{frozen_fold.fold_id} has an empty fit/valid partition")
@@ -1052,7 +1151,7 @@ def train_v9_fold(
     x_valid = coerce_numeric_frame(x_train.loc[valid_mask, selected_columns])
     y_fit = pd.to_numeric(labels.loc[train_mask, target], errors="raise")
     y_valid = pd.to_numeric(labels.loc[valid_mask, target], errors="raise")
-    spec = v9_lgb_spec(frozen_candidate, seed=seed)
+    spec = _v9_direct_lgb_spec(frozen_candidate, seed=seed)
     fit_weights, valid_weights, normalization = fit_weights_fn(
         y_fit, y_valid, target, spec.policy
     )
@@ -1247,17 +1346,30 @@ def train_v9_candidate(
         raise PermissionError("final refit is forbidden before promotion authorization")
     gate = _load_training_gate(Path(root))
     candidate = _validate_candidate(candidate_id, gate)
-    if any(partition != "F1" for partition in partitions):
+    if candidate.candidate_id in TASK5_CANDIDATES or any(
+        partition != "F1" for partition in partitions
+    ):
         if surface_decision is None:
             raise PermissionError(
-                "non-F1 training requires a frozen surface authorization"
+                "source/future training requires a frozen surface authorization"
             )
+        surface_payload = _surface_payload(surface_decision)
+        selected_surface_id = str(surface_payload.get("selected_candidate_id", ""))
+        if candidate.candidate_id in TASK4_CANDIDATES:
+            selected_surface_id = candidate.candidate_id
         validate_surface_authorization(
-            surface_decision, candidate.candidate_id, root=Path(root)
+            surface_decision, selected_surface_id, root=Path(root)
         )
     if bundle is None:
         native = build_feature_bundle(Path(root) / "open")
-        bundle = build_v9_bundle(native, candidate, {}, gate.source_manifest)
+        source_frames = (
+            _load_external_source_frames(Path(root))
+            if candidate.candidate_id in TASK5_CANDIDATES
+            else {}
+        )
+        bundle = build_v9_bundle(
+            native, candidate, source_frames, gate.source_manifest
+        )
     selected_folds = [
         fold
         for fold in rolling_fold_definitions()
@@ -1292,6 +1404,53 @@ def train_v9_candidate(
         folds=artifacts,
         final_refit=False,
     )
+
+
+def train_v9_stage(
+    candidate_ids: Sequence[str],
+    fold_ids: Sequence[str],
+    selected_surface: Mapping[str, Any] | Path,
+    root: Path,
+    output_root: Path,
+) -> list[CandidateArtifact]:
+    """Train an explicit cumulative stage after validating the frozen surface."""
+
+    partitions = _normalize_partitions(fold_ids)
+    if isinstance(candidate_ids, (str, bytes)) or not isinstance(
+        candidate_ids, Sequence
+    ) or not candidate_ids:
+        raise ValueError("stage training requires explicit candidate IDs")
+    normalized_candidates = tuple(map(str, candidate_ids))
+    if len(normalized_candidates) != len(set(normalized_candidates)) or any(
+        candidate_id not in TASK5_CANDIDATES
+        for candidate_id in normalized_candidates
+    ):
+        raise ValueError("stage training accepts unique frozen C2-C5 candidates")
+    if any(stage != "F1" for stage in partitions) and len(
+        normalized_candidates
+    ) != 1:
+        raise ValueError("F2/F3 training requires a single forward-selected candidate")
+    if isinstance(selected_surface, Mapping):
+        selected_surface_id = str(selected_surface.get("selected_candidate_id", ""))
+    else:
+        selected_surface_id = str(
+            _surface_payload(Path(selected_surface)).get("selected_candidate_id", "")
+        )
+    if selected_surface_id not in TASK4_CANDIDATES:
+        raise ValueError("selected surface must identify frozen C0 or C1")
+    validate_surface_authorization(
+        selected_surface, selected_surface_id, root=Path(root)
+    )
+    return [
+        train_v9_candidate(
+            candidate_id,
+            partitions,
+            root=Path(root),
+            output_root=Path(output_root),
+            surface_decision=selected_surface,
+        )
+        for candidate_id in normalized_candidates
+    ]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1351,6 +1510,7 @@ __all__ = [
     "resolve_frozen_fold",
     "train_v9_candidate",
     "train_v9_fold",
+    "train_v9_stage",
     "validate_surface_authorization",
     "v9_lgb_spec",
 ]

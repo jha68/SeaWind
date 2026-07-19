@@ -8,18 +8,264 @@ import pandas as pd
 import pytest
 
 from evaluate_gbdt_v9 import (
+    evaluate_standalone_gate,
+    ficr_migration,
+    load_forward_partition,
+    pooled_official_delta,
     replay_parity,
+    select_f2_candidate,
+    select_f3_candidate,
     select_training_surface,
+    standalone_diagnostics,
     train_selected_surface_control,
 )
-from gbdt_v9 import canonical_sha256, load_v9_contract
+from gbdt_v9 import (
+    StageAccess,
+    canonical_sha256,
+    load_v9_catalog,
+    load_v9_contract,
+)
 from metrics_gbdt_v5 import summarize_official_metrics
 from validation_gbdt_v3 import fold_schema_fingerprint
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = load_v9_contract(ROOT / "configs/gbdt_v9_contract.json")
+CATALOG = load_v9_catalog(ROOT / "configs/gbdt_v9_candidate_catalog.json", CONTRACT)
 TARGETS = ("kpx_group_1", "kpx_group_2", "kpx_group_3")
+
+
+def _pooled_rows(predictions: tuple[float, ...]) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "target": ["kpx_group_1"] * len(predictions),
+            "fold_id": ["G12-F1"] + ["G12-F2"] * (len(predictions) - 1),
+            "forecast_kst_dtm": pd.date_range("2023-01-01", periods=len(predictions), freq="h"),
+            "actual": [10_000.0] * len(predictions),
+            "prediction": predictions,
+            "capacity": [21_600.0] * len(predictions),
+        }
+    )
+
+
+def test_pooled_official_delta_recomputes_metrics_from_concatenated_rows() -> None:
+    anchor = _pooled_rows((7_000.0, 8_000.0, 8_000.0, 8_000.0))
+    candidate = _pooled_rows((10_000.0, 8_500.0, 8_500.0, 8_500.0))
+
+    result = pooled_official_delta(anchor, candidate)
+    expected_anchor = summarize_official_metrics(anchor)
+    expected_candidate = summarize_official_metrics(candidate)
+
+    assert result["official_score_delta"] == pytest.approx(
+        expected_candidate["official_score"] - expected_anchor["official_score"]
+    )
+    assert result["official_ficr_delta"] == pytest.approx(
+        expected_candidate["official_ficr"] - expected_anchor["official_ficr"]
+    )
+    assert result["official_one_minus_nmae_delta"] == pytest.approx(
+        expected_candidate["official_one_minus_nmae"]
+        - expected_anchor["official_one_minus_nmae"]
+    )
+
+
+def test_ficr_migration_reconciles_exactly_with_pooled_ficr_delta() -> None:
+    anchor = _pooled_rows((7_000.0, 8_500.0, 10_000.0, 12_500.0))
+    candidate = _pooled_rows((9_000.0, 9_000.0, 10_000.0, 11_000.0))
+
+    migration = ficr_migration(anchor, candidate)
+    delta = pooled_official_delta(anchor, candidate)["official_ficr_delta"]
+
+    assert migration["actual_mass"].sum() == pytest.approx(anchor["actual"].sum())
+    assert migration["settlement_delta_numerator"].sum() / (
+        4.0 * anchor["actual"].sum()
+    ) == pytest.approx(delta, abs=1e-15)
+
+
+def _selection_rows(
+    candidate_id: str,
+    stage: str,
+    *,
+    candidate_prediction: float,
+    control_prediction: float = 8_000.0,
+    rows_per_target: int = 3,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    candidate_rows: list[dict[str, object]] = []
+    control_rows: list[dict[str, object]] = []
+    for target_index, target in enumerate(TARGETS):
+        capacity = 21_000.0 if target == "kpx_group_3" else 21_600.0
+        fold_prefix = "G3" if target == "kpx_group_3" else "G12"
+        for offset in range(rows_per_target):
+            common = {
+                "target": target,
+                "fold_id": f"{fold_prefix}-{stage}",
+                "forecast_kst_dtm": pd.Timestamp("2024-01-01")
+                + pd.Timedelta(days=target_index, hours=offset),
+                "actual": 10_000.0,
+                "capacity": capacity,
+                "candidate_id": candidate_id,
+            }
+            candidate_rows.append({**common, "prediction": candidate_prediction})
+            control_rows.append({**common, "prediction": control_prediction})
+    return pd.DataFrame(candidate_rows), pd.DataFrame(control_rows)
+
+
+def _selection_entry(
+    candidate_id: str,
+    stages: tuple[str, ...],
+    *,
+    prediction: float = 9_000.0,
+    feature_count: int = 1_400,
+) -> dict[str, object]:
+    return {
+        "candidate_id": candidate_id,
+        "run_id": CATALOG.by_id(candidate_id).run_id,
+        "feature_count": feature_count,
+        "candidate_rows": {
+            stage: _selection_rows(
+                candidate_id, stage, candidate_prediction=prediction
+            )[0]
+            for stage in stages
+        },
+        "control_rows": {
+            stage: _selection_rows(
+                candidate_id, stage, candidate_prediction=prediction
+            )[1]
+            for stage in stages
+        },
+    }
+
+
+def test_f2_selection_reads_only_f1_and_uses_frozen_tie_break() -> None:
+    partitions = {
+        "C2": _selection_entry("C2", ("F1",), feature_count=1_390),
+        "C3": _selection_entry("C3", ("F1",), feature_count=1_440),
+    }
+    # Identical pooled score and FiCR: lower feature count must win.
+    selection = select_f2_candidate(partitions, CATALOG, CONTRACT)
+
+    assert selection.stage == "F2"
+    assert selection.selected_candidate_id == "C2"
+    assert selection.selected_run_id == "v9_lgb_kma_compact"
+    assert selection.selection_history == ("F1",)
+
+
+def test_f2_selection_is_invariant_to_unread_f2_and_f3_outcomes() -> None:
+    baseline = {
+        "C2": _selection_entry("C2", ("F1",), prediction=9_000.0),
+        "C3": _selection_entry("C3", ("F1",), prediction=8_800.0),
+    }
+    mutated = {
+        key: {
+            **entry,
+            "candidate_rows": {
+                **entry["candidate_rows"],
+                "F2": "must-not-read-F2",
+                "F3": "must-not-read-F3",
+            },
+            "control_rows": {
+                **entry["control_rows"],
+                "F2": "must-not-read-F2",
+                "F3": "must-not-read-F3",
+            },
+        }
+        for key, entry in baseline.items()
+    }
+
+    assert select_f2_candidate(baseline, CATALOG, CONTRACT) == select_f2_candidate(
+        mutated, CATALOG, CONTRACT
+    )
+
+
+def test_f3_selection_recomputes_pooled_f1_f2_and_never_reads_f3() -> None:
+    partitions = {
+        "C4": _selection_entry("C4", ("F1", "F2"), prediction=9_000.0),
+    }
+    mutated = {
+        "C4": {
+            **partitions["C4"],
+            "candidate_rows": {
+                **partitions["C4"]["candidate_rows"],
+                "F3": "must-not-read-F3",
+            },
+            "control_rows": {
+                **partitions["C4"]["control_rows"],
+                "F3": "must-not-read-F3",
+            },
+        }
+    }
+
+    baseline = select_f3_candidate(partitions, CATALOG, CONTRACT)
+    changed = select_f3_candidate(mutated, CATALOG, CONTRACT)
+
+    assert baseline == changed
+    assert baseline.stage == "F3"
+    assert baseline.selection_history == ("F1", "F2")
+    assert baseline.selected_candidate_id == "C4"
+
+
+def test_unselected_f3_partition_is_rejected_before_file_read(tmp_path: Path) -> None:
+    access = StageAccess(
+        catalog_run_ids=tuple(candidate.run_id for candidate in CATALOG.candidates),
+        f1_selected_run_id="v9_lgb_full_source",
+        pooled_f1_f2_selected_run_id="v9_lgb_full_source",
+    )
+    path = tmp_path / "sealed.parquet"
+
+    with patch("evaluate_gbdt_v9.pd.read_parquet") as reader:
+        with pytest.raises(PermissionError, match="sealed"):
+            load_forward_partition(
+                path,
+                "v9_lgb_full_interaction",
+                "F3",
+                access,
+            )
+        reader.assert_not_called()
+
+
+def test_standalone_gate_uses_or_materiality_but_keeps_all_guards_mandatory() -> None:
+    candidate = {
+        stage: _selection_rows("C4", stage, candidate_prediction=8_390.0)[0]
+        for stage in ("F2", "F3")
+    }
+    control = {
+        stage: _selection_rows("C4", stage, candidate_prediction=8_390.0)[1]
+        for stage in ("F2", "F3")
+    }
+
+    result = evaluate_standalone_gate(candidate, control, CONTRACT)
+
+    assert result["gates"]["pooled_materiality"] is True
+    assert result["gates"]["f2_total"] is True
+    assert result["gates"]["f3_total"] is True
+    assert result["status"] == "PASS"
+
+    harmed = {stage: rows.copy() for stage, rows in candidate.items()}
+    harmed["F3"]["prediction"] = 7_000.0
+    failed = evaluate_standalone_gate(harmed, control, CONTRACT)
+    assert failed["gates"]["f3_total"] is False
+    assert failed["status"] == "FAIL"
+
+
+def test_standalone_diagnostics_cover_migration_cf_tail_and_availability() -> None:
+    anchor = _selection_rows("C4", "F2", candidate_prediction=8_390.0)[1]
+    candidate = _selection_rows("C4", "F2", candidate_prediction=8_390.0)[0]
+    candidate["kma_external_available_flag"] = [1, 0, 1] * 3
+
+    diagnostics = standalone_diagnostics(anchor, candidate)
+
+    assert set(diagnostics) == {
+        "summary",
+        "ficr_migration",
+        "direction_cf",
+        "hard_cohorts",
+        "source_availability",
+    }
+    assert diagnostics["summary"]["upper_tail_prediction_frequency"] == 0.0
+    assert diagnostics["ficr_migration"]["actual_mass"].sum() == pytest.approx(
+        anchor["actual"].sum()
+    )
+    assert set(diagnostics["direction_cf"]["error_direction"]) == {"under"}
+    assert diagnostics["source_availability"]["available_rate"].between(0, 1).all()
 
 
 def _surface_rows(*, improved: bool) -> tuple[pd.DataFrame, pd.DataFrame]:

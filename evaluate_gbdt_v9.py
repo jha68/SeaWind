@@ -5,7 +5,7 @@ import json
 import os
 import re
 import tempfile
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -14,8 +14,16 @@ import pandas as pd
 
 from features_gbdt_v2 import CAPACITY_KWH, TARGET_COLS
 from features_gbdt_v9 import materialize_v9_candidate_target_schema
-from gbdt_v9 import V9Contract, canonical_sha256, load_v9_contract
-from metrics_gbdt_v5 import summarize_official_metrics
+from gbdt_v9 import (
+    StageAccess,
+    V9Catalog,
+    V9Contract,
+    allowed_metric_partitions,
+    assert_stage_access,
+    canonical_sha256,
+    load_v9_contract,
+)
+from metrics_gbdt_v5 import ficr_class, summarize_official_metrics
 from train_gbdt_backbone_v3 import feature_schema_hash, file_sha256, software_versions
 from train_gbdt_v9 import (
     SIGNATURE_FIELDS,
@@ -69,6 +77,15 @@ _CANDIDATE_CORE = {
 }
 
 
+@dataclass(frozen=True)
+class Selection:
+    stage: str
+    selected_candidate_id: str
+    selected_run_id: str
+    selection_history: tuple[str, ...]
+    ranking: tuple[tuple[str, float, float, float, int, int], ...]
+
+
 def _normalize_oof(
     frame: pd.DataFrame,
     label: str,
@@ -118,6 +135,469 @@ def _normalize_oof(
 
 def _same_keys(left: pd.DataFrame, right: pd.DataFrame) -> bool:
     return left.loc[:, OOF_KEYS].equals(right.loc[:, OOF_KEYS])
+
+
+def _matched_metric_rows(
+    anchor_rows: pd.DataFrame,
+    candidate_rows: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    anchor = _normalize_oof(anchor_rows, "metric anchor", require_f1=False)
+    candidate = _normalize_oof(
+        candidate_rows, "metric candidate", require_f1=False
+    )
+    if not _same_keys(anchor, candidate):
+        raise ValueError("candidate and anchor canonical OOF keys differ")
+    if not np.array_equal(
+        anchor["actual"].to_numpy(dtype=float),
+        candidate["actual"].to_numpy(dtype=float),
+    ):
+        raise ValueError("candidate and anchor actual values differ")
+    return anchor, candidate
+
+
+def pooled_official_delta(
+    anchor_rows: pd.DataFrame,
+    candidate_rows: pd.DataFrame,
+) -> dict[str, float]:
+    """Recompute candidate-minus-anchor official metrics on matched pooled rows."""
+
+    anchor, candidate = _matched_metric_rows(anchor_rows, candidate_rows)
+    anchor_metrics = summarize_official_metrics(anchor)
+    candidate_metrics = summarize_official_metrics(candidate)
+    anchor_volume = float(anchor["prediction"].sum())
+    candidate_volume = float(candidate["prediction"].sum())
+    volume_ratio = (
+        candidate_volume / anchor_volume if anchor_volume != 0.0 else float("inf")
+    )
+    return {
+        "official_score_delta": float(
+            candidate_metrics["official_score"] - anchor_metrics["official_score"]
+        ),
+        "official_ficr_delta": float(
+            candidate_metrics["official_ficr"] - anchor_metrics["official_ficr"]
+        ),
+        "official_one_minus_nmae_delta": float(
+            candidate_metrics["official_one_minus_nmae"]
+            - anchor_metrics["official_one_minus_nmae"]
+        ),
+        "official_nmae_delta": float(
+            candidate_metrics["official_nmae"] - anchor_metrics["official_nmae"]
+        ),
+        "prediction_volume_ratio": float(volume_ratio),
+        "prediction_volume_abs_shift": float(abs(volume_ratio - 1.0)),
+        "official_eval_rows": float(candidate_metrics["official_eval_rows"]),
+    }
+
+
+def ficr_migration(
+    anchor_rows: pd.DataFrame,
+    candidate_rows: pd.DataFrame,
+) -> pd.DataFrame:
+    """Return actual-weighted FiCR class migration on matched official rows."""
+
+    anchor, candidate = _matched_metric_rows(anchor_rows, candidate_rows)
+    official = anchor["actual"].ge(0.10 * anchor["capacity"])
+    before = anchor.loc[official].copy()
+    after = candidate.loc[official].copy()
+    columns = [
+        "target",
+        "before_unit_price",
+        "after_unit_price",
+        "error_direction",
+        "row_count",
+        "actual_mass",
+        "settlement_delta_numerator",
+    ]
+    if before.empty:
+        return pd.DataFrame(columns=columns)
+    before_rate = (
+        before["prediction"].to_numpy(dtype=float)
+        - before["actual"].to_numpy(dtype=float)
+    ) / before["capacity"].to_numpy(dtype=float)
+    after_rate = np.abs(
+        after["prediction"].to_numpy(dtype=float)
+        - after["actual"].to_numpy(dtype=float)
+    ) / after["capacity"].to_numpy(dtype=float)
+    working = pd.DataFrame(
+        {
+            "target": before["target"].to_numpy(),
+            "before_unit_price": ficr_class(np.abs(before_rate)),
+            "after_unit_price": ficr_class(after_rate),
+            "error_direction": np.select(
+                (before_rate > 0.0, before_rate < 0.0),
+                ("over", "under"),
+                default="neutral",
+            ),
+            "actual": before["actual"].to_numpy(dtype=float),
+        }
+    )
+    working["settlement_delta_numerator"] = working["actual"] * (
+        working["after_unit_price"] - working["before_unit_price"]
+    )
+    result = (
+        working.groupby(
+            ["target", "before_unit_price", "after_unit_price", "error_direction"],
+            sort=True,
+            observed=True,
+        )
+        .agg(
+            row_count=("actual", "size"),
+            actual_mass=("actual", "sum"),
+            settlement_delta_numerator=("settlement_delta_numerator", "sum"),
+        )
+        .reset_index()
+    )
+    return result.loc[:, columns]
+
+
+def load_forward_partition(
+    path: Path,
+    candidate_run_id: str,
+    fold_partition: str,
+    access: StageAccess,
+) -> pd.DataFrame:
+    """Read a metric partition only after fail-closed stage authorization."""
+
+    allowed = allowed_metric_partitions(fold_partition, access)
+    assert_stage_access(candidate_run_id, fold_partition, allowed)
+    return pd.read_parquet(Path(path))
+
+
+def _selection_entry_rows(
+    entry: Mapping[str, Any],
+    stages: tuple[str, ...],
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    candidate_parts = entry.get("candidate_rows")
+    control_parts = entry.get("control_rows")
+    if not isinstance(candidate_parts, Mapping) or not isinstance(
+        control_parts, Mapping
+    ):
+        raise ValueError("selection entry lacks candidate/control row partitions")
+    candidate_rows: list[pd.DataFrame] = []
+    control_rows: list[pd.DataFrame] = []
+    for stage in stages:
+        if stage not in candidate_parts or stage not in control_parts:
+            raise ValueError(f"selection entry lacks required {stage} rows")
+        candidate = candidate_parts[stage]
+        control = control_parts[stage]
+        if not isinstance(candidate, pd.DataFrame) or not isinstance(
+            control, pd.DataFrame
+        ):
+            raise TypeError(f"selection {stage} rows must be DataFrames")
+        candidate_rows.append(candidate)
+        control_rows.append(control)
+    return (
+        pd.concat(candidate_rows, ignore_index=True),
+        pd.concat(control_rows, ignore_index=True),
+    )
+
+
+def _candidate_scorecard(
+    candidate_id: str,
+    entry: Mapping[str, Any],
+    stages: tuple[str, ...],
+    catalog: V9Catalog,
+) -> tuple[str, float, float, float, int, int]:
+    frozen = catalog.by_id(candidate_id)
+    if entry.get("candidate_id") != frozen.candidate_id or entry.get(
+        "run_id"
+    ) != frozen.run_id:
+        raise ValueError("selection entry differs from the frozen catalog")
+    if frozen.candidate_id not in {"C2", "C3", "C4", "C5"}:
+        raise ValueError("forward source selection accepts only C2 through C5")
+    feature_count = entry.get("feature_count")
+    if type(feature_count) is not int or feature_count <= 0:
+        raise ValueError("selection feature_count must be a positive integer")
+    candidate_rows, control_rows = _selection_entry_rows(entry, stages)
+    delta = pooled_official_delta(control_rows, candidate_rows)
+    target_deltas = []
+    for target in TARGET_COLS:
+        candidate_target = candidate_rows.loc[candidate_rows["target"].eq(target)]
+        control_target = control_rows.loc[control_rows["target"].eq(target)]
+        if candidate_target.empty or control_target.empty:
+            raise ValueError("selection rows must include every frozen target")
+        target_deltas.append(
+            pooled_official_delta(control_target, candidate_target)[
+                "official_score_delta"
+            ]
+        )
+    catalog_order = next(
+        index
+        for index, candidate in enumerate(catalog.candidates)
+        if candidate.candidate_id == frozen.candidate_id
+    )
+    return (
+        frozen.candidate_id,
+        float(delta["official_score_delta"]),
+        float(delta["official_ficr_delta"]),
+        float(min(target_deltas)),
+        int(feature_count),
+        int(catalog_order),
+    )
+
+
+def _rank_forward_candidates(
+    partitions: Mapping[str, Mapping[str, Any]],
+    stages: tuple[str, ...],
+    catalog: V9Catalog,
+) -> tuple[tuple[str, float, float, float, int, int], ...]:
+    if not isinstance(partitions, Mapping) or not partitions:
+        raise ValueError("forward selection requires candidate partitions")
+    scorecards = [
+        _candidate_scorecard(candidate_id, entry, stages, catalog)
+        for candidate_id, entry in partitions.items()
+    ]
+    return tuple(
+        sorted(
+            scorecards,
+            key=lambda item: (-item[1], -item[2], -item[3], item[4], item[5]),
+        )
+    )
+
+
+def select_f2_candidate(
+    f1_partitions: Mapping[str, Mapping[str, Any]],
+    catalog: V9Catalog,
+    contract: V9Contract,
+) -> Selection:
+    if not isinstance(contract, V9Contract):
+        raise TypeError("contract must be a V9Contract")
+    ranking = _rank_forward_candidates(f1_partitions, ("F1",), catalog)
+    selected = catalog.by_id(ranking[0][0])
+    return Selection(
+        stage="F2",
+        selected_candidate_id=selected.candidate_id,
+        selected_run_id=selected.run_id,
+        selection_history=("F1",),
+        ranking=ranking,
+    )
+
+
+def select_f3_candidate(
+    f1_f2_partitions: Mapping[str, Mapping[str, Any]],
+    catalog: V9Catalog,
+    contract: V9Contract,
+) -> Selection:
+    if not isinstance(contract, V9Contract):
+        raise TypeError("contract must be a V9Contract")
+    eligible = {
+        candidate_id: entry
+        for candidate_id, entry in f1_f2_partitions.items()
+        if isinstance(entry.get("candidate_rows"), Mapping)
+        and "F2" in entry["candidate_rows"]
+        and isinstance(entry.get("control_rows"), Mapping)
+        and "F2" in entry["control_rows"]
+    }
+    if len(eligible) != 1:
+        raise ValueError("F3 selection requires exactly one F2-authorized candidate")
+    ranking = _rank_forward_candidates(eligible, ("F1", "F2"), catalog)
+    selected = catalog.by_id(ranking[0][0])
+    return Selection(
+        stage="F3",
+        selected_candidate_id=selected.candidate_id,
+        selected_run_id=selected.run_id,
+        selection_history=("F1", "F2"),
+        ranking=ranking,
+    )
+
+
+def evaluate_standalone_gate(
+    candidate_partitions: Mapping[str, pd.DataFrame],
+    control_partitions: Mapping[str, pd.DataFrame],
+    contract: V9Contract,
+) -> dict[str, Any]:
+    if not isinstance(contract, V9Contract):
+        raise TypeError("contract must be a V9Contract")
+    required = ("F2", "F3")
+    if set(candidate_partitions) != set(required) or set(control_partitions) != set(
+        required
+    ):
+        raise ValueError("standalone gate requires exact matched F2/F3 partitions")
+    deltas = {
+        stage: pooled_official_delta(
+            control_partitions[stage], candidate_partitions[stage]
+        )
+        for stage in required
+    }
+    candidate_pooled = pd.concat(
+        [candidate_partitions[stage] for stage in required], ignore_index=True
+    )
+    control_pooled = pd.concat(
+        [control_partitions[stage] for stage in required], ignore_index=True
+    )
+    pooled = pooled_official_delta(control_pooled, candidate_pooled)
+    target_deltas = {
+        target: pooled_official_delta(
+            control_pooled.loc[control_pooled["target"].eq(target)],
+            candidate_pooled.loc[candidate_pooled["target"].eq(target)],
+        )["official_score_delta"]
+        for target in TARGET_COLS
+    }
+    gate = contract.standalone_gate
+    gates = {
+        "f2_total": deltas["F2"]["official_score_delta"]
+        >= gate["f2_total_min"],
+        "f3_total": deltas["F3"]["official_score_delta"]
+        >= gate["f3_total_min"],
+        "pooled_materiality": (
+            pooled["official_score_delta"] >= gate["pooled_total_min"]
+            or pooled["official_ficr_delta"]
+            >= gate["pooled_ficr_alternative_min"]
+        ),
+        "per_fold_ficr": all(
+            deltas[stage]["official_ficr_delta"] >= gate["per_fold_ficr_min"]
+            for stage in required
+        ),
+        "worst_target": min(target_deltas.values()) >= gate["worst_target_min"],
+        "volume": pooled["prediction_volume_abs_shift"] <= gate["volume_abs_max"],
+    }
+    return {
+        "status": "PASS" if all(gates.values()) else "FAIL",
+        "gates": {key: bool(value) for key, value in gates.items()},
+        "fold_deltas": deltas,
+        "pooled_delta": pooled,
+        "target_deltas": target_deltas,
+    }
+
+
+def standalone_diagnostics(
+    anchor_rows: pd.DataFrame,
+    candidate_rows: pd.DataFrame,
+) -> dict[str, Any]:
+    """Build row-pooled descriptive diagnostics without changing selection."""
+
+    anchor, candidate = _matched_metric_rows(anchor_rows, candidate_rows)
+    official = anchor["actual"].ge(0.10 * anchor["capacity"])
+    anchor_official = anchor.loc[official].copy()
+    candidate_official = candidate.loc[official].copy()
+    if anchor_official.empty:
+        raise ValueError("standalone diagnostics require official rows")
+    delta = pooled_official_delta(anchor, candidate)
+    summary = {
+        "anchor_metrics": summarize_official_metrics(anchor),
+        "candidate_metrics": summarize_official_metrics(candidate),
+        "delta": delta,
+        "prediction_volume_ratio": delta["prediction_volume_ratio"],
+        "upper_tail_prediction_frequency": float(
+            candidate_official["prediction"]
+            .ge(0.90 * candidate_official["capacity"])
+            .mean()
+        ),
+    }
+    signed_rate = (
+        candidate_official["prediction"] - candidate_official["actual"]
+    ) / candidate_official["capacity"]
+    cf = candidate_official["actual"] / candidate_official["capacity"]
+    direction = np.select(
+        (signed_rate.gt(0.0), signed_rate.lt(0.0)),
+        ("over", "under"),
+        default="neutral",
+    )
+    cf_bucket = pd.cut(
+        cf,
+        bins=(-np.inf, 0.10, 0.30, 0.50, 0.70, 0.90, np.inf),
+        labels=("le_10", "10_to_30", "30_to_50", "50_to_70", "70_to_90", "gt_90"),
+        right=True,
+    )
+    direction_work = pd.DataFrame(
+        {
+            "target": candidate_official["target"].to_numpy(),
+            "fold_id": candidate_official["fold_id"].to_numpy(),
+            "error_direction": direction,
+            "cf_bucket": cf_bucket.astype(str).to_numpy(),
+            "absolute_error_rate": signed_rate.abs().to_numpy(dtype=float),
+            "actual": candidate_official["actual"].to_numpy(dtype=float),
+        }
+    )
+    direction_cf = (
+        direction_work.groupby(
+            ["target", "fold_id", "error_direction", "cf_bucket"],
+            sort=True,
+            observed=True,
+        )
+        .agg(
+            row_count=("actual", "size"),
+            actual_mass=("actual", "sum"),
+            mean_absolute_error_rate=("absolute_error_rate", "mean"),
+        )
+        .reset_index()
+    )
+    timestamp = candidate_official[FORECAST_TIME_COLUMN]
+    frozen_cohorts = {
+        "g1_2023_12": candidate_official["target"].eq("kpx_group_1")
+        & timestamp.dt.to_period("M").eq(pd.Period("2023-12")),
+        "g1_2024_01": candidate_official["target"].eq("kpx_group_1")
+        & timestamp.dt.to_period("M").eq(pd.Period("2024-01")),
+        "g2_2023_12": candidate_official["target"].eq("kpx_group_2")
+        & timestamp.dt.to_period("M").eq(pd.Period("2023-12")),
+        "g2_2024_01": candidate_official["target"].eq("kpx_group_2")
+        & timestamp.dt.to_period("M").eq(pd.Period("2024-01")),
+        "g3_2023_11": candidate_official["target"].eq("kpx_group_3")
+        & timestamp.dt.to_period("M").eq(pd.Period("2023-11")),
+        "g3_2024_01": candidate_official["target"].eq("kpx_group_3")
+        & timestamp.dt.to_period("M").eq(pd.Period("2024-01")),
+    }
+    hard_rows: list[dict[str, Any]] = []
+    for cohort, mask in frozen_cohorts.items():
+        if not mask.any():
+            continue
+        hard_rows.append(
+            {
+                "cohort": cohort,
+                **pooled_official_delta(
+                    anchor_official.loc[mask], candidate_official.loc[mask]
+                ),
+            }
+        )
+    hard_cohorts = pd.DataFrame(hard_rows)
+    availability_columns = tuple(
+        column
+        for column in candidate_official.columns
+        if str(column).endswith("_available_flag")
+    )
+    availability_rows: list[dict[str, Any]] = []
+    month = candidate_official[FORECAST_TIME_COLUMN].dt.strftime("%Y-%m")
+    for column in availability_columns:
+        values = pd.to_numeric(candidate_official[column], errors="coerce")
+        work = pd.DataFrame(
+            {
+                "target": candidate_official["target"].to_numpy(),
+                "fold_id": candidate_official["fold_id"].to_numpy(),
+                "year_month": month.to_numpy(),
+                "available": values.to_numpy(dtype=float),
+            }
+        )
+        for keys, rows in work.groupby(
+            ["target", "fold_id", "year_month"], sort=True, observed=True
+        ):
+            availability_rows.append(
+                {
+                    "source_flag": column,
+                    "target": keys[0],
+                    "fold_id": keys[1],
+                    "year_month": keys[2],
+                    "row_count": int(len(rows)),
+                    "available_rate": float(rows["available"].mean()),
+                }
+            )
+    source_availability = pd.DataFrame(
+        availability_rows,
+        columns=(
+            "source_flag",
+            "target",
+            "fold_id",
+            "year_month",
+            "row_count",
+            "available_rate",
+        ),
+    )
+    return {
+        "summary": summary,
+        "ficr_migration": ficr_migration(anchor, candidate),
+        "direction_cf": direction_cf,
+        "hard_cohorts": hard_cohorts,
+        "source_availability": source_availability,
+    }
 
 
 def _replay_failure(reason: str, **extra: Any) -> dict[str, Any]:
@@ -894,8 +1374,16 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "Selection",
+    "evaluate_standalone_gate",
+    "ficr_migration",
+    "load_forward_partition",
     "load_v9_fold_artifact",
+    "pooled_official_delta",
     "replay_parity",
+    "select_f2_candidate",
+    "select_f3_candidate",
     "select_training_surface",
+    "standalone_diagnostics",
     "train_selected_surface_control",
 ]
