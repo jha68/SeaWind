@@ -22,6 +22,7 @@ from evaluate_gbdt_v9 import (
     _current_training_labels,
     _decision_payload,
     _normalize_oof as _normalize_metric_oof,
+    evaluate_standalone_gate,
     load_forward_selection,
     load_v9_fold_artifact,
     pooled_official_delta,
@@ -34,6 +35,7 @@ from gbdt_v9 import (
     load_v9_portfolio_contract,
 )
 from train_gbdt_backbone_v3 import file_sha256
+from train_gbdt_v9 import authorize_c6
 from validation_gbdt_v3 import (
     CAPACITY_KWH,
     TARGET_COLS,
@@ -103,6 +105,18 @@ class PortfolioComponents:
     anchor_test_identity_sha256: str
     oof_keys: tuple[str, ...] = tuple(OOF_KEYS)
     test_keys: tuple[str, ...] = tuple(SUBMISSION_KEYS)
+
+
+@dataclass(frozen=True)
+class CandidateHistoryPolicy:
+    rows: pd.DataFrame
+    candidate_id: str
+    candidate_run_id: str
+    parent_candidate_id: str
+    parent_run_id: str
+    policy: str
+    evidence: Mapping[str, Any]
+    config_sha256: str
 
 
 def _freeze_nested_weights(
@@ -852,6 +866,77 @@ def evaluate_portfolio_gate(
     }
 
 
+def _standalone_partitions(frame: pd.DataFrame, label: str) -> dict[str, pd.DataFrame]:
+    normalized = _validate_portfolio_rows(frame, label)
+    stages = _stage_values(normalized)
+    return {
+        stage: normalized.loc[stages.eq(stage)].reset_index(drop=True)
+        for stage in SELECTION_PARTITIONS
+    }
+
+
+def _bound_candidate_lineage(rows: pd.DataFrame) -> str | None:
+    if "candidate_lineage_sha256" not in rows:
+        return None
+    values = tuple(dict.fromkeys(rows["candidate_lineage_sha256"].astype(str)))
+    if (
+        len(values) != 1
+        or len(values[0]) != 64
+        or any(character not in "0123456789abcdef" for character in values[0])
+    ):
+        raise ValueError("candidate rows lack one valid bound lineage SHA-256")
+    return values[0]
+
+
+def evaluate_composition_gate(
+    anchor_portfolio: pd.DataFrame,
+    candidate_portfolio: pd.DataFrame,
+    candidate_lgb: pd.DataFrame,
+    control_lgb: pd.DataFrame,
+    contract: V9Contract,
+) -> dict[str, Any]:
+    standalone = evaluate_standalone_gate(
+        _standalone_partitions(candidate_lgb, "standalone candidate"),
+        _standalone_partitions(control_lgb, "standalone control"),
+        contract,
+    )
+    if standalone["status"] == "PASS":
+        decision = evaluate_portfolio_gate(
+            anchor_portfolio, candidate_portfolio, contract
+        )
+        decision["portfolio_evaluated"] = True
+        decision["closure_reason"] = (
+            "NONE"
+            if decision["status"] == "PROMOTE_V9_LGB_SLOT"
+            else "PORTFOLIO_GATE_FAILED"
+        )
+    else:
+        anchor, candidate = _matched_portfolio_rows(
+            anchor_portfolio, candidate_portfolio
+        )
+        decision = {
+            "status": "CLOSED_NO_ENSEMBLE_GAIN",
+            "closure_reason": "STANDALONE_GATE_FAILED",
+            "portfolio_evaluated": False,
+            "selection_partitions": SELECTION_PARTITIONS,
+            "metric_combination": "POOLED_CANONICAL_ROWS",
+            "selection_row_count": int(
+                _stage_values(anchor).isin(SELECTION_PARTITIONS).sum()
+            ),
+            "history_row_count": int(len(anchor)),
+            "contract_sha256": contract.config_sha256,
+            "anchor_rows_sha256": _normalized_frame_sha256(
+                anchor, "oof", "portfolio anchor"
+            ),
+            "candidate_rows_sha256": _portfolio_content_sha256(candidate),
+        }
+    decision["standalone_gate"] = standalone
+    lineage_sha256 = _bound_candidate_lineage(candidate_portfolio)
+    if lineage_sha256 is not None:
+        decision["candidate_lineage_sha256"] = lineage_sha256
+    return decision
+
+
 def _summary_rows(decision: Mapping[str, Any]) -> pd.DataFrame:
     rows: list[dict[str, Any]] = []
 
@@ -875,6 +960,56 @@ def _summary_rows(decision: Mapping[str, Any]) -> pd.DataFrame:
                 "passed": bool(passed),
             }
         )
+
+    def finalize(result: pd.DataFrame) -> pd.DataFrame:
+        result["anchor_rows_sha256"] = decision["anchor_rows_sha256"]
+        result["candidate_rows_sha256"] = decision["candidate_rows_sha256"]
+        result["contract_sha256"] = decision["contract_sha256"]
+        result["closure_reason"] = decision.get("closure_reason", "NONE")
+        result["portfolio_evaluated"] = decision.get(
+            "portfolio_evaluated", True
+        )
+        if "standalone_gate" in decision:
+            result["standalone_status"] = decision["standalone_gate"]["status"]
+        for field in (
+            "selected_candidate_id",
+            "selected_candidate_run_id",
+            "selected_parent_id",
+            "selected_parent_run_id",
+            "candidate_policy",
+            "candidate_lineage_sha256",
+        ):
+            if field in decision:
+                result[field] = decision[field]
+        lineage = decision.get("candidate_lineage")
+        if isinstance(lineage, Mapping):
+            c6_evidence = lineage.get("c6_evidence")
+            if isinstance(c6_evidence, Mapping):
+                for field, value in c6_evidence.items():
+                    if isinstance(value, (str, int, float, bool)):
+                        result[field] = value
+        return result
+
+    if decision.get("portfolio_evaluated") is False:
+        standalone = decision["standalone_gate"]
+        for stage in SELECTION_PARTITIONS:
+            append(
+                "STANDALONE_FOLD",
+                stage,
+                standalone["fold_deltas"][stage],
+                standalone["gates"][stage.casefold() + "_total"]
+                and standalone["gates"]["per_fold_ficr"],
+            )
+        append(
+            "STANDALONE_POOLED",
+            "F2+F3",
+            standalone["pooled_delta"],
+            standalone["gates"]["pooled_materiality"]
+            and standalone["gates"]["worst_target"]
+            and standalone["gates"]["volume"],
+        )
+        result = pd.DataFrame(rows)
+        return finalize(result)
 
     append(
         "FOLD",
@@ -913,10 +1048,7 @@ def _summary_rows(decision: Mapping[str, Any]) -> pd.DataFrame:
             float(metrics["official_score_delta"]) >= cohort_minimum,
         )
     result = pd.DataFrame(rows)
-    result["anchor_rows_sha256"] = decision["anchor_rows_sha256"]
-    result["candidate_rows_sha256"] = decision["candidate_rows_sha256"]
-    result["contract_sha256"] = decision["contract_sha256"]
-    return result
+    return finalize(result)
 
 
 def _reject_submission_path(path: Path) -> None:
@@ -961,14 +1093,53 @@ def _decision_anchor_rows(rows: pd.DataFrame) -> pd.DataFrame:
     return anchor
 
 
+def _decision_lgb_rows(rows: pd.DataFrame, prediction_column: str) -> pd.DataFrame:
+    if prediction_column not in rows:
+        raise ValueError(
+            f"portfolio evidence rows lack bound {prediction_column} values"
+        )
+    result = rows.loc[
+        :, [*OOF_KEYS, "actual", "capacity", prediction_column]
+    ].copy()
+    result.rename(columns={prediction_column: "prediction"}, inplace=True)
+    return result
+
+
 def _assert_decision_matches_rows(
     rows: pd.DataFrame,
     decision: Mapping[str, Any],
     contract: V9Contract,
 ) -> None:
-    recomputed = evaluate_portfolio_gate(
-        _decision_anchor_rows(rows), rows, contract
-    )
+    lineage = decision.get("candidate_lineage")
+    if lineage is not None:
+        if (
+            not isinstance(lineage, Mapping)
+            or canonical_sha256(lineage)
+            != decision.get("candidate_lineage_sha256")
+        ):
+            raise ValueError("portfolio candidate lineage hash is invalid")
+        c6_evidence = lineage.get("c6_evidence")
+        if not isinstance(c6_evidence, Mapping):
+            raise ValueError("portfolio candidate lacks bound C6 policy evidence")
+        for field, value in c6_evidence.items():
+            column = f"lineage_{field}"
+            if (
+                column not in rows
+                or tuple(dict.fromkeys(rows[column])) != (value,)
+            ):
+                raise ValueError("portfolio rows differ from bound C6 policy hashes")
+    if "standalone_gate" in decision:
+        recomputed = evaluate_composition_gate(
+            _decision_anchor_rows(rows),
+            rows,
+            _decision_lgb_rows(rows, "candidate_lgb_prediction"),
+            _decision_lgb_rows(rows, "selected_control_lgb_prediction"),
+            contract,
+        )
+    else:
+        recomputed = evaluate_portfolio_gate(
+            _decision_anchor_rows(rows), rows, contract
+        )
     missing = sorted(set(recomputed).difference(decision))
     if missing or any(decision[key] != value for key, value in recomputed.items()):
         raise ValueError(
@@ -992,11 +1163,12 @@ def write_portfolio_evidence(
     _reject_submission_path(row_path)
     _reject_submission_path(summary_path)
     expected_row = (root / LOCAL_PORTFOLIO_ROWS_RELATIVE).absolute()
-    expected_summary = (resolved_report_dir / PORTFOLIO_SUMMARY_NAME).absolute()
+    canonical_report_dir = (root / "reports/analysis_runs").absolute()
+    expected_summary = (canonical_report_dir / PORTFOLIO_SUMMARY_NAME).absolute()
     if (
         row_path != expected_row
         or summary_path != expected_summary
-        or not resolved_report_dir.is_relative_to(root)
+        or resolved_report_dir != canonical_report_dir
         or row_path.suffix != ".parquet"
         or summary_path.suffix != ".csv"
     ):
@@ -1071,6 +1243,299 @@ def _load_signed_history(
     return _validate_portfolio_rows(history, f"signed {candidate_id} history")
 
 
+def _candidate_history_policy(
+    rows: pd.DataFrame,
+    *,
+    candidate_id: str,
+    candidate_run_id: str,
+    parent_candidate_id: str,
+    parent_run_id: str,
+    policy: str,
+    evidence: Mapping[str, Any],
+) -> CandidateHistoryPolicy:
+    payload = dict(evidence)
+    config_sha256 = canonical_sha256(payload)
+    return CandidateHistoryPolicy(
+        rows=_validate_portfolio_rows(rows, "resolved candidate history"),
+        candidate_id=candidate_id,
+        candidate_run_id=candidate_run_id,
+        parent_candidate_id=parent_candidate_id,
+        parent_run_id=parent_run_id,
+        policy=policy,
+        evidence=MappingProxyType(payload),
+        config_sha256=config_sha256,
+    )
+
+
+def _path_has_entry(path: Path) -> bool:
+    return os.path.lexists(Path(path))
+
+
+def _assert_c6_source_path(path: Path, source_root: Path) -> None:
+    current = Path(path).absolute()
+    source_root = Path(source_root).absolute()
+    while True:
+        if current.is_symlink():
+            raise ValueError("C6 evidence path contains a symbolic link")
+        if current == source_root:
+            return
+        if current.parent == current or not current.is_relative_to(source_root):
+            raise ValueError("C6 evidence path is outside its canonical artifact root")
+        current = current.parent
+
+
+def _read_c6_evidence(path: Path, label: str, source_root: Path) -> dict[str, Any]:
+    _assert_c6_source_path(path, source_root)
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"invalid {label} evidence") from error
+    if (
+        not isinstance(payload, dict)
+        or payload.get("config_sha256") != canonical_sha256(payload)
+    ):
+        raise ValueError(f"{label} evidence self-hash is invalid")
+    return payload
+
+
+def _load_strict_actual_c6_f3(
+    authorization: Any,
+    *,
+    root: Path,
+    artifact_root: Path,
+    c6_output_root: Path,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    import mos_gbdt_v9 as mos
+    import train_gbdt_v9 as trainer
+    from features_gbdt_v2 import build_feature_bundle
+    from features_gbdt_v9 import build_v9_bundle
+    from gbdt_v9 import load_v9_mos_contract
+
+    gate = trainer._load_training_gate(root)
+    parent_candidate = gate.catalog.by_id(authorization.selected_parent_id)
+    parent_bundle = build_v9_bundle(
+        build_feature_bundle(root / "open"),
+        parent_candidate,
+        trainer._load_external_source_frames(root),
+        gate.source_manifest,
+    )
+    mos_contract = load_v9_mos_contract(
+        root / "configs/gbdt_v9_mos_contract.json"
+    )
+    fitted = {
+        target: mos.load_mos_artifact(
+            c6_output_root / "mos_artifacts" / _fold_for(target, "F3").fold_id / target
+        )
+        for target in TARGET_COLS
+    }
+    augmented = mos.augment_with_mos(
+        parent_bundle,
+        fitted,
+        mos_contract,
+        c6_authorization=authorization,
+    )
+    c6 = gate.catalog.by_id("C6")
+    folds = []
+    for target in TARGET_COLS:
+        fold = _fold_for(target, "F3")
+        directory = artifact_root / f"gbdt_v9_{c6.run_id}" / fold.fold_id / target
+        folds.append(
+            trainer.FoldArtifact(
+                candidate_id="C6",
+                run_id=c6.run_id,
+                fold_id=fold.fold_id,
+                target=target,
+                artifact_dir=directory,
+                prediction_path=directory / "prediction.parquet",
+                signature_path=directory / "artifact_signature.json",
+            )
+        )
+    artifact = trainer.CandidateArtifact("C6", c6.run_id, tuple(folds))
+    return trainer._load_actual_c6_f3(
+        artifact, augmented, authorization, root=root
+    )
+
+
+def _validate_c6_policy_evidence(
+    pipeline: Mapping[str, Any],
+    ablation: Mapping[str, Any],
+    identity: Mapping[str, Any],
+    authorization: Any,
+    selected_parent_id: str,
+) -> bool:
+    pipeline_fields = {
+        "version",
+        "candidate_id",
+        "run_id",
+        "fold_artifacts",
+        "authorization_sha256",
+        "selected_parent_id",
+        "fit_ledger",
+        "availability_ablation_sha256",
+        "config_sha256",
+    }
+    ablation_fields = {
+        "status",
+        "promotion_eligible",
+        "gates",
+        "primary_vs_parent",
+        "ablated_vs_parent",
+        "ablated_vs_primary",
+        "target_stability",
+        "authorization_sha256",
+        "removed_columns",
+        "removed_columns_by_target",
+        "primary_signature_sha256",
+        "ablated_signature_sha256",
+        "config_sha256",
+    }
+    if (
+        set(pipeline) != pipeline_fields
+        or pipeline.get("version") != "gbdt_v9_c6_pipeline_v1"
+        or pipeline.get("candidate_id") != "C6"
+        or pipeline.get("run_id") != "v9_lgb_full_mos"
+        or pipeline.get("fold_artifacts") != len(TARGET_COLS)
+        or pipeline.get("selected_parent_id") != selected_parent_id
+        or pipeline.get("authorization_sha256")
+        != authorization.authorization_sha256
+        or set(ablation) != ablation_fields
+        or ablation.get("authorization_sha256")
+        != authorization.authorization_sha256
+        or pipeline.get("availability_ablation_sha256")
+        != ablation.get("config_sha256")
+        or ablation.get("primary_signature_sha256")
+        != identity.get("config_sha256")
+        or identity.get("config_sha256") != canonical_sha256(identity)
+        or identity.get("authorization_sha256")
+        != authorization.authorization_sha256
+        or identity.get("selected_parent_id") != selected_parent_id
+        or identity.get("candidate_id") != "C6"
+        or identity.get("run_id") != "v9_lgb_full_mos"
+        or set(identity.get("artifacts", {})) != set(TARGET_COLS)
+    ):
+        raise ValueError("C6 pipeline/ablation/actual identity evidence differs")
+    gates = ablation.get("gates")
+    eligible = ablation.get("promotion_eligible")
+    if (
+        not isinstance(gates, Mapping)
+        or set(gates) != {"score", "worst_target", "volume", "gate_behavior"}
+        or any(type(value) is not bool for value in gates.values())
+        or type(eligible) is not bool
+        or bool(eligible) != all(gates.values())
+        or ablation.get("status")
+        != ("PASS_STABLE" if eligible else "PERIOD_IDENTITY_DEPENDENT")
+        or set(ablation.get("target_stability", {})) != set(TARGET_COLS)
+        or set(ablation.get("removed_columns_by_target", {})) != set(TARGET_COLS)
+    ):
+        raise ValueError("C6 availability-ablation promotion evidence is invalid")
+    return bool(eligible)
+
+
+def resolve_c6_candidate_history(
+    parent_history: pd.DataFrame,
+    *,
+    selected_parent_id: str,
+    selected_parent_run_id: str,
+    selection_path: Path,
+    surface_decision_path: Path,
+    root: Path,
+    artifact_root: Path,
+) -> CandidateHistoryPolicy:
+    root = Path(root).absolute()
+    artifact_root = Path(artifact_root).absolute()
+    parent = _validate_portfolio_rows(parent_history, "selected parent history")
+    c6_artifact_root = artifact_root / "gbdt_v9_v9_lgb_full_mos"
+    c6_output_root = artifact_root / "gbdt_v9_c6_mos"
+    signals = (
+        _path_has_entry(c6_artifact_root),
+        _path_has_entry(c6_output_root),
+    )
+    if not any(signals):
+        return _candidate_history_policy(
+            parent,
+            candidate_id=selected_parent_id,
+            candidate_run_id=selected_parent_run_id,
+            parent_candidate_id=selected_parent_id,
+            parent_run_id=selected_parent_run_id,
+            policy="MATCHED_PARENT_NO_C6_ARTIFACT",
+            evidence={"c6_branch_state": "NOT_MATERIALIZED"},
+        )
+    if not all(signals) or selected_parent_id not in {"C4", "C5"}:
+        raise ValueError("partial C6 evidence cannot authorize composition")
+    _assert_c6_source_path(c6_artifact_root, artifact_root)
+    _assert_c6_source_path(c6_output_root, artifact_root)
+    pipeline = _read_c6_evidence(
+        c6_output_root / "gbdt_v9_c6_pipeline.json",
+        "C6 pipeline",
+        artifact_root,
+    )
+    ablation = _read_c6_evidence(
+        c6_output_root / "gbdt_v9_c6_availability_ablation.json",
+        "C6 availability ablation",
+        artifact_root,
+    )
+    authorization = authorize_c6(
+        Path(selection_path),
+        root=root,
+        artifact_root=artifact_root,
+        surface_decision=Path(surface_decision_path),
+    )
+    if authorization.selected_parent_id != selected_parent_id:
+        raise ValueError("C6 authorization differs from the selected parent")
+    c6_f3, identity = _load_strict_actual_c6_f3(
+        authorization,
+        root=root,
+        artifact_root=artifact_root,
+        c6_output_root=c6_output_root,
+    )
+    c6_f3 = _validate_portfolio_rows(c6_f3, "strict actual C6 F3")
+    parent_f3 = parent.loc[_stage_values(parent).eq("F3")].reset_index(drop=True)
+    if (
+        set(_stage_values(c6_f3)) != {"F3"}
+        or set(c6_f3["target"]) != set(TARGET_COLS)
+        or not c6_f3.loc[:, OOF_KEYS].equals(parent_f3.loc[:, OOF_KEYS])
+        or not np.array_equal(
+            c6_f3["actual"].to_numpy(dtype=float),
+            parent_f3["actual"].to_numpy(dtype=float),
+        )
+    ):
+        raise ValueError("actual C6 F3 keys/actuals differ from the matched parent")
+    eligible = _validate_c6_policy_evidence(
+        pipeline, ablation, identity, authorization, selected_parent_id
+    )
+    evidence = {
+        "c6_branch_state": "PROMOTION_ELIGIBLE" if eligible else "ABLATION_INELIGIBLE",
+        "c6_authorization_sha256": authorization.authorization_sha256,
+        "c6_pipeline_sha256": pipeline["config_sha256"],
+        "availability_ablation_sha256": ablation["config_sha256"],
+        "actual_c6_f3_identity_sha256": identity["config_sha256"],
+        "ablated_signature_sha256": ablation["ablated_signature_sha256"],
+    }
+    if not eligible:
+        return _candidate_history_policy(
+            parent,
+            candidate_id=selected_parent_id,
+            candidate_run_id=selected_parent_run_id,
+            parent_candidate_id=selected_parent_id,
+            parent_run_id=selected_parent_run_id,
+            policy="MATCHED_PARENT_C6_ABLATION_INELIGIBLE",
+            evidence=evidence,
+        )
+    combined = pd.concat(
+        [parent.loc[~_stage_values(parent).eq("F3")], c6_f3],
+        ignore_index=True,
+    )
+    return _candidate_history_policy(
+        combined,
+        candidate_id="C6",
+        candidate_run_id="v9_lgb_full_mos",
+        parent_candidate_id=selected_parent_id,
+        parent_run_id=selected_parent_run_id,
+        policy="C6_F3_WITH_MATCHED_PARENT_F1_F2",
+        evidence=evidence,
+    )
+
+
 def _path_from_root(path: Path, root: Path) -> Path:
     supplied = Path(path)
     return supplied if supplied.is_absolute() else Path(root) / supplied
@@ -1087,6 +1552,10 @@ def compose_signed_portfolio(
     selection_path = _path_from_root(Path(selection_path), root)
     report_dir = _path_from_root(Path(report_dir), root)
     artifact_root = _path_from_root(Path(artifact_root), root)
+    if report_dir.absolute() != (root / "reports/analysis_runs").absolute():
+        raise ValueError(
+            "V9 portfolio report directory must be reports/analysis_runs"
+        )
     surface_decision_path = report_dir / "gbdt_v9_surface_decision.json"
     f2_selection, f3_selection, _stage_access, selection_payload = (
         load_forward_selection(
@@ -1111,7 +1580,7 @@ def compose_signed_portfolio(
     if expected_controls.get(control_candidate_id) != control_run_id:
         raise ValueError("surface control identity is not frozen")
 
-    candidate_lgb = _load_signed_history(
+    parent_lgb = _load_signed_history(
         artifact_root,
         f3_selection.selected_candidate_id,
         root=root,
@@ -1123,6 +1592,16 @@ def compose_signed_portfolio(
         root=root,
         surface_decision=surface_decision_path,
     )
+    candidate_policy = resolve_c6_candidate_history(
+        parent_lgb,
+        selected_parent_id=f3_selection.selected_candidate_id,
+        selected_parent_run_id=f3_selection.selected_run_id,
+        selection_path=selection_path,
+        surface_decision_path=surface_decision_path,
+        root=root,
+        artifact_root=artifact_root,
+    )
+    candidate_lgb = candidate_policy.rows
     if (
         not candidate_lgb.loc[:, OOF_KEYS].equals(control_lgb.loc[:, OOF_KEYS])
         or not np.array_equal(
@@ -1143,8 +1622,33 @@ def compose_signed_portfolio(
         components, candidate_lgb, portfolio_contract
     )
     control = replace_lgb_slot_oof(components, control_lgb, portfolio_contract)
-    candidate["selected_candidate_id"] = f3_selection.selected_candidate_id
-    candidate["selected_candidate_run_id"] = f3_selection.selected_run_id
+    candidate_lineage = {
+        "version": "gbdt_v9_composition_candidate_lineage_v1",
+        "policy": candidate_policy.policy,
+        "candidate_id": candidate_policy.candidate_id,
+        "candidate_run_id": candidate_policy.candidate_run_id,
+        "parent_candidate_id": candidate_policy.parent_candidate_id,
+        "parent_run_id": candidate_policy.parent_run_id,
+        "selection_config_sha256": selection_payload["config_sha256"],
+        "c6_evidence": dict(candidate_policy.evidence),
+        "c6_policy_sha256": candidate_policy.config_sha256,
+    }
+    candidate_lineage_sha256 = canonical_sha256(candidate_lineage)
+    candidate["selected_candidate_id"] = candidate_policy.candidate_id
+    candidate["selected_candidate_run_id"] = candidate_policy.candidate_run_id
+    candidate["selected_parent_id"] = candidate_policy.parent_candidate_id
+    candidate["selected_parent_run_id"] = candidate_policy.parent_run_id
+    candidate["candidate_policy"] = candidate_policy.policy
+    candidate["candidate_lineage_sha256"] = candidate_lineage_sha256
+    for field, value in candidate_policy.evidence.items():
+        candidate[f"lineage_{field}"] = value
+    candidate["prediction_source_candidate_id"] = np.where(
+        _stage_values(candidate).eq("F3")
+        if candidate_policy.candidate_id == "C6"
+        else pd.Series(False, index=candidate.index),
+        "C6",
+        candidate_policy.parent_candidate_id,
+    )
     candidate["selected_control_id"] = control_candidate_id
     candidate["selected_control_run_id"] = control_run_id
     candidate["selected_control_lgb_prediction"] = control_lgb[
@@ -1153,14 +1657,21 @@ def compose_signed_portfolio(
     candidate["selected_control_portfolio_prediction"] = control[
         "prediction"
     ].to_numpy(dtype=float)
-    decision = evaluate_portfolio_gate(anchor, candidate, contract)
+    decision = evaluate_composition_gate(
+        anchor, candidate, candidate_lgb, control_lgb, contract
+    )
     decision.update(
         {
             "selection_path": selection_path.relative_to(root).as_posix(),
             "selection_file_sha256": file_sha256(selection_path),
             "selection_config_sha256": selection_payload["config_sha256"],
-            "selected_candidate_id": f3_selection.selected_candidate_id,
-            "selected_candidate_run_id": f3_selection.selected_run_id,
+            "selected_candidate_id": candidate_policy.candidate_id,
+            "selected_candidate_run_id": candidate_policy.candidate_run_id,
+            "selected_parent_id": candidate_policy.parent_candidate_id,
+            "selected_parent_run_id": candidate_policy.parent_run_id,
+            "candidate_policy": candidate_policy.policy,
+            "candidate_lineage": candidate_lineage,
+            "candidate_lineage_sha256": candidate_lineage_sha256,
             "selected_control_id": control_candidate_id,
             "selected_control_run_id": control_run_id,
             "legacy_manifest_sha256": components.legacy_manifest_sha256,
@@ -1213,15 +1724,18 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "CandidateHistoryPolicy",
     "LegacyArtifactIdentity",
     "LegacyPortfolioManifest",
     "PortfolioComponents",
     "compose_signed_portfolio",
+    "evaluate_composition_gate",
     "evaluate_portfolio_gate",
     "load_legacy_portfolio_manifest",
     "load_frozen_portfolio_components",
     "main",
     "replace_lgb_slot_oof",
     "replace_lgb_slot_test",
+    "resolve_c6_candidate_history",
     "write_portfolio_evidence",
 ]

@@ -5,6 +5,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import MappingProxyType, SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -499,6 +500,17 @@ def test_writer_recomputes_decision_and_enforces_canonical_destinations(
             report_dir=report_dir,
         )
 
+    alternate_report_dir = tmp_path / "reports/alternate_analysis"
+    with pytest.raises(ValueError, match="canonical|analysis_runs|report"):
+        write_portfolio_evidence(
+            candidate,
+            decision,
+            row_path,
+            alternate_report_dir / "gbdt_v9_portfolio_metrics.csv",
+            root=tmp_path,
+            report_dir=alternate_report_dir,
+        )
+
 
 def test_writer_rejects_symlinked_destination_components(
     tmp_path: Path, canonical_portfolio_rows
@@ -581,6 +593,382 @@ def test_signed_history_uses_the_canonical_target_then_fold_order(
     ]
 
 
+def test_standalone_failure_closes_before_portfolio_evaluation_and_is_persistable(
+    tmp_path: Path,
+    canonical_portfolio_rows,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    anchor, passing_portfolio = canonical_portfolio_rows
+    control_lgb = anchor.loc[
+        :, ["target", "fold_id", "forecast_kst_dtm", "actual", "capacity"]
+    ].copy()
+    control_lgb["prediction"] = anchor["candidate_lgb_prediction"].to_numpy(
+        dtype=float
+    )
+    failing_lgb = control_lgb.copy(deep=True)
+    failing_lgb["prediction"] = np.clip(
+        control_lgb["prediction"].to_numpy(dtype=float)
+        - 0.005
+        * (
+            control_lgb["actual"].to_numpy(dtype=float)
+            - control_lgb["prediction"].to_numpy(dtype=float)
+        ),
+        0.0,
+        control_lgb["capacity"].to_numpy(dtype=float),
+    )
+
+    def portfolio_must_not_run(*_args, **_kwargs):
+        raise AssertionError("portfolio gate ran after standalone failure")
+
+    rows = passing_portfolio.copy(deep=True)
+    rows["candidate_lgb_prediction"] = failing_lgb["prediction"].to_numpy()
+    rows["selected_control_lgb_prediction"] = control_lgb[
+        "prediction"
+    ].to_numpy()
+    rows["selected_control_portfolio_prediction"] = anchor[
+        "prediction"
+    ].to_numpy()
+    monkeypatch.setattr(composer, "evaluate_portfolio_gate", portfolio_must_not_run)
+    decision = composer.evaluate_composition_gate(
+        anchor,
+        rows,
+        failing_lgb,
+        control_lgb,
+        CONTRACT,
+    )
+
+    assert decision["status"] == "CLOSED_NO_ENSEMBLE_GAIN"
+    assert decision["closure_reason"] == "STANDALONE_GATE_FAILED"
+    assert decision["portfolio_evaluated"] is False
+    assert decision["standalone_gate"]["status"] == "FAIL"
+
+    report_dir = tmp_path / "reports/analysis_runs"
+    summary = write_portfolio_evidence(
+        rows,
+        decision,
+        tmp_path / composer.LOCAL_PORTFOLIO_ROWS_RELATIVE,
+        report_dir / composer.PORTFOLIO_SUMMARY_NAME,
+        root=tmp_path,
+        report_dir=report_dir,
+    )
+    assert set(summary["closure_reason"]) == {"STANDALONE_GATE_FAILED"}
+    assert set(summary["portfolio_evaluated"]) == {False}
+
+
+def _write_c6_policy_evidence(
+    output_root: Path,
+    *,
+    authorization_sha256: str,
+    parent_id: str,
+    primary_signature_sha256: str,
+    promotion_eligible: bool,
+) -> tuple[dict[str, object], dict[str, object]]:
+    gates = {
+        "score": promotion_eligible,
+        "worst_target": promotion_eligible,
+        "volume": promotion_eligible,
+        "gate_behavior": promotion_eligible,
+    }
+    ablation: dict[str, object] = {
+        "status": (
+            "PASS_STABLE" if promotion_eligible else "PERIOD_IDENTITY_DEPENDENT"
+        ),
+        "promotion_eligible": promotion_eligible,
+        "gates": gates,
+        "primary_vs_parent": {"official_score_delta": 0.001},
+        "ablated_vs_parent": {"official_score_delta": 0.001},
+        "ablated_vs_primary": {"official_score_delta": 0.0},
+        "target_stability": {target: 0.0 for target in TARGET_COLS},
+        "authorization_sha256": authorization_sha256,
+        "removed_columns": ["quality_flag"],
+        "removed_columns_by_target": {
+            target: ["quality_flag"] for target in TARGET_COLS
+        },
+        "primary_signature_sha256": primary_signature_sha256,
+        "ablated_signature_sha256": "d" * 64,
+    }
+    ablation["config_sha256"] = canonical_sha256(ablation)
+    pipeline: dict[str, object] = {
+        "version": "gbdt_v9_c6_pipeline_v1",
+        "candidate_id": "C6",
+        "run_id": "v9_lgb_full_mos",
+        "fold_artifacts": 3,
+        "authorization_sha256": authorization_sha256,
+        "selected_parent_id": parent_id,
+        "fit_ledger": "reports/artifacts/gbdt_v9_c6_mos_state/ledger.json",
+        "availability_ablation_sha256": ablation["config_sha256"],
+    }
+    pipeline["config_sha256"] = canonical_sha256(pipeline)
+    output_root.mkdir(parents=True)
+    (output_root / "gbdt_v9_c6_availability_ablation.json").write_text(
+        json.dumps(ablation), encoding="utf-8"
+    )
+    (output_root / "gbdt_v9_c6_pipeline.json").write_text(
+        json.dumps(pipeline), encoding="utf-8"
+    )
+    return pipeline, ablation
+
+
+@pytest.mark.parametrize("promotion_eligible", [True, False])
+def test_c6_policy_uses_actual_f3_only_when_authorized_and_ablation_eligible(
+    tmp_path: Path,
+    frozen_components,
+    monkeypatch: pytest.MonkeyPatch,
+    promotion_eligible: bool,
+) -> None:
+    parent_id = "C4"
+    parent_run_id = "v9_lgb_full_source"
+    parent = frozen_components.oof_by_run[
+        PORTFOLIO_CONTRACT.incumbent_lgb_run_id
+    ].copy(deep=True)
+    c6_f3 = parent.loc[parent["fold_id"].str.endswith("-F3")].copy(deep=True)
+    c6_f3["prediction"] = np.clip(
+        c6_f3["prediction"]
+        + 0.01 * (c6_f3["actual"] - c6_f3["prediction"]),
+        0.0,
+        c6_f3["capacity"],
+    )
+    c6_f3["candidate_id"] = "C6"
+    identity = {
+        "version": "gbdt_v9_actual_c6_f3_identity_v1",
+        "authorization_sha256": "a" * 64,
+        "selected_parent_id": parent_id,
+        "candidate_id": "C6",
+        "run_id": "v9_lgb_full_mos",
+        "artifacts": {target: {"artifact_signature": target} for target in TARGET_COLS},
+    }
+    identity["config_sha256"] = canonical_sha256(identity)
+    artifact_root = tmp_path / "reports/artifacts"
+    (artifact_root / "gbdt_v9_v9_lgb_full_mos").mkdir(parents=True)
+    output_root = artifact_root / "gbdt_v9_c6_mos"
+    pipeline, ablation = _write_c6_policy_evidence(
+        output_root,
+        authorization_sha256="a" * 64,
+        parent_id=parent_id,
+        primary_signature_sha256=identity["config_sha256"],
+        promotion_eligible=promotion_eligible,
+    )
+    authorization = SimpleNamespace(
+        authorization_sha256="a" * 64,
+        selected_parent_id=parent_id,
+    )
+    monkeypatch.setattr(
+        composer,
+        "authorize_c6",
+        lambda *_args, **_kwargs: authorization,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        composer,
+        "_load_strict_actual_c6_f3",
+        lambda *_args, **_kwargs: (c6_f3, identity),
+        raising=False,
+    )
+
+    resolved = composer.resolve_c6_candidate_history(
+        parent,
+        selected_parent_id=parent_id,
+        selected_parent_run_id=parent_run_id,
+        selection_path=ROOT / "configs/gbdt_v9_contract.json",
+        surface_decision_path=ROOT / "configs/gbdt_v9_contract.json",
+        root=ROOT,
+        artifact_root=artifact_root,
+    )
+
+    expected_id = "C6" if promotion_eligible else parent_id
+    assert resolved.candidate_id == expected_id
+    assert resolved.parent_candidate_id == parent_id
+    assert resolved.evidence["c6_pipeline_sha256"] == pipeline["config_sha256"]
+    assert resolved.evidence["availability_ablation_sha256"] == ablation[
+        "config_sha256"
+    ]
+    assert resolved.evidence["actual_c6_f3_identity_sha256"] == identity[
+        "config_sha256"
+    ]
+    f3 = resolved.rows["fold_id"].str.endswith("-F3")
+    expected_f3 = c6_f3 if promotion_eligible else parent.loc[f3]
+    np.testing.assert_array_equal(
+        resolved.rows.loc[f3, "prediction"], expected_f3["prediction"]
+    )
+    np.testing.assert_array_equal(
+        resolved.rows.loc[~f3, "prediction"], parent.loc[~f3, "prediction"]
+    )
+
+
+def test_c6_policy_fails_closed_on_partial_or_key_drifted_actual_evidence(
+    tmp_path: Path,
+    frozen_components,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parent = frozen_components.oof_by_run[
+        PORTFOLIO_CONTRACT.incumbent_lgb_run_id
+    ].copy(deep=True)
+    artifact_root = tmp_path / "reports/artifacts"
+    (artifact_root / "gbdt_v9_v9_lgb_full_mos").mkdir(parents=True)
+    with pytest.raises(ValueError, match="C6|evidence|partial|pipeline"):
+        composer.resolve_c6_candidate_history(
+            parent,
+            selected_parent_id="C4",
+            selected_parent_run_id="v9_lgb_full_source",
+            selection_path=ROOT / "configs/gbdt_v9_contract.json",
+            surface_decision_path=ROOT / "configs/gbdt_v9_contract.json",
+            root=ROOT,
+            artifact_root=artifact_root,
+        )
+
+    identity = {
+        "config_sha256": "c" * 64,
+    }
+    output_root = artifact_root / "gbdt_v9_c6_mos"
+    _write_c6_policy_evidence(
+        output_root,
+        authorization_sha256="a" * 64,
+        parent_id="C4",
+        primary_signature_sha256="c" * 64,
+        promotion_eligible=True,
+    )
+    drifted = parent.loc[parent["fold_id"].str.endswith("-F3")].copy()
+    drifted.loc[drifted.index[0], "forecast_kst_dtm"] += pd.Timedelta(hours=1)
+    drifted["candidate_id"] = "C6"
+    monkeypatch.setattr(
+        composer,
+        "authorize_c6",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            authorization_sha256="a" * 64, selected_parent_id="C4"
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        composer,
+        "_load_strict_actual_c6_f3",
+        lambda *_args, **_kwargs: (drifted, identity),
+        raising=False,
+    )
+    with pytest.raises(ValueError, match="C6|keys|actual|matched"):
+        composer.resolve_c6_candidate_history(
+            parent,
+            selected_parent_id="C4",
+            selected_parent_run_id="v9_lgb_full_source",
+            selection_path=ROOT / "configs/gbdt_v9_contract.json",
+            surface_decision_path=ROOT / "configs/gbdt_v9_contract.json",
+            root=ROOT,
+            artifact_root=artifact_root,
+        )
+
+
+def test_compose_cli_integration_uses_resolved_c6_history_and_standalone_gate(
+    tmp_path: Path,
+    frozen_components,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    incumbent = frozen_components.oof_by_run[
+        PORTFOLIO_CONTRACT.incumbent_lgb_run_id
+    ]
+    parent = incumbent.copy(deep=True)
+    parent["prediction"] = np.clip(
+        incumbent["prediction"]
+        + 0.005 * (incumbent["actual"] - incumbent["prediction"]),
+        0.0,
+        incumbent["capacity"],
+    )
+    c6_history = parent.copy(deep=True)
+    f3 = c6_history["fold_id"].str.endswith("-F3")
+    c6_history.loc[f3, "prediction"] = np.clip(
+        c6_history.loc[f3, "prediction"]
+        + 0.005
+        * (
+            c6_history.loc[f3, "actual"]
+            - c6_history.loc[f3, "prediction"]
+        ),
+        0.0,
+        c6_history.loc[f3, "capacity"],
+    )
+    selection = SimpleNamespace(
+        selected_candidate_id="C4", selected_run_id="v9_lgb_full_source"
+    )
+    lineage_evidence = MappingProxyType(
+        {
+            "c6_branch_state": "PROMOTION_ELIGIBLE",
+            "actual_c6_f3_identity_sha256": "c" * 64,
+        }
+    )
+    policy = composer.CandidateHistoryPolicy(
+        rows=c6_history,
+        candidate_id="C6",
+        candidate_run_id="v9_lgb_full_mos",
+        parent_candidate_id="C4",
+        parent_run_id="v9_lgb_full_source",
+        policy="C6_F3_WITH_MATCHED_PARENT_F1_F2",
+        evidence=lineage_evidence,
+        config_sha256=canonical_sha256(lineage_evidence),
+    )
+    monkeypatch.setattr(
+        composer,
+        "load_forward_selection",
+        lambda *_args, **_kwargs: (
+            selection,
+            selection,
+            SimpleNamespace(),
+            {"config_sha256": "s" * 64},
+        ),
+    )
+    monkeypatch.setattr(
+        composer,
+        "_decision_payload",
+        lambda *_args, **_kwargs: {
+            "selected_candidate_id": "C0",
+            "selected_run_id": "v9_lgb_native_replay",
+        },
+    )
+    monkeypatch.setattr(
+        composer,
+        "_load_signed_history",
+        lambda _root, candidate_id, **_kwargs: (
+            parent if candidate_id == "C4" else incumbent
+        ),
+    )
+    monkeypatch.setattr(
+        composer,
+        "resolve_c6_candidate_history",
+        lambda *_args, **_kwargs: policy,
+    )
+    monkeypatch.setattr(
+        composer,
+        "load_frozen_portfolio_components",
+        lambda _contract: frozen_components,
+    )
+    written: dict[str, object] = {}
+
+    def capture_write(rows, decision, row_path, summary_path, **kwargs):
+        written.update(
+            rows=rows,
+            decision=decision,
+            row_path=row_path,
+            summary_path=summary_path,
+            kwargs=kwargs,
+        )
+        return pd.DataFrame()
+
+    monkeypatch.setattr(composer, "write_portfolio_evidence", capture_write)
+    decision = composer.compose_signed_portfolio(
+        ROOT / "configs/gbdt_v9_contract.json",
+        ROOT / "reports/analysis_runs",
+        root=ROOT,
+        artifact_root=tmp_path / "artifacts",
+    )
+
+    assert decision["selected_candidate_id"] == "C6"
+    assert decision["selected_parent_id"] == "C4"
+    assert decision["standalone_gate"]["status"] == "PASS"
+    written_rows = written["rows"]
+    assert isinstance(written_rows, pd.DataFrame)
+    assert set(written_rows.loc[f3, "prediction_source_candidate_id"]) == {"C6"}
+    assert set(written_rows.loc[~f3, "prediction_source_candidate_id"]) == {"C4"}
+    assert written["summary_path"] == (
+        ROOT / "reports/analysis_runs/gbdt_v9_portfolio_metrics.csv"
+    )
+
+
 def test_exact_task10_cli_fails_nonzero_for_missing_or_invalid_selection(
     tmp_path: Path,
 ) -> None:
@@ -593,6 +981,8 @@ def test_exact_task10_cli_fails_nonzero_for_missing_or_invalid_selection(
         str(missing),
         "--report-dir",
         str(report_dir),
+        "--root",
+        str(tmp_path),
     ]
     missing_run = subprocess.run(
         command, cwd=ROOT, text=True, capture_output=True, check=False
