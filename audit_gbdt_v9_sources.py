@@ -76,6 +76,9 @@ _QUALITY_TOKEN = re.compile(
 _UNAVAILABLE_STATUS = re.compile(
     r"(?:^|_)(?:not_available|notavailable|unavailable|missing|failed)(?:_|$)"
 )
+_LATER_ISSUE_STATES = {"later_issue_fallback", "later_issue_substitution"}
+_STATE_COLUMNS = {"fallback_state", "selection_state", "substitution_state"}
+_TRUE_STATES = {"1", "1_0", "on", "true", "y", "yes"}
 
 
 def _as_kst(value: object) -> pd.Timestamp:
@@ -141,25 +144,40 @@ def row_is_eligible(row: Mapping[str, object]) -> bool:
     return bool(pd.notna(availability) and availability < cutoff)
 
 
+def values_as_lower(values: pd.Series) -> pd.Series:
+    return values.fillna("").astype(str).str.strip().str.lower()
+
+
+def _normalize_state_token(value: object) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(value).strip().lower()).strip("_")
+
+
+def _normalized_state_values(values: pd.Series) -> pd.Series:
+    return values_as_lower(values).str.replace(
+        r"[^a-z0-9]+", "_", regex=True
+    ).str.strip("_")
+
+
+def _is_later_issue_signal_column(column: object) -> bool:
+    normalized = _normalize_state_token(column)
+    tokens = set(normalized.split("_"))
+    return normalized in _STATE_COLUMNS or (
+        {"later", "issue"}.issubset(tokens)
+        and bool(tokens.intersection({"fallback", "substitution"}))
+    )
+
+
 def _later_issue_fallback_mask(frame: pd.DataFrame) -> pd.Series:
     mask = pd.Series(False, index=frame.index)
     for column in frame.columns:
-        name = str(column).lower()
-        if "later_issue_fallback" in name:
-            values = frame[column]
-            if pd.api.types.is_bool_dtype(values):
-                mask |= values.fillna(False)
-            else:
-                mask |= values.astype(str).str.lower().isin(
-                    {"1", "true", "yes", "later_issue_fallback"}
-                )
-        elif name == "selection_state":
-            mask |= values_as_lower(frame[column]).eq("later_issue_fallback")
+        normalized_name = _normalize_state_token(column)
+        if not _is_later_issue_signal_column(normalized_name):
+            continue
+        values = _normalized_state_values(frame[column])
+        mask |= values.isin(_LATER_ISSUE_STATES)
+        if normalized_name not in _STATE_COLUMNS:
+            mask |= values.isin(_TRUE_STATES)
     return mask
-
-
-def values_as_lower(values: pd.Series) -> pd.Series:
-    return values.fillna("").astype(str).str.strip().str.lower()
 
 
 def audit_issue_availability(
@@ -182,7 +200,9 @@ def audit_issue_availability(
             + ", ".join(missing)
         )
     if _later_issue_fallback_mask(frame).any():
-        raise ValueError(f"{source_id} contains forbidden later issue fallback")
+        raise ValueError(
+            f"{source_id} contains forbidden later issue fallback/substitution"
+        )
 
     result = frame.copy()
     for column in (
@@ -438,8 +458,7 @@ def _find_columns(columns: Sequence[str], kind: str) -> list[str]:
         return [
             name
             for name in names
-            if name.lower() == "selection_state"
-            or "later_issue_fallback" in name.lower()
+            if _is_later_issue_signal_column(name)
         ]
     raise ValueError(f"unsupported column kind: {kind}")
 
@@ -801,7 +820,7 @@ def _forbidden_reason(
             "selection_state",
             "source_status",
         )
-    ):
+    ) or _is_later_issue_signal_column(feature):
         return "PERIOD_OR_SOURCE_METADATA"
     if "filled" in lowered or "fill_source" in lowered:
         return "UNFROZEN_SOURCE_SUBSTITUTION"

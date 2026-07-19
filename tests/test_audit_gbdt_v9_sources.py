@@ -131,6 +131,36 @@ def test_later_issue_fallback_fails_closed() -> None:
         audit_issue_availability(frame, "fixture", _minimal_contract())
 
 
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("selection_state", "later_issue_substitution"),
+        ("selection_state", "later-issue-fallback"),
+        ("substitution_state", "later issue substitution"),
+        ("later_issue_substitution", True),
+        ("later-issue-fallback", "yes"),
+    ],
+)
+def test_later_issue_signal_helper_normalizes_fallback_and_substitution(
+    column: str, value: object
+) -> None:
+    frame = pd.DataFrame({column: [value]})
+
+    assert source_audit._later_issue_fallback_mask(frame).tolist() == [True]
+
+
+def test_later_issue_signal_helper_allows_primary_selection() -> None:
+    frame = pd.DataFrame(
+        {
+            "selection_state": ["primary_issue"],
+            "substitution_state": ["not_used"],
+            "later_issue_substitution": [False],
+        }
+    )
+
+    assert source_audit._later_issue_fallback_mask(frame).tolist() == [False]
+
+
 def test_source_operational_day_must_match_target_operating_day() -> None:
     frame = _availability_frame()
     frame.loc[0, "operational_day"] = "2025-01-12"
@@ -524,6 +554,32 @@ def test_phase0_rejects_later_issue_substitution_through_real_path(
     frame.to_csv(path, index=False)
 
     with pytest.raises(ValueError, match="later.issue.fallback"):
+        run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("selection_state", "later_issue_substitution"),
+        ("substitution_state", "later-issue-substitution"),
+        ("later_issue_substitution", True),
+        ("later-issue-substitution", "yes"),
+    ],
+)
+def test_phase0_rejects_normalized_later_issue_substitution_signals(
+    tmp_path: Path, column: str, value: object
+) -> None:
+    contract = _write_source_fixture(tmp_path)
+    _write_phase0_configs(tmp_path, contract)
+    path = tmp_path / "external" / "kma.csv"
+    frame = pd.read_csv(path)
+    frame.loc[1, column] = value
+    frame.to_csv(path, index=False)
+
+    with pytest.raises(
+        ValueError,
+        match="contains forbidden later issue (?:fallback|substitution)",
+    ):
         run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
 
 
