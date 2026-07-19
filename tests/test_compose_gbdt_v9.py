@@ -661,32 +661,79 @@ def _write_c6_policy_evidence(
     authorization_sha256: str,
     parent_id: str,
     primary_signature_sha256: str,
-    promotion_eligible: bool,
-) -> tuple[dict[str, object], dict[str, object]]:
-    gates = {
-        "score": promotion_eligible,
-        "worst_target": promotion_eligible,
-        "volume": promotion_eligible,
-        "gate_behavior": promotion_eligible,
-    }
+    parent_f3: pd.DataFrame,
+    primary_f3: pd.DataFrame,
+    persisted_ablated_f3: pd.DataFrame,
+    descriptive_ablated_f3: pd.DataFrame | None = None,
+) -> tuple[dict[str, object], dict[str, object], dict[str, object]]:
+    import train_gbdt_v9 as trainer
+
+    parent_rows = parent_f3.assign(candidate_id=parent_id)
+    parent_rows.attrs["canonical_parent_keys"] = parent_rows.loc[
+        :, ["target", "fold_id", "forecast_kst_dtm"]
+    ].copy(deep=True)
+    parent_rows.attrs["signed_artifact_signatures"] = ["b" * 64] * 3
+    descriptive = (
+        persisted_ablated_f3
+        if descriptive_ablated_f3 is None
+        else descriptive_ablated_f3
+    )
+    recomputed = trainer.classify_mos_availability_ablation_evidence(
+        parent_rows,
+        primary_f3,
+        descriptive,
+        CONTRACT,
+    )
     ablation: dict[str, object] = {
-        "status": (
-            "PASS_STABLE" if promotion_eligible else "PERIOD_IDENTITY_DEPENDENT"
-        ),
-        "promotion_eligible": promotion_eligible,
-        "gates": gates,
-        "primary_vs_parent": {"official_score_delta": 0.001},
-        "ablated_vs_parent": {"official_score_delta": 0.001},
-        "ablated_vs_primary": {"official_score_delta": 0.0},
-        "target_stability": {target: 0.0 for target in TARGET_COLS},
+        **recomputed,
         "authorization_sha256": authorization_sha256,
         "removed_columns": ["quality_flag"],
         "removed_columns_by_target": {
             target: ["quality_flag"] for target in TARGET_COLS
         },
         "primary_signature_sha256": primary_signature_sha256,
-        "ablated_signature_sha256": "d" * 64,
     }
+    artifact_dir = output_root / "gbdt_v9_c6_availability_ablated"
+    model_dir = artifact_dir / "model"
+    model_dir.mkdir(parents=True)
+    prediction_path = artifact_dir / "prediction.parquet"
+    persisted_ablated_f3.to_parquet(prediction_path, index=False)
+    model_hashes: dict[str, str] = {}
+    for target in TARGET_COLS:
+        model_path = model_dir / f"{target}.txt"
+        model_path.write_text(f"signed {target} ablation model\n", encoding="utf-8")
+        model_hashes[target] = file_sha256(model_path)
+    catalog = json.loads(
+        (ROOT / "configs/gbdt_v9_candidate_catalog.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    final_schema = json.loads(
+        (ROOT / "configs/gbdt_v9_final_feature_schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    signature: dict[str, object] = {
+        "version": "gbdt_v9_c6_ablation_variant_v1",
+        "variant": "availability_ablated",
+        "authorization_sha256": authorization_sha256,
+        "selected_parent_id": parent_id,
+        "actual_c6_identity_sha256": primary_signature_sha256,
+        "contract_sha256": CONTRACT.config_sha256,
+        "catalog_sha256": catalog["config_sha256"],
+        "final_candidate_schema_sha256": final_schema["config_sha256"],
+        "removed_columns": {
+            target: ["quality_flag"] for target in TARGET_COLS
+        },
+        "selected_columns": {target: ["feature"] for target in TARGET_COLS},
+        "prediction_sha256": file_sha256(prediction_path),
+        "model_sha256": model_hashes,
+    }
+    signature["config_sha256"] = canonical_sha256(signature)
+    (artifact_dir / "signature.json").write_text(
+        json.dumps(signature), encoding="utf-8"
+    )
+    ablation["ablated_signature_sha256"] = signature["config_sha256"]
     ablation["config_sha256"] = canonical_sha256(ablation)
     pipeline: dict[str, object] = {
         "version": "gbdt_v9_c6_pipeline_v1",
@@ -699,14 +746,14 @@ def _write_c6_policy_evidence(
         "availability_ablation_sha256": ablation["config_sha256"],
     }
     pipeline["config_sha256"] = canonical_sha256(pipeline)
-    output_root.mkdir(parents=True)
+    output_root.mkdir(parents=True, exist_ok=True)
     (output_root / "gbdt_v9_c6_availability_ablation.json").write_text(
         json.dumps(ablation), encoding="utf-8"
     )
     (output_root / "gbdt_v9_c6_pipeline.json").write_text(
         json.dumps(pipeline), encoding="utf-8"
     )
-    return pipeline, ablation
+    return pipeline, ablation, signature
 
 
 @pytest.mark.parametrize("promotion_eligible", [True, False])
@@ -741,16 +788,35 @@ def test_c6_policy_uses_actual_f3_only_when_authorized_and_ablation_eligible(
     artifact_root = tmp_path / "reports/artifacts"
     (artifact_root / "gbdt_v9_v9_lgb_full_mos").mkdir(parents=True)
     output_root = artifact_root / "gbdt_v9_c6_mos"
-    pipeline, ablation = _write_c6_policy_evidence(
+    ablated_f3 = c6_f3.copy(deep=True)
+    if not promotion_eligible:
+        ablated_f3["prediction"] = 0.0
+    pipeline, ablation, signature = _write_c6_policy_evidence(
         output_root,
         authorization_sha256="a" * 64,
         parent_id=parent_id,
         primary_signature_sha256=identity["config_sha256"],
-        promotion_eligible=promotion_eligible,
+        parent_f3=parent.loc[parent["fold_id"].str.endswith("-F3")],
+        primary_f3=c6_f3,
+        persisted_ablated_f3=ablated_f3,
     )
     authorization = SimpleNamespace(
         authorization_sha256="a" * 64,
         selected_parent_id=parent_id,
+    )
+    signed_parent = parent.loc[
+        parent["fold_id"].str.endswith("-F3")
+    ].assign(candidate_id=parent_id)
+    signed_parent.attrs["canonical_parent_keys"] = signed_parent.loc[
+        :, ["target", "fold_id", "forecast_kst_dtm"]
+    ].copy(deep=True)
+    signed_parent.attrs["signed_artifact_signatures"] = ["b" * 64] * 3
+    import train_gbdt_v9 as trainer
+
+    monkeypatch.setattr(
+        trainer,
+        "_load_signed_parent_f3",
+        lambda _authorization: signed_parent,
     )
     monkeypatch.setattr(
         composer,
@@ -785,6 +851,9 @@ def test_c6_policy_uses_actual_f3_only_when_authorized_and_ablation_eligible(
     assert resolved.evidence["actual_c6_f3_identity_sha256"] == identity[
         "config_sha256"
     ]
+    assert resolved.evidence["ablated_signature_sha256"] == signature[
+        "config_sha256"
+    ]
     f3 = resolved.rows["fold_id"].str.endswith("-F3")
     expected_f3 = c6_f3 if promotion_eligible else parent.loc[f3]
     np.testing.assert_array_equal(
@@ -793,6 +862,104 @@ def test_c6_policy_uses_actual_f3_only_when_authorized_and_ablation_eligible(
     np.testing.assert_array_equal(
         resolved.rows.loc[~f3, "prediction"], parent.loc[~f3, "prediction"]
     )
+
+
+@pytest.mark.parametrize(
+    "tamper", ["missing", "stale_model", "rehashed_metrics", "stale_parent"]
+)
+def test_c6_policy_rejects_unverified_persisted_ablation_artifacts(
+    tmp_path: Path,
+    frozen_components,
+    monkeypatch: pytest.MonkeyPatch,
+    tamper: str,
+) -> None:
+    parent = frozen_components.oof_by_run[
+        PORTFOLIO_CONTRACT.incumbent_lgb_run_id
+    ].copy(deep=True)
+    parent_f3 = parent.loc[parent["fold_id"].str.endswith("-F3")].copy()
+    primary = parent_f3.copy(deep=True)
+    primary["prediction"] = np.clip(
+        primary["prediction"]
+        + 0.01 * (primary["actual"] - primary["prediction"]),
+        0.0,
+        primary["capacity"],
+    )
+    primary["candidate_id"] = "C6"
+    identity = {
+        "version": "gbdt_v9_actual_c6_f3_identity_v1",
+        "authorization_sha256": "a" * 64,
+        "selected_parent_id": "C4",
+        "candidate_id": "C6",
+        "run_id": "v9_lgb_full_mos",
+        "artifacts": {target: {"artifact_signature": target} for target in TARGET_COLS},
+    }
+    identity["config_sha256"] = canonical_sha256(identity)
+    persisted = primary.copy(deep=True)
+    descriptive = None
+    if tamper == "rehashed_metrics":
+        persisted["prediction"] = 0.0
+        descriptive = primary
+    artifact_root = tmp_path / "reports/artifacts"
+    (artifact_root / "gbdt_v9_v9_lgb_full_mos").mkdir(parents=True)
+    output_root = artifact_root / "gbdt_v9_c6_mos"
+    _write_c6_policy_evidence(
+        output_root,
+        authorization_sha256="a" * 64,
+        parent_id="C4",
+        primary_signature_sha256=identity["config_sha256"],
+        parent_f3=parent_f3,
+        primary_f3=primary,
+        persisted_ablated_f3=persisted,
+        descriptive_ablated_f3=descriptive,
+    )
+    ablated_dir = output_root / "gbdt_v9_c6_availability_ablated"
+    if tamper == "missing":
+        (ablated_dir / "signature.json").unlink()
+    elif tamper == "stale_model":
+        (ablated_dir / "model/kpx_group_1.txt").write_text(
+            "stale model bytes\n", encoding="utf-8"
+        )
+    authorization = SimpleNamespace(
+        authorization_sha256="a" * 64,
+        selected_parent_id="C4",
+    )
+    signed_parent = parent_f3.assign(candidate_id="C4")
+    if tamper == "stale_parent":
+        signed_parent.loc[
+            signed_parent.index[0], "forecast_kst_dtm"
+        ] += pd.Timedelta(hours=1)
+    signed_parent.attrs["canonical_parent_keys"] = signed_parent.loc[
+        :, ["target", "fold_id", "forecast_kst_dtm"]
+    ].copy(deep=True)
+    signed_parent.attrs["signed_artifact_signatures"] = ["b" * 64] * 3
+    import train_gbdt_v9 as trainer
+
+    monkeypatch.setattr(
+        trainer,
+        "_load_signed_parent_f3",
+        lambda _authorization: signed_parent,
+    )
+    monkeypatch.setattr(
+        composer,
+        "authorize_c6",
+        lambda *_args, **_kwargs: authorization,
+    )
+    monkeypatch.setattr(
+        composer,
+        "_load_strict_actual_c6_f3",
+        lambda *_args, **_kwargs: (primary, identity),
+    )
+
+    with pytest.raises(ValueError, match="ablation|signature|model|metric|evidence"):
+        composer.resolve_c6_candidate_history(
+            parent,
+            selected_parent_id="C4",
+            selected_parent_run_id="v9_lgb_full_source",
+            selection_path=ROOT / "configs/gbdt_v9_contract.json",
+            surface_decision_path=ROOT / "configs/gbdt_v9_contract.json",
+            root=ROOT,
+            artifact_root=artifact_root,
+        )
 
 
 def test_c6_policy_fails_closed_on_partial_or_key_drifted_actual_evidence(
@@ -820,12 +987,16 @@ def test_c6_policy_fails_closed_on_partial_or_key_drifted_actual_evidence(
         "config_sha256": "c" * 64,
     }
     output_root = artifact_root / "gbdt_v9_c6_mos"
+    primary = parent.loc[parent["fold_id"].str.endswith("-F3")].copy()
+    primary["candidate_id"] = "C6"
     _write_c6_policy_evidence(
         output_root,
         authorization_sha256="a" * 64,
         parent_id="C4",
         primary_signature_sha256="c" * 64,
-        promotion_eligible=True,
+        parent_f3=parent.loc[parent["fold_id"].str.endswith("-F3")],
+        primary_f3=primary,
+        persisted_ablated_f3=primary,
     )
     drifted = parent.loc[parent["fold_id"].str.endswith("-F3")].copy()
     drifted.loc[drifted.index[0], "forecast_kst_dtm"] += pd.Timedelta(hours=1)

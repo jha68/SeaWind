@@ -1356,12 +1356,179 @@ def _load_strict_actual_c6_f3(
     )
 
 
+def _load_strict_persisted_c6_ablation(
+    c6_output_root: Path,
+    *,
+    root: Path,
+    authorization: Any,
+    parent_f3: pd.DataFrame,
+    primary_f3: pd.DataFrame,
+    actual_c6_identity: Mapping[str, Any],
+    descriptive_ablation: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    import train_gbdt_v9 as trainer
+
+    artifact_root = Path(c6_output_root).parent.absolute()
+    directory = c6_output_root / "gbdt_v9_c6_availability_ablated"
+    _assert_c6_source_path(directory, artifact_root)
+    signature_path = directory / "signature.json"
+    prediction_path = directory / "prediction.parquet"
+    expected_files = {
+        "signature.json",
+        "prediction.parquet",
+        *{f"model/{target}.txt" for target in TARGET_COLS},
+    }
+    try:
+        actual_files = {
+            path.relative_to(directory).as_posix()
+            for path in directory.rglob("*")
+            if path.is_file()
+        }
+    except OSError as error:
+        raise ValueError("invalid persisted C6 ablation artifact") from error
+    if actual_files != expected_files:
+        raise ValueError("persisted C6 ablation files are missing or extra")
+    for relative in expected_files:
+        _assert_c6_source_path(directory / relative, artifact_root)
+    signature = _read_c6_evidence(
+        signature_path, "persisted C6 ablation signature", artifact_root
+    )
+    signature_fields = {
+        "version",
+        "variant",
+        "authorization_sha256",
+        "selected_parent_id",
+        "actual_c6_identity_sha256",
+        "contract_sha256",
+        "catalog_sha256",
+        "final_candidate_schema_sha256",
+        "removed_columns",
+        "selected_columns",
+        "prediction_sha256",
+        "model_sha256",
+        "config_sha256",
+    }
+    gate = trainer._load_training_gate(Path(root))
+    removed = signature.get("removed_columns")
+    selected = signature.get("selected_columns")
+    model_hashes = signature.get("model_sha256")
+    if (
+        set(signature) != signature_fields
+        or signature.get("version") != "gbdt_v9_c6_ablation_variant_v1"
+        or signature.get("variant") != "availability_ablated"
+        or signature.get("authorization_sha256")
+        != authorization.authorization_sha256
+        or signature.get("selected_parent_id")
+        != authorization.selected_parent_id
+        or signature.get("actual_c6_identity_sha256")
+        != actual_c6_identity.get("config_sha256")
+        or signature.get("contract_sha256") != gate.contract.config_sha256
+        or signature.get("catalog_sha256") != gate.catalog.config_sha256
+        or signature.get("final_candidate_schema_sha256")
+        != gate.final_schema["config_sha256"]
+        or not isinstance(removed, Mapping)
+        or set(removed) != set(TARGET_COLS)
+        or {
+            target: list(removed[target])
+            for target in TARGET_COLS
+        }
+        != descriptive_ablation.get("removed_columns_by_target")
+        or not isinstance(selected, Mapping)
+        or set(selected) != set(TARGET_COLS)
+        or any(
+            not isinstance(selected[target], list)
+            or not selected[target]
+            or len(selected[target]) != len(set(selected[target]))
+            or set(selected[target]).intersection(removed[target])
+            for target in TARGET_COLS
+        )
+        or not isinstance(model_hashes, Mapping)
+        or set(model_hashes) != set(TARGET_COLS)
+    ):
+        raise ValueError("persisted C6 ablation signature identity is invalid")
+    if signature.get("prediction_sha256") != file_sha256(prediction_path):
+        raise ValueError("persisted C6 ablation prediction hash mismatch")
+    for target in TARGET_COLS:
+        if model_hashes[target] != file_sha256(
+            directory / "model" / f"{target}.txt"
+        ):
+            raise ValueError("persisted C6 ablation model hash mismatch")
+    try:
+        ablated = pd.read_parquet(prediction_path)
+    except (OSError, ValueError) as error:
+        raise ValueError("invalid persisted C6 ablation predictions") from error
+    ablated = _validate_portfolio_rows(
+        ablated, "persisted C6 availability ablation"
+    )
+    parent = _validate_portfolio_rows(parent_f3, "matched parent F3")
+    primary = _validate_portfolio_rows(primary_f3, "strict actual C6 F3")
+    if (
+        set(_stage_values(ablated)) != {"F3"}
+        or set(ablated.get("candidate_id", pd.Series(dtype=str)).astype(str))
+        != {"C6"}
+        or not ablated.loc[:, OOF_KEYS].equals(parent.loc[:, OOF_KEYS])
+        or not primary.loc[:, OOF_KEYS].equals(parent.loc[:, OOF_KEYS])
+        or not np.array_equal(
+            ablated["actual"].to_numpy(dtype=float),
+            parent["actual"].to_numpy(dtype=float),
+        )
+        or not np.array_equal(
+            primary["actual"].to_numpy(dtype=float),
+            parent["actual"].to_numpy(dtype=float),
+        )
+    ):
+        raise ValueError("persisted C6 ablation keys/actuals are not canonical")
+    try:
+        signed_parent = trainer._load_signed_parent_f3(authorization)
+        signed_parent_rows = _validate_portfolio_rows(
+            signed_parent, "signed matched parent F3"
+        )
+    except (KeyError, OSError, TypeError, ValueError) as error:
+        raise ValueError("signed parent evidence for C6 ablation is invalid") from error
+    if (
+        set(
+            signed_parent_rows.get(
+                "candidate_id", pd.Series(dtype=str)
+            ).astype(str)
+        )
+        != {authorization.selected_parent_id}
+        or not signed_parent_rows.loc[:, OOF_KEYS].equals(parent.loc[:, OOF_KEYS])
+        or not np.array_equal(
+            signed_parent_rows["actual"].to_numpy(dtype=float),
+            parent["actual"].to_numpy(dtype=float),
+        )
+        or not np.array_equal(
+            signed_parent_rows["prediction"].to_numpy(dtype=float),
+            parent["prediction"].to_numpy(dtype=float),
+        )
+    ):
+        raise ValueError("signed parent evidence differs from matched C6 parent")
+    recomputed = trainer.classify_mos_availability_ablation_evidence(
+        signed_parent,
+        primary,
+        ablated,
+        gate.contract,
+    )
+    for field, value in recomputed.items():
+        if descriptive_ablation.get(field) != value:
+            raise ValueError(
+                "persisted C6 ablation metrics/gates differ from recomputation"
+            )
+    if descriptive_ablation.get("ablated_signature_sha256") != signature.get(
+        "config_sha256"
+    ):
+        raise ValueError("C6 ablation JSON claims a different persisted signature")
+    return recomputed, signature
+
+
 def _validate_c6_policy_evidence(
     pipeline: Mapping[str, Any],
     ablation: Mapping[str, Any],
     identity: Mapping[str, Any],
     authorization: Any,
     selected_parent_id: str,
+    recomputed_ablation: Mapping[str, Any],
+    ablated_signature: Mapping[str, Any],
 ) -> bool:
     pipeline_fields = {
         "version",
@@ -1414,18 +1581,20 @@ def _validate_c6_policy_evidence(
         or set(identity.get("artifacts", {})) != set(TARGET_COLS)
     ):
         raise ValueError("C6 pipeline/ablation/actual identity evidence differs")
-    gates = ablation.get("gates")
-    eligible = ablation.get("promotion_eligible")
+    gates = recomputed_ablation.get("gates")
+    eligible = recomputed_ablation.get("promotion_eligible")
     if (
         not isinstance(gates, Mapping)
         or set(gates) != {"score", "worst_target", "volume", "gate_behavior"}
         or any(type(value) is not bool for value in gates.values())
         or type(eligible) is not bool
         or bool(eligible) != all(gates.values())
-        or ablation.get("status")
+        or recomputed_ablation.get("status")
         != ("PASS_STABLE" if eligible else "PERIOD_IDENTITY_DEPENDENT")
-        or set(ablation.get("target_stability", {})) != set(TARGET_COLS)
+        or set(recomputed_ablation.get("target_stability", {})) != set(TARGET_COLS)
         or set(ablation.get("removed_columns_by_target", {})) != set(TARGET_COLS)
+        or ablation.get("ablated_signature_sha256")
+        != ablated_signature.get("config_sha256")
     ):
         raise ValueError("C6 availability-ablation promotion evidence is invalid")
     return bool(eligible)
@@ -1500,8 +1669,25 @@ def resolve_c6_candidate_history(
         )
     ):
         raise ValueError("actual C6 F3 keys/actuals differ from the matched parent")
+    recomputed_ablation, ablated_signature = (
+        _load_strict_persisted_c6_ablation(
+            c6_output_root,
+            root=root,
+            authorization=authorization,
+            parent_f3=parent_f3,
+            primary_f3=c6_f3,
+            actual_c6_identity=identity,
+            descriptive_ablation=ablation,
+        )
+    )
     eligible = _validate_c6_policy_evidence(
-        pipeline, ablation, identity, authorization, selected_parent_id
+        pipeline,
+        ablation,
+        identity,
+        authorization,
+        selected_parent_id,
+        recomputed_ablation,
+        ablated_signature,
     )
     evidence = {
         "c6_branch_state": "PROMOTION_ELIGIBLE" if eligible else "ABLATION_INELIGIBLE",
@@ -1509,7 +1695,11 @@ def resolve_c6_candidate_history(
         "c6_pipeline_sha256": pipeline["config_sha256"],
         "availability_ablation_sha256": ablation["config_sha256"],
         "actual_c6_f3_identity_sha256": identity["config_sha256"],
-        "ablated_signature_sha256": ablation["ablated_signature_sha256"],
+        "ablated_signature_sha256": ablated_signature["config_sha256"],
+        "ablated_prediction_sha256": ablated_signature["prediction_sha256"],
+        "ablated_model_hashes_sha256": canonical_sha256(
+            {"model_sha256": ablated_signature["model_sha256"]}
+        ),
     }
     if not eligible:
         return _candidate_history_policy(
