@@ -7,6 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -29,6 +30,7 @@ from confirm_gbdt_v9 import (
     run_confirmation,
 )
 from gbdt_v9 import canonical_sha256, load_v9_contract
+from mos_gbdt_v9 import MOS_COLUMNS
 from train_gbdt_backbone_v3 import file_sha256
 from validation_gbdt_v3 import CAPACITY_KWH
 
@@ -38,17 +40,50 @@ CONTRACT = load_v9_contract(ROOT / "configs/gbdt_v9_contract.json")
 SHA = "a" * 64
 
 
-def _selected_candidate(*, portfolio_status: str = "PROMOTE_V9_LGB_SLOT") -> dict:
+def _selected_candidate(
+    *,
+    portfolio_status: str = "PROMOTE_V9_LGB_SLOT",
+    candidate_id: str = "C4",
+    candidate_run_id: str = "v9_lgb_full_source",
+) -> dict:
     return {
-        "selected_candidate_id": "C4",
-        "selected_candidate_run_id": "v9_lgb_full_source",
-        "selected_parent_id": "C4",
-        "selected_parent_run_id": "v9_lgb_full_source",
+        "selected_candidate_id": candidate_id,
+        "selected_candidate_run_id": candidate_run_id,
+        "selected_parent_id": candidate_id,
+        "selected_parent_run_id": candidate_run_id,
         "candidate_policy": "FROZEN_SELECTED_PARENT_F1_F2_F3",
         "candidate_lineage_sha256": SHA,
         "portfolio_status": portfolio_status,
         "task7_evidence_sha256": "b" * 64,
     }
+
+
+def _selected_c6_candidate() -> dict:
+    return {
+        "selected_candidate_id": "C6",
+        "selected_candidate_run_id": "v9_lgb_full_mos",
+        "selected_parent_id": "C4",
+        "selected_parent_run_id": "v9_lgb_full_source",
+        "candidate_policy": "AUTHORIZED_C6_ACTUAL_F3",
+        "candidate_lineage_sha256": "c" * 64,
+        "portfolio_status": "PROMOTE_V9_LGB_SLOT",
+        "task7_evidence_sha256": "d" * 64,
+    }
+
+
+def _signed_task7_c6_evidence(**overrides: object) -> dict[str, object]:
+    evidence: dict[str, object] = {
+        "c6_branch_state": "PROMOTION_ELIGIBLE",
+        "c6_authorization_sha256": "1" * 64,
+        "c6_pipeline_sha256": "2" * 64,
+        "availability_ablation_sha256": "3" * 64,
+        "actual_c6_f3_identity_sha256": "4" * 64,
+        "ablated_signature_sha256": "5" * 64,
+        "ablated_prediction_sha256": "6" * 64,
+        "ablated_model_hashes_sha256": "7" * 64,
+    }
+    evidence.update(overrides)
+    return evidence
 
 
 def _passing_perturbation(**overrides: object) -> dict:
@@ -634,6 +669,614 @@ def test_arbitrary_two_column_feature_parquet_can_never_pass_provenance(
     assert "per-eligible-source raw" in reasons
     assert result["source_count"] == 1
     assert result["test_feature_recomputed_sha256"] is None
+
+
+@pytest.mark.parametrize(
+    ("parent_id", "parent_run_id"),
+    [
+        ("C4", "v9_lgb_full_source"),
+        ("C5", "v9_lgb_full_interaction"),
+    ],
+)
+def test_c6_canonical_rebuild_uses_selected_parent_then_full_history_mos(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    parent_id: str,
+    parent_run_id: str,
+) -> None:
+    keys = pd.DataFrame(
+        {
+            "forecast_id": ["forecast_0001", "forecast_0002"],
+            "forecast_kst_dtm": pd.to_datetime(
+                ["2026-01-01 01:00:00", "2026-01-01 02:00:00"]
+            ),
+        }
+    )
+    (tmp_path / "open").mkdir()
+    keys.assign(**{target: 0.0 for target in closeout.TARGET_COLS}).to_csv(
+        tmp_path / "open/sample_submission.csv", index=False
+    )
+    base = SimpleNamespace(
+        test_df=keys.copy(deep=True),
+        train_df=pd.DataFrame(index=pd.RangeIndex(2)),
+    )
+    parent = SimpleNamespace(
+        base=base,
+        x_test={
+            target: pd.DataFrame(
+                {"parent_feature": pd.Series([1.0, 2.0], dtype="float64")}
+            )
+            for target in closeout.TARGET_COLS
+        },
+        x_train={
+            target: pd.DataFrame(
+                {"parent_feature": pd.Series([3.0, 4.0], dtype="float64")}
+            )
+            for target in closeout.TARGET_COLS
+        },
+        feature_columns={target: ["parent_feature"] for target in closeout.TARGET_COLS},
+        audit={"v9": {"candidate_id": parent_id, "run_id": parent_run_id}},
+    )
+    augmented = deepcopy(parent)
+    for target in closeout.TARGET_COLS:
+        for offset, column in enumerate(MOS_COLUMNS):
+            augmented.x_test[target][column] = pd.Series(
+                [10.0 + offset, 20.0 + offset], dtype="float64"
+            )
+
+    candidates = {
+        "C4": SimpleNamespace(candidate_id="C4", run_id="v9_lgb_full_source"),
+        "C5": SimpleNamespace(
+            candidate_id="C5", run_id="v9_lgb_full_interaction"
+        ),
+        "C6": SimpleNamespace(candidate_id="C6", run_id="v9_lgb_full_mos"),
+    }
+    monkeypatch.setattr(
+        closeout,
+        "load_v9_catalog",
+        lambda *_args, **_kwargs: SimpleNamespace(by_id=lambda value: candidates[value]),
+    )
+    monkeypatch.setattr(closeout, "load_v9_contract", lambda *_args: object())
+    monkeypatch.setattr(
+        closeout,
+        "load_v9_mos_contract",
+        lambda *_args: SimpleNamespace(
+            columns=MOS_COLUMNS,
+            feature_sources=("gfs", "ldaps", "kma_compact"),
+        ),
+    )
+    monkeypatch.setattr(closeout, "build_feature_bundle", lambda *_args: object())
+    monkeypatch.setattr(closeout, "_load_external_source_frames", lambda *_args: {})
+
+    built: list[str] = []
+
+    def fake_build(_native: object, candidate: object, *_args: object) -> object:
+        built.append(candidate.candidate_id)
+        return parent
+
+    monkeypatch.setattr(closeout, "build_v9_bundle", fake_build)
+    monkeypatch.setattr(
+        closeout,
+        "materialize_v9_candidate_target_schema",
+        lambda _schema, candidate_id, _target: [
+            {
+                "position": 0,
+                "feature": "parent_feature",
+                "dtype": "float64",
+                "source_lineage": ["gfs"],
+                "block_id": "native",
+            }
+        ]
+        if candidate_id == parent_id
+        else (_ for _ in ()).throw(AssertionError("C6 has no core frozen schema")),
+    )
+    seen: dict[str, object] = {}
+    signed_c6_evidence = _signed_task7_c6_evidence()
+
+    def fake_augment(
+        root: Path,
+        bundle: object,
+        *,
+        selected_parent_id: str,
+        selected_parent_run_id: str,
+        signed_task7_c6_evidence: object,
+    ) -> object:
+        seen.update(
+            root=root,
+            bundle=bundle,
+            selected_parent_id=selected_parent_id,
+            selected_parent_run_id=selected_parent_run_id,
+            signed_task7_c6_evidence=signed_task7_c6_evidence,
+        )
+        return augmented, {"config_sha256": "c" * 64}
+
+    monkeypatch.setattr(closeout, "_augment_canonical_c6_test_bundle", fake_augment)
+
+    surfaces, schemas, rebuilt_keys, c6_lineage = (
+        closeout._rebuild_canonical_test_feature_surface(
+        tmp_path,
+        "C6",
+        "v9_lgb_full_mos",
+        {"config_sha256": "a" * 64},
+        {
+            "mos": {
+                "state": "DEFERRED_CONDITIONAL_C6",
+                "contract_columns": list(MOS_COLUMNS),
+            }
+        },
+        selected_parent_id=parent_id,
+        selected_parent_run_id=parent_run_id,
+        signed_task7_c6_evidence=signed_c6_evidence,
+        )
+    )
+
+    assert built == [parent_id]
+    assert seen == {
+        "root": tmp_path,
+        "bundle": parent,
+        "selected_parent_id": parent_id,
+        "selected_parent_run_id": parent_run_id,
+        "signed_task7_c6_evidence": signed_c6_evidence,
+    }
+    assert rebuilt_keys.equals(keys)
+    assert c6_lineage == {"config_sha256": "c" * 64}
+    for target in closeout.TARGET_COLS:
+        assert list(surfaces[target]) == ["parent_feature", *MOS_COLUMNS]
+        assert [row["feature"] for row in schemas[target]] == [
+            "parent_feature",
+            *MOS_COLUMNS,
+        ]
+        assert [row["position"] for row in schemas[target]] == list(
+            range(1 + len(MOS_COLUMNS))
+        )
+        assert all(row["block_id"] == "mos" for row in schemas[target][-6:])
+
+
+def test_c6_canonical_mos_loader_rejects_missing_task6_artifacts(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises((FileNotFoundError, ValueError), match="MOS|C6|artifact"):
+        closeout._load_canonical_c6_mos_artifacts(
+            tmp_path,
+            selected_parent_id="C4",
+            selected_parent_run_id="v9_lgb_full_source",
+            signed_task7_c6_evidence=_signed_task7_c6_evidence(),
+        )
+
+
+@pytest.mark.parametrize("lineage_state", ["missing", "stale"])
+def test_c6_provenance_rejects_missing_or_stale_mos_test_lineage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lineage_state: str,
+) -> None:
+    inventory_path, artifact_manifest = _verified_provenance_inputs(tmp_path)
+    selected = _selected_c6_candidate()
+    artifact_manifest["selected_candidate_lineage"] = selected
+    if lineage_state == "stale":
+        stale = {
+            "version": "gbdt_v9_c6_mos_test_lineage_v1",
+            "selected_candidate_id": "C6",
+            "selected_candidate_run_id": "v9_lgb_full_mos",
+            "selected_parent_id": "C5",
+            "selected_parent_run_id": "v9_lgb_full_interaction",
+        }
+        stale["config_sha256"] = canonical_sha256(stale)
+        artifact_manifest["c6_mos_test_lineage"] = stale
+    artifact_manifest["config_sha256"] = canonical_sha256(artifact_manifest)
+    monkeypatch.setattr(
+        closeout,
+        "load_signed_task7_evidence",
+        lambda *_args, **_kwargs: {
+            "decision": {"status": "PROMOTE_V9_LGB_SLOT"},
+            "selected_candidate": selected,
+            "task7_evidence_sha256": selected["task7_evidence_sha256"],
+        },
+    )
+
+    result = audit_submission_provenance(
+        inventory_path, artifact_manifest, CONTRACT
+    )
+
+    assert result["status"] == "HOLD_PROVENANCE"
+    assert result["checks"]["test_feature_rebuild_recipe"] is False
+    assert any(
+        "c6_mos_test_lineage" in reason and lineage_state in reason
+        for reason in result["failure_reasons"]
+    )
+
+
+@pytest.mark.parametrize("mismatch", ["pipeline", "ablation"])
+def test_c6_canonical_mos_loader_rejects_rehashed_task6_evidence_not_signed_by_task7(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch: str,
+) -> None:
+    analysis = tmp_path / "reports/analysis_runs"
+    output = tmp_path / "reports/artifacts/gbdt_v9_c6_mos"
+    analysis.mkdir(parents=True)
+    output.mkdir(parents=True)
+    (analysis / "gbdt_v9_forward_selection.json").write_text("{}\n")
+    (analysis / "gbdt_v9_surface_decision.json").write_text("{}\n")
+    authorization = SimpleNamespace(
+        selected_parent_id="C4", authorization_sha256="a" * 64
+    )
+    candidates = {
+        "C4": SimpleNamespace(candidate_id="C4", run_id="v9_lgb_full_source"),
+        "C6": SimpleNamespace(candidate_id="C6", run_id="v9_lgb_full_mos"),
+    }
+    monkeypatch.setattr(closeout, "load_v9_contract", lambda *_args: object())
+    monkeypatch.setattr(
+        closeout,
+        "load_v9_catalog",
+        lambda *_args, **_kwargs: SimpleNamespace(by_id=lambda value: candidates[value]),
+    )
+    monkeypatch.setattr(closeout, "authorize_c6", lambda *_args, **_kwargs: authorization)
+    monkeypatch.setattr(closeout, "verify_c6_authorization", lambda supplied: supplied)
+    monkeypatch.setattr(
+        closeout,
+        "load_v9_mos_contract",
+        lambda *_args: SimpleNamespace(
+            columns=MOS_COLUMNS,
+            feature_sources=("gfs", "ldaps", "kma_compact"),
+            test_prediction_mode="full_historical_refit",
+            config_sha256="b" * 64,
+        ),
+    )
+    ablation = {"status": "PASS_STABLE"}
+    ablation["config_sha256"] = canonical_sha256(ablation)
+    (output / "gbdt_v9_c6_availability_ablation.json").write_text(
+        json.dumps(ablation), encoding="utf-8"
+    )
+    current = {
+        "version": "gbdt_v9_c6_pipeline_v1",
+        "candidate_id": "C6",
+        "run_id": "v9_lgb_full_mos",
+        "fold_artifacts": 3,
+        "authorization_sha256": authorization.authorization_sha256,
+        "selected_parent_id": "C4",
+        "fit_ledger": str(tmp_path / "attacker-ledger.json"),
+        "availability_ablation_sha256": ablation["config_sha256"],
+    }
+    current["config_sha256"] = canonical_sha256(current)
+    (output / "gbdt_v9_c6_pipeline.json").write_text(
+        json.dumps(current), encoding="utf-8"
+    )
+    signed_pipeline = (
+        "f" * 64 if mismatch == "pipeline" else current["config_sha256"]
+    )
+    signed_ablation = (
+        "e" * 64
+        if mismatch == "ablation"
+        else ablation["config_sha256"]
+    )
+
+    with pytest.raises(ValueError, match=rf"{mismatch}.*signed Task 7"):
+        closeout._load_canonical_c6_mos_artifacts(
+            tmp_path,
+            selected_parent_id="C4",
+            selected_parent_run_id="v9_lgb_full_source",
+            signed_task7_c6_evidence=_signed_task7_c6_evidence(
+                c6_authorization_sha256=authorization.authorization_sha256,
+                c6_pipeline_sha256=signed_pipeline,
+                availability_ablation_sha256=signed_ablation,
+            ),
+        )
+
+
+def test_signed_task7_c6_evidence_requires_exact_promotion_hashes() -> None:
+    valid = _signed_task7_c6_evidence()
+    assert closeout._validated_task7_c6_evidence(valid) == valid
+
+    missing = dict(valid)
+    del missing["c6_pipeline_sha256"]
+    with pytest.raises(ValueError, match="Task 7.*C6|C6.*Task 7"):
+        closeout._validated_task7_c6_evidence(missing)
+
+    ineligible = dict(valid, c6_branch_state="ABLATION_INELIGIBLE")
+    with pytest.raises(ValueError, match="PROMOTION_ELIGIBLE|promotion"):
+        closeout._validated_task7_c6_evidence(ineligible)
+
+
+def test_c6_mos_artifact_tree_rejects_extra_directory_or_file(
+    tmp_path: Path,
+) -> None:
+    artifact_root = tmp_path / "mos_artifacts"
+    for target in closeout.TARGET_COLS:
+        fold_id = "G3-F3" if target == "kpx_group_3" else "G12-F3"
+        directory = artifact_root / fold_id / target
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "artifact.json").write_text("{}\n", encoding="utf-8")
+        (directory / "model.txt").write_text("model\n", encoding="utf-8")
+    closeout._verify_exact_c6_mos_artifact_tree(artifact_root)
+
+    extra = artifact_root / "G12-F3/unexpected"
+    extra.mkdir()
+    (extra / "model.txt").write_text("attacker\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="exact|unexpected|extra"):
+        closeout._verify_exact_c6_mos_artifact_tree(artifact_root)
+
+
+def test_c6_mos_model_load_error_is_converted_to_fail_closed_value_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        closeout,
+        "load_mos_artifact",
+        lambda _path: (_ for _ in ()).throw(RuntimeError("malformed model")),
+    )
+    with pytest.raises(ValueError, match="artifact structure.*kpx_group_1"):
+        closeout._load_c6_mos_artifact_fail_closed(
+            tmp_path, "kpx_group_1"
+        )
+
+
+@pytest.mark.parametrize(
+    ("candidate_id", "candidate_run_id"),
+    [
+        ("C0", "v9_lgb_native_replay"),
+        ("C1", "v9_lgb_official_only_control"),
+        ("C2", "v9_lgb_kma_compact"),
+        ("C3", "v9_lgb_kma_gefs"),
+        ("C4", "v9_lgb_full_source"),
+        ("C5", "v9_lgb_full_interaction"),
+        ("C6", "v9_lgb_full_mos"),
+    ],
+)
+def test_canonical_core_provenance_has_a_positive_end_to_end_pass_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    candidate_id: str,
+    candidate_run_id: str,
+) -> None:
+    inventory_path, artifact_manifest = _verified_provenance_inputs(tmp_path)
+    is_c6 = candidate_id == "C6"
+    selected = (
+        _selected_c6_candidate()
+        if is_c6
+        else _selected_candidate(
+            candidate_id=candidate_id, candidate_run_id=candidate_run_id
+        )
+    )
+    signed_c6_evidence = _signed_task7_c6_evidence() if is_c6 else None
+    feature_manifest = json.loads(
+        (tmp_path / "configs/gbdt_v9_feature_manifest.json").read_text()
+    )
+    final_schema = _write_self_hashed_json(
+        tmp_path / "configs/gbdt_v9_final_feature_schema.json",
+        {
+            "version": "gbdt_v9_final_candidate_schema_v1",
+            "manifest_kind": "FINAL_CANDIDATE_SCHEMA",
+            "gate_state": "PASS",
+            "source_allowlist_manifest_sha256": feature_manifest["config_sha256"],
+            "mos": {
+                "state": "DEFERRED_CONDITIONAL_C6",
+                "contract_columns": list(MOS_COLUMNS),
+            },
+        },
+    )
+    keys = pd.read_csv(tmp_path / "open/sample_submission.csv").loc[
+        :, ["forecast_id", "forecast_kst_dtm"]
+    ]
+    keys["forecast_id"] = keys["forecast_id"].astype(str)
+    keys["forecast_kst_dtm"] = pd.to_datetime(keys["forecast_kst_dtm"])
+    parent_surfaces = {
+        target: pd.DataFrame(
+            {
+                "f1": pd.Series([1.0, 2.0], dtype="float64"),
+                "f2": pd.Series([np.nan, 3.0], dtype="float64"),
+            }
+        )
+        for target in closeout.TARGET_COLS
+    }
+    parent_schemas = {
+        target: [
+            {
+                "position": 0,
+                "feature": "f1",
+                "dtype": "float64",
+                "source_lineage": ["gfs"],
+                "block_id": "native",
+            },
+            {
+                "position": 1,
+                "feature": "f2",
+                "dtype": "float64",
+                "source_lineage": ["gefs"],
+                "block_id": "gefs",
+            },
+        ]
+        for target in closeout.TARGET_COLS
+    }
+    surfaces = {
+        target: frame.copy(deep=True)
+        for target, frame in parent_surfaces.items()
+    }
+    schemas = deepcopy(parent_schemas)
+    if is_c6:
+        for target in closeout.TARGET_COLS:
+            for offset, column in enumerate(MOS_COLUMNS):
+                surfaces[target][column] = pd.Series(
+                    [10.0 + offset, 20.0 + offset], dtype="float64"
+                )
+                schemas[target].append(
+                    {
+                        "position": len(parent_schemas[target]) + offset,
+                        "feature": column,
+                        "dtype": "float64",
+                        "source_lineage": ["gfs", "ldaps", "kma_compact"],
+                        "block_id": "mos",
+                    }
+                )
+    feature_entries: dict[str, object] = {}
+    for target in closeout.TARGET_COLS:
+        path = tmp_path / f"evidence/{target}_test_features.csv"
+        pd.concat([keys, surfaces[target]], axis=1).to_csv(path, index=False)
+        feature_entries[target] = _evidence_entry(
+            tmp_path, f"evidence/{target}_test_features.csv"
+        )
+
+    for relative in closeout._NATIVE_RAW_PATHS:
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.write_text(f"canonical fixture {relative}\n", encoding="utf-8")
+    raw_files = {
+        "native": [
+            _evidence_entry(tmp_path, relative)
+            for relative in closeout._NATIVE_RAW_PATHS
+        ],
+        "gefs": [_evidence_entry(tmp_path, "evidence/test_features.parquet")],
+    }
+    raw_hashes = {
+        str(entry["path"]): str(entry["sha256"])
+        for entries in raw_files.values()
+        for entry in entries
+    }
+    code_hashes = {
+        relative: canonical_sha256({"fixture_code": relative})
+        for relative in (
+            closeout._C6_REBUILD_CODE_PATHS
+            if is_c6
+            else closeout._REBUILD_CODE_PATHS
+        )
+    }
+    recipe = {
+        "version": "gbdt_v9_test_feature_rebuild_v1",
+        "implementation": (
+            "INTERNAL_BUILD_SELECTED_PARENT_THEN_AUTHORIZED_FULL_HISTORY_MOS"
+            if is_c6
+            else "INTERNAL_BUILD_FEATURE_BUNDLE_THEN_BUILD_V9_BUNDLE"
+        ),
+        "nan_policy": "FLOAT64_NATIVE_MISSING_ALLOWED_INFINITY_FORBIDDEN",
+        "code_sha256": code_hashes,
+        "raw_input_sha256": raw_hashes,
+    }
+    recipe["config_sha256"] = canonical_sha256(recipe)
+    c6_lineage: dict[str, object] | None = None
+    if is_c6:
+        c6_lineage = {
+            "version": "gbdt_v9_c6_mos_test_lineage_v1",
+            "selected_candidate_id": "C6",
+            "selected_candidate_run_id": "v9_lgb_full_mos",
+            "selected_parent_id": selected["selected_parent_id"],
+            "selected_parent_run_id": selected["selected_parent_run_id"],
+            "signed_task7_c6_evidence": signed_c6_evidence,
+        }
+        c6_lineage["config_sha256"] = canonical_sha256(c6_lineage)
+    artifact_manifest.update(
+        {
+            "raw_or_reconstructible_files": raw_files,
+            "test_feature_artifact": feature_entries,
+            "test_feature_schema": _evidence_entry(
+                tmp_path, "configs/gbdt_v9_final_feature_schema.json"
+            ),
+            "selected_candidate_lineage": selected,
+            "test_feature_rebuild_recipe": recipe,
+            "deterministic_test_feature_hash": closeout._canonical_test_surface_sha256(
+                keys,
+                surfaces,
+                schemas,
+                str(final_schema["config_sha256"]),
+            ),
+        }
+    )
+    if c6_lineage is not None:
+        artifact_manifest["c6_mos_test_lineage"] = c6_lineage
+    artifact_manifest["config_sha256"] = canonical_sha256(artifact_manifest)
+
+    rebuilt_bundle = SimpleNamespace(
+        base=SimpleNamespace(test_df=keys.copy(deep=True)),
+        x_test={
+            target: frame.copy(deep=True)
+            for target, frame in (
+                parent_surfaces if is_c6 else surfaces
+            ).items()
+        },
+    )
+    task7_decision: dict[str, object] = {"status": "PROMOTE_V9_LGB_SLOT"}
+    if signed_c6_evidence is not None:
+        task7_decision["candidate_lineage"] = {
+            "c6_evidence": signed_c6_evidence
+        }
+    monkeypatch.setattr(
+        closeout,
+        "load_signed_task7_evidence",
+        lambda *_args, **_kwargs: {
+            "decision": task7_decision,
+            "selected_candidate": selected,
+            "task7_evidence_sha256": selected["task7_evidence_sha256"],
+        },
+    )
+    monkeypatch.setattr(
+        closeout,
+        "materialize_v9_candidate_target_schema",
+        lambda _schema, materialized_candidate_id, target: deepcopy(
+            parent_schemas[target]
+        )
+        if materialized_candidate_id == selected["selected_parent_id"]
+        else (_ for _ in ()).throw(ValueError("unexpected candidate")),
+    )
+    monkeypatch.setattr(closeout, "load_v9_contract", lambda *_args: CONTRACT)
+    monkeypatch.setattr(
+        closeout,
+        "load_v9_catalog",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            by_id=lambda value: SimpleNamespace(
+                candidate_id=value,
+                run_id=(
+                    "v9_lgb_full_source"
+                    if value == "C4" and is_c6
+                    else candidate_run_id
+                ),
+            )
+        ),
+    )
+    monkeypatch.setattr(closeout, "build_feature_bundle", lambda *_args: object())
+    monkeypatch.setattr(closeout, "_load_external_source_frames", lambda *_args: {})
+    monkeypatch.setattr(
+        closeout, "build_v9_bundle", lambda *_args, **_kwargs: rebuilt_bundle
+    )
+    if is_c6:
+        monkeypatch.setattr(
+            closeout,
+            "load_v9_mos_contract",
+            lambda *_args: SimpleNamespace(
+                columns=MOS_COLUMNS,
+                feature_sources=("gfs", "ldaps", "kma_compact"),
+            ),
+        )
+
+        def fake_augment(
+            _root: Path,
+            bundle: object,
+            **_kwargs: object,
+        ) -> tuple[object, dict[str, object]]:
+            bundle.x_test = {
+                target: frame.copy(deep=True)
+                for target, frame in surfaces.items()
+            }
+            return bundle, deepcopy(c6_lineage)
+
+        monkeypatch.setattr(
+            closeout, "_augment_canonical_c6_test_bundle", fake_augment
+        )
+    monkeypatch.setattr(
+        closeout,
+        "_tracked_rebuild_code_hashes",
+        lambda _root, **_kwargs: code_hashes,
+    )
+
+    result = audit_submission_provenance(
+        inventory_path, artifact_manifest, CONTRACT
+    )
+
+    assert result["status"] == "PASS", result["failure_reasons"]
+    assert result["failure_reasons"] == []
+    assert result["checks"] == {
+        field: True for field in PROVENANCE_REQUIRED_FIELDS
+    }
+    assert result["test_feature_recomputed_sha256"] == artifact_manifest[
+        "deterministic_test_feature_hash"
+    ]
 
 
 def test_rebuild_recipe_rejects_code_copies_that_are_not_tracked_at_root(

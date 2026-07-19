@@ -37,8 +37,14 @@ from gbdt_v9 import (
     canonical_sha256,
     load_v9_catalog,
     load_v9_contract,
+    load_v9_mos_contract,
 )
-from train_gbdt_v9 import _load_external_source_frames
+from mos_gbdt_v9 import MOS_COLUMNS, augment_with_mos, load_mos_artifact
+from train_gbdt_v9 import (
+    _load_external_source_frames,
+    authorize_c6,
+    verify_c6_authorization,
+)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -67,6 +73,17 @@ _REBUILD_CODE_PATHS = (
     "features_gbdt_v9.py",
     "train_gbdt_v9.py",
 )
+_C6_REBUILD_CODE_PATHS = (*_REBUILD_CODE_PATHS, "mos_gbdt_v9.py")
+_TASK7_C6_EVIDENCE_FIELDS = {
+    "c6_branch_state",
+    "c6_authorization_sha256",
+    "c6_pipeline_sha256",
+    "availability_ablation_sha256",
+    "actual_c6_f3_identity_sha256",
+    "ablated_signature_sha256",
+    "ablated_prediction_sha256",
+    "ablated_model_hashes_sha256",
+}
 _NATIVE_RAW_PATHS = (
     "open/train/train_labels.csv",
     "open/train/gfs_train.csv",
@@ -123,20 +140,23 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _tracked_rebuild_code_hashes(root: Path) -> dict[str, str]:
+def _tracked_rebuild_code_hashes(
+    root: Path, *, include_mos: bool = False
+) -> dict[str, str]:
+    rebuild_paths = _C6_REBUILD_CODE_PATHS if include_mos else _REBUILD_CODE_PATHS
     try:
         tracked = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "--error-unmatch", *_REBUILD_CODE_PATHS],
+            ["git", "-C", str(root), "ls-files", "--error-unmatch", *rebuild_paths],
             check=True,
             capture_output=True,
             text=True,
         )
     except (OSError, subprocess.CalledProcessError) as error:
         raise ValueError("internal rebuild tracked code cannot be resolved") from error
-    if set(tracked.stdout.splitlines()) != set(_REBUILD_CODE_PATHS):
+    if set(tracked.stdout.splitlines()) != set(rebuild_paths):
         raise ValueError("internal rebuild tracked code set is incomplete")
     hashes: dict[str, str] = {}
-    for relative in _REBUILD_CODE_PATHS:
+    for relative in rebuild_paths:
         path = root / relative
         try:
             committed = subprocess.run(
@@ -252,6 +272,324 @@ def recompute_test_feature_sha256(
     return digest.hexdigest()
 
 
+def _canonical_evidence_entry(root: Path, path: Path, label: str) -> dict[str, Any]:
+    root = Path(root).absolute()
+    path = Path(path).absolute()
+    if (
+        _has_symlink_component(path, root)
+        or not path.is_file()
+        or path.parent == path
+    ):
+        raise FileNotFoundError(f"canonical C6 MOS {label} is missing or symlinked")
+    try:
+        relative = path.relative_to(root).as_posix()
+    except ValueError as error:
+        raise ValueError(f"canonical C6 MOS {label} is outside repository root") from error
+    return {
+        "path": relative,
+        "sha256": _file_sha256(path),
+        "size_bytes": path.stat().st_size,
+    }
+
+
+def _load_c6_json(path: Path, label: str) -> dict[str, Any]:
+    payload = _load_json_object(path, label)
+    if payload.get("config_sha256") != canonical_sha256(payload):
+        raise ValueError(f"{label} self-hash mismatch")
+    return payload
+
+
+def _validated_task7_c6_evidence(value: Any) -> dict[str, Any]:
+    if not isinstance(value, Mapping) or set(value) != _TASK7_C6_EVIDENCE_FIELDS:
+        raise ValueError("signed Task 7 C6 evidence has an incomplete shape")
+    evidence = dict(value)
+    if evidence.get("c6_branch_state") != "PROMOTION_ELIGIBLE":
+        raise ValueError("signed Task 7 C6 evidence is not PROMOTION_ELIGIBLE")
+    for field in _TASK7_C6_EVIDENCE_FIELDS - {"c6_branch_state"}:
+        if not isinstance(evidence.get(field), str) or _SHA256.fullmatch(
+            str(evidence[field])
+        ) is None:
+            raise ValueError(f"signed Task 7 C6 evidence has invalid {field}")
+    return evidence
+
+
+def _verify_exact_c6_mos_artifact_tree(artifact_root: Path) -> None:
+    root = Path(artifact_root)
+    if root.is_symlink() or not root.is_dir():
+        raise FileNotFoundError("canonical C6 MOS artifact tree is missing or symlinked")
+    expected_directories = {
+        Path("G12-F3"),
+        Path("G3-F3"),
+        Path("G12-F3/kpx_group_1"),
+        Path("G12-F3/kpx_group_2"),
+        Path("G3-F3/kpx_group_3"),
+    }
+    expected_files = {
+        directory / filename
+        for directory in expected_directories
+        if directory.name in TARGET_COLS
+        for filename in ("artifact.json", "model.txt")
+    }
+    entries = tuple(root.rglob("*"))
+    if any(path.is_symlink() for path in entries):
+        raise ValueError("canonical C6 MOS artifact tree contains a symlink")
+    actual_directories = {
+        path.relative_to(root) for path in entries if path.is_dir()
+    }
+    actual_files = {path.relative_to(root) for path in entries if path.is_file()}
+    if (
+        actual_directories != expected_directories
+        or actual_files != expected_files
+        or len(entries) != len(expected_directories) + len(expected_files)
+    ):
+        raise ValueError("canonical C6 MOS artifact tree has unexpected extra entries")
+
+
+def _load_c6_mos_artifact_fail_closed(directory: Path, target: str) -> Any:
+    try:
+        return load_mos_artifact(directory)
+    except Exception as error:
+        raise ValueError(
+            f"canonical C6 MOS artifact structure is invalid for {target}"
+        ) from error
+
+
+def _load_canonical_c6_mos_artifacts(
+    root: Path,
+    *,
+    selected_parent_id: str,
+    selected_parent_run_id: str,
+    signed_task7_c6_evidence: Mapping[str, Any],
+) -> tuple[Any, Any, dict[str, Any], dict[str, Any]]:
+    """Load only the canonical authorized Task 6 MOS refits and their lineage."""
+
+    root = Path(root).absolute()
+    signed_c6 = _validated_task7_c6_evidence(signed_task7_c6_evidence)
+    if selected_parent_id not in {"C4", "C5"}:
+        raise ValueError("C6 selected parent must be C4 or C5")
+    analysis_root = root / "reports/analysis_runs"
+    artifact_root = root / "reports/artifacts"
+    selection_path = analysis_root / "gbdt_v9_forward_selection.json"
+    surface_path = analysis_root / "gbdt_v9_surface_decision.json"
+    for path, label in (
+        (selection_path, "forward selection"),
+        (surface_path, "surface decision"),
+    ):
+        if _has_symlink_component(path, root) or not path.is_file():
+            raise FileNotFoundError(f"canonical C6 MOS {label} artifact is missing")
+    contract = load_v9_contract(root / "configs/gbdt_v9_contract.json")
+    catalog = load_v9_catalog(
+        root / "configs/gbdt_v9_candidate_catalog.json", contract
+    )
+    c6_candidate = catalog.by_id("C6")
+    parent_candidate = catalog.by_id(selected_parent_id)
+    if (
+        c6_candidate.run_id != "v9_lgb_full_mos"
+        or parent_candidate.run_id != selected_parent_run_id
+    ):
+        raise ValueError("C6 selected parent/run differs from the frozen catalog")
+
+    authorization = verify_c6_authorization(
+        authorize_c6(
+            selection_path,
+            root=root,
+            artifact_root=artifact_root,
+            surface_decision=surface_path,
+        )
+    )
+    if authorization.selected_parent_id != selected_parent_id:
+        raise PermissionError("C6 MOS authorization differs from selected Task 7 parent")
+    if (
+        authorization.authorization_sha256
+        != signed_c6["c6_authorization_sha256"]
+    ):
+        raise PermissionError(
+            "current C6 MOS authorization differs from signed Task 7 evidence"
+        )
+
+    mos_contract = load_v9_mos_contract(root / "configs/gbdt_v9_mos_contract.json")
+    if (
+        tuple(mos_contract.columns) != MOS_COLUMNS
+        or mos_contract.test_prediction_mode != "full_historical_refit"
+    ):
+        raise ValueError("C6 MOS test refit contract differs from the frozen contract")
+
+    output_root = artifact_root / "gbdt_v9_c6_mos"
+    pipeline_path = output_root / "gbdt_v9_c6_pipeline.json"
+    pipeline = _load_c6_json(pipeline_path, "canonical C6 MOS pipeline")
+    pipeline_fields = {
+        "version",
+        "candidate_id",
+        "run_id",
+        "fold_artifacts",
+        "authorization_sha256",
+        "selected_parent_id",
+        "fit_ledger",
+        "availability_ablation_sha256",
+        "config_sha256",
+    }
+    if (
+        set(pipeline) != pipeline_fields
+        or pipeline.get("version") != "gbdt_v9_c6_pipeline_v1"
+        or pipeline.get("candidate_id") != "C6"
+        or pipeline.get("run_id") != c6_candidate.run_id
+        or pipeline.get("fold_artifacts") != len(TARGET_COLS)
+        or pipeline.get("authorization_sha256")
+        != authorization.authorization_sha256
+        or pipeline.get("selected_parent_id") != selected_parent_id
+    ):
+        raise ValueError("canonical C6 MOS pipeline lineage is stale or invalid")
+    if pipeline["config_sha256"] != signed_c6["c6_pipeline_sha256"]:
+        raise ValueError("current C6 MOS pipeline differs from signed Task 7 evidence")
+    ablation_path = output_root / "gbdt_v9_c6_availability_ablation.json"
+    ablation = _load_c6_json(ablation_path, "canonical C6 MOS ablation")
+    if pipeline.get("availability_ablation_sha256") != ablation.get(
+        "config_sha256"
+    ):
+        raise ValueError("canonical C6 MOS pipeline ablation binding is stale")
+    if (
+        ablation["config_sha256"]
+        != signed_c6["availability_ablation_sha256"]
+    ):
+        raise ValueError("current C6 MOS ablation differs from signed Task 7 evidence")
+
+    ledger_path = (
+        artifact_root
+        / "gbdt_v9_c6_mos_state"
+        / authorization.authorization_sha256
+        / "fit_ledger.json"
+    ).absolute()
+    supplied_ledger = pipeline.get("fit_ledger")
+    if (
+        not isinstance(supplied_ledger, str)
+        or not Path(supplied_ledger).is_absolute()
+        or Path(supplied_ledger).absolute() != ledger_path
+    ):
+        raise ValueError("canonical C6 MOS pipeline fit-ledger path is stale")
+    ledger_entry = _canonical_evidence_entry(root, ledger_path, "fit ledger")
+
+    artifacts: dict[str, Any] = {}
+    artifact_lineage: dict[str, Any] = {}
+    _verify_exact_c6_mos_artifact_tree(output_root / "mos_artifacts")
+    for target in TARGET_COLS:
+        fold_id = "G3-F3" if target == "kpx_group_3" else "G12-F3"
+        directory = output_root / "mos_artifacts" / fold_id / target
+        artifact_json = directory / "artifact.json"
+        model_path = directory / "model.txt"
+        artifact_entry = _canonical_evidence_entry(
+            root, artifact_json, f"{target} artifact"
+        )
+        model_entry = _canonical_evidence_entry(root, model_path, f"{target} model")
+        artifact = _load_c6_mos_artifact_fail_closed(directory, target)
+        if (
+            artifact.target != target
+            or artifact.outer_fold.fold_id != fold_id
+            or artifact.contract_sha256 != mos_contract.config_sha256
+            or Path(str(artifact.ledger_path)).absolute() != ledger_path
+        ):
+            raise ValueError(f"canonical C6 MOS artifact lineage is stale for {target}")
+        artifacts[target] = artifact
+        artifact_lineage[target] = {
+            "fold_id": fold_id,
+            "artifact": artifact_entry,
+            "model": model_entry,
+            "artifact_sha256": artifact.artifact_sha256,
+            "model_sha256": artifact.model_sha256,
+            "source_binding_sha256": artifact.source_binding_sha256,
+            "ledger_reservation_id": artifact.ledger_reservation_id,
+            "test_prediction_mode": "full_historical_refit",
+        }
+
+    source_manifest = _load_json_object(
+        root / "configs/gbdt_v9_feature_manifest.json", "C6 source manifest"
+    )
+    final_schema = _load_json_object(
+        root / "configs/gbdt_v9_final_feature_schema.json", "C6 final schema"
+    )
+    if (
+        source_manifest.get("config_sha256") != canonical_sha256(source_manifest)
+        or final_schema.get("config_sha256") != canonical_sha256(final_schema)
+    ):
+        raise ValueError("canonical C6 MOS source/final-schema manifest is stale")
+    lineage: dict[str, Any] = {
+        "version": "gbdt_v9_c6_mos_test_lineage_v1",
+        "selected_candidate_id": "C6",
+        "selected_candidate_run_id": c6_candidate.run_id,
+        "selected_parent_id": selected_parent_id,
+        "selected_parent_run_id": selected_parent_run_id,
+        "authorization_sha256": authorization.authorization_sha256,
+        "mos_contract_sha256": mos_contract.config_sha256,
+        "source_manifest_sha256": source_manifest.get("config_sha256"),
+        "final_schema_sha256": final_schema.get("config_sha256"),
+        "mos_columns": list(MOS_COLUMNS),
+        "pipeline": _canonical_evidence_entry(root, pipeline_path, "pipeline"),
+        "ablation": _canonical_evidence_entry(root, ablation_path, "ablation"),
+        "fit_ledger": ledger_entry,
+        "artifacts": artifact_lineage,
+        "signed_task7_c6_evidence": signed_c6,
+        "signed_task7_c6_evidence_sha256": canonical_sha256(signed_c6),
+    }
+    lineage["config_sha256"] = canonical_sha256(lineage)
+    return authorization, mos_contract, artifacts, lineage
+
+
+def _augment_canonical_c6_test_bundle(
+    root: Path,
+    bundle: Any,
+    *,
+    selected_parent_id: str,
+    selected_parent_run_id: str,
+    signed_task7_c6_evidence: Mapping[str, Any],
+) -> tuple[Any, dict[str, Any]]:
+    authorization, mos_contract, artifacts, lineage = (
+        _load_canonical_c6_mos_artifacts(
+            root,
+            selected_parent_id=selected_parent_id,
+            selected_parent_run_id=selected_parent_run_id,
+            signed_task7_c6_evidence=signed_task7_c6_evidence,
+        )
+    )
+    try:
+        augmented = augment_with_mos(
+            bundle,
+            artifacts,
+            mos_contract,
+            c6_authorization=authorization,
+        )
+    except Exception as error:
+        raise ValueError("canonical C6 MOS augmentation evidence is invalid") from error
+    return augmented, lineage
+
+
+def _c6_target_schema(
+    final_schema: Mapping[str, Any],
+    parent_id: str,
+    target: str,
+    mos_contract: Any,
+) -> list[dict[str, Any]]:
+    declaration = final_schema.get("mos")
+    if declaration != {
+        "state": "DEFERRED_CONDITIONAL_C6",
+        "contract_columns": list(MOS_COLUMNS),
+    } or tuple(mos_contract.columns) != MOS_COLUMNS:
+        raise ValueError("C6 final schema MOS declaration differs from frozen evidence")
+    parent = materialize_v9_candidate_target_schema(final_schema, parent_id, target)
+    lineage = list(map(str, mos_contract.feature_sources))
+    return [
+        *parent,
+        *[
+            {
+                "position": len(parent) + offset,
+                "feature": column,
+                "dtype": "float64",
+                "source_lineage": lineage,
+                "block_id": "mos",
+            }
+            for offset, column in enumerate(MOS_COLUMNS)
+        ],
+    ]
+
+
 def _canonical_sample_keys(root: Path) -> pd.DataFrame:
     path = root / "open/sample_submission.csv"
     try:
@@ -307,7 +645,16 @@ def _rebuild_canonical_test_feature_surface(
     candidate_run_id: str,
     feature_manifest: Mapping[str, Any],
     final_schema: Mapping[str, Any],
-) -> tuple[dict[str, pd.DataFrame], dict[str, list[dict[str, Any]]], pd.DataFrame]:
+    *,
+    selected_parent_id: str | None = None,
+    selected_parent_run_id: str | None = None,
+    signed_task7_c6_evidence: Mapping[str, Any] | None = None,
+) -> tuple[
+    dict[str, pd.DataFrame],
+    dict[str, list[dict[str, Any]]],
+    pd.DataFrame,
+    dict[str, Any] | None,
+]:
     """Rebuild the selected test surface through the frozen internal pipeline."""
 
     catalog = load_v9_catalog(
@@ -317,17 +664,49 @@ def _rebuild_canonical_test_feature_surface(
     candidate = catalog.by_id(candidate_id)
     if candidate.run_id != candidate_run_id:
         raise ValueError("selected candidate/run differs from frozen catalog")
+    rebuild_candidate = candidate
+    c6_lineage: dict[str, Any] | None = None
     if candidate_id == "C6":
-        raise ValueError("C6 canonical test rebuild requires unresolved MOS lineage")
-    schemas = {
-        target: materialize_v9_candidate_target_schema(
-            final_schema, candidate_id, target
+        if (
+            selected_parent_id not in {"C4", "C5"}
+            or not isinstance(selected_parent_run_id, str)
+            or not selected_parent_run_id
+        ):
+            raise ValueError("C6 canonical rebuild lacks selected C4/C5 parent lineage")
+        rebuild_candidate = catalog.by_id(selected_parent_id)
+        if rebuild_candidate.run_id != selected_parent_run_id:
+            raise ValueError("C6 selected parent/run differs from frozen catalog")
+        mos_contract = load_v9_mos_contract(
+            root / "configs/gbdt_v9_mos_contract.json"
         )
-        for target in TARGET_COLS
-    }
+        schemas = {
+            target: _c6_target_schema(
+                final_schema, selected_parent_id, target, mos_contract
+            )
+            for target in TARGET_COLS
+        }
+    else:
+        schemas = {
+            target: materialize_v9_candidate_target_schema(
+                final_schema, candidate_id, target
+            )
+            for target in TARGET_COLS
+        }
     native = build_feature_bundle(root / "open")
     source_frames = _load_external_source_frames(root)
-    rebuilt = build_v9_bundle(native, candidate, source_frames, feature_manifest)
+    rebuilt = build_v9_bundle(
+        native, rebuild_candidate, source_frames, feature_manifest
+    )
+    if candidate_id == "C6":
+        rebuilt, c6_lineage = _augment_canonical_c6_test_bundle(
+            root,
+            rebuilt,
+            selected_parent_id=str(selected_parent_id),
+            selected_parent_run_id=str(selected_parent_run_id),
+            signed_task7_c6_evidence=_validated_task7_c6_evidence(
+                signed_task7_c6_evidence
+            ),
+        )
     keys = _canonical_sample_keys(root)
     base_keys = rebuilt.base.test_df.loc[
         :, ["forecast_id", "forecast_kst_dtm"]
@@ -371,7 +750,7 @@ def _rebuild_canonical_test_feature_surface(
                 f"float64 native-missing policy: {non_float_nan[:8]}"
             )
         surfaces[target] = frame.reset_index(drop=True)
-    return surfaces, schemas, keys
+    return surfaces, schemas, keys, c6_lineage
 
 
 def _provenance_result(
@@ -390,6 +769,7 @@ def _provenance_result(
     sample_keys_sha256: str | None = None,
     rebuild_recipe_sha256: str | None = None,
     raw_input_binding_sha256: str | None = None,
+    c6_mos_lineage_sha256: str | None = None,
 ) -> dict[str, Any]:
     ordered_failures = list(dict.fromkeys(str(reason) for reason in failures))
     result: dict[str, Any] = {
@@ -412,6 +792,7 @@ def _provenance_result(
         "sample_test_keys_sha256": sample_keys_sha256,
         "test_feature_rebuild_recipe_sha256": rebuild_recipe_sha256,
         "raw_input_binding_sha256": raw_input_binding_sha256,
+        "c6_mos_test_lineage_sha256": c6_mos_lineage_sha256,
         "contract_sha256": contract.config_sha256,
     }
     result["config_sha256"] = canonical_sha256(result)
@@ -694,9 +1075,14 @@ def audit_submission_provenance(
             raise ValueError("frozen final feature schema integrity mismatch")
         if selected_candidate:
             candidate_id = str(selected_candidate["selected_candidate_id"])
+            schema_candidate_id = (
+                str(selected_candidate["selected_parent_id"])
+                if candidate_id == "C6"
+                else candidate_id
+            )
             for target in TARGET_COLS:
                 materialize_v9_candidate_target_schema(
-                    final_schema, candidate_id, target
+                    final_schema, schema_candidate_id, target
                 )
     except (
         FileNotFoundError,
@@ -780,6 +1166,46 @@ def audit_submission_provenance(
         checks["selected_candidate_lineage"] = False
         failures.append(
             "selected_candidate_lineage does not match current signed Task 7"
+        )
+    c6_selected = bool(
+        selected_candidate
+        and selected_candidate.get("selected_candidate_id") == "C6"
+    )
+    signed_task7_c6_evidence: dict[str, Any] | None = None
+    if c6_selected:
+        decision = task7.get("decision")
+        candidate_lineage = (
+            decision.get("candidate_lineage")
+            if isinstance(decision, Mapping)
+            else None
+        )
+        try:
+            signed_task7_c6_evidence = _validated_task7_c6_evidence(
+                candidate_lineage.get("c6_evidence")
+                if isinstance(candidate_lineage, Mapping)
+                else None
+            )
+        except ValueError as error:
+            checks["selected_candidate_lineage"] = False
+            failures.append(f"signed Task 7 C6 evidence is invalid: {error}")
+    claimed_c6_lineage = artifact_manifest.get("c6_mos_test_lineage")
+    if c6_selected and (
+        not isinstance(claimed_c6_lineage, Mapping)
+        or claimed_c6_lineage.get("version")
+        != "gbdt_v9_c6_mos_test_lineage_v1"
+        or claimed_c6_lineage.get("config_sha256")
+        != canonical_sha256(claimed_c6_lineage)
+        or claimed_c6_lineage.get("selected_candidate_id") != "C6"
+        or claimed_c6_lineage.get("selected_candidate_run_id")
+        != selected_candidate.get("selected_candidate_run_id")
+        or claimed_c6_lineage.get("selected_parent_id")
+        != selected_candidate.get("selected_parent_id")
+        or claimed_c6_lineage.get("selected_parent_run_id")
+        != selected_candidate.get("selected_parent_run_id")
+    ):
+        checks["test_feature_rebuild_recipe"] = False
+        failures.append(
+            "c6_mos_test_lineage is missing, stale, or not bound to signed Task 7"
         )
     sample_entry = verify_entry(
         artifact_manifest.get("canonical_sample_test_keys"),
@@ -957,8 +1383,18 @@ def audit_submission_provenance(
             "raw_input_sha256",
             "config_sha256",
         }
+        expected_implementation = (
+            "INTERNAL_BUILD_SELECTED_PARENT_THEN_AUTHORIZED_FULL_HISTORY_MOS"
+            if c6_selected
+            else "INTERNAL_BUILD_FEATURE_BUNDLE_THEN_BUILD_V9_BUNDLE"
+        )
+        expected_rebuild_paths = (
+            _C6_REBUILD_CODE_PATHS if c6_selected else _REBUILD_CODE_PATHS
+        )
         try:
-            expected_code_hashes = _tracked_rebuild_code_hashes(root)
+            expected_code_hashes = _tracked_rebuild_code_hashes(
+                root, include_mos=c6_selected
+            )
         except ValueError as error:
             expected_code_hashes = {}
             recipe_valid = False
@@ -967,12 +1403,12 @@ def audit_submission_provenance(
             set(recipe) != required_recipe_fields
             or recipe.get("version") != "gbdt_v9_test_feature_rebuild_v1"
             or recipe.get("implementation")
-            != "INTERNAL_BUILD_FEATURE_BUNDLE_THEN_BUILD_V9_BUNDLE"
+            != expected_implementation
             or recipe.get("nan_policy")
             != "FLOAT64_NATIVE_MISSING_ALLOWED_INFINITY_FORBIDDEN"
             or recipe.get("config_sha256") != canonical_sha256(recipe)
             or recipe.get("code_sha256") != expected_code_hashes
-            or set(expected_code_hashes) != set(_REBUILD_CODE_PATHS)
+            or set(expected_code_hashes) != set(expected_rebuild_paths)
             or recipe.get("raw_input_sha256") != verified_raw_hashes
         ):
             recipe_valid = False
@@ -983,6 +1419,7 @@ def audit_submission_provenance(
         checks["test_feature_rebuild_recipe"] = False
 
     recomputed_hash: str | None = None
+    rebuilt_c6_lineage: dict[str, Any] | None = None
     rebuild_prerequisites = bool(
         selected_candidate
         and final_schema
@@ -991,16 +1428,34 @@ def audit_submission_provenance(
         and schema_path == final_schema_path
         and recipe_valid
         and checks["raw_or_reconstructible_files"]
+        and (not c6_selected or isinstance(claimed_c6_lineage, Mapping))
+        and (not c6_selected or signed_task7_c6_evidence is not None)
     )
     if rebuild_prerequisites:
         try:
-            rebuilt, schemas, rebuilt_keys = _rebuild_canonical_test_feature_surface(
+            rebuilt, schemas, rebuilt_keys, rebuilt_c6_lineage = (
+                _rebuild_canonical_test_feature_surface(
                 root,
                 str(selected_candidate["selected_candidate_id"]),
                 str(selected_candidate["selected_candidate_run_id"]),
                 feature_manifest,
                 final_schema,
+                selected_parent_id=str(selected_candidate["selected_parent_id"]),
+                selected_parent_run_id=str(
+                    selected_candidate["selected_parent_run_id"]
+                ),
+                signed_task7_c6_evidence=signed_task7_c6_evidence,
+                )
             )
+            if c6_selected and (
+                rebuilt_c6_lineage is None
+                or dict(claimed_c6_lineage) != rebuilt_c6_lineage
+            ):
+                raise ValueError(
+                    "claimed C6 MOS test lineage differs from canonical Task 6 rebuild"
+                )
+            if not c6_selected and rebuilt_c6_lineage is not None:
+                raise ValueError("non-C6 rebuild unexpectedly returned MOS lineage")
             persisted_surfaces: dict[str, pd.DataFrame] = {}
             for target in TARGET_COLS:
                 path = feature_paths[target]
@@ -1102,6 +1557,13 @@ def audit_submission_provenance(
         raw_input_binding_sha256=(
             canonical_sha256({"raw_input_sha256": verified_raw_hashes})
             if checks["raw_or_reconstructible_files"]
+            else None
+        ),
+        c6_mos_lineage_sha256=(
+            str(rebuilt_c6_lineage.get("config_sha256"))
+            if isinstance(rebuilt_c6_lineage, Mapping)
+            and rebuilt_c6_lineage.get("config_sha256")
+            == canonical_sha256(rebuilt_c6_lineage)
             else None
         ),
     )
