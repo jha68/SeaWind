@@ -107,6 +107,10 @@ _DIAGNOSTIC_FILE_SCHEMAS = {
         "control_prediction",
     ),
     "gbdt_v9_standalone_metrics.csv": (
+        "candidate_id",
+        "candidate_run_id",
+        "control_candidate_id",
+        "control_run_id",
         "stage",
         "target",
         "official_score_delta",
@@ -118,6 +122,11 @@ _DIAGNOSTIC_FILE_SCHEMAS = {
         "official_eval_rows",
     ),
     "gbdt_v9_ficr_migration.csv": (
+        "candidate_id",
+        "candidate_run_id",
+        "control_candidate_id",
+        "control_run_id",
+        "stage",
         "target",
         "before_unit_price",
         "after_unit_price",
@@ -185,8 +194,23 @@ _DIAGNOSTIC_TEXT_COLUMNS = {
         "fold_id",
         FORECAST_TIME_COLUMN,
     },
-    "gbdt_v9_standalone_metrics.csv": {"stage", "target"},
-    "gbdt_v9_ficr_migration.csv": {"target", "error_direction"},
+    "gbdt_v9_standalone_metrics.csv": {
+        "candidate_id",
+        "candidate_run_id",
+        "control_candidate_id",
+        "control_run_id",
+        "stage",
+        "target",
+    },
+    "gbdt_v9_ficr_migration.csv": {
+        "candidate_id",
+        "candidate_run_id",
+        "control_candidate_id",
+        "control_run_id",
+        "stage",
+        "target",
+        "error_direction",
+    },
     "gbdt_v9_error_direction_cf.csv": {
         "target",
         "fold_id",
@@ -1804,6 +1828,27 @@ def _diagnostic_metric_rows(
     return pd.DataFrame(rows)
 
 
+def _diagnostic_migration_rows(
+    control_rows: pd.DataFrame, candidate_rows: pd.DataFrame
+) -> pd.DataFrame:
+    rows: list[pd.DataFrame] = []
+    for stage in ("F2", "F3", "POOLED"):
+        if stage == "POOLED":
+            control_stage = control_rows
+            candidate_stage = candidate_rows
+        else:
+            control_stage = control_rows.loc[
+                control_rows["fold_id"].astype(str).str.endswith(f"-{stage}")
+            ]
+            candidate_stage = candidate_rows.loc[
+                candidate_rows["fold_id"].astype(str).str.endswith(f"-{stage}")
+            ]
+        migration = ficr_migration(control_stage, candidate_stage).copy()
+        migration.insert(0, "stage", stage)
+        rows.append(migration)
+    return pd.concat(rows, ignore_index=True)
+
+
 def _write_diagnostic_frame(frame: pd.DataFrame, path: Path) -> dict[str, Any]:
     frame.to_csv(path, index=False)
     return {
@@ -1916,6 +1961,16 @@ def write_standalone_diagnostics(
     diagnostics = standalone_diagnostics(control_rows, candidate_rows)
     diagnostics["source_availability"] = availability
     metrics = _diagnostic_metric_rows(control_rows, candidate_rows)
+    migration = _diagnostic_migration_rows(control_rows, candidate_rows)
+    identity = {
+        "candidate_id": candidate_artifact.candidate_id,
+        "candidate_run_id": candidate_artifact.run_id,
+        "control_candidate_id": control_artifact.candidate_id,
+        "control_run_id": control_artifact.run_id,
+    }
+    for frame in (metrics, migration):
+        for position, (column, value) in enumerate(identity.items()):
+            frame.insert(position, column, value)
     rows = candidate_rows.loc[
         :, [*OOF_KEYS, "actual", "capacity", "prediction"]
     ].copy()
@@ -1925,7 +1980,7 @@ def write_standalone_diagnostics(
     frames = {
         "gbdt_v9_standalone_rows.csv": rows,
         "gbdt_v9_standalone_metrics.csv": metrics,
-        "gbdt_v9_ficr_migration.csv": diagnostics["ficr_migration"],
+        "gbdt_v9_ficr_migration.csv": migration,
         "gbdt_v9_error_direction_cf.csv": diagnostics["direction_cf"],
         "gbdt_v9_hard_cohorts.csv": diagnostics["hard_cohorts"],
         "gbdt_v9_source_availability.csv": availability,
@@ -1983,6 +2038,51 @@ def write_standalone_diagnostics(
             encoding="utf-8",
         )
         os.replace(staging, destination)
+        summary_names = (
+            "gbdt_v9_standalone_metrics.csv",
+            "gbdt_v9_ficr_migration.csv",
+        )
+        canonical_paths = {
+            name: destination.parent / name for name in summary_names
+        }
+        summary_manifest_path = destination.parent / "gbdt_v9_standalone_summary.json"
+        if summary_manifest_path.exists() or any(
+            path.exists() for path in canonical_paths.values()
+        ):
+            raise FileExistsError("canonical standalone summary already exists")
+        for name, path in canonical_paths.items():
+            os.link(destination / name, path)
+        stage_access_payload = {
+            "catalog_run_ids": list(stage_access.catalog_run_ids),
+            "f1_selected_run_id": stage_access.f1_selected_run_id,
+            "pooled_f1_f2_selected_run_id": stage_access.pooled_f1_f2_selected_run_id,
+        }
+        summary_manifest: dict[str, Any] = {
+            "version": "gbdt_v9_standalone_summary_v1",
+            **identity,
+            "stages": list(stages),
+            "stage_access": stage_access_payload,
+            "contract_sha256": gate.contract.config_sha256,
+            "diagnostic_manifest_sha256": manifest["config_sha256"],
+            "files": {
+                name: {
+                    "path": f"reports/analysis_runs/{name}",
+                    **file_manifest[name],
+                }
+                for name in summary_names
+            },
+        }
+        summary_manifest["config_sha256"] = canonical_sha256(summary_manifest)
+        summary_manifest_path.write_text(
+            json.dumps(
+                summary_manifest,
+                ensure_ascii=False,
+                indent=2,
+                allow_nan=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
     except BaseException:
         if staging.exists():
             import shutil

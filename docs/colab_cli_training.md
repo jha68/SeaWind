@@ -86,6 +86,23 @@ python scripts/colab_train.py --gpu T4 --include-existing-outputs -- \
 
 현재 보고서 상태까지 원격으로 가져가야 하면 `--include-reports`도 추가합니다.
 
+## GBDT V9 bounded phases
+
+V9 alias는 하나의 gate만 실행하며 `v9-run-all`이나 implicit chaining을 제공하지 않습니다.
+각 phase가 이전 canonical report를 입력으로 받고 다음 phase가 사용할 결과를 로컬에
+되돌리도록 모든 V9 alias에 `--include-reports --merge-results`를 함께 지정해야 합니다.
+
+```bash
+python scripts/colab_train.py --include-reports --merge-results -- v9-phase0
+python scripts/colab_train.py --include-reports --merge-results -- v9-controls
+python scripts/colab_train.py --include-reports --merge-results -- v9-source
+python scripts/colab_train.py --include-reports --merge-results -- v9-interaction
+python scripts/colab_train.py --include-reports --merge-results -- v9-mos
+python scripts/colab_train.py --include-reports --merge-results -- v9-compose
+python scripts/colab_train.py --include-reports --merge-results -- v9-confirmation
+python scripts/colab_train.py --include-reports --merge-results -- v9-closeout
+```
+
 ## 주의
 
 - `open/train/`과 `open/test/`는 Git에 포함되지 않는 원본 데이터입니다. Colab로 보내는 머신에 이 파일들이 있어야 합니다.

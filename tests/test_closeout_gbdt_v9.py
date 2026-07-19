@@ -120,6 +120,56 @@ def _write_self_hashed_json(path: Path, payload: dict) -> dict:
     return result
 
 
+def _write_budget_fold_signature(
+    root: Path,
+    *,
+    candidate_id: str,
+    run_id: str,
+    fold_id: str,
+    target: str,
+) -> Path:
+    from train_gbdt_v9 import SIGNATURE_FIELDS, _signature_hash
+
+    contract = json.loads(
+        (root / "configs/gbdt_v9_contract.json").read_text(encoding="utf-8")
+    )
+    catalog = json.loads(
+        (root / "configs/gbdt_v9_candidate_catalog.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    signature = {field: "evidence" for field in SIGNATURE_FIELDS}
+    signature.update(
+        {
+            "candidate_id": candidate_id,
+            "run_id": run_id,
+            "fold_id": fold_id,
+            "target": target,
+            "contract_sha256": contract["config_sha256"],
+            "catalog_sha256": catalog["config_sha256"],
+            "fold_schema": contract["fold_schema"],
+            "fold_definition": {},
+            "code_hashes": {},
+            "software_versions": {},
+            "selected_columns": [],
+            "candidate_spec": {},
+            "artifact_contents": {},
+        }
+    )
+    signature["artifact_signature"] = _signature_hash(signature)
+    path = (
+        root
+        / "reports/artifacts"
+        / f"gbdt_v9_{run_id}"
+        / fold_id
+        / target
+        / "artifact_signature.json"
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(signature), encoding="utf-8")
+    return path
+
+
 def _evidence_entry(root: Path, relative: str) -> dict[str, object]:
     path = root / relative
     return {
@@ -455,9 +505,14 @@ def _write_surface_decision(root: Path, *, replay_status: str) -> Path:
 
 def _copy_v9_contract(root: Path) -> None:
     (root / "configs").mkdir(parents=True, exist_ok=True)
-    (root / "configs/gbdt_v9_contract.json").write_bytes(
-        (ROOT / "configs/gbdt_v9_contract.json").read_bytes()
-    )
+    for name in (
+        "gbdt_v9_contract.json",
+        "gbdt_v9_candidate_catalog.json",
+        "gbdt_v9_mos_contract.json",
+    ):
+        (root / "configs" / name).write_bytes(
+            (ROOT / "configs" / name).read_bytes()
+        )
 
 
 def _forward_selection(total: float, ficr: float, worst: float) -> SimpleNamespace:
@@ -1925,10 +1980,7 @@ def test_real_closeout_loader_closes_no_ensemble_without_confirmation(
 def test_closeout_task10_cli_reads_bound_evidence_and_only_writes_markdown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "configs").mkdir()
-    (tmp_path / "configs/gbdt_v9_contract.json").write_bytes(
-        (ROOT / "configs/gbdt_v9_contract.json").read_bytes()
-    )
+    _copy_v9_contract(tmp_path)
     report_dir = tmp_path / "reports/analysis_runs"
     report_dir.mkdir(parents=True)
     evidence = _passing_closeout_evidence()
@@ -1951,16 +2003,14 @@ def test_closeout_task10_cli_reads_bound_evidence_and_only_writes_markdown(
     )
 
     assert (report_dir / "gbdt_v9_closeout.md").is_file()
+    assert (report_dir / "gbdt_v9_budget_reconciliation.json").is_file()
     assert not list(tmp_path.rglob("*_submit.csv"))
 
 
 def test_closeout_cli_resolves_relative_report_dir_under_explicit_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "configs").mkdir()
-    (tmp_path / "configs/gbdt_v9_contract.json").write_bytes(
-        (ROOT / "configs/gbdt_v9_contract.json").read_bytes()
-    )
+    _copy_v9_contract(tmp_path)
     evidence = _passing_closeout_evidence()
     monkeypatch.setattr(
         closeout,
@@ -1986,3 +2036,107 @@ def test_closeout_cli_resolves_relative_report_dir_under_explicit_root(
         == 0
     )
     assert written == [tmp_path / "reports/analysis_runs/gbdt_v9_closeout.md"]
+
+
+def test_budget_reconciliation_is_signed_and_uses_real_execution_artifacts(
+    tmp_path: Path,
+) -> None:
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    for name in (
+        "gbdt_v9_contract.json",
+        "gbdt_v9_candidate_catalog.json",
+        "gbdt_v9_mos_contract.json",
+    ):
+        (configs / name).write_bytes((ROOT / "configs" / name).read_bytes())
+    _write_budget_fold_signature(
+        tmp_path,
+        candidate_id="C0",
+        run_id="v9_lgb_native_replay",
+        fold_id="G12-F1",
+        target="kpx_group_1",
+    )
+    _write_budget_fold_signature(
+        tmp_path,
+        candidate_id="C2",
+        run_id="v9_lgb_kma_compact",
+        fold_id="G12-F2",
+        target="kpx_group_1",
+    )
+    mos_contract = json.loads(
+        (configs / "gbdt_v9_mos_contract.json").read_text(encoding="utf-8")
+    )
+    reservation = {
+        "ordinal": 1,
+        "target": "kpx_group_1",
+        "fold": {"fold_id": "G12-F3", "target": "kpx_group_1"},
+        "fit_count": 4,
+        "source_binding_sha256": "1" * 64,
+        "authorization_sha256": "2" * 64,
+        "selected_parent_id": "C4",
+    }
+    reservation["reservation_id"] = canonical_sha256(reservation)
+    ledger = {
+        "version": "gbdt_v9_mos_fit_ledger_v1",
+        "contract_sha256": mos_contract["config_sha256"],
+        "max_fits": 12,
+        "authorization_sha256": "2" * 64,
+        "selected_parent_id": "C4",
+        "reserved_fits": 4,
+        "attempts": 1,
+        "reservations": [reservation],
+    }
+    ledger_path = (
+        tmp_path
+        / "reports/artifacts/gbdt_v9_c6_mos_state"
+        / ("2" * 64)
+        / "fit_ledger.json"
+    )
+    ledger_path.parent.mkdir(parents=True)
+    ledger_path.write_text(json.dumps(ledger), encoding="utf-8")
+    report_dir = tmp_path / "reports/analysis_runs"
+    report_dir.mkdir(parents=True)
+    confirmation = _write_self_hashed_json(
+        report_dir / "gbdt_v9_confirmation.json",
+        {
+            "version": "gbdt_v9_confirmation_v1",
+            "status": "PASS",
+            "outer_fit_count": 3,
+            "contract_sha256": CONTRACT.config_sha256,
+        },
+    )
+
+    writer = getattr(closeout, "write_v9_budget_reconciliation")
+    result = writer(tmp_path, report_dir)
+
+    assert result["version"] == "gbdt_v9_budget_reconciliation_v1"
+    assert result["status"] == "PASS"
+    assert result["config_sha256"] == canonical_sha256(result)
+    assert result["artifact_runs"] == {
+        "executed": 3,
+        "maximum": 8,
+        "run_ids": [
+            "v9_confirmation_seed_20260719",
+            "v9_lgb_kma_compact",
+            "v9_lgb_native_replay",
+        ],
+    }
+    assert result["generation_outer_fits"]["executed"] == 5
+    assert result["generation_outer_fits"]["maximum"] == 72
+    assert len(result["generation_outer_fits"]["artifact_signatures"]) == 2
+    assert result["generation_outer_fits"]["confirmation_outer_fits"] == 3
+    assert result["mos_auxiliary_prepromotion_fits"] == {
+        "executed": 4,
+        "maximum": 12,
+        "ledger_sha256": file_sha256(ledger_path),
+        "reservation_ids": [reservation["reservation_id"]],
+    }
+    assert result["catboost_fits"] == 0
+    assert result["xgboost_fits"] == 0
+    assert result["confirmation_sha256"] == confirmation["config_sha256"]
+    persisted = json.loads(
+        (report_dir / "gbdt_v9_budget_reconciliation.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert persisted == result

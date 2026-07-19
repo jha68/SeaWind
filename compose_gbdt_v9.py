@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -57,6 +58,31 @@ LOCAL_PORTFOLIO_ROWS_RELATIVE = Path(
     "reports/artifacts/gbdt_v9_portfolio/portfolio_rows.parquet"
 )
 PORTFOLIO_SUMMARY_NAME = "gbdt_v9_portfolio_metrics.csv"
+PORTFOLIO_MANIFEST_NAME = "gbdt_v9_portfolio_summary.json"
+PORTFOLIO_SUMMARY_COLUMNS = (
+    "scope",
+    "name",
+    "official_score_delta",
+    "official_ficr_delta",
+    "official_one_minus_nmae_delta",
+    "official_nmae_delta",
+    "prediction_volume_ratio",
+    "prediction_volume_abs_shift",
+    "official_eval_rows",
+    "passed",
+    "anchor_rows_sha256",
+    "candidate_rows_sha256",
+    "contract_sha256",
+    "closure_reason",
+    "portfolio_evaluated",
+    "standalone_status",
+    "selected_candidate_id",
+    "selected_candidate_run_id",
+    "selected_parent_id",
+    "selected_parent_run_id",
+    "candidate_policy",
+    "candidate_lineage_sha256",
+)
 FROZEN_HARD_COHORTS = MappingProxyType(
     {
         "g1_2023_12": ("kpx_group_1", "2023-12"),
@@ -969,8 +995,11 @@ def _summary_rows(decision: Mapping[str, Any]) -> pd.DataFrame:
         result["portfolio_evaluated"] = decision.get(
             "portfolio_evaluated", True
         )
-        if "standalone_gate" in decision:
-            result["standalone_status"] = decision["standalone_gate"]["status"]
+        result["standalone_status"] = (
+            decision["standalone_gate"]["status"]
+            if "standalone_gate" in decision
+            else "PASS"
+        )
         for field in (
             "selected_candidate_id",
             "selected_candidate_run_id",
@@ -979,16 +1008,8 @@ def _summary_rows(decision: Mapping[str, Any]) -> pd.DataFrame:
             "candidate_policy",
             "candidate_lineage_sha256",
         ):
-            if field in decision:
-                result[field] = decision[field]
-        lineage = decision.get("candidate_lineage")
-        if isinstance(lineage, Mapping):
-            c6_evidence = lineage.get("c6_evidence")
-            if isinstance(c6_evidence, Mapping):
-                for field, value in c6_evidence.items():
-                    if isinstance(value, (str, int, float, bool)):
-                        result[field] = value
-        return result
+            result[field] = decision[field]
+        return result.loc[:, PORTFOLIO_SUMMARY_COLUMNS]
 
     if decision.get("portfolio_evaluated") is False:
         standalone = decision["standalone_gate"]
@@ -1183,6 +1204,21 @@ def write_portfolio_evidence(
         "CLOSED_NO_ENSEMBLE_GAIN",
     }:
         raise ValueError("portfolio decision is invalid")
+    identity_fields = (
+        "selected_candidate_id",
+        "selected_candidate_run_id",
+        "selected_parent_id",
+        "selected_parent_run_id",
+        "candidate_policy",
+        "candidate_lineage_sha256",
+    )
+    if any(
+        not isinstance(decision.get(field), str) or not decision[field]
+        for field in identity_fields
+    ) or re.fullmatch(
+        r"[0-9a-f]{64}", str(decision["candidate_lineage_sha256"])
+    ) is None:
+        raise ValueError("portfolio decision lacks canonical candidate identity")
     contract = load_v9_contract(root / "configs/gbdt_v9_contract.json") if (
         root / "configs/gbdt_v9_contract.json"
     ).is_file() else load_v9_contract(ROOT / "configs/gbdt_v9_contract.json")
@@ -1192,6 +1228,31 @@ def write_portfolio_evidence(
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     rows.to_parquet(row_path, index=False)
     summary.to_csv(summary_path, index=False)
+    manifest_path = resolved_report_dir / PORTFOLIO_MANIFEST_NAME
+    manifest: dict[str, Any] = {
+        "version": "gbdt_v9_portfolio_summary_v1",
+        "status": decision["status"],
+        **{field: decision[field] for field in identity_fields},
+        "contract_sha256": contract.config_sha256,
+        "summary": {
+            "path": f"reports/analysis_runs/{PORTFOLIO_SUMMARY_NAME}",
+            "sha256": file_sha256(summary_path),
+            "size_bytes": summary_path.stat().st_size,
+            "row_count": len(summary),
+            "columns": list(PORTFOLIO_SUMMARY_COLUMNS),
+        },
+        "rows": {
+            "path": LOCAL_PORTFOLIO_ROWS_RELATIVE.as_posix(),
+            "sha256": file_sha256(row_path),
+            "size_bytes": row_path.stat().st_size,
+            "row_count": len(rows),
+        },
+    }
+    manifest["config_sha256"] = canonical_sha256(manifest)
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
     return summary
 
 

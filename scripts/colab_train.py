@@ -144,6 +144,14 @@ V9_PHASE_COMMANDS = {
         "--report-dir",
         "reports/analysis_runs",
     ],
+    "v9-confirmation": [
+        "python",
+        "confirm_gbdt_v9.py",
+        "--seed",
+        "20260719",
+        "--report-dir",
+        "reports/analysis_runs",
+    ],
     "v9-closeout": [
         "python",
         "closeout_gbdt_v9.py",
@@ -217,6 +225,29 @@ def expand_command_alias(command: list[str]) -> list[str]:
     ]
 
 
+def validate_v9_phase_transfer(
+    alias: str,
+    *,
+    include_reports: bool,
+    merge_results: bool,
+    skip_download: bool = False,
+) -> None:
+    """Require the report round trip that makes every bounded V9 phase usable."""
+
+    if alias not in V9_PHASE_COMMANDS:
+        return
+    if not include_reports:
+        raise ValueError(
+            f"{alias} requires --include-reports so its frozen inputs are uploaded"
+        )
+    if not merge_results:
+        raise ValueError(
+            f"{alias} requires --merge-results so its outputs feed the next phase"
+        )
+    if skip_download:
+        raise ValueError(f"{alias} cannot be used with --skip-download")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run SeaWind training on a Google Colab CLI runtime."
@@ -280,6 +311,16 @@ def parse_args() -> argparse.Namespace:
         args.command = args.command[1:]
     if not args.command:
         args.command = DEFAULT_COMMAND
+    alias = args.command[0]
+    try:
+        validate_v9_phase_transfer(
+            alias,
+            include_reports=args.include_reports,
+            merge_results=args.merge_results,
+            skip_download=args.skip_download,
+        )
+    except ValueError as error:
+        parser.error(str(error))
     args.command = expand_command_alias(list(args.command))
     return args
 

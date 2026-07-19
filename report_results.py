@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import subprocess
 from datetime import datetime, timezone
 from numbers import Integral, Real
 from pathlib import Path
@@ -63,10 +64,13 @@ V9_SUMMARY_ARTIFACTS = {
     "source_inventory": "gbdt_v9_source_inventory.csv",
     "feature_inventory": "gbdt_v9_feature_inventory.csv",
     "surface_decision": "gbdt_v9_surface_decision.json",
+    "standalone_summary": "gbdt_v9_standalone_summary.json",
     "standalone_metrics": "gbdt_v9_standalone_metrics.csv",
     "ficr_migration": "gbdt_v9_ficr_migration.csv",
     "forward_selection": "gbdt_v9_forward_selection.json",
+    "portfolio_summary": "gbdt_v9_portfolio_summary.json",
     "portfolio_metrics": "gbdt_v9_portfolio_metrics.csv",
+    "budget_reconciliation": "gbdt_v9_budget_reconciliation.json",
     "confirmation": "gbdt_v9_confirmation.json",
     "closeout": "gbdt_v9_closeout.md",
 }
@@ -75,6 +79,93 @@ V9_COUNT_LIMITS = {
     "generation_outer_fits": 72,
     "mos_auxiliary_prepromotion_fits": 12,
 }
+V9_CLOSURE_STATES = (
+    "CLOSED_NATIVE_REPLAY_FAILED",
+    "CLOSED_NO_SOURCE_FUSION_GAIN",
+    "CLOSED_NO_F3_CONFIRMATION",
+    "CLOSED_NO_ENSEMBLE_GAIN",
+    "HOLD_PROVENANCE",
+    "PROMOTE_V9_LGB_SLOT",
+)
+V9_SOURCE_INVENTORY_COLUMNS = (
+    "source_id",
+    "source_family",
+    "target",
+    "wide_path",
+    "row_count",
+    "unique_hours",
+    "first_target_time",
+    "last_target_time",
+    "eligible_rows",
+    "missing_rows",
+    "minimum_cutoff_margin_seconds",
+    "availability_evidence",
+    "provenance_state",
+    "model_scope_state",
+    "exclusion_reason",
+)
+V9_FEATURE_INVENTORY_COLUMNS = (
+    "feature",
+    "dtype",
+    "block_id",
+    "target_scope",
+    "source_lineage",
+    "is_quality_flag",
+    "forbidden_reason",
+)
+V9_STANDALONE_COLUMNS = (
+    "candidate_id",
+    "candidate_run_id",
+    "control_candidate_id",
+    "control_run_id",
+    "stage",
+    "target",
+    "official_score_delta",
+    "official_ficr_delta",
+    "official_one_minus_nmae_delta",
+    "official_nmae_delta",
+    "prediction_volume_ratio",
+    "prediction_volume_abs_shift",
+    "official_eval_rows",
+)
+V9_FICR_MIGRATION_COLUMNS = (
+    "candidate_id",
+    "candidate_run_id",
+    "control_candidate_id",
+    "control_run_id",
+    "stage",
+    "target",
+    "before_unit_price",
+    "after_unit_price",
+    "error_direction",
+    "row_count",
+    "actual_mass",
+    "settlement_delta_numerator",
+)
+V9_PORTFOLIO_COLUMNS = (
+    "scope",
+    "name",
+    "official_score_delta",
+    "official_ficr_delta",
+    "official_one_minus_nmae_delta",
+    "official_nmae_delta",
+    "prediction_volume_ratio",
+    "prediction_volume_abs_shift",
+    "official_eval_rows",
+    "passed",
+    "anchor_rows_sha256",
+    "candidate_rows_sha256",
+    "contract_sha256",
+    "closure_reason",
+    "portfolio_evaluated",
+    "standalone_status",
+    "selected_candidate_id",
+    "selected_candidate_run_id",
+    "selected_parent_id",
+    "selected_parent_run_id",
+    "candidate_policy",
+    "candidate_lineage_sha256",
+)
 
 
 def utc_now() -> datetime:
@@ -354,79 +445,613 @@ def load_g3_version_a_dashboard_run() -> dict[str, Any]:
     } | _g3_version_a_report_payload()
 
 
-def _read_v9_json(path: Path, label: str) -> dict[str, Any]:
-    if not path.exists():
-        return {}
+def _v9_canonical_sha256(payload: dict[str, Any]) -> str:
+    unsigned = {key: value for key, value in payload.items() if key != "config_sha256"}
+    encoded = json.dumps(
+        unsigned,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _v9_file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _v9_is_git_indexed(path: Path) -> bool:
+    root = Path(__file__).resolve().parent
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ValueError(f"invalid V9 {label} summary") from error
-    if not isinstance(payload, dict):
-        raise ValueError(f"V9 {label} summary must be a JSON object")
-    return payload
+        relative = Path(path).absolute().relative_to(root)
+    except ValueError:
+        return False
+    result = subprocess.run(
+        ["git", "ls-files", "--error-unmatch", "--", relative.as_posix()],
+        cwd=root,
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return result.returncode == 0
 
 
 def _v9_logical_paths() -> dict[str, Path]:
-    paths = {
+    return {
         key: ANALYSIS_RUN_DIR / filename
         for key, filename in V9_SUMMARY_ARTIFACTS.items()
     }
-    diagnostic_dir = ANALYSIS_RUN_DIR / "gbdt_v9_standalone_diagnostics"
-    for key, filename in (
-        ("standalone_metrics", "gbdt_v9_standalone_metrics.csv"),
-        ("ficr_migration", "gbdt_v9_ficr_migration.csv"),
+
+
+def _v9_path_available(
+    key: str, path: Path, statuses: dict[str, str]
+) -> bool:
+    if not path.exists():
+        statuses[key] = "not run"
+        return False
+    if not path.is_file() or path.is_symlink() or ANALYSIS_RUN_DIR.is_symlink():
+        statuses[key] = "invalid"
+        return False
+    if not _v9_is_git_indexed(path):
+        statuses[key] = "untracked"
+        return False
+    statuses[key] = "available"
+    return True
+
+
+def _v9_read_signed_json(
+    key: str,
+    path: Path,
+    statuses: dict[str, str],
+    *,
+    version: str,
+    required: set[str],
+) -> dict[str, Any]:
+    if not _v9_path_available(key, path, statuses):
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        statuses[key] = "invalid"
+        return {}
+    if (
+        not isinstance(payload, dict)
+        or payload.get("version") != version
+        or not required.issubset(payload)
+        or payload.get("config_sha256") != _v9_canonical_sha256(payload)
     ):
-        nested = diagnostic_dir / filename
-        if not paths[key].exists() and nested.exists():
-            paths[key] = nested
-    return paths
+        statuses[key] = "invalid"
+        return {}
+    return payload
 
 
-def _nested_numeric_value(payloads: list[dict[str, Any]], aliases: tuple[str, ...]) -> tuple[int | str, str]:
-    def visit(value: Any) -> int | None:
-        if not isinstance(value, dict):
-            return None
-        for key in aliases:
-            item = value.get(key)
-            if isinstance(item, Integral) and not isinstance(item, bool) and item >= 0:
-                return int(item)
-        for item in value.values():
-            found = visit(item)
-            if found is not None:
-                return found
-        return None
+def _v9_frozen_context() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    try:
+        contract = json.loads(
+            (CONFIG_DIR / "gbdt_v9_contract.json").read_text(encoding="utf-8")
+        )
+        catalog = json.loads(
+            (CONFIG_DIR / "gbdt_v9_candidate_catalog.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        final_schema = json.loads(
+            (CONFIG_DIR / "gbdt_v9_final_feature_schema.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}, []
+    if not all(isinstance(item, dict) for item in (contract, catalog, final_schema)):
+        return {}, []
+    candidates = catalog.get("candidates")
+    budgets = contract.get("budgets")
+    if (
+        contract.get("config_sha256") != _v9_canonical_sha256(contract)
+        or tuple(contract.get("closure_states", ())) != V9_CLOSURE_STATES
+        or budgets != V9_COUNT_LIMITS
+        or catalog.get("config_sha256") != _v9_canonical_sha256(catalog)
+        or catalog.get("fold_schema") != contract.get("fold_schema")
+        or final_schema.get("config_sha256") != _v9_canonical_sha256(final_schema)
+        or not isinstance(candidates, list)
+        or not all(isinstance(row, dict) for row in candidates)
+        or [row.get("candidate_id") for row in candidates]
+        != [f"C{index}" for index in range(7)]
+        or len({row.get("run_id") for row in candidates}) != 7
+    ):
+        return {}, []
+    return contract | {
+        "catalog_sha256": catalog["config_sha256"],
+        "final_candidate_schema_sha256": final_schema["config_sha256"],
+    }, candidates
 
-    for payload in payloads:
-        found = visit(payload)
-        if found is not None:
-            return found, "tracked V9 summary"
-    return "not run", "not run"
+
+def _v9_candidate_pairs(candidates: list[dict[str, Any]]) -> dict[str, str]:
+    return {
+        str(row["candidate_id"]): str(row["run_id"])
+        for row in candidates
+        if isinstance(row, dict)
+    }
 
 
-def _v9_candidate_access(forward: dict[str, Any]) -> list[dict[str, str]]:
-    access = forward.get("stage_access")
-    if not isinstance(access, dict):
+def _v9_valid_identity(
+    candidate_id: Any, run_id: Any, candidates: list[dict[str, Any]]
+) -> bool:
+    return (
+        isinstance(candidate_id, str)
+        and isinstance(run_id, str)
+        and _v9_candidate_pairs(candidates).get(candidate_id) == run_id
+    )
+
+
+def _v9_read_exact_csv(
+    key: str,
+    path: Path,
+    statuses: dict[str, str],
+    *,
+    columns: tuple[str, ...],
+    evidence: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    if not _v9_path_available(key, path, statuses):
         return []
-    catalog_run_ids = access.get("catalog_run_ids")
-    if not isinstance(catalog_run_ids, list) or not all(
-        isinstance(run_id, str) for run_id in catalog_run_ids
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as source:
+            reader = csv.DictReader(source)
+            rows = [dict(row) for row in reader]
+            observed_columns = tuple(reader.fieldnames or ())
+    except (OSError, UnicodeDecodeError, csv.Error):
+        statuses[key] = "invalid"
+        return []
+    if observed_columns != columns:
+        statuses[key] = "invalid"
+        return []
+    if evidence is not None:
+        expected = {
+            "path",
+            "sha256",
+            "size_bytes",
+            "row_count",
+            "columns",
+        }
+        logical = f"reports/analysis_runs/{path.name}"
+        if (
+            not isinstance(evidence, dict)
+            or set(evidence) != expected
+            or evidence.get("path") != logical
+            or evidence.get("sha256") != _v9_file_sha256(path)
+            or evidence.get("size_bytes") != path.stat().st_size
+            or evidence.get("row_count") != len(rows)
+            or evidence.get("columns") != list(columns)
+        ):
+            statuses[key] = "invalid"
+            return []
+    return rows
+
+
+def _v9_content_bound_diagnostic_rows(
+    rows: list[dict[str, Any]],
+    summary: dict[str, Any],
+    candidates: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Discard rows that are not bound to the signed diagnostic lineage."""
+
+    candidate_id = summary.get("candidate_id")
+    candidate_run_id = summary.get("candidate_run_id")
+    control_candidate_id = summary.get("control_candidate_id")
+    control_run_id = summary.get("control_run_id")
+    if not (
+        _v9_valid_identity(candidate_id, candidate_run_id, candidates)
+        and _v9_valid_identity(
+            control_candidate_id, control_run_id, candidates[:2]
+        )
     ):
         return []
-    f2_run_id = access.get("f1_selected_run_id")
-    f3_run_id = access.get("pooled_f1_f2_selected_run_id")
-    rows = []
-    for run_id in catalog_run_ids:
-        f2_access = "OPEN" if run_id == f2_run_id else "SEALED"
-        f3_access = "OPEN" if run_id == f3_run_id else "SEALED"
+    return [
+        row
+        for row in rows
+        if row.get("candidate_id") == candidate_id
+        and row.get("candidate_run_id") == candidate_run_id
+        and row.get("control_candidate_id") == control_candidate_id
+        and row.get("control_run_id") == control_run_id
+        and row.get("stage") in {"F2", "F3", "POOLED"}
+    ]
+
+
+def _v9_content_bound_portfolio_rows(
+    rows: list[dict[str, Any]], summary: dict[str, Any]
+) -> list[dict[str, Any]]:
+    identity_fields = (
+        "selected_candidate_id",
+        "selected_candidate_run_id",
+        "selected_parent_id",
+        "selected_parent_run_id",
+        "candidate_policy",
+        "candidate_lineage_sha256",
+    )
+    return [
+        row
+        for row in rows
+        if all(
+            str(row.get(field, "")) == str(summary.get(field, ""))
+            for field in identity_fields
+        )
+    ]
+
+
+def _v9_validate_integrity(payload: dict[str, Any]) -> bool:
+    exact = {
+        "version",
+        "status",
+        "teacher_blind",
+        "source_contract",
+        "sample_timestamp_source",
+        "source_rows",
+        "allowed_feature_count",
+        "rejected_feature_count",
+        "manifest_config_sha256",
+        "availability_semantics",
+        "artifact_sha256",
+        "read_policy",
+        "config_sha256",
+    }
+    artifact_hashes = payload.get("artifact_sha256")
+    read_policy = payload.get("read_policy")
+    return bool(
+        set(payload) == exact
+        and payload.get("status") == "PASS"
+        and payload.get("teacher_blind") is True
+        and isinstance(artifact_hashes, dict)
+        and set(artifact_hashes)
+        == {
+            "configs/gbdt_v9_feature_manifest.json",
+            "reports/analysis_runs/gbdt_v9_source_inventory.csv",
+            "reports/analysis_runs/gbdt_v9_feature_inventory.csv",
+        }
+        and all(
+            re.fullmatch(r"[0-9a-f]{64}", str(value)) is not None
+            for value in artifact_hashes.values()
+        )
+        and isinstance(read_policy, dict)
+        and read_policy
+        == {
+            "external_contract_paths_only": True,
+            "sample_timestamp_column_only": True,
+            "target_values_read": False,
+            "prediction_values_read": False,
+            "score_values_read": False,
+        }
+    )
+
+
+def _v9_validate_surface(
+    payload: dict[str, Any], contract: dict[str, Any], candidates: list[dict[str, Any]]
+) -> bool:
+    status = payload.get("status")
+    failed_fields = {
+        "version",
+        "fold_schema",
+        "status",
+        "selected_candidate_id",
+        "selected_run_id",
+        "replay",
+        "contract_sha256",
+        "config_sha256",
+    }
+    selected_fields = failed_fields | {
+        "selection_partition",
+        "metric_combination",
+        "metrics",
+        "deltas",
+        "target_deltas",
+        "prediction_volume_ratio",
+        "gates",
+        "surface_gate",
+        "artifact_evidence",
+    }
+    if (
+        payload.get("contract_sha256") != contract.get("config_sha256")
+        or payload.get("fold_schema") != contract.get("fold_schema")
+        or not isinstance(payload.get("replay"), dict)
+    ):
+        return False
+    if status == "CLOSED_NATIVE_REPLAY_FAILED":
+        return (
+            set(payload) == failed_fields
+            and payload.get("selected_candidate_id") is None
+            and payload.get("selected_run_id") is None
+            and payload["replay"].get("status") != "PASS"
+        )
+    return status in {
+        "RETAIN_C0_TRAINING_SURFACE",
+        "SELECT_C1_TRAINING_SURFACE",
+    } and (
+        set(payload) == selected_fields
+        and payload["replay"].get("status") == "PASS"
+        and payload.get("selection_partition") == "F1"
+        and payload.get("metric_combination") == "POOLED_CANONICAL_ROWS"
+        and payload.get("surface_gate") == contract.get("surface_gate")
+        and _v9_valid_identity(
+            payload.get("selected_candidate_id"),
+            payload.get("selected_run_id"),
+            candidates[:2],
+        )
+    )
+
+
+def _v9_validate_forward(
+    payload: dict[str, Any], contract: dict[str, Any], candidates: list[dict[str, Any]]
+) -> bool:
+    exact = {
+        "version",
+        "f2_selection",
+        "f3_selection",
+        "stage_access",
+        "contract_sha256",
+        "catalog_sha256",
+        "final_candidate_schema_sha256",
+        "signed_forward_evidence",
+        "config_sha256",
+    }
+    access = payload.get("stage_access")
+    run_ids = [str(row["run_id"]) for row in candidates]
+    if (
+        set(payload) != exact
+        or payload.get("contract_sha256") != contract.get("config_sha256")
+        or payload.get("catalog_sha256") != contract.get("catalog_sha256")
+        or payload.get("final_candidate_schema_sha256")
+        != contract.get("final_candidate_schema_sha256")
+        or not isinstance(access, dict)
+        or set(access)
+        != {
+            "catalog_run_ids",
+            "f1_selected_run_id",
+            "pooled_f1_f2_selected_run_id",
+        }
+        or access.get("catalog_run_ids") != run_ids
+        or access.get("f1_selected_run_id")
+        != access.get("pooled_f1_f2_selected_run_id")
+    ):
+        return False
+    for key in ("f2_selection", "f3_selection"):
+        selection = payload.get(key)
+        if not isinstance(selection, dict) or not _v9_valid_identity(
+            selection.get("selected_candidate_id"),
+            selection.get("selected_run_id"),
+            candidates,
+        ):
+            return False
+    return access.get("f1_selected_run_id") == payload["f2_selection"].get(
+        "selected_run_id"
+    ) and access.get("pooled_f1_f2_selected_run_id") == payload[
+        "f3_selection"
+    ].get("selected_run_id")
+
+
+def _v9_validate_budget(
+    payload: dict[str, Any], contract: dict[str, Any], candidates: list[dict[str, Any]]
+) -> bool:
+    exact = {
+        "version",
+        "status",
+        "contract_sha256",
+        "catalog_sha256",
+        "artifact_runs",
+        "generation_outer_fits",
+        "mos_auxiliary_prepromotion_fits",
+        "catboost_fits",
+        "xgboost_fits",
+        "confirmation_sha256",
+        "config_sha256",
+    }
+    if (
+        set(payload) != exact
+        or payload.get("status") != "PASS"
+        or payload.get("contract_sha256") != contract.get("config_sha256")
+        or payload.get("catalog_sha256") != contract.get("catalog_sha256")
+        or payload.get("catboost_fits") != 0
+        or payload.get("xgboost_fits") != 0
+    ):
+        return False
+    sections = {
+        "artifact_runs": {"executed", "maximum", "run_ids"},
+        "generation_outer_fits": {
+            "executed",
+            "maximum",
+            "artifact_signatures",
+            "ablation_outer_fits",
+            "ablation_sha256",
+            "confirmation_outer_fits",
+        },
+        "mos_auxiliary_prepromotion_fits": {
+            "executed",
+            "maximum",
+            "ledger_sha256",
+            "reservation_ids",
+        },
+    }
+    valid_run_ids = {str(row["run_id"]) for row in candidates} | {
+        "v9_confirmation_seed_20260719"
+    }
+    for key, fields in sections.items():
+        section = payload.get(key)
+        if (
+            not isinstance(section, dict)
+            or set(section) != fields
+            or type(section.get("executed")) is not int
+            or section["executed"] < 0
+            or section.get("maximum") != V9_COUNT_LIMITS[key]
+            or section["executed"] > section["maximum"]
+        ):
+            return False
+    run_ids = payload["artifact_runs"].get("run_ids")
+    generation = payload["generation_outer_fits"]
+    signatures = generation.get("artifact_signatures")
+    ablation_fits = generation.get("ablation_outer_fits")
+    ablation_sha256 = generation.get("ablation_sha256")
+    confirmation_fits = generation.get("confirmation_outer_fits")
+    mos = payload["mos_auxiliary_prepromotion_fits"]
+    reservation_ids = mos.get("reservation_ids")
+    ledger_sha256 = mos.get("ledger_sha256")
+    return (
+        isinstance(run_ids, list)
+        and len(run_ids) == len(set(run_ids))
+        and run_ids == sorted(run_ids)
+        and set(run_ids).issubset(valid_run_ids)
+        and payload["artifact_runs"]["executed"] == len(run_ids)
+        and isinstance(signatures, list)
+        and len(signatures) == len(set(signatures))
+        and all(re.fullmatch(r"[0-9a-f]{64}", str(item)) for item in signatures)
+        and ablation_fits in {0, len(TARGET_COLS)}
+        and (
+            ablation_sha256 is None
+            if ablation_fits == 0
+            else re.fullmatch(r"[0-9a-f]{64}", str(ablation_sha256)) is not None
+        )
+        and type(confirmation_fits) is int
+        and 0 <= confirmation_fits <= 9
+        and generation["executed"]
+        == len(signatures) + ablation_fits + confirmation_fits
+        and isinstance(reservation_ids, list)
+        and len(reservation_ids) == len(set(reservation_ids))
+        and all(
+            re.fullmatch(r"[0-9a-f]{64}", str(item))
+            for item in reservation_ids
+        )
+        and mos["executed"] == 4 * len(reservation_ids)
+        and (
+            ledger_sha256 is None
+            if not reservation_ids
+            else re.fullmatch(r"[0-9a-f]{64}", str(ledger_sha256)) is not None
+        )
+    )
+
+
+def _v9_validate_confirmation(
+    payload: dict[str, Any], contract: dict[str, Any], candidates: list[dict[str, Any]]
+) -> bool:
+    exact = {
+        "version",
+        "status",
+        "seed",
+        "mode",
+        "deterministic_equivalent",
+        "outer_fit_count",
+        "selected_candidate_id",
+        "selected_candidate_run_id",
+        "candidate_policy",
+        "candidate_lineage_sha256",
+        "selected_parent_id",
+        "selected_parent_run_id",
+        "evaluated_candidate_ids",
+        "portfolio_total_delta",
+        "ficr_delta",
+        "hard_cohort_deltas",
+        "worst_hard_cohort_delta",
+        "hold_reasons",
+        "confirmation_hold",
+        "contract_sha256",
+        "task7_evidence_sha256",
+        "perturbation_evidence_sha256",
+        "perturbation",
+        "config_sha256",
+    }
+    outer_fits = payload.get("outer_fit_count")
+    status = payload.get("status")
+    candidate_id = payload.get("selected_candidate_id")
+    return bool(
+        set(payload) == exact
+        and status in {"PASS", "HOLD", "NOT_RUN_UPSTREAM_CLOSED"}
+        and payload.get("seed") == 20260719
+        and payload.get("contract_sha256") == contract.get("config_sha256")
+        and payload.get("confirmation_hold") == contract.get("confirmation_hold")
+        and type(outer_fits) is int
+        and 0 <= outer_fits <= 9
+        and _v9_valid_identity(
+            candidate_id, payload.get("selected_candidate_run_id"), candidates
+        )
+        and _v9_valid_identity(
+            payload.get("selected_parent_id"),
+            payload.get("selected_parent_run_id"),
+            candidates,
+        )
+        and isinstance(payload.get("candidate_policy"), str)
+        and bool(payload["candidate_policy"])
+        and all(
+            re.fullmatch(r"[0-9a-f]{64}", str(payload.get(field, "")))
+            is not None
+            for field in ("candidate_lineage_sha256", "task7_evidence_sha256")
+        )
+        and payload.get("evaluated_candidate_ids")
+        == ([candidate_id] if status in {"PASS", "HOLD"} else [])
+    )
+
+
+def _v9_candidate_access(
+    surface: dict[str, Any],
+    forward: dict[str, Any],
+    budget: dict[str, Any],
+    portfolio_summary: dict[str, Any],
+    candidates: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    if not any((surface, forward, budget, portfolio_summary)):
+        return []
+    access = forward.get("stage_access") if isinstance(forward, dict) else None
+    f2_run_id = access.get("f1_selected_run_id") if isinstance(access, dict) else None
+    f3_run_id = (
+        access.get("pooled_f1_f2_selected_run_id")
+        if isinstance(access, dict)
+        else None
+    )
+    selected_control = surface.get("selected_run_id")
+    executed = budget.get("artifact_runs", {}).get("run_ids", [])
+    c6_open = "v9_lgb_full_mos" in executed or portfolio_summary.get(
+        "selected_candidate_id"
+    ) == "C6"
+    rows: list[dict[str, str]] = []
+    for candidate in candidates:
+        candidate_id = str(candidate["candidate_id"])
+        run_id = str(candidate["run_id"])
+        if candidate_id in {"C0", "C1"}:
+            selected = run_id == selected_control
+            role = (
+                "TRAINING_SURFACE_CONTROL"
+                if selected
+                else "SURFACE_CONTROL_CANDIDATE"
+            )
+            f1_access = "OPEN" if surface else "NOT_RUN"
+            f2_access = "OPEN_CONTROL" if selected and forward else "SEALED"
+            f3_access = "OPEN_CONTROL" if selected and forward else "SEALED"
+        elif candidate_id == "C6":
+            role = "CONDITIONAL_MOS"
+            f1_access = "NOT_APPLICABLE"
+            f2_access = "NOT_APPLICABLE"
+            f3_access = "OPEN_CONDITIONAL" if c6_open else "SEALED_CONDITIONAL"
+        else:
+            role = "SOURCE_FUSION"
+            f1_access = "OPEN" if forward else "NOT_RUN"
+            f2_access = "OPEN" if run_id == f2_run_id else "SEALED"
+            f3_access = "OPEN" if run_id == f3_run_id else "SEALED"
+        if f3_access.startswith("OPEN"):
+            visible_through = "F3"
+        elif f2_access.startswith("OPEN"):
+            visible_through = "F2"
+        elif f1_access == "OPEN":
+            visible_through = "F1"
+        else:
+            visible_through = "not run"
         rows.append(
             {
+                "candidate_id": candidate_id,
                 "run_id": run_id,
-                "f1_access": "OPEN",
+                "role": role,
+                "f1_access": f1_access,
                 "f2_access": f2_access,
                 "f3_access": f3_access,
-                "visible_through": (
-                    "F3" if f3_access == "OPEN" else "F2" if f2_access == "OPEN" else "F1"
-                ),
+                "visible_through": visible_through,
             }
         )
     return rows
@@ -460,49 +1085,308 @@ def _v9_row_stage(row: dict[str, Any]) -> str:
 
 
 def _visible_v9_rows(
-    rows: list[dict[str, Any]], forward: dict[str, Any], *, closeout_complete: bool
+    rows: list[dict[str, Any]],
+    candidate_access: list[dict[str, str]],
+    *,
+    closeout_complete: bool,
 ) -> list[dict[str, Any]]:
-    if closeout_complete:
-        return rows
-    access = forward.get("stage_access")
-    selected_f3 = (
-        access.get("pooled_f1_f2_selected_run_id")
-        if isinstance(access, dict)
-        else None
-    )
+    open_f3 = {
+        row["run_id"]
+        for row in candidate_access
+        if row.get("f3_access", "").startswith("OPEN")
+    }
     visible = []
     for row in rows:
         candidate = _v9_row_candidate(row)
-        if _v9_row_stage(row) == "F3" and candidate and candidate != selected_f3:
-            continue
+        if _v9_row_stage(row) == "F3":
+            if not candidate:
+                continue
+            if not closeout_complete and candidate not in open_f3:
+                continue
         visible.append(row)
     return visible
 
 
 def _v9_terminal_state(closeout: str) -> str:
-    match = re.search(r"^Terminal state:\s*`([^`]+)`\s*$", closeout, re.MULTILINE)
-    return match.group(1) if match else "not run"
+    pattern = re.compile(
+        r"\A# GBDT V9 Closeout\r?\n\r?\n"
+        r"Terminal state: `([^`]+)`\r?\n"
+        r"Final refit authorized: (YES|NO)\r?\n"
+        r"Submission written: NO\r?\n"
+        r"Provenance gate: ([A-Z0-9_]+)\r?\n"
+        r"Confirmation gate: ([A-Z0-9_]+)\r?\n"
+        r"Evidence SHA-256: `([0-9a-f]{64})`\r?\n\Z"
+    )
+    match = pattern.fullmatch(closeout)
+    if not match:
+        return "not run"
+    state, authorized = match.group(1), match.group(2)
+    if state not in V9_CLOSURE_STATES:
+        return "not run"
+    expected_authorized = "YES" if state == "PROMOTE_V9_LGB_SLOT" else "NO"
+    return state if authorized == expected_authorized else "not run"
 
 
 def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
     """Build the V9 lifecycle exclusively from bounded tracked summaries."""
 
     paths = _v9_logical_paths()
-    integrity = _read_v9_json(paths["integrity_audit"], "integrity audit")
-    surface = _read_v9_json(paths["surface_decision"], "surface decision")
-    forward = _read_v9_json(paths["forward_selection"], "forward selection")
-    confirmation = _read_v9_json(paths["confirmation"], "confirmation")
-    standalone = _read_dashboard_csv(paths["standalone_metrics"])
-    portfolio = _read_dashboard_csv(paths["portfolio_metrics"])
-    migration = _read_dashboard_csv(paths["ficr_migration"])
-    closeout = (
-        paths["closeout"].read_text(encoding="utf-8")
-        if paths["closeout"].exists()
-        else ""
+    statuses = {key: "not run" for key in paths}
+    contract, candidates = _v9_frozen_context()
+    integrity = _v9_read_signed_json(
+        "integrity_audit",
+        paths["integrity_audit"],
+        statuses,
+        version="gbdt_v9_integrity_audit_v1",
+        required={"status", "artifact_sha256", "config_sha256"},
     )
-    terminal_state = _v9_terminal_state(closeout)
+    if integrity and not _v9_validate_integrity(integrity):
+        statuses["integrity_audit"] = "invalid"
+        integrity = {}
+    surface = _v9_read_signed_json(
+        "surface_decision",
+        paths["surface_decision"],
+        statuses,
+        version="gbdt_v9_surface_decision_v1",
+        required={
+            "fold_schema",
+            "status",
+            "selected_candidate_id",
+            "selected_run_id",
+            "replay",
+            "contract_sha256",
+            "config_sha256",
+        },
+    )
+    if surface and not _v9_validate_surface(surface, contract, candidates):
+        statuses["surface_decision"] = "invalid"
+        surface = {}
+    forward = _v9_read_signed_json(
+        "forward_selection",
+        paths["forward_selection"],
+        statuses,
+        version="gbdt_v9_forward_selection_v2",
+        required={"stage_access", "f2_selection", "f3_selection", "config_sha256"},
+    )
+    if forward and not _v9_validate_forward(forward, contract, candidates):
+        statuses["forward_selection"] = "invalid"
+        forward = {}
+    confirmation = _v9_read_signed_json(
+        "confirmation",
+        paths["confirmation"],
+        statuses,
+        version="gbdt_v9_confirmation_v1",
+        required={"status", "outer_fit_count", "contract_sha256", "config_sha256"},
+    )
+    if confirmation and not _v9_validate_confirmation(
+        confirmation, contract, candidates
+    ):
+        statuses["confirmation"] = "invalid"
+        confirmation = {}
+    standalone_summary = _v9_read_signed_json(
+        "standalone_summary",
+        paths["standalone_summary"],
+        statuses,
+        version="gbdt_v9_standalone_summary_v1",
+        required={
+            "candidate_id",
+            "candidate_run_id",
+            "control_candidate_id",
+            "control_run_id",
+            "stages",
+            "stage_access",
+            "contract_sha256",
+            "diagnostic_manifest_sha256",
+            "files",
+            "config_sha256",
+        },
+    )
+    standalone = []
+    migration = []
+    if standalone_summary:
+        exact_summary = {
+            "version",
+            "candidate_id",
+            "candidate_run_id",
+            "control_candidate_id",
+            "control_run_id",
+            "stages",
+            "stage_access",
+            "contract_sha256",
+            "diagnostic_manifest_sha256",
+            "files",
+            "config_sha256",
+        }
+        valid_summary = (
+            set(standalone_summary) == exact_summary
+            and standalone_summary.get("contract_sha256")
+            == contract.get("config_sha256")
+            and standalone_summary.get("stages") == ["F2", "F3"]
+            and _v9_valid_identity(
+                standalone_summary.get("candidate_id"),
+                standalone_summary.get("candidate_run_id"),
+                candidates,
+            )
+            and _v9_valid_identity(
+                standalone_summary.get("control_candidate_id"),
+                standalone_summary.get("control_run_id"),
+                candidates[:2],
+            )
+            and standalone_summary.get("stage_access")
+            == forward.get("stage_access")
+            and isinstance(standalone_summary.get("files"), dict)
+            and set(standalone_summary["files"])
+            == {
+                "gbdt_v9_standalone_metrics.csv",
+                "gbdt_v9_ficr_migration.csv",
+            }
+        )
+        if valid_summary:
+            standalone = _v9_read_exact_csv(
+                "standalone_metrics",
+                paths["standalone_metrics"],
+                statuses,
+                columns=V9_STANDALONE_COLUMNS,
+                evidence=standalone_summary["files"][
+                    "gbdt_v9_standalone_metrics.csv"
+                ],
+            )
+            migration = _v9_read_exact_csv(
+                "ficr_migration",
+                paths["ficr_migration"],
+                statuses,
+                columns=V9_FICR_MIGRATION_COLUMNS,
+                evidence=standalone_summary["files"]["gbdt_v9_ficr_migration.csv"],
+            )
+            standalone = _v9_content_bound_diagnostic_rows(
+                standalone, standalone_summary, candidates
+            )
+            migration = _v9_content_bound_diagnostic_rows(
+                migration, standalone_summary, candidates
+            )
+            if statuses["standalone_metrics"] != "available" or statuses[
+                "ficr_migration"
+            ] != "available":
+                statuses["standalone_summary"] = "invalid"
+                standalone = []
+                migration = []
+        else:
+            statuses["standalone_summary"] = "invalid"
+
+    portfolio_summary = _v9_read_signed_json(
+        "portfolio_summary",
+        paths["portfolio_summary"],
+        statuses,
+        version="gbdt_v9_portfolio_summary_v1",
+        required={
+            "status",
+            "selected_candidate_id",
+            "selected_candidate_run_id",
+            "selected_parent_id",
+            "selected_parent_run_id",
+            "candidate_policy",
+            "candidate_lineage_sha256",
+            "contract_sha256",
+            "summary",
+            "rows",
+            "config_sha256",
+        },
+    )
+    portfolio = []
+    if portfolio_summary:
+        exact_portfolio = {
+            "version",
+            "status",
+            "selected_candidate_id",
+            "selected_candidate_run_id",
+            "selected_parent_id",
+            "selected_parent_run_id",
+            "candidate_policy",
+            "candidate_lineage_sha256",
+            "contract_sha256",
+            "summary",
+            "rows",
+            "config_sha256",
+        }
+        if (
+            set(portfolio_summary) == exact_portfolio
+            and portfolio_summary.get("contract_sha256")
+            == contract.get("config_sha256")
+            and _v9_valid_identity(
+                portfolio_summary.get("selected_candidate_id"),
+                portfolio_summary.get("selected_candidate_run_id"),
+                candidates,
+            )
+            and _v9_valid_identity(
+                portfolio_summary.get("selected_parent_id"),
+                portfolio_summary.get("selected_parent_run_id"),
+                candidates,
+            )
+            and isinstance(portfolio_summary.get("candidate_policy"), str)
+            and bool(portfolio_summary["candidate_policy"])
+            and re.fullmatch(
+                r"[0-9a-f]{64}",
+                str(portfolio_summary.get("candidate_lineage_sha256", "")),
+            )
+            is not None
+        ):
+            portfolio = _v9_read_exact_csv(
+                "portfolio_metrics",
+                paths["portfolio_metrics"],
+                statuses,
+                columns=V9_PORTFOLIO_COLUMNS,
+                evidence=portfolio_summary.get("summary"),
+            )
+            portfolio = _v9_content_bound_portfolio_rows(
+                portfolio, portfolio_summary
+            )
+            if statuses["portfolio_metrics"] != "available":
+                statuses["portfolio_summary"] = "invalid"
+                portfolio = []
+        else:
+            statuses["portfolio_summary"] = "invalid"
+
+    budget = _v9_read_signed_json(
+        "budget_reconciliation",
+        paths["budget_reconciliation"],
+        statuses,
+        version="gbdt_v9_budget_reconciliation_v1",
+        required={"status", "artifact_runs", "generation_outer_fits", "config_sha256"},
+    )
+    if budget and not _v9_validate_budget(budget, contract, candidates):
+        statuses["budget_reconciliation"] = "invalid"
+        budget = {}
+
+    artifact_hashes = integrity.get("artifact_sha256")
+    for key, columns in (
+        ("source_inventory", V9_SOURCE_INVENTORY_COLUMNS),
+        ("feature_inventory", V9_FEATURE_INVENTORY_COLUMNS),
+    ):
+        _v9_read_exact_csv(key, paths[key], statuses, columns=columns)
+        logical = f"reports/analysis_runs/{paths[key].name}"
+        if statuses[key] == "available" and (
+            not isinstance(artifact_hashes, dict)
+            or artifact_hashes.get(logical) != _v9_file_sha256(paths[key])
+        ):
+            statuses[key] = "invalid"
+
+    closeout = ""
+    terminal_state = "not run"
+    if _v9_path_available("closeout", paths["closeout"], statuses):
+        try:
+            closeout = paths["closeout"].read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            statuses["closeout"] = "invalid"
+            closeout = ""
+        terminal_state = _v9_terminal_state(closeout)
+        if terminal_state == "not run" or not surface:
+            statuses["closeout"] = "invalid"
+            closeout = ""
+            terminal_state = "not run"
     closeout_complete = terminal_state != "not run"
-    available_paths = [path for path in paths.values() if path.exists()]
+    available_paths = [
+        paths[key] for key, status in statuses.items() if status == "available"
+    ]
     if closeout_complete:
         lifecycle_status = "COMPLETE"
     elif available_paths:
@@ -510,33 +1394,17 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
     else:
         lifecycle_status = "NOT_RUN"
 
-    payloads = [forward, confirmation, surface, integrity]
-    count_aliases = {
-        "artifact_runs": (
-            "artifact_runs",
-            "artifact_run_count",
-            "executed_artifact_runs",
-            "artifact_runs_total",
-        ),
-        "generation_outer_fits": (
-            "generation_outer_fits",
-            "generation_outer_fit_count",
-            "executed_outer_fits",
-            "outer_fits",
-        ),
-        "mos_auxiliary_prepromotion_fits": (
-            "mos_auxiliary_prepromotion_fits",
-            "mos_auxiliary_fit_count",
-            "auxiliary_fit_count",
-        ),
-    }
     counts: dict[str, dict[str, Any]] = {}
-    for key, aliases in count_aliases.items():
-        executed, source = _nested_numeric_value(payloads, aliases)
+    for key in V9_COUNT_LIMITS:
+        section = budget.get(key) if budget else None
         counts[key] = {
-            "executed": executed,
+            "executed": section["executed"] if isinstance(section, dict) else "not run",
             "maximum": V9_COUNT_LIMITS[key],
-            "source": source,
+            "source": (
+                "gbdt_v9_budget_reconciliation.json"
+                if isinstance(section, dict)
+                else "not run"
+            ),
         }
 
     if available_paths:
@@ -546,10 +1414,7 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
         )
     else:
         latest_source = "not run"
-    artifact_status = {
-        key: "available" if path.exists() else "not run"
-        for key, path in paths.items()
-    }
+    artifact_status = dict(statuses)
     surface_payload = surface or {
         "status": "not run",
         "selected_candidate_id": None,
@@ -563,6 +1428,9 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
         }
         if closeout
         else {}
+    )
+    candidate_access = _v9_candidate_access(
+        surface, forward, budget, portfolio_summary, candidates
     )
     return {
         "run_id": "gbdt_v9_fusion_lifecycle",
@@ -581,13 +1449,15 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
         "forward_selection": forward or {"status": "not run"},
         "confirmation": confirmation or {"status": "not run"},
         "standalone_metrics": _visible_v9_rows(
-            standalone, forward, closeout_complete=closeout_complete
+            standalone, candidate_access, closeout_complete=closeout_complete
         ),
         "portfolio_metrics": _visible_v9_rows(
-            portfolio, forward, closeout_complete=closeout_complete
+            portfolio, candidate_access, closeout_complete=closeout_complete
         ),
-        "ficr_migration": migration,
-        "candidate_access": _v9_candidate_access(forward),
+        "ficr_migration": _visible_v9_rows(
+            migration, candidate_access, closeout_complete=closeout_complete
+        ),
+        "candidate_access": candidate_access,
         "run_fit_counts": counts,
         "closeout_markdown": closeout,
         "artifact_status": artifact_status,
@@ -597,14 +1467,15 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
             "available_source_count": len(available_paths),
             "expected_source_count": len(paths),
             "missing_sources": [
-                str(path) for path in paths.values() if not path.exists()
+                str(paths[key]) for key, status in statuses.items() if status != "available"
             ],
         },
         "caveats": [
-            "Only bounded V9 JSON, CSV, and Markdown summaries are dashboard sources.",
+            "Only Git-indexed canonical V9 JSON, CSV, and Markdown summaries are dashboard sources.",
+            "Signed JSON self-hashes and signed-manifest CSV schemas/content hashes must validate.",
             "Missing summaries are shown as not run; V8 and G3 Version A are never fallback evidence.",
             "Local models and row-level Parquet artifacts are intentionally not required.",
-            "Unselected F3 candidate rows remain sealed until terminal closeout.",
+            "Unidentified and unselected F3 metric/migration rows remain sealed until terminal closeout.",
         ],
     } | report_payload
 

@@ -715,6 +715,69 @@ def test_signed_standalone_diagnostics_persist_real_artifact_bundle_evidence(
     assert manifest["candidate_artifact_signatures"]
     assert len(manifest["bundle_external_value_hashes"]) == 6
 
+    canonical_metrics_path = tmp_path / "reports/gbdt_v9_standalone_metrics.csv"
+    canonical_migration_path = tmp_path / "reports/gbdt_v9_ficr_migration.csv"
+    canonical_manifest_path = tmp_path / "reports/gbdt_v9_standalone_summary.json"
+    assert canonical_metrics_path.is_file()
+    assert canonical_migration_path.is_file()
+    assert canonical_manifest_path.is_file()
+    canonical = json.loads(canonical_manifest_path.read_text(encoding="utf-8"))
+    assert canonical["version"] == "gbdt_v9_standalone_summary_v1"
+    assert canonical["config_sha256"] == canonical_sha256(canonical)
+    assert canonical["candidate_id"] == "C2"
+    assert canonical["candidate_run_id"] == "v9_lgb_kma_compact"
+    assert canonical["control_candidate_id"] == "C0"
+    assert canonical["control_run_id"] == "v9_lgb_native_replay"
+    assert canonical["stage_access"] == {
+        "catalog_run_ids": list(access.catalog_run_ids),
+        "f1_selected_run_id": access.f1_selected_run_id,
+        "pooled_f1_f2_selected_run_id": access.pooled_f1_f2_selected_run_id,
+    }
+    metrics = pd.read_csv(canonical_metrics_path)
+    migration = pd.read_csv(canonical_migration_path)
+    identity_columns = [
+        "candidate_id",
+        "candidate_run_id",
+        "control_candidate_id",
+        "control_run_id",
+    ]
+    assert list(metrics.columns) == list(
+        __import__("evaluate_gbdt_v9")._DIAGNOSTIC_FILE_SCHEMAS[
+            "gbdt_v9_standalone_metrics.csv"
+        ]
+    )
+    assert list(migration.columns) == list(
+        __import__("evaluate_gbdt_v9")._DIAGNOSTIC_FILE_SCHEMAS[
+            "gbdt_v9_ficr_migration.csv"
+        ]
+    )
+    assert metrics[identity_columns].drop_duplicates().to_dict("records") == [
+        {
+            "candidate_id": "C2",
+            "candidate_run_id": "v9_lgb_kma_compact",
+            "control_candidate_id": "C0",
+            "control_run_id": "v9_lgb_native_replay",
+        }
+    ]
+    assert migration[identity_columns].drop_duplicates().to_dict("records") == [
+        {
+            "candidate_id": "C2",
+            "candidate_run_id": "v9_lgb_kma_compact",
+            "control_candidate_id": "C0",
+            "control_run_id": "v9_lgb_native_replay",
+        }
+    ]
+    assert set(migration["stage"]) == {"F2", "F3", "POOLED"}
+    for name, path in {
+        "gbdt_v9_standalone_metrics.csv": canonical_metrics_path,
+        "gbdt_v9_ficr_migration.csv": canonical_migration_path,
+    }.items():
+        evidence = canonical["files"][name]
+        assert evidence["sha256"] == file_sha256(path)
+        assert evidence["size_bytes"] == path.stat().st_size
+        assert evidence["row_count"] == len(pd.read_csv(path))
+        assert evidence["columns"] == list(pd.read_csv(path).columns)
+
     extra = directory / "undeclared.csv"
     extra.write_text("x\n1\n")
     with pytest.raises(ValueError, match="undeclared"):

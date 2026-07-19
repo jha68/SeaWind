@@ -441,6 +441,22 @@ def test_writer_recomputes_decision_and_enforces_canonical_destinations(
 ) -> None:
     anchor, candidate = canonical_portfolio_rows
     decision = evaluate_portfolio_gate(anchor, candidate, CONTRACT)
+    decision.update(
+        {
+            "selected_candidate_id": "C2",
+            "selected_candidate_run_id": "v9_lgb_kma_compact",
+            "selected_parent_id": "C2",
+            "selected_parent_run_id": "v9_lgb_kma_compact",
+            "candidate_policy": "DIRECT_SELECTED_PARENT",
+            "candidate_lineage_sha256": canonical_sha256(
+                {
+                    "candidate_id": "C2",
+                    "candidate_run_id": "v9_lgb_kma_compact",
+                    "policy": "DIRECT_SELECTED_PARENT",
+                }
+            ),
+        }
+    )
     row_path = (
         tmp_path
         / "reports/artifacts/gbdt_v9_portfolio/portfolio_rows.parquet"
@@ -464,6 +480,23 @@ def test_writer_recomputes_decision_and_enforces_canonical_destinations(
     assert summary["candidate_rows_sha256"].iat[0] == decision[
         "candidate_rows_sha256"
     ]
+    assert tuple(summary.columns) == composer.PORTFOLIO_SUMMARY_COLUMNS
+    manifest_path = report_dir / "gbdt_v9_portfolio_summary.json"
+    assert manifest_path.is_file()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["version"] == "gbdt_v9_portfolio_summary_v1"
+    assert manifest["config_sha256"] == canonical_sha256(manifest)
+    assert manifest["status"] == decision["status"]
+    assert manifest["selected_candidate_id"] == "C2"
+    assert manifest["selected_candidate_run_id"] == "v9_lgb_kma_compact"
+    assert manifest["candidate_lineage_sha256"] == decision[
+        "candidate_lineage_sha256"
+    ]
+    assert manifest["summary"]["sha256"] == file_sha256(summary_path)
+    assert manifest["summary"]["columns"] == list(
+        composer.PORTFOLIO_SUMMARY_COLUMNS
+    )
+    assert manifest["rows"]["sha256"] == file_sha256(row_path)
 
     changed_rows = candidate.copy(deep=True)
     changed_rows.loc[0, "prediction"] += 1.0
@@ -628,6 +661,16 @@ def test_standalone_failure_closes_before_portfolio_evaluation_and_is_persistabl
     rows["selected_control_portfolio_prediction"] = anchor[
         "prediction"
     ].to_numpy()
+    identity = {
+        "selected_candidate_id": "C4",
+        "selected_candidate_run_id": "v9_lgb_full_source",
+        "selected_parent_id": "C4",
+        "selected_parent_run_id": "v9_lgb_full_source",
+        "candidate_policy": "FROZEN_SELECTED_PARENT_F1_F2_F3",
+        "candidate_lineage_sha256": "a" * 64,
+    }
+    for field, value in identity.items():
+        rows[field] = value
     monkeypatch.setattr(composer, "evaluate_portfolio_gate", portfolio_must_not_run)
     decision = composer.evaluate_composition_gate(
         anchor,
@@ -636,6 +679,7 @@ def test_standalone_failure_closes_before_portfolio_evaluation_and_is_persistabl
         control_lgb,
         CONTRACT,
     )
+    decision.update(identity)
 
     assert decision["status"] == "CLOSED_NO_ENSEMBLE_GAIN"
     assert decision["closure_reason"] == "STANDALONE_GATE_FAILED"

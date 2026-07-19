@@ -41,7 +41,9 @@ from gbdt_v9 import (
 )
 from mos_gbdt_v9 import MOS_COLUMNS, augment_with_mos, load_mos_artifact
 from train_gbdt_v9 import (
+    SIGNATURE_FIELDS,
     _load_external_source_frames,
+    _signature_hash,
     authorize_c6,
     verify_c6_authorization,
 )
@@ -49,6 +51,7 @@ from train_gbdt_v9 import (
 
 ROOT = Path(__file__).resolve().parent
 CLOSEOUT_NAME = "gbdt_v9_closeout.md"
+BUDGET_RECONCILIATION_NAME = "gbdt_v9_budget_reconciliation.json"
 PROVENANCE_REQUIRED_FIELDS = (
     "source_location",
     "collection_method",
@@ -1800,6 +1803,245 @@ def _atomic_text(text: str, path: Path) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _budget_json(path: Path, label: str) -> dict[str, Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"invalid V9 {label}") from error
+    if not isinstance(payload, dict):
+        raise ValueError(f"V9 {label} must be a JSON object")
+    return payload
+
+
+def write_v9_budget_reconciliation(
+    root: Path, report_dir: Path
+) -> dict[str, Any]:
+    """Persist signed counts reconstructed from actual V9 execution evidence."""
+
+    root = Path(root).absolute()
+    supplied = Path(report_dir)
+    report_dir = (
+        supplied.absolute() if supplied.is_absolute() else (root / supplied).absolute()
+    )
+    if report_dir != (root / "reports/analysis_runs").absolute():
+        raise ValueError("V9 budget report directory must be reports/analysis_runs")
+    contract = load_v9_contract(root / "configs/gbdt_v9_contract.json")
+    catalog = load_v9_catalog(
+        root / "configs/gbdt_v9_candidate_catalog.json", contract
+    )
+    mos_contract = load_v9_mos_contract(root / "configs/gbdt_v9_mos_contract.json")
+    by_id = {candidate.candidate_id: candidate for candidate in catalog.candidates}
+    artifact_root = root / "reports/artifacts"
+    signatures: list[str] = []
+    run_ids: set[str] = set()
+    seen_partitions: set[tuple[str, str, str]] = set()
+    for path in sorted(artifact_root.glob("gbdt_v9_*/**/artifact_signature.json")):
+        if path.is_symlink() or any(parent.is_symlink() for parent in path.parents):
+            raise ValueError("V9 budget fold signature path contains a symbolic link")
+        signature = _budget_json(path, "fold artifact signature")
+        if (
+            set(signature) != SIGNATURE_FIELDS
+            or signature.get("artifact_signature") != _signature_hash(signature)
+            or signature.get("contract_sha256") != contract.config_sha256
+            or signature.get("catalog_sha256") != catalog.config_sha256
+        ):
+            raise ValueError("V9 budget fold signature integrity mismatch")
+        candidate_id = str(signature.get("candidate_id", ""))
+        run_id = str(signature.get("run_id", ""))
+        fold_id = str(signature.get("fold_id", ""))
+        target = str(signature.get("target", ""))
+        candidate = by_id.get(candidate_id)
+        if (
+            candidate is None
+            or candidate.run_id != run_id
+            or target not in TARGET_COLS
+            or not re.fullmatch(r"G(?:12|3)-F[123]", fold_id)
+            or path.parent.name != target
+            or path.parent.parent.name != fold_id
+            or path.parent.parent.parent.name != f"gbdt_v9_{run_id}"
+            or (candidate_id == "C6" and not fold_id.endswith("-F3"))
+        ):
+            raise ValueError("V9 budget fold signature path/identity mismatch")
+        partition = (candidate_id, fold_id, target)
+        if partition in seen_partitions:
+            raise ValueError("V9 budget contains a duplicate generation outer fit")
+        seen_partitions.add(partition)
+        signatures.append(str(signature["artifact_signature"]))
+        run_ids.add(run_id)
+
+    ablation_paths = sorted(
+        artifact_root.glob(
+            "gbdt_v9_c6_mos/gbdt_v9_c6_availability_ablated/signature.json"
+        )
+    )
+    if len(ablation_paths) > 1:
+        raise ValueError("V9 budget contains multiple C6 ablation signatures")
+    ablation_outer_fits = 0
+    ablation_sha256: str | None = None
+    if ablation_paths:
+        ablation = _budget_json(ablation_paths[0], "C6 ablation signature")
+        if (
+            ablation.get("version") != "gbdt_v9_c6_ablation_variant_v1"
+            or ablation.get("variant") != "availability_ablated"
+            or ablation.get("contract_sha256") != contract.config_sha256
+            or ablation.get("catalog_sha256") != catalog.config_sha256
+            or ablation.get("config_sha256") != canonical_sha256(ablation)
+        ):
+            raise ValueError("V9 C6 ablation budget evidence is invalid")
+        ablation_outer_fits = len(TARGET_COLS)
+        ablation_sha256 = str(ablation["config_sha256"])
+        run_ids.add("v9_lgb_full_mos")
+
+    ledger_paths = sorted(
+        artifact_root.glob("gbdt_v9_c6_mos_state/*/fit_ledger.json")
+    )
+    if len(ledger_paths) > 1:
+        raise ValueError("V9 budget contains multiple MOS fit ledgers")
+    mos_executed = 0
+    ledger_sha256: str | None = None
+    reservation_ids: list[str] = []
+    if ledger_paths:
+        ledger_path = ledger_paths[0]
+        ledger = _budget_json(ledger_path, "MOS fit ledger")
+        ledger_fields = {
+            "version",
+            "contract_sha256",
+            "max_fits",
+            "authorization_sha256",
+            "selected_parent_id",
+            "reserved_fits",
+            "attempts",
+            "reservations",
+        }
+        reservations = ledger.get("reservations")
+        if (
+            set(ledger) != ledger_fields
+            or ledger.get("version") != "gbdt_v9_mos_fit_ledger_v1"
+            or ledger.get("contract_sha256") != mos_contract.config_sha256
+            or ledger.get("max_fits")
+            != contract.budgets["mos_auxiliary_prepromotion_fits"]
+            or type(ledger.get("reserved_fits")) is not int
+            or type(ledger.get("attempts")) is not int
+            or not isinstance(reservations, list)
+            or ledger_path.parent.name != ledger.get("authorization_sha256")
+        ):
+            raise ValueError("V9 MOS fit ledger schema/identity mismatch")
+        expected_reservation_fields = {
+            "ordinal",
+            "target",
+            "fold",
+            "fit_count",
+            "source_binding_sha256",
+            "authorization_sha256",
+            "selected_parent_id",
+            "reservation_id",
+        }
+        targets: set[str] = set()
+        total = 0
+        for ordinal, reservation in enumerate(reservations, start=1):
+            if not isinstance(reservation, dict):
+                raise ValueError("V9 MOS fit reservation must be an object")
+            unsigned = dict(reservation)
+            reservation_id = unsigned.pop("reservation_id", None)
+            if (
+                set(reservation) != expected_reservation_fields
+                or reservation_id != canonical_sha256(unsigned)
+                or reservation.get("ordinal") != ordinal
+                or reservation.get("target") not in TARGET_COLS
+                or reservation.get("target") in targets
+                or reservation.get("fit_count") != 4
+                or reservation.get("authorization_sha256")
+                != ledger.get("authorization_sha256")
+                or reservation.get("selected_parent_id")
+                != ledger.get("selected_parent_id")
+            ):
+                raise ValueError("V9 MOS fit reservation integrity mismatch")
+            targets.add(str(reservation["target"]))
+            total += int(reservation["fit_count"])
+            reservation_ids.append(str(reservation_id))
+        if (
+            ledger["reserved_fits"] != total
+            or ledger["attempts"] < len(reservations)
+            or total > contract.budgets["mos_auxiliary_prepromotion_fits"]
+        ):
+            raise ValueError("V9 MOS fit ledger count reconciliation failed")
+        mos_executed = total
+        ledger_sha256 = _file_sha256(ledger_path)
+
+    confirmation_path = report_dir / CONFIRMATION_NAME
+    confirmation_outer_fits = 0
+    confirmation_sha256: str | None = None
+    if confirmation_path.is_file():
+        confirmation = _budget_json(confirmation_path, "confirmation evidence")
+        outer_fit_count = confirmation.get("outer_fit_count")
+        if (
+            confirmation.get("version") != "gbdt_v9_confirmation_v1"
+            or confirmation.get("config_sha256") != canonical_sha256(confirmation)
+            or confirmation.get("contract_sha256") != contract.config_sha256
+            or type(outer_fit_count) is not int
+            or outer_fit_count < 0
+            or outer_fit_count > 9
+        ):
+            raise ValueError("V9 confirmation budget evidence is invalid")
+        confirmation_sha256 = str(confirmation["config_sha256"])
+        if confirmation.get("status") in {"PASS", "HOLD"}:
+            run_ids.add("v9_confirmation_seed_20260719")
+            confirmation_outer_fits = outer_fit_count
+
+    generation_outer_fits = (
+        len(signatures) + ablation_outer_fits + confirmation_outer_fits
+    )
+    if (
+        len(run_ids) > contract.budgets["artifact_runs"]
+        or generation_outer_fits > contract.budgets["generation_outer_fits"]
+    ):
+        raise ValueError("V9 execution exceeds the frozen run/fit budget")
+    result: dict[str, Any] = {
+        "version": "gbdt_v9_budget_reconciliation_v1",
+        "status": "PASS",
+        "contract_sha256": contract.config_sha256,
+        "catalog_sha256": catalog.config_sha256,
+        "artifact_runs": {
+            "executed": len(run_ids),
+            "maximum": contract.budgets["artifact_runs"],
+            "run_ids": sorted(run_ids),
+        },
+        "generation_outer_fits": {
+            "executed": generation_outer_fits,
+            "maximum": contract.budgets["generation_outer_fits"],
+            "artifact_signatures": sorted(signatures),
+            "ablation_outer_fits": ablation_outer_fits,
+            "ablation_sha256": ablation_sha256,
+            "confirmation_outer_fits": confirmation_outer_fits,
+        },
+        "mos_auxiliary_prepromotion_fits": {
+            "executed": mos_executed,
+            "maximum": contract.budgets["mos_auxiliary_prepromotion_fits"],
+            "ledger_sha256": ledger_sha256,
+            "reservation_ids": reservation_ids,
+        },
+        "catboost_fits": 0,
+        "xgboost_fits": 0,
+        "confirmation_sha256": confirmation_sha256,
+    }
+    result["config_sha256"] = canonical_sha256(result)
+    output = report_dir / BUDGET_RECONCILIATION_NAME
+    if output.exists():
+        raise FileExistsError(f"V9 budget reconciliation already exists: {output}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    encoded = json.dumps(result, indent=2, sort_keys=True, allow_nan=False) + "\n"
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=output.parent, delete=False
+    ) as handle:
+        handle.write(encoded)
+        temporary = Path(handle.name)
+    try:
+        os.link(temporary, output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return result
+
+
 def write_v9_closeout(evidence: Mapping[str, Any], output_path: Path) -> None:
     contract = load_v9_contract(ROOT / "configs/gbdt_v9_contract.json")
     state = resolve_v9_terminal_state(evidence, contract)
@@ -2050,6 +2292,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else (root / args.report_dir).absolute()
     )
     output = report_dir / CLOSEOUT_NAME
+    write_v9_budget_reconciliation(root, report_dir)
     write_v9_closeout(evidence, output)
     state = resolve_v9_terminal_state(
         evidence,
@@ -2079,5 +2322,6 @@ __all__ = [
     "load_v9_closeout_evidence",
     "recompute_test_feature_sha256",
     "resolve_v9_terminal_state",
+    "write_v9_budget_reconciliation",
     "write_v9_closeout",
 ]
