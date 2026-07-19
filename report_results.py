@@ -72,7 +72,9 @@ V9_SUMMARY_ARTIFACTS = {
     "portfolio_metrics": "gbdt_v9_portfolio_metrics.csv",
     "budget_reconciliation": "gbdt_v9_budget_reconciliation.json",
     "confirmation": "gbdt_v9_confirmation.json",
+    "submission_provenance": "gbdt_v9_submission_provenance.json",
     "closeout": "gbdt_v9_closeout.md",
+    "closeout_manifest": "gbdt_v9_closeout_manifest.json",
 }
 V9_COUNT_LIMITS = {
     "artifact_runs": 8,
@@ -480,6 +482,30 @@ def _v9_is_git_indexed(path: Path) -> bool:
     return result.returncode == 0
 
 
+def _v9_matches_committed_content(path: Path) -> bool:
+    """Require dashboard source bytes to equal both the index and HEAD blobs."""
+
+    root = Path(__file__).resolve().parent
+    try:
+        relative = Path(path).absolute().relative_to(root).as_posix()
+        working_tree = Path(path).read_bytes()
+    except (ValueError, OSError):
+        return False
+    blobs: list[bytes] = []
+    for object_name in (f":{relative}", f"HEAD:{relative}"):
+        result = subprocess.run(
+            ["git", "show", object_name],
+            cwd=root,
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        if result.returncode != 0:
+            return False
+        blobs.append(result.stdout)
+    return working_tree == blobs[0] == blobs[1]
+
+
 def _v9_logical_paths() -> dict[str, Path]:
     return {
         key: ANALYSIS_RUN_DIR / filename
@@ -498,6 +524,9 @@ def _v9_path_available(
         return False
     if not _v9_is_git_indexed(path):
         statuses[key] = "untracked"
+        return False
+    if not _v9_matches_committed_content(path):
+        statuses[key] = "modified"
         return False
     statuses[key] = "available"
     return True
@@ -832,7 +861,10 @@ def _v9_validate_forward(
 
 
 def _v9_validate_budget(
-    payload: dict[str, Any], contract: dict[str, Any], candidates: list[dict[str, Any]]
+    payload: dict[str, Any],
+    contract: dict[str, Any],
+    candidates: list[dict[str, Any]],
+    confirmation: dict[str, Any],
 ) -> bool:
     exact = {
         "version",
@@ -893,6 +925,17 @@ def _v9_validate_budget(
     ablation_fits = generation.get("ablation_outer_fits")
     ablation_sha256 = generation.get("ablation_sha256")
     confirmation_fits = generation.get("confirmation_outer_fits")
+    confirmation_run_id = "v9_confirmation_seed_20260719"
+    if confirmation:
+        expected_confirmation_sha256 = confirmation.get("config_sha256")
+        confirmation_executed = confirmation.get("status") in {"PASS", "HOLD"}
+        expected_confirmation_fits = (
+            confirmation.get("outer_fit_count") if confirmation_executed else 0
+        )
+    else:
+        expected_confirmation_sha256 = None
+        confirmation_executed = False
+        expected_confirmation_fits = 0
     mos = payload["mos_auxiliary_prepromotion_fits"]
     reservation_ids = mos.get("reservation_ids")
     ledger_sha256 = mos.get("ledger_sha256")
@@ -902,6 +945,8 @@ def _v9_validate_budget(
         and run_ids == sorted(run_ids)
         and set(run_ids).issubset(valid_run_ids)
         and payload["artifact_runs"]["executed"] == len(run_ids)
+        and payload.get("confirmation_sha256") == expected_confirmation_sha256
+        and (confirmation_run_id in run_ids) is confirmation_executed
         and isinstance(signatures, list)
         and len(signatures) == len(set(signatures))
         and all(re.fullmatch(r"[0-9a-f]{64}", str(item)) for item in signatures)
@@ -913,6 +958,7 @@ def _v9_validate_budget(
         )
         and type(confirmation_fits) is int
         and 0 <= confirmation_fits <= 9
+        and confirmation_fits == expected_confirmation_fits
         and generation["executed"]
         == len(signatures) + ablation_fits + confirmation_fits
         and isinstance(reservation_ids, list)
@@ -1107,7 +1153,7 @@ def _visible_v9_rows(
     return visible
 
 
-def _v9_terminal_state(closeout: str) -> str:
+def _v9_closeout_fields(closeout: str) -> dict[str, str]:
     pattern = re.compile(
         r"\A# GBDT V9 Closeout\r?\n\r?\n"
         r"Terminal state: `([^`]+)`\r?\n"
@@ -1119,12 +1165,198 @@ def _v9_terminal_state(closeout: str) -> str:
     )
     match = pattern.fullmatch(closeout)
     if not match:
-        return "not run"
-    state, authorized = match.group(1), match.group(2)
+        return {}
+    state, authorized, provenance, confirmation, evidence_sha256 = match.groups()
     if state not in V9_CLOSURE_STATES:
-        return "not run"
+        return {}
     expected_authorized = "YES" if state == "PROMOTE_V9_LGB_SLOT" else "NO"
-    return state if authorized == expected_authorized else "not run"
+    if authorized != expected_authorized:
+        return {}
+    return {
+        "terminal_state": state,
+        "final_refit_authorized": authorized,
+        "provenance": provenance,
+        "confirmation": confirmation,
+        "evidence_sha256": evidence_sha256,
+    }
+
+
+def _v9_terminal_state(closeout: str) -> str:
+    return _v9_closeout_fields(closeout).get("terminal_state", "not run")
+
+
+def _v9_resolve_manifest_state(gates: dict[str, str]) -> str:
+    if gates["native_replay"] != "PASS":
+        return "CLOSED_NATIVE_REPLAY_FAILED"
+    if gates["source_fusion"] != "PASS":
+        return "CLOSED_NO_SOURCE_FUSION_GAIN"
+    if gates["f3_confirmation"] != "PASS":
+        return "CLOSED_NO_F3_CONFIRMATION"
+    if gates["portfolio"] != "PROMOTE_V9_LGB_SLOT":
+        return "CLOSED_NO_ENSEMBLE_GAIN"
+    if gates["confirmation"] != "PASS":
+        return "CLOSED_NO_F3_CONFIRMATION"
+    if gates["provenance"] != "PASS":
+        return "HOLD_PROVENANCE"
+    return "PROMOTE_V9_LGB_SLOT"
+
+
+def _v9_manifest_gate_sequence_is_exact(gates: dict[str, str]) -> bool:
+    """Require unevaluated downstream gates to remain NOT_RUN."""
+
+    ordered = (
+        ("native_replay", "PASS"),
+        ("source_fusion", "PASS"),
+        ("f3_confirmation", "PASS"),
+        ("portfolio", "PROMOTE_V9_LGB_SLOT"),
+        ("confirmation", "PASS"),
+        ("provenance", "PASS"),
+    )
+    for index, (key, passing) in enumerate(ordered):
+        if gates[key] == passing:
+            continue
+        return all(gates[later] == "NOT_RUN" for later, _ in ordered[index + 1 :])
+    return True
+
+
+def _v9_validate_closeout_manifest(
+    manifest: dict[str, Any],
+    *,
+    closeout: str,
+    paths: dict[str, Path],
+    statuses: dict[str, str],
+    contract: dict[str, Any],
+    surface: dict[str, Any],
+    confirmation: dict[str, Any],
+) -> bool:
+    exact = {
+        "version",
+        "terminal_state",
+        "final_refit_authorized",
+        "submission_written",
+        "gates",
+        "contract_sha256",
+        "evidence_sha256",
+        "evidence_component_sha256",
+        "upstream_artifact_sha256",
+        "closeout_markdown",
+        "config_sha256",
+    }
+    gate_keys = {
+        "surface",
+        "native_replay",
+        "source_fusion",
+        "f3_confirmation",
+        "portfolio",
+        "confirmation",
+        "provenance",
+    }
+    gates = manifest.get("gates")
+    state = manifest.get("terminal_state")
+    expected_authorization = state == "PROMOTE_V9_LGB_SLOT"
+    fields = _v9_closeout_fields(closeout)
+    gate_domains = {
+        "native_replay": {"PASS", "FAIL"},
+        "source_fusion": {"PASS", "FAIL", "NOT_RUN"},
+        "f3_confirmation": {"PASS", "FAIL", "NOT_RUN"},
+        "portfolio": {
+            "PROMOTE_V9_LGB_SLOT",
+            "CLOSED_NO_ENSEMBLE_GAIN",
+            "NOT_RUN",
+        },
+        "confirmation": {"PASS", "HOLD", "NOT_RUN_UPSTREAM_CLOSED", "NOT_RUN"},
+        "provenance": {"PASS", "HOLD_PROVENANCE", "NOT_RUN"},
+    }
+    if (
+        set(manifest) != exact
+        or not isinstance(gates, dict)
+        or set(gates) != gate_keys
+        or not all(isinstance(value, str) for value in gates.values())
+        or any(gates[key] not in allowed for key, allowed in gate_domains.items())
+        or state not in V9_CLOSURE_STATES
+        or state != _v9_resolve_manifest_state(gates)
+        or not _v9_manifest_gate_sequence_is_exact(gates)
+        or type(manifest.get("final_refit_authorized")) is not bool
+        or manifest["final_refit_authorized"] is not expected_authorization
+        or manifest.get("submission_written") is not False
+        or manifest.get("contract_sha256") != contract.get("config_sha256")
+        or fields.get("terminal_state") != state
+        or fields.get("provenance") != gates["provenance"]
+        or fields.get("confirmation") != gates["confirmation"]
+        or fields.get("evidence_sha256") != manifest.get("evidence_sha256")
+        or not surface
+        or gates["surface"] != surface.get("status")
+    ):
+        return False
+    replay = surface.get("replay")
+    native_status = (
+        "FAIL"
+        if surface.get("status") == "CLOSED_NATIVE_REPLAY_FAILED"
+        else replay.get("status") if isinstance(replay, dict) else None
+    )
+    if gates["native_replay"] != native_status:
+        return False
+    if confirmation:
+        if gates["confirmation"] != confirmation.get("status"):
+            return False
+    elif gates["confirmation"] != "NOT_RUN":
+        return False
+    if gates["provenance"] == "PASS" and statuses.get(
+        "submission_provenance"
+    ) != "available":
+        return False
+
+    markdown = manifest.get("closeout_markdown")
+    closeout_path = paths["closeout"]
+    if (
+        not isinstance(markdown, dict)
+        or set(markdown) != {"path", "sha256", "size_bytes"}
+        or markdown.get("path")
+        != "reports/analysis_runs/gbdt_v9_closeout.md"
+        or markdown.get("sha256") != _v9_file_sha256(closeout_path)
+        or markdown.get("size_bytes") != closeout_path.stat().st_size
+    ):
+        return False
+
+    upstream = manifest.get("upstream_artifact_sha256")
+    upstream_keys = set(paths) - {"closeout", "closeout_manifest"}
+    if any(
+        paths[key].exists() and statuses.get(key) != "available"
+        for key in upstream_keys
+    ):
+        return False
+    expected_upstream = {
+        f"reports/analysis_runs/{paths[key].name}": _v9_file_sha256(paths[key])
+        for key in upstream_keys
+        if statuses.get(key) == "available"
+    }
+    if upstream != expected_upstream:
+        return False
+
+    components = manifest.get("evidence_component_sha256")
+    if (
+        not isinstance(components, dict)
+        or not gate_keys.issubset(components)
+        or not all(
+            isinstance(key, str)
+            and re.fullmatch(r"[0-9a-f]{64}", str(value)) is not None
+            for key, value in components.items()
+        )
+    ):
+        return False
+    recomputable: dict[str, Any] = {
+        "surface": {"status": gates["surface"]},
+        "native_replay": {"status": gates["native_replay"]},
+    }
+    for key in gate_keys - recomputable.keys():
+        if gates[key] == "NOT_RUN":
+            recomputable[key] = {"status": "NOT_RUN"}
+    if confirmation:
+        recomputable["confirmation"] = confirmation
+    return all(
+        components.get(key) == _v9_canonical_sha256({"value": value})
+        for key, value in recomputable.items()
+    )
 
 
 def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
@@ -1353,7 +1585,9 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
         version="gbdt_v9_budget_reconciliation_v1",
         required={"status", "artifact_runs", "generation_outer_fits", "config_sha256"},
     )
-    if budget and not _v9_validate_budget(budget, contract, candidates):
+    if budget and not _v9_validate_budget(
+        budget, contract, candidates, confirmation
+    ):
         statuses["budget_reconciliation"] = "invalid"
         budget = {}
 
@@ -1370,19 +1604,59 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
         ):
             statuses[key] = "invalid"
 
+    _v9_path_available(
+        "submission_provenance", paths["submission_provenance"], statuses
+    )
+
     closeout = ""
     terminal_state = "not run"
-    if _v9_path_available("closeout", paths["closeout"], statuses):
+    closeout_available = _v9_path_available(
+        "closeout", paths["closeout"], statuses
+    )
+    if closeout_available:
         try:
             closeout = paths["closeout"].read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             statuses["closeout"] = "invalid"
             closeout = ""
-        terminal_state = _v9_terminal_state(closeout)
-        if terminal_state == "not run" or not surface:
+    closeout_manifest = _v9_read_signed_json(
+        "closeout_manifest",
+        paths["closeout_manifest"],
+        statuses,
+        version="gbdt_v9_closeout_manifest_v1",
+        required={
+            "terminal_state",
+            "final_refit_authorized",
+            "submission_written",
+            "gates",
+            "contract_sha256",
+            "evidence_sha256",
+            "evidence_component_sha256",
+            "upstream_artifact_sha256",
+            "closeout_markdown",
+            "config_sha256",
+        },
+    )
+    if not (
+        closeout_available
+        and closeout_manifest
+        and _v9_validate_closeout_manifest(
+            closeout_manifest,
+            closeout=closeout,
+            paths=paths,
+            statuses=statuses,
+            contract=contract,
+            surface=surface,
+            confirmation=confirmation,
+        )
+    ):
+        if closeout_available:
             statuses["closeout"] = "invalid"
-            closeout = ""
-            terminal_state = "not run"
+        if closeout_manifest:
+            statuses["closeout_manifest"] = "invalid"
+        closeout = ""
+    else:
+        terminal_state = str(closeout_manifest["terminal_state"])
     closeout_complete = terminal_state != "not run"
     available_paths = [
         paths[key] for key, status in statuses.items() if status == "available"
@@ -1471,8 +1745,8 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
             ],
         },
         "caveats": [
-            "Only Git-indexed canonical V9 JSON, CSV, and Markdown summaries are dashboard sources.",
-            "Signed JSON self-hashes and signed-manifest CSV schemas/content hashes must validate.",
+            "Only canonical V9 summary bytes identical to both the Git index and HEAD are dashboard sources.",
+            "Signed JSON self-hashes, the terminal closeout manifest, and all bound content hashes must validate.",
             "Missing summaries are shown as not run; V8 and G3 Version A are never fallback evidence.",
             "Local models and row-level Parquet artifacts are intentionally not required.",
             "Unidentified and unselected F3 metric/migration rows remain sealed until terminal closeout.",

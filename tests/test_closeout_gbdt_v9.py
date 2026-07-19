@@ -1977,7 +1977,7 @@ def test_real_closeout_loader_closes_no_ensemble_without_confirmation(
     assert evidence["provenance"]["status"] == "NOT_RUN"
 
 
-def test_closeout_task10_cli_reads_bound_evidence_and_only_writes_markdown(
+def test_closeout_task10_cli_writes_budget_markdown_and_bound_manifest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _copy_v9_contract(tmp_path)
@@ -2004,6 +2004,7 @@ def test_closeout_task10_cli_reads_bound_evidence_and_only_writes_markdown(
 
     assert (report_dir / "gbdt_v9_closeout.md").is_file()
     assert (report_dir / "gbdt_v9_budget_reconciliation.json").is_file()
+    assert (report_dir / "gbdt_v9_closeout_manifest.json").is_file()
     assert not list(tmp_path.rglob("*_submit.csv"))
 
 
@@ -2018,10 +2019,16 @@ def test_closeout_cli_resolves_relative_report_dir_under_explicit_root(
         lambda _report_dir, *, root: evidence,
     )
     written: list[Path] = []
+    original_write_closeout = closeout.write_v9_closeout
+
+    def write_and_record(evidence_payload: dict, output_path: Path) -> None:
+        written.append(Path(output_path))
+        original_write_closeout(evidence_payload, output_path)
+
     monkeypatch.setattr(
         closeout,
         "write_v9_closeout",
-        lambda _evidence, output_path: written.append(Path(output_path)),
+        write_and_record,
     )
 
     assert (
@@ -2140,3 +2147,72 @@ def test_budget_reconciliation_is_signed_and_uses_real_execution_artifacts(
         )
     )
     assert persisted == result
+
+
+def test_closeout_manifest_binds_terminal_policy_evidence_and_upstream_bytes(
+    tmp_path: Path,
+) -> None:
+    assert hasattr(closeout, "write_v9_closeout_manifest")
+    writer = getattr(closeout, "write_v9_closeout_manifest")
+    _copy_v9_contract(tmp_path)
+    report_dir = tmp_path / "reports/analysis_runs"
+    report_dir.mkdir(parents=True)
+    surface_path = _write_surface_decision(tmp_path, replay_status="FAIL")
+    evidence = {
+        "surface": {"status": "CLOSED_NATIVE_REPLAY_FAILED"},
+        "native_replay": {"status": "FAIL"},
+        "source_fusion": {"status": "NOT_RUN"},
+        "f3_confirmation": {"status": "NOT_RUN"},
+        "portfolio": {"status": "NOT_RUN"},
+        "confirmation": {"status": "NOT_RUN"},
+        "provenance": {"status": "NOT_RUN"},
+    }
+    closeout_path = report_dir / closeout.CLOSEOUT_NAME
+    write_v9_closeout(evidence, closeout_path)
+
+    manifest = writer(
+        evidence,
+        root=tmp_path,
+        report_dir=report_dir,
+        closeout_path=closeout_path,
+    )
+
+    manifest_path = report_dir / "gbdt_v9_closeout_manifest.json"
+    assert manifest_path.is_file()
+    assert manifest["version"] == "gbdt_v9_closeout_manifest_v1"
+    assert manifest["terminal_state"] == "CLOSED_NATIVE_REPLAY_FAILED"
+    assert manifest["final_refit_authorized"] is False
+    assert manifest["submission_written"] is False
+    assert manifest["gates"] == {
+        "surface": "CLOSED_NATIVE_REPLAY_FAILED",
+        "native_replay": "FAIL",
+        "source_fusion": "NOT_RUN",
+        "f3_confirmation": "NOT_RUN",
+        "portfolio": "NOT_RUN",
+        "confirmation": "NOT_RUN",
+        "provenance": "NOT_RUN",
+    }
+    assert manifest["closeout_markdown"] == {
+        "path": "reports/analysis_runs/gbdt_v9_closeout.md",
+        "sha256": file_sha256(closeout_path),
+        "size_bytes": closeout_path.stat().st_size,
+    }
+    assert manifest["upstream_artifact_sha256"] == {
+        "reports/analysis_runs/gbdt_v9_surface_decision.json": file_sha256(
+            surface_path
+        )
+    }
+    assert set(manifest["evidence_component_sha256"]) == set(evidence)
+    assert all(
+        len(digest) == 64
+        for digest in manifest["evidence_component_sha256"].values()
+    )
+    assert manifest["config_sha256"] == canonical_sha256(manifest)
+    assert json.loads(manifest_path.read_text(encoding="utf-8")) == manifest
+    with pytest.raises(FileExistsError):
+        writer(
+            evidence,
+            root=tmp_path,
+            report_dir=report_dir,
+            closeout_path=closeout_path,
+        )

@@ -146,9 +146,10 @@ sample-submission 형식 CSV도 생성되지 않습니다.
 
 ## GBDT V9 Feature-Level Multi-NWP Fusion
 
-V9 화면은 `report_results.py`가 다음 allowlist의 tracked summary JSON/CSV/Markdown만
-읽어 구성합니다. `reports/artifacts/`의 model과 row-level Parquet은 대시보드 입력이
-아니며 로컬에 없어도 정상입니다.
+V9 화면은 `report_results.py`가 다음 allowlist의 committed summary JSON/CSV/Markdown만
+읽어 구성합니다. 각 파일은 working tree, Git index, `HEAD`의 bytes가 모두 같아야
+합니다. `reports/artifacts/`의 model과 row-level Parquet은 대시보드 입력이 아니며
+로컬에 없어도 정상입니다.
 
 - Phase 0 integrity: `reports/analysis_runs/gbdt_v9_integrity_audit.json`
 - Phase 0 source inventory: `reports/analysis_runs/gbdt_v9_source_inventory.csv`
@@ -162,14 +163,20 @@ V9 화면은 `report_results.py`가 다음 allowlist의 tracked summary JSON/CSV
 - fixed-slot portfolio table: `reports/analysis_runs/gbdt_v9_portfolio_metrics.csv`
 - signed budget counts: `reports/analysis_runs/gbdt_v9_budget_reconciliation.json`
 - confirmation: `reports/analysis_runs/gbdt_v9_confirmation.json`
+- submission provenance: `reports/analysis_runs/gbdt_v9_submission_provenance.json`
 - terminal report: `reports/analysis_runs/gbdt_v9_closeout.md`
+- terminal binding manifest: `reports/analysis_runs/gbdt_v9_closeout_manifest.json`
 
 파일이 없으면 해당 card/table/terminal state는 `not run`으로 표시합니다. V8이나 G3
 Version A 값을 fallback으로 사용하지 않습니다. 화면의 freshness는 가장 최근 tracked
 V9 summary의 파일 수정 시각과 available/missing source 수를 함께 표시합니다. JSON
 self-hash와 frozen binding, CSV의 exact schema와 signed content hash가 모두 맞아야
-게시합니다. 실행 수와 fit 수는 `gbdt_v9_budget_reconciliation.json`에 실측 artifact가
-reconcile된 값만 게시하며 값이 없으면 역시 `not run`입니다.
+게시합니다. `COMPLETE`는 self-hashed terminal manifest의 six-state gate/refit/submission
+정책, 모든 available upstream SHA-256, exact closeout Markdown SHA-256이 함께 맞아야
+합니다. 실행 수와 fit 수는 `gbdt_v9_budget_reconciliation.json`에 실측 artifact가
+reconcile되고 confirmation hash/status/outer-fit count/run ID도 validated confirmation과
+일치하는 값만 게시하며, confirmation artifact가 없으면 hash/count/run ID가 모두
+비어 있어야 합니다.
 
 Candidate access 표는 surface control, forward-selection의 `stage_access`, 실제 budget
 run ID를 함께 사용합니다. 선택한 C0/C1 control은 F2/F3의 `OPEN_CONTROL`, source-fusion

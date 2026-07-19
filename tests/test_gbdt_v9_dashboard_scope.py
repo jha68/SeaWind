@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 
 import pandas as pd
 import pytest
@@ -38,7 +39,7 @@ def _configure_dashboard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
 
 def _configure_secure_dashboard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Path, set[Path]]:
+) -> tuple[Path, dict[Path, bytes]]:
     analysis = _configure_dashboard(tmp_path, monkeypatch)
     for name in (
         "gbdt_v9_contract.json",
@@ -48,18 +49,60 @@ def _configure_secure_dashboard(
         (tmp_path / "configs" / name).write_bytes(
             (ROOT / "configs" / name).read_bytes()
         )
-    tracked: set[Path] = set()
+    tracked: dict[Path, bytes] = {}
     monkeypatch.setattr(
         report_results,
         "_v9_is_git_indexed",
         lambda path: Path(path).resolve() in tracked,
         raising=False,
     )
+    monkeypatch.setattr(
+        report_results,
+        "_v9_matches_committed_content",
+        lambda path: (
+            Path(path).resolve() in tracked
+            and Path(path).read_bytes() == tracked[Path(path).resolve()]
+        ),
+        raising=False,
+    )
     return analysis, tracked
 
 
-def _track(tracked: set[Path], *paths: Path) -> None:
-    tracked.update(path.resolve() for path in paths)
+def _track(tracked: dict[Path, bytes], *paths: Path) -> None:
+    tracked.update({path.resolve(): path.read_bytes() for path in paths})
+
+
+def test_v9_committed_content_check_rejects_unstaged_and_staged_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    source = repository / "gbdt_v9_surface_decision.json"
+    source.write_bytes(b'{"status":"committed"}\n')
+    subprocess.run(["git", "init", "-q"], cwd=repository, check=True)
+    subprocess.run(["git", "add", source.name], cwd=repository, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=V9 Test",
+            "-c",
+            "user.email=v9@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+        cwd=repository,
+        check=True,
+    )
+    monkeypatch.setattr(report_results, "__file__", str(repository / "report_results.py"))
+
+    assert report_results._v9_matches_committed_content(source) is True
+    source.write_bytes(b'{"status":"unstaged"}\n')
+    assert report_results._v9_matches_committed_content(source) is False
+    subprocess.run(["git", "add", source.name], cwd=repository, check=True)
+    assert report_results._v9_is_git_indexed(source) is True
+    assert report_results._v9_matches_committed_content(source) is False
 
 
 def _write_signed_json(path: Path, payload: dict) -> dict:
@@ -69,9 +112,23 @@ def _write_signed_json(path: Path, payload: dict) -> dict:
     return signed
 
 
-def _production_surface(analysis: Path) -> Path:
+def _production_surface(analysis: Path, *, replay_status: str = "PASS") -> Path:
     contract = json.loads((ROOT / "configs/gbdt_v9_contract.json").read_text())
     return_path = analysis / "gbdt_v9_surface_decision.json"
+    if replay_status == "FAIL":
+        _write_signed_json(
+            return_path,
+            {
+                "version": "gbdt_v9_surface_decision_v1",
+                "fold_schema": contract["fold_schema"],
+                "status": "CLOSED_NATIVE_REPLAY_FAILED",
+                "selected_candidate_id": None,
+                "selected_run_id": None,
+                "replay": {"status": "FAIL"},
+                "contract_sha256": contract["config_sha256"],
+            },
+        )
+        return return_path
     _write_signed_json(
         return_path,
         {
@@ -94,6 +151,149 @@ def _production_surface(analysis: Path) -> Path:
         },
     )
     return return_path
+
+
+def _production_confirmation(
+    analysis: Path, *, status: str = "PASS", outer_fit_count: int = 3
+) -> Path:
+    contract = json.loads((ROOT / "configs/gbdt_v9_contract.json").read_text())
+    path = analysis / "gbdt_v9_confirmation.json"
+    _write_signed_json(
+        path,
+        {
+            "version": "gbdt_v9_confirmation_v1",
+            "status": status,
+            "seed": 20260719,
+            "mode": "nested_confirmation",
+            "deterministic_equivalent": False,
+            "outer_fit_count": outer_fit_count,
+            "selected_candidate_id": "C2",
+            "selected_candidate_run_id": "v9_lgb_kma_compact",
+            "candidate_policy": "frozen-test-policy",
+            "candidate_lineage_sha256": "1" * 64,
+            "selected_parent_id": "C0",
+            "selected_parent_run_id": "v9_lgb_native_replay",
+            "evaluated_candidate_ids": ["C2"],
+            "portfolio_total_delta": 0.001,
+            "ficr_delta": 0.001,
+            "hard_cohort_deltas": {},
+            "worst_hard_cohort_delta": 0.0,
+            "hold_reasons": [],
+            "confirmation_hold": contract["confirmation_hold"],
+            "contract_sha256": contract["config_sha256"],
+            "task7_evidence_sha256": "2" * 64,
+            "perturbation_evidence_sha256": None,
+            "perturbation": {},
+        },
+    )
+    return path
+
+
+def _production_budget(
+    analysis: Path,
+    *,
+    confirmation_sha256: str | None,
+    confirmation_outer_fits: int,
+    confirmation_run: bool,
+) -> Path:
+    contract = json.loads((ROOT / "configs/gbdt_v9_contract.json").read_text())
+    catalog = json.loads(
+        (ROOT / "configs/gbdt_v9_candidate_catalog.json").read_text()
+    )
+    run_ids = ["v9_confirmation_seed_20260719"] if confirmation_run else []
+    path = analysis / "gbdt_v9_budget_reconciliation.json"
+    _write_signed_json(
+        path,
+        {
+            "version": "gbdt_v9_budget_reconciliation_v1",
+            "status": "PASS",
+            "contract_sha256": contract["config_sha256"],
+            "catalog_sha256": catalog["config_sha256"],
+            "artifact_runs": {
+                "executed": len(run_ids),
+                "maximum": 8,
+                "run_ids": run_ids,
+            },
+            "generation_outer_fits": {
+                "executed": confirmation_outer_fits,
+                "maximum": 72,
+                "artifact_signatures": [],
+                "ablation_outer_fits": 0,
+                "ablation_sha256": None,
+                "confirmation_outer_fits": confirmation_outer_fits,
+            },
+            "mos_auxiliary_prepromotion_fits": {
+                "executed": 0,
+                "maximum": 12,
+                "ledger_sha256": None,
+                "reservation_ids": [],
+            },
+            "catboost_fits": 0,
+            "xgboost_fits": 0,
+            "confirmation_sha256": confirmation_sha256,
+        },
+    )
+    return path
+
+
+def _closeout_evidence(gates: dict[str, str]) -> dict[str, dict[str, str]]:
+    return {key: {"status": value} for key, value in gates.items()}
+
+
+def _write_closeout_bundle(
+    analysis: Path,
+    *,
+    terminal_state: str,
+    gates: dict[str, str],
+    upstream_paths: list[Path],
+    final_refit_authorized: bool = False,
+    markdown_sha256: str | None = None,
+    upstream_overrides: dict[str, str] | None = None,
+    evidence_overrides: dict[str, dict] | None = None,
+) -> tuple[Path, Path]:
+    contract = json.loads((ROOT / "configs/gbdt_v9_contract.json").read_text())
+    evidence = _closeout_evidence(gates)
+    evidence.update(evidence_overrides or {})
+    closeout_path = analysis / "gbdt_v9_closeout.md"
+    closeout_path.write_text(
+        "# GBDT V9 Closeout\n\n"
+        f"Terminal state: `{terminal_state}`\n"
+        f"Final refit authorized: {'YES' if final_refit_authorized else 'NO'}\n"
+        "Submission written: NO\n"
+        f"Provenance gate: {gates['provenance']}\n"
+        f"Confirmation gate: {gates['confirmation']}\n"
+        f"Evidence SHA-256: `{canonical_sha256({'evidence': evidence})}`\n",
+        encoding="utf-8",
+    )
+    upstream = {
+        f"reports/analysis_runs/{path.name}": file_sha256(path)
+        for path in upstream_paths
+    }
+    upstream.update(upstream_overrides or {})
+    manifest_path = analysis / "gbdt_v9_closeout_manifest.json"
+    _write_signed_json(
+        manifest_path,
+        {
+            "version": "gbdt_v9_closeout_manifest_v1",
+            "terminal_state": terminal_state,
+            "final_refit_authorized": final_refit_authorized,
+            "submission_written": False,
+            "gates": gates,
+            "contract_sha256": contract["config_sha256"],
+            "evidence_sha256": canonical_sha256({"evidence": evidence}),
+            "evidence_component_sha256": {
+                key: canonical_sha256({"value": value})
+                for key, value in sorted(evidence.items())
+            },
+            "upstream_artifact_sha256": upstream,
+            "closeout_markdown": {
+                "path": "reports/analysis_runs/gbdt_v9_closeout.md",
+                "sha256": markdown_sha256 or file_sha256(closeout_path),
+                "size_bytes": closeout_path.stat().st_size,
+            },
+        },
+    )
+    return closeout_path, manifest_path
 
 
 def _production_forward(analysis: Path) -> tuple[Path, dict]:
@@ -238,26 +438,30 @@ def test_v9_closeout_sets_complete_lifecycle_and_terminal_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     analysis, tracked = _configure_secure_dashboard(tmp_path, monkeypatch)
-    surface_path = _production_surface(analysis)
-    closeout_path = analysis / "gbdt_v9_closeout.md"
-    closeout_path.write_text(
-        "# GBDT V9 Closeout\n\n"
-        "Terminal state: `HOLD_PROVENANCE`\n"
-        "Final refit authorized: NO\n"
-        "Submission written: NO\n"
-        "Provenance gate: PASS\n"
-        "Confirmation gate: PASS\n"
-        f"Evidence SHA-256: `{'8' * 64}`\n",
-        encoding="utf-8",
+    surface_path = _production_surface(analysis, replay_status="FAIL")
+    gates = {
+        "surface": "CLOSED_NATIVE_REPLAY_FAILED",
+        "native_replay": "FAIL",
+        "source_fusion": "NOT_RUN",
+        "f3_confirmation": "NOT_RUN",
+        "portfolio": "NOT_RUN",
+        "confirmation": "NOT_RUN",
+        "provenance": "NOT_RUN",
+    }
+    closeout_path, manifest_path = _write_closeout_bundle(
+        analysis,
+        terminal_state="CLOSED_NATIVE_REPLAY_FAILED",
+        gates=gates,
+        upstream_paths=[surface_path],
     )
-    _track(tracked, surface_path, closeout_path)
+    _track(tracked, surface_path, closeout_path, manifest_path)
 
     report_results.build_dashboard()
 
     run = _v9_run(tmp_path / "reports")
     html = (tmp_path / "reports/dashboard.html").read_text(encoding="utf-8")
     assert run["lifecycle_status"] == "COMPLETE"
-    assert run["terminal_state"] == "HOLD_PROVENANCE"
+    assert run["terminal_state"] == "CLOSED_NATIVE_REPLAY_FAILED"
     assert run["closeout_markdown"].startswith("# GBDT V9 Closeout")
     for token in (
         "GBDT V9 Feature-Level Multi-NWP Fusion",
@@ -352,6 +556,229 @@ def test_v9_dashboard_fails_closed_on_malformed_frozen_context(
     assert run["lifecycle_status"] == "NOT_RUN"
     assert run["surface_decision"]["status"] == "not run"
     assert run["artifact_status"]["surface_decision"] == "invalid"
+
+
+def test_v9_dashboard_does_not_complete_from_markdown_without_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analysis, tracked = _configure_secure_dashboard(tmp_path, monkeypatch)
+    surface_path = _production_surface(analysis, replay_status="FAIL")
+    gates = {
+        "surface": "CLOSED_NATIVE_REPLAY_FAILED",
+        "native_replay": "FAIL",
+        "source_fusion": "NOT_RUN",
+        "f3_confirmation": "NOT_RUN",
+        "portfolio": "NOT_RUN",
+        "confirmation": "NOT_RUN",
+        "provenance": "NOT_RUN",
+    }
+    closeout_path, _manifest_path = _write_closeout_bundle(
+        analysis,
+        terminal_state="CLOSED_NATIVE_REPLAY_FAILED",
+        gates=gates,
+        upstream_paths=[surface_path],
+    )
+    _track(tracked, surface_path, closeout_path)
+
+    report_results.build_dashboard()
+
+    run = _v9_run(tmp_path / "reports")
+    assert run["lifecycle_status"] == "RUNNING"
+    assert run["terminal_state"] == "not run"
+    assert run["artifact_status"]["closeout_manifest"] == "untracked"
+
+
+def test_v9_dashboard_rejects_dummy_closeout_file_hashes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analysis, tracked = _configure_secure_dashboard(tmp_path, monkeypatch)
+    surface_path = _production_surface(analysis, replay_status="FAIL")
+    gates = {
+        "surface": "CLOSED_NATIVE_REPLAY_FAILED",
+        "native_replay": "FAIL",
+        "source_fusion": "NOT_RUN",
+        "f3_confirmation": "NOT_RUN",
+        "portfolio": "NOT_RUN",
+        "confirmation": "NOT_RUN",
+        "provenance": "NOT_RUN",
+    }
+    closeout_path, manifest_path = _write_closeout_bundle(
+        analysis,
+        terminal_state="CLOSED_NATIVE_REPLAY_FAILED",
+        gates=gates,
+        upstream_paths=[surface_path],
+        markdown_sha256="a" * 64,
+        upstream_overrides={
+            "reports/analysis_runs/gbdt_v9_surface_decision.json": "b" * 64
+        },
+    )
+    _track(tracked, surface_path, closeout_path, manifest_path)
+
+    report_results.build_dashboard()
+
+    run = _v9_run(tmp_path / "reports")
+    assert run["lifecycle_status"] == "RUNNING"
+    assert run["terminal_state"] == "not run"
+    assert run["artifact_status"]["closeout_manifest"] == "invalid"
+
+
+def test_v9_dashboard_rejects_worktree_bytes_changed_after_committed_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analysis, tracked = _configure_secure_dashboard(tmp_path, monkeypatch)
+    surface_path = _production_surface(analysis, replay_status="FAIL")
+    _track(tracked, surface_path)
+    surface_payload = json.loads(surface_path.read_text(encoding="utf-8"))
+    surface_path.write_text(
+        json.dumps(surface_payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    gates = {
+        "surface": "CLOSED_NATIVE_REPLAY_FAILED",
+        "native_replay": "FAIL",
+        "source_fusion": "NOT_RUN",
+        "f3_confirmation": "NOT_RUN",
+        "portfolio": "NOT_RUN",
+        "confirmation": "NOT_RUN",
+        "provenance": "NOT_RUN",
+    }
+    closeout_path, manifest_path = _write_closeout_bundle(
+        analysis,
+        terminal_state="CLOSED_NATIVE_REPLAY_FAILED",
+        gates=gates,
+        upstream_paths=[surface_path],
+    )
+    _track(tracked, closeout_path, manifest_path)
+
+    report_results.build_dashboard()
+
+    run = _v9_run(tmp_path / "reports")
+    assert run["lifecycle_status"] == "NOT_RUN"
+    assert run["surface_decision"]["status"] == "not run"
+    assert run["artifact_status"]["surface_decision"] == "modified"
+
+
+@pytest.mark.parametrize(
+    ("terminal_state", "gates"),
+    [
+        (
+            "HOLD_PROVENANCE",
+            {
+                "surface": "RETAIN_C0_TRAINING_SURFACE",
+                "native_replay": "PASS",
+                "source_fusion": "PASS",
+                "f3_confirmation": "PASS",
+                "portfolio": "PROMOTE_V9_LGB_SLOT",
+                "confirmation": "PASS",
+                "provenance": "PASS",
+            },
+        ),
+        (
+            "CLOSED_NO_SOURCE_FUSION_GAIN",
+            {
+                "surface": "RETAIN_C0_TRAINING_SURFACE",
+                "native_replay": "PASS",
+                "source_fusion": "PASS",
+                "f3_confirmation": "PASS",
+                "portfolio": "PROMOTE_V9_LGB_SLOT",
+                "confirmation": "PASS",
+                "provenance": "PASS",
+            },
+        ),
+    ],
+)
+def test_v9_dashboard_rejects_terminal_state_gate_contradictions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    terminal_state: str,
+    gates: dict[str, str],
+) -> None:
+    analysis, tracked = _configure_secure_dashboard(tmp_path, monkeypatch)
+    surface_path = _production_surface(analysis)
+    closeout_path, manifest_path = _write_closeout_bundle(
+        analysis,
+        terminal_state=terminal_state,
+        gates=gates,
+        upstream_paths=[surface_path],
+    )
+    _track(tracked, surface_path, closeout_path, manifest_path)
+
+    report_results.build_dashboard()
+
+    run = _v9_run(tmp_path / "reports")
+    assert run["lifecycle_status"] == "RUNNING"
+    assert run["terminal_state"] == "not run"
+    assert run["artifact_status"]["closeout_manifest"] == "invalid"
+
+
+def test_v9_dashboard_completes_from_consistent_bound_closeout_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analysis, tracked = _configure_secure_dashboard(tmp_path, monkeypatch)
+    surface_path = _production_surface(analysis, replay_status="FAIL")
+    gates = {
+        "surface": "CLOSED_NATIVE_REPLAY_FAILED",
+        "native_replay": "FAIL",
+        "source_fusion": "NOT_RUN",
+        "f3_confirmation": "NOT_RUN",
+        "portfolio": "NOT_RUN",
+        "confirmation": "NOT_RUN",
+        "provenance": "NOT_RUN",
+    }
+    closeout_path, manifest_path = _write_closeout_bundle(
+        analysis,
+        terminal_state="CLOSED_NATIVE_REPLAY_FAILED",
+        gates=gates,
+        upstream_paths=[surface_path],
+    )
+    _track(tracked, surface_path, closeout_path, manifest_path)
+
+    report_results.build_dashboard()
+
+    run = _v9_run(tmp_path / "reports")
+    assert run["lifecycle_status"] == "COMPLETE"
+    assert run["terminal_state"] == "CLOSED_NATIVE_REPLAY_FAILED"
+
+
+def test_v9_dashboard_rejects_budget_not_bound_to_confirmation_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analysis, tracked = _configure_secure_dashboard(tmp_path, monkeypatch)
+    confirmation_path = _production_confirmation(analysis, outer_fit_count=3)
+    budget_path = _production_budget(
+        analysis,
+        confirmation_sha256="f" * 64,
+        confirmation_outer_fits=3,
+        confirmation_run=True,
+    )
+    _track(tracked, confirmation_path, budget_path)
+
+    report_results.build_dashboard()
+
+    run = _v9_run(tmp_path / "reports")
+    assert run["confirmation"]["status"] == "PASS"
+    assert run["artifact_status"]["budget_reconciliation"] == "invalid"
+    assert run["run_fit_counts"]["generation_outer_fits"]["executed"] == "not run"
+
+
+def test_v9_dashboard_rejects_budget_confirmation_claim_when_artifact_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analysis, tracked = _configure_secure_dashboard(tmp_path, monkeypatch)
+    budget_path = _production_budget(
+        analysis,
+        confirmation_sha256="e" * 64,
+        confirmation_outer_fits=3,
+        confirmation_run=True,
+    )
+    _track(tracked, budget_path)
+
+    report_results.build_dashboard()
+
+    run = _v9_run(tmp_path / "reports")
+    assert run["confirmation"]["status"] == "not run"
+    assert run["artifact_status"]["budget_reconciliation"] == "invalid"
+    assert run["run_fit_counts"]["generation_outer_fits"]["executed"] == "not run"
 
 
 def test_v9_dashboard_uses_signed_production_identities_budget_and_f3_filters(
@@ -540,28 +967,116 @@ def test_v9_dashboard_uses_signed_production_identities_budget_and_f3_filters(
 
 
 @pytest.mark.parametrize(
-    "terminal_state",
-    json.loads((ROOT / "configs/gbdt_v9_contract.json").read_text())[
-        "closure_states"
+    ("terminal_state", "gates"),
+    [
+        (
+            "CLOSED_NATIVE_REPLAY_FAILED",
+            {
+                "surface": "CLOSED_NATIVE_REPLAY_FAILED",
+                "native_replay": "FAIL",
+                "source_fusion": "NOT_RUN",
+                "f3_confirmation": "NOT_RUN",
+                "portfolio": "NOT_RUN",
+                "confirmation": "NOT_RUN",
+                "provenance": "NOT_RUN",
+            },
+        ),
+        (
+            "CLOSED_NO_SOURCE_FUSION_GAIN",
+            {
+                "surface": "RETAIN_C0_TRAINING_SURFACE",
+                "native_replay": "PASS",
+                "source_fusion": "FAIL",
+                "f3_confirmation": "NOT_RUN",
+                "portfolio": "NOT_RUN",
+                "confirmation": "NOT_RUN",
+                "provenance": "NOT_RUN",
+            },
+        ),
+        (
+            "CLOSED_NO_F3_CONFIRMATION",
+            {
+                "surface": "RETAIN_C0_TRAINING_SURFACE",
+                "native_replay": "PASS",
+                "source_fusion": "PASS",
+                "f3_confirmation": "FAIL",
+                "portfolio": "NOT_RUN",
+                "confirmation": "NOT_RUN",
+                "provenance": "NOT_RUN",
+            },
+        ),
+        (
+            "CLOSED_NO_ENSEMBLE_GAIN",
+            {
+                "surface": "RETAIN_C0_TRAINING_SURFACE",
+                "native_replay": "PASS",
+                "source_fusion": "PASS",
+                "f3_confirmation": "PASS",
+                "portfolio": "CLOSED_NO_ENSEMBLE_GAIN",
+                "confirmation": "NOT_RUN",
+                "provenance": "NOT_RUN",
+            },
+        ),
+        (
+            "HOLD_PROVENANCE",
+            {
+                "surface": "RETAIN_C0_TRAINING_SURFACE",
+                "native_replay": "PASS",
+                "source_fusion": "PASS",
+                "f3_confirmation": "PASS",
+                "portfolio": "PROMOTE_V9_LGB_SLOT",
+                "confirmation": "PASS",
+                "provenance": "HOLD_PROVENANCE",
+            },
+        ),
+        (
+            "PROMOTE_V9_LGB_SLOT",
+            {
+                "surface": "RETAIN_C0_TRAINING_SURFACE",
+                "native_replay": "PASS",
+                "source_fusion": "PASS",
+                "f3_confirmation": "PASS",
+                "portfolio": "PROMOTE_V9_LGB_SLOT",
+                "confirmation": "PASS",
+                "provenance": "PASS",
+            },
+        ),
     ],
 )
 def test_v9_dashboard_completes_only_for_exact_tracked_closeout_states(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal_state: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    terminal_state: str,
+    gates: dict[str, str],
 ) -> None:
     analysis, tracked = _configure_secure_dashboard(tmp_path, monkeypatch)
-    surface_path = _production_surface(analysis)
-    closeout_path = analysis / "gbdt_v9_closeout.md"
-    closeout_path.write_text(
-        "# GBDT V9 Closeout\n\n"
-        f"Terminal state: `{terminal_state}`\n"
-        f"Final refit authorized: {'YES' if terminal_state == 'PROMOTE_V9_LGB_SLOT' else 'NO'}\n"
-        "Submission written: NO\n"
-        "Provenance gate: PASS\n"
-        "Confirmation gate: PASS\n"
-        f"Evidence SHA-256: `{'7' * 64}`\n",
-        encoding="utf-8",
+    surface_path = _production_surface(
+        analysis,
+        replay_status=(
+            "FAIL" if terminal_state == "CLOSED_NATIVE_REPLAY_FAILED" else "PASS"
+        ),
     )
-    _track(tracked, surface_path, closeout_path)
+    upstream_paths = [surface_path]
+    evidence_overrides: dict[str, dict] = {}
+    if gates["confirmation"] == "PASS":
+        confirmation_path = _production_confirmation(analysis)
+        upstream_paths.append(confirmation_path)
+        evidence_overrides["confirmation"] = json.loads(
+            confirmation_path.read_text(encoding="utf-8")
+        )
+    if gates["provenance"] == "PASS":
+        provenance_path = analysis / "gbdt_v9_submission_provenance.json"
+        _write_json(provenance_path, {"status": "PASS"})
+        upstream_paths.append(provenance_path)
+    closeout_path, manifest_path = _write_closeout_bundle(
+        analysis,
+        terminal_state=terminal_state,
+        gates=gates,
+        upstream_paths=upstream_paths,
+        final_refit_authorized=terminal_state == "PROMOTE_V9_LGB_SLOT",
+        evidence_overrides=evidence_overrides,
+    )
+    _track(tracked, *upstream_paths, closeout_path, manifest_path)
 
     report_results.build_dashboard()
 

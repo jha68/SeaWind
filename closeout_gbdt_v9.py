@@ -51,7 +51,23 @@ from train_gbdt_v9 import (
 
 ROOT = Path(__file__).resolve().parent
 CLOSEOUT_NAME = "gbdt_v9_closeout.md"
+CLOSEOUT_MANIFEST_NAME = "gbdt_v9_closeout_manifest.json"
 BUDGET_RECONCILIATION_NAME = "gbdt_v9_budget_reconciliation.json"
+CLOSEOUT_UPSTREAM_NAMES = (
+    "gbdt_v9_integrity_audit.json",
+    "gbdt_v9_source_inventory.csv",
+    "gbdt_v9_feature_inventory.csv",
+    "gbdt_v9_surface_decision.json",
+    "gbdt_v9_forward_selection.json",
+    "gbdt_v9_standalone_summary.json",
+    "gbdt_v9_standalone_metrics.csv",
+    "gbdt_v9_ficr_migration.csv",
+    "gbdt_v9_portfolio_summary.json",
+    "gbdt_v9_portfolio_metrics.csv",
+    "gbdt_v9_confirmation.json",
+    "gbdt_v9_submission_provenance.json",
+    BUDGET_RECONCILIATION_NAME,
+)
 PROVENANCE_REQUIRED_FIELDS = (
     "source_location",
     "collection_method",
@@ -2074,6 +2090,85 @@ def write_v9_closeout(evidence: Mapping[str, Any], output_path: Path) -> None:
     _atomic_text(text, output)
 
 
+def write_v9_closeout_manifest(
+    evidence: Mapping[str, Any],
+    *,
+    root: Path,
+    report_dir: Path,
+    closeout_path: Path,
+) -> dict[str, Any]:
+    """Bind the terminal policy to exact canonical upstream and Markdown bytes."""
+
+    root = Path(root).absolute()
+    supplied_report_dir = Path(report_dir)
+    report_dir = (
+        supplied_report_dir.absolute()
+        if supplied_report_dir.is_absolute()
+        else (root / supplied_report_dir).absolute()
+    )
+    closeout_path = Path(closeout_path).absolute()
+    expected_report_dir = (root / "reports/analysis_runs").absolute()
+    expected_closeout = expected_report_dir / CLOSEOUT_NAME
+    if report_dir != expected_report_dir or closeout_path != expected_closeout:
+        raise ValueError("V9 closeout manifest paths must be canonical")
+    if (
+        not closeout_path.is_file()
+        or closeout_path.is_symlink()
+        or report_dir.is_symlink()
+    ):
+        raise ValueError("V9 closeout Markdown is missing or unsafe")
+    contract = load_v9_contract(root / "configs/gbdt_v9_contract.json")
+    terminal_state = resolve_v9_terminal_state(evidence, contract)
+    gates = {
+        key: _status(evidence.get(key)) or "MISSING"
+        for key in (
+            "surface",
+            "native_replay",
+            "source_fusion",
+            "f3_confirmation",
+            "portfolio",
+            "confirmation",
+            "provenance",
+        )
+    }
+    upstream: dict[str, str] = {}
+    for name in CLOSEOUT_UPSTREAM_NAMES:
+        path = report_dir / name
+        if not path.exists():
+            continue
+        if not path.is_file() or path.is_symlink():
+            raise ValueError("V9 closeout upstream evidence is unsafe")
+        logical = f"reports/analysis_runs/{name}"
+        upstream[logical] = _file_sha256(path)
+    jsonable_evidence = _jsonable(dict(evidence))
+    manifest: dict[str, Any] = {
+        "version": "gbdt_v9_closeout_manifest_v1",
+        "terminal_state": terminal_state,
+        "final_refit_authorized": authorize_final_refit(evidence),
+        "submission_written": bool(evidence.get("submission_written", False)),
+        "gates": gates,
+        "contract_sha256": contract.config_sha256,
+        "evidence_sha256": canonical_sha256({"evidence": jsonable_evidence}),
+        "evidence_component_sha256": {
+            key: canonical_sha256({"value": value})
+            for key, value in sorted(jsonable_evidence.items())
+        },
+        "upstream_artifact_sha256": upstream,
+        "closeout_markdown": {
+            "path": f"reports/analysis_runs/{CLOSEOUT_NAME}",
+            "sha256": _file_sha256(closeout_path),
+            "size_bytes": closeout_path.stat().st_size,
+        },
+    }
+    manifest["config_sha256"] = canonical_sha256(manifest)
+    output = report_dir / CLOSEOUT_MANIFEST_NAME
+    _atomic_text(
+        json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        output,
+    )
+    return manifest
+
+
 def _read_json(path: Path, label: str) -> dict[str, Any]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -2294,6 +2389,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     output = report_dir / CLOSEOUT_NAME
     write_v9_budget_reconciliation(root, report_dir)
     write_v9_closeout(evidence, output)
+    write_v9_closeout_manifest(
+        evidence,
+        root=root,
+        report_dir=report_dir,
+        closeout_path=output,
+    )
     state = resolve_v9_terminal_state(
         evidence,
         load_v9_contract(root / "configs/gbdt_v9_contract.json"),
@@ -2324,4 +2425,5 @@ __all__ = [
     "resolve_v9_terminal_state",
     "write_v9_budget_reconciliation",
     "write_v9_closeout",
+    "write_v9_closeout_manifest",
 ]
