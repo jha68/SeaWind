@@ -6,6 +6,7 @@ import os
 import shutil
 import tempfile
 from dataclasses import asdict, dataclass
+from numbers import Real
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -27,6 +28,7 @@ from gbdt_v9 import (
     V9Candidate,
     V9Catalog,
     V9Contract,
+    V9MOSContract,
     canonical_sha256,
     load_v9_catalog,
     load_v9_contract,
@@ -81,6 +83,7 @@ V9_REPLAY_LIMITS = {
     "max_absolute_delta_capacity_max": 0.02,
     "volume_abs_shift_max": 0.005,
 }
+MOS_CANDIDATE = {"C6": "v9_lgb_full_mos"}
 
 SIGNATURE_FIELDS = frozenset(
     {
@@ -463,6 +466,201 @@ def _all_finite(value: Any) -> bool:
     if isinstance(value, (float, np.floating)):
         return bool(np.isfinite(value))
     return True
+
+
+def mos_branch_open(
+    parent_f1_f2: Mapping[str, Any],
+    source_audit: Mapping[str, Any],
+    contract: V9MOSContract,
+) -> bool:
+    """Fail closed unless every frozen pooled F1+F2 C6 opening gate passes."""
+
+    if not isinstance(contract, V9MOSContract):
+        raise TypeError("contract must be a V9MOSContract")
+    if not isinstance(parent_f1_f2, Mapping) or not isinstance(
+        source_audit, Mapping
+    ):
+        return False
+    target_deltas = parent_f1_f2.get("target_deltas")
+    if not isinstance(target_deltas, Mapping) or set(target_deltas) != set(TARGET_COLS):
+        return False
+    numeric = (
+        parent_f1_f2.get("official_total_delta"),
+        parent_f1_f2.get("ficr_delta"),
+        *[target_deltas[target] for target in TARGET_COLS],
+    )
+    if any(
+        isinstance(value, (bool, np.bool_)) or not isinstance(value, Real)
+        for value in numeric
+    ) or not np.isfinite(np.asarray(numeric, dtype=float)).all():
+        return False
+    gate = contract.opening_gate
+    return bool(
+        parent_f1_f2.get("selected_candidate_id") in {"C4", "C5"}
+        and parent_f1_f2.get("selection_partition") == "POOLED_F1_F2"
+        and float(parent_f1_f2["official_total_delta"])
+        >= float(gate["pooled_f1_f2_total_min"])
+        and float(parent_f1_f2["ficr_delta"]) >= float(gate["ficr_min"])
+        and min(float(target_deltas[target]) for target in TARGET_COLS)
+        >= float(gate["worst_target_min"])
+        and (
+            not bool(gate["source_availability_required"])
+            or source_audit.get("source_availability") == "PASS"
+        )
+        and (
+            not bool(gate["chronology_audit_required"])
+            or source_audit.get("chronology_audit") == "PASS"
+        )
+    )
+
+
+def _normalize_mos_f3_rows(frame: pd.DataFrame, role: str) -> pd.DataFrame:
+    required = {
+        "candidate_id",
+        "target",
+        "fold_id",
+        FORECAST_TIME_COLUMN,
+        "actual",
+        "prediction",
+    }
+    if not isinstance(frame, pd.DataFrame) or not required.issubset(frame.columns):
+        raise ValueError(f"{role} F3 rows lack canonical fields")
+    normalized = frame.loc[:, list(required)].copy(deep=True)
+    normalized[FORECAST_TIME_COLUMN] = pd.to_datetime(
+        normalized[FORECAST_TIME_COLUMN], errors="raise"
+    )
+    for column in ("actual", "prediction"):
+        normalized[column] = pd.to_numeric(normalized[column], errors="raise").astype(
+            float
+        )
+    if not np.isfinite(normalized[["actual", "prediction"]].to_numpy()).all():
+        raise ValueError(f"{role} F3 rows contain non-finite values")
+    expected_folds = {
+        "kpx_group_1": "G12-F3",
+        "kpx_group_2": "G12-F3",
+        "kpx_group_3": "G3-F3",
+    }
+    if (
+        set(normalized["target"]) != set(TARGET_COLS)
+        or not normalized.apply(
+            lambda row: row["fold_id"] == expected_folds[row["target"]], axis=1
+        ).all()
+    ):
+        raise ValueError(f"{role} rows are not the exact F3 partition")
+    keys = ["target", "fold_id", FORECAST_TIME_COLUMN]
+    if normalized.duplicated(keys).any():
+        raise ValueError(f"{role} F3 canonical key is duplicated")
+    normalized.sort_values(keys, kind="stable", inplace=True)
+    normalized.reset_index(drop=True, inplace=True)
+    normalized["capacity"] = normalized["target"].map(CAPACITY_KWH).astype(float)
+    if (
+        normalized["prediction"].lt(0.0)
+        | normalized["prediction"].gt(normalized["capacity"])
+    ).any():
+        raise ValueError(f"{role} F3 prediction violates the capacity clip")
+    return normalized
+
+
+def validate_mos_f3_match(
+    c6_f3: pd.DataFrame, parent_f3: pd.DataFrame, selected_parent_id: str
+) -> bool:
+    if selected_parent_id not in {"C4", "C5"}:
+        raise ValueError("C6 F3 requires a selected C4/C5 matched parent")
+    candidate = _normalize_mos_f3_rows(c6_f3, "C6")
+    parent = _normalize_mos_f3_rows(parent_f3, "matched parent")
+    if set(candidate["candidate_id"]) != {"C6"} or set(parent["candidate_id"]) != {
+        selected_parent_id
+    }:
+        raise ValueError("C6 F3 comparison differs from the matched parent lineage")
+    keys = ["target", "fold_id", FORECAST_TIME_COLUMN]
+    if not candidate.loc[:, keys].equals(parent.loc[:, keys]):
+        raise ValueError("C6 and matched parent F3 canonical keys differ")
+    if not np.array_equal(
+        candidate["actual"].to_numpy(dtype=float),
+        parent["actual"].to_numpy(dtype=float),
+    ):
+        raise ValueError("C6 and matched parent F3 actual values differ")
+    return True
+
+
+def _mos_metric_delta(reference: pd.DataFrame, candidate: pd.DataFrame) -> dict[str, float]:
+    official = reference["actual"].ge(0.10 * reference["capacity"])
+    if not official.any():
+        raise ValueError("MOS F3 diagnostic has an empty official population")
+    reference_official = reference.loc[official]
+    candidate_official = candidate.loc[official]
+    reference_metrics = summarize_official_metrics(reference_official)
+    candidate_metrics = summarize_official_metrics(candidate_official)
+    reference_volume = float(reference_official["prediction"].sum())
+    candidate_volume = float(candidate_official["prediction"].sum())
+    if reference_volume <= 0.0 or not np.isfinite(
+        [reference_volume, candidate_volume]
+    ).all():
+        raise ValueError("MOS F3 diagnostic volume is invalid")
+    return {
+        "official_score_delta": float(
+            candidate_metrics["official_score"] - reference_metrics["official_score"]
+        ),
+        "official_ficr_delta": float(
+            candidate_metrics["official_ficr"] - reference_metrics["official_ficr"]
+        ),
+        "prediction_volume_ratio": candidate_volume / reference_volume,
+        "prediction_volume_abs_shift": abs(candidate_volume / reference_volume - 1.0),
+    }
+
+
+def evaluate_mos_availability_ablation(
+    parent_f3: pd.DataFrame,
+    primary_f3: pd.DataFrame,
+    ablated_f3: pd.DataFrame,
+    contract: V9Contract | None = None,
+) -> dict[str, Any]:
+    """Classify the exact matched quality-flag ablation for C6 F3."""
+
+    parent_ids = set(parent_f3.get("candidate_id", pd.Series(dtype=str)).astype(str))
+    if len(parent_ids) != 1:
+        raise ValueError("availability ablation lacks one matched parent")
+    selected_parent = next(iter(parent_ids))
+    validate_mos_f3_match(primary_f3, parent_f3, selected_parent)
+    validate_mos_f3_match(ablated_f3, parent_f3, selected_parent)
+    parent = _normalize_mos_f3_rows(parent_f3, "matched parent")
+    primary = _normalize_mos_f3_rows(primary_f3, "C6 primary")
+    ablated = _normalize_mos_f3_rows(ablated_f3, "C6 availability ablation")
+    limits = (
+        contract.portfolio_gate
+        if isinstance(contract, V9Contract)
+        else {"worst_target_min": -0.0005, "volume_abs_max": 0.05}
+    )
+    primary_vs_parent = _mos_metric_delta(parent, primary)
+    ablated_vs_parent = _mos_metric_delta(parent, ablated)
+    stability = _mos_metric_delta(primary, ablated)
+    target_stability = {
+        target: _mos_metric_delta(
+            primary.loc[primary["target"].eq(target)],
+            ablated.loc[ablated["target"].eq(target)],
+        )["official_score_delta"]
+        for target in TARGET_COLS
+    }
+    guard = float(limits["worst_target_min"])
+    primary_gate = primary_vs_parent["official_score_delta"] >= 0.0
+    ablated_gate = ablated_vs_parent["official_score_delta"] >= 0.0
+    gates = {
+        "score": stability["official_score_delta"] >= guard,
+        "worst_target": min(target_stability.values()) >= guard,
+        "volume": stability["prediction_volume_abs_shift"]
+        <= float(limits["volume_abs_max"]),
+        "gate_behavior": not primary_gate or ablated_gate,
+    }
+    eligible = all(gates.values())
+    return {
+        "status": "PASS_STABLE" if eligible else "PERIOD_IDENTITY_DEPENDENT",
+        "promotion_eligible": bool(eligible),
+        "gates": {key: bool(value) for key, value in gates.items()},
+        "primary_vs_parent": primary_vs_parent,
+        "ablated_vs_parent": ablated_vs_parent,
+        "ablated_vs_primary": stability,
+        "target_stability": target_stability,
+    }
 
 
 def _current_training_labels(root: Path) -> pd.DataFrame:
@@ -1505,12 +1703,15 @@ __all__ = [
     "V9LGBSpec",
     "SIGNATURE_FIELDS",
     "fit_row_masks",
+    "evaluate_mos_availability_ablation",
     "fit_v9_weighted_model",
     "make_v9_lgb_model",
+    "mos_branch_open",
     "resolve_frozen_fold",
     "train_v9_candidate",
     "train_v9_fold",
     "train_v9_stage",
     "validate_surface_authorization",
+    "validate_mos_f3_match",
     "v9_lgb_spec",
 ]

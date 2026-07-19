@@ -25,6 +25,7 @@ from audit_gbdt_v9_sources import (
 from features_gbdt_v2 import BaseFeatureFrames, FeatureBundle, TARGET_COLS
 from features_gbdt_v7 import feature_schema_hash
 from gbdt_v9 import V9Candidate, canonical_sha256
+from mos_gbdt_v9 import MOS_COLUMNS, augment_with_mos
 from validation_gbdt_v3 import canonical_sha256 as schema_canonical_sha256
 
 
@@ -40,14 +41,6 @@ SPEED_AGREEMENT_THRESHOLD_MPS = 2.0
 VECTOR_AGREEMENT_THRESHOLD_MPS = 2.0
 CAPACITY_FACTOR_RATED_SPEED_MPS = 12.0
 HIGH_WIND_THRESHOLD_MPS = 18.0
-MOS_COLUMNS = (
-    "mos_kpx_group_1_wind_speed_pred",
-    "mos_kpx_group_1_wind_speed_missing",
-    "mos_kpx_group_2_wind_speed_pred",
-    "mos_kpx_group_2_wind_speed_missing",
-    "mos_kpx_group_3_wind_speed_pred",
-    "mos_kpx_group_3_wind_speed_missing",
-)
 CORE_CANDIDATE_IDS = ("C0", "C1", "C2", "C3", "C4", "C5")
 CORE_RUN_IDS = (
     "v9_lgb_native_replay",
@@ -1733,7 +1726,9 @@ def write_v9_final_feature_schema(
 
 
 __all__ = [
+    "MOS_COLUMNS",
     "V9FeatureBlock",
+    "augment_with_mos",
     "build_kma_compact",
     "build_gefs_compact",
     "build_ecmwf_det_compact",
