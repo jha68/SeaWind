@@ -313,6 +313,79 @@ def _validated_task7_c6_evidence(value: Any) -> dict[str, Any]:
     return evidence
 
 
+def _reconcile_strict_c6_task7_artifact_hashes(
+    *,
+    root: Path,
+    artifact_root: Path,
+    c6_output_root: Path,
+    authorization: Any,
+    descriptive_ablation: Mapping[str, Any],
+    signed_task7_c6_evidence: Mapping[str, Any],
+) -> dict[str, str]:
+    """Rebuild strict Task 6 identities and bind them to signed Task 7."""
+
+    import compose_gbdt_v9 as composer
+    import train_gbdt_v9 as trainer
+
+    signed = _validated_task7_c6_evidence(signed_task7_c6_evidence)
+    try:
+        parent_f3 = trainer._load_signed_parent_f3(authorization)
+        actual_f3, identity = composer._load_strict_actual_c6_f3(
+            authorization,
+            root=Path(root),
+            artifact_root=Path(artifact_root),
+            c6_output_root=Path(c6_output_root),
+        )
+        _recomputed_ablation, signature = (
+            composer._load_strict_persisted_c6_ablation(
+                Path(c6_output_root),
+                root=Path(root),
+                authorization=authorization,
+                parent_f3=parent_f3,
+                primary_f3=actual_f3,
+                actual_c6_identity=identity,
+                descriptive_ablation=descriptive_ablation,
+            )
+        )
+    except Exception as error:
+        raise ValueError(
+            "current strict Task 6 C6 actual/ablated artifact graph is invalid"
+        ) from error
+    model_hashes = signature.get("model_sha256") if isinstance(
+        signature, Mapping
+    ) else None
+    if (
+        not isinstance(identity, Mapping)
+        or identity.get("config_sha256") != canonical_sha256(identity)
+        or not isinstance(signature, Mapping)
+        or signature.get("config_sha256") != canonical_sha256(signature)
+        or not isinstance(signature.get("prediction_sha256"), str)
+        or _SHA256.fullmatch(str(signature["prediction_sha256"])) is None
+        or not isinstance(model_hashes, Mapping)
+        or set(model_hashes) != set(TARGET_COLS)
+        or any(
+            not isinstance(model_hashes[target], str)
+            or _SHA256.fullmatch(str(model_hashes[target])) is None
+            for target in TARGET_COLS
+        )
+    ):
+        raise ValueError("current strict Task 6 C6 identity hashes are invalid")
+    current = {
+        "actual_c6_f3_identity_sha256": str(identity["config_sha256"]),
+        "ablated_signature_sha256": str(signature["config_sha256"]),
+        "ablated_prediction_sha256": str(signature["prediction_sha256"]),
+        "ablated_model_hashes_sha256": canonical_sha256(
+            {"model_sha256": dict(model_hashes)}
+        ),
+    }
+    for field, current_hash in current.items():
+        if signed.get(field) != current_hash:
+            raise ValueError(
+                f"current strict Task 6 {field} differs from signed Task 7"
+            )
+    return current
+
+
 def _verify_exact_c6_mos_artifact_tree(artifact_root: Path) -> None:
     root = Path(artifact_root)
     if root.is_symlink() or not root.is_dir():
@@ -452,6 +525,14 @@ def _load_canonical_c6_mos_artifacts(
         != signed_c6["availability_ablation_sha256"]
     ):
         raise ValueError("current C6 MOS ablation differs from signed Task 7 evidence")
+    strict_task6_hashes = _reconcile_strict_c6_task7_artifact_hashes(
+        root=root,
+        artifact_root=artifact_root,
+        c6_output_root=output_root,
+        authorization=authorization,
+        descriptive_ablation=ablation,
+        signed_task7_c6_evidence=signed_c6,
+    )
 
     ledger_path = (
         artifact_root
@@ -528,6 +609,7 @@ def _load_canonical_c6_mos_artifacts(
         "artifacts": artifact_lineage,
         "signed_task7_c6_evidence": signed_c6,
         "signed_task7_c6_evidence_sha256": canonical_sha256(signed_c6),
+        "strict_task6_artifact_hashes": strict_task6_hashes,
     }
     lineage["config_sha256"] = canonical_sha256(lineage)
     return authorization, mos_contract, artifacts, lineage

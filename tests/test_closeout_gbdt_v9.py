@@ -976,6 +976,100 @@ def test_signed_task7_c6_evidence_requires_exact_promotion_hashes() -> None:
         closeout._validated_task7_c6_evidence(ineligible)
 
 
+@pytest.mark.parametrize(
+    "mismatched_field",
+    [
+        "actual_c6_f3_identity_sha256",
+        "ablated_signature_sha256",
+        "ablated_prediction_sha256",
+        "ablated_model_hashes_sha256",
+    ],
+)
+def test_current_strict_c6_artifact_hashes_must_match_signed_task7(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mismatched_field: str,
+) -> None:
+    import compose_gbdt_v9 as composer
+    import train_gbdt_v9 as trainer
+
+    parent_f3 = pd.DataFrame({"role": ["parent"]})
+    actual_f3 = pd.DataFrame({"role": ["actual_c6"]})
+    identity = {
+        "version": "gbdt_v9_actual_c6_f3_identity_v1",
+    }
+    identity["config_sha256"] = canonical_sha256(identity)
+    model_hashes = {
+        target: str(index + 1) * 64
+        for index, target in enumerate(closeout.TARGET_COLS)
+    }
+    signature = {
+        "version": "gbdt_v9_c6_ablation_variant_v1",
+        "prediction_sha256": "6" * 64,
+        "model_sha256": model_hashes,
+    }
+    signature["config_sha256"] = canonical_sha256(signature)
+    expected = {
+        "actual_c6_f3_identity_sha256": identity["config_sha256"],
+        "ablated_signature_sha256": signature["config_sha256"],
+        "ablated_prediction_sha256": signature["prediction_sha256"],
+        "ablated_model_hashes_sha256": canonical_sha256(
+            {"model_sha256": model_hashes}
+        ),
+    }
+    signed = _signed_task7_c6_evidence(**expected)
+    authorization = SimpleNamespace(
+        selected_parent_id="C4", authorization_sha256="1" * 64
+    )
+    calls: dict[str, object] = {}
+    monkeypatch.setattr(
+        trainer, "_load_signed_parent_f3", lambda supplied: parent_f3
+    )
+
+    def fake_actual(
+        supplied: object, **kwargs: object,
+    ) -> tuple[pd.DataFrame, dict[str, object]]:
+        calls["actual"] = (supplied, kwargs)
+        return actual_f3, identity
+
+    def fake_ablation(
+        output_root: Path, **kwargs: object,
+    ) -> tuple[dict[str, object], dict[str, object]]:
+        calls["ablation"] = (output_root, kwargs)
+        return {"status": "PASS_STABLE"}, signature
+
+    monkeypatch.setattr(composer, "_load_strict_actual_c6_f3", fake_actual)
+    monkeypatch.setattr(
+        composer, "_load_strict_persisted_c6_ablation", fake_ablation
+    )
+
+    current = closeout._reconcile_strict_c6_task7_artifact_hashes(
+        root=tmp_path,
+        artifact_root=tmp_path / "reports/artifacts",
+        c6_output_root=tmp_path / "reports/artifacts/gbdt_v9_c6_mos",
+        authorization=authorization,
+        descriptive_ablation={"status": "PASS_STABLE"},
+        signed_task7_c6_evidence=signed,
+    )
+
+    assert current == expected
+    assert calls["actual"][1]["root"] == tmp_path
+    assert calls["ablation"][1]["parent_f3"] is parent_f3
+    assert calls["ablation"][1]["primary_f3"] is actual_f3
+
+    mismatched = dict(signed)
+    mismatched[mismatched_field] = "f" * 64
+    with pytest.raises(ValueError, match=mismatched_field):
+        closeout._reconcile_strict_c6_task7_artifact_hashes(
+            root=tmp_path,
+            artifact_root=tmp_path / "reports/artifacts",
+            c6_output_root=tmp_path / "reports/artifacts/gbdt_v9_c6_mos",
+            authorization=authorization,
+            descriptive_ablation={"status": "PASS_STABLE"},
+            signed_task7_c6_evidence=mismatched,
+        )
+
+
 def test_c6_mos_artifact_tree_rejects_extra_directory_or_file(
     tmp_path: Path,
 ) -> None:
