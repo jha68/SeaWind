@@ -16,10 +16,16 @@ import numpy as np
 import pandas as pd
 
 from external_features_gbdt_v6 import join_external_blocks
-from audit_gbdt_v9_sources import operational_cutoff
+from audit_gbdt_v9_sources import (
+    _OPEN_METEO as TASK2_OPEN_METEO,
+    _PROVIDER_TOKEN as TASK2_PROVIDER_TOKEN,
+    _later_issue_fallback_mask as task2_later_issue_fallback_mask,
+    operational_cutoff,
+)
 from features_gbdt_v2 import BaseFeatureFrames, FeatureBundle, TARGET_COLS
 from features_gbdt_v7 import feature_schema_hash
 from gbdt_v9 import V9Candidate, canonical_sha256
+from validation_gbdt_v3 import canonical_sha256 as schema_canonical_sha256
 
 
 FORECAST_TIME_COLUMN = "forecast_kst_dtm"
@@ -163,15 +169,50 @@ def _base_keys(bundle: FeatureBundle, split: str) -> pd.DataFrame:
     return frame.loc[:, [FORECAST_TIME_COLUMN]].copy(deep=True)
 
 
-def _kst_timestamps(values: pd.Series, *, label: str) -> pd.Series:
+def _kst_timestamps(
+    values: pd.Series, *, label: str, allow_missing: bool = False
+) -> pd.Series:
     parsed = pd.to_datetime(values, errors="coerce", format="mixed")
-    if parsed.isna().any():
+    supplied = values.notna() & values.astype(str).str.strip().ne("")
+    if (supplied & parsed.isna()).any() or (not allow_missing and parsed.isna().any()):
         raise ValueError(f"{label} contains invalid point-in-time metadata")
     if isinstance(parsed.dtype, pd.DatetimeTZDtype):
         return parsed.dt.tz_convert("Asia/Seoul")
     return parsed.dt.tz_localize(
         "Asia/Seoul", ambiguous="raise", nonexistent="raise"
     )
+
+
+def _validate_source_provenance(
+    source_frame: pd.DataFrame,
+    feature_columns: Sequence[str],
+    *,
+    block_id: str,
+    target: str,
+) -> None:
+    projected = {FORECAST_TIME_COLUMN, *map(str, feature_columns)}
+    for column in source_frame.columns:
+        name = str(column)
+        normalized = re.sub(r"[^a-z0-9]+", "_", name.strip().lower()).strip("_")
+        if TASK2_OPEN_METEO.search(name):
+            raise ValueError(f"{block_id}/{target} contains forbidden Open-Meteo provenance")
+        if name not in projected and TASK2_PROVIDER_TOKEN.search(normalized):
+            raise ValueError(
+                f"{block_id}/{target} contains forbidden provenance name/path: {name}"
+            )
+        if not (
+            pd.api.types.is_object_dtype(source_frame[column].dtype)
+            or pd.api.types.is_string_dtype(source_frame[column].dtype)
+        ):
+            continue
+        values = source_frame[column].fillna("").astype(str)
+        if values.str.contains(TASK2_OPEN_METEO).any():
+            raise ValueError(f"{block_id}/{target} contains forbidden Open-Meteo provenance")
+        if name not in projected and values.str.contains(
+            r"(?i)(?:https?|s3|gs)://|(?:^|\s)/[^\s]+|(?:^|\s)[a-z]:\\",
+            regex=True,
+        ).any():
+            raise ValueError(f"{block_id}/{target} contains forbidden provenance URL/path")
 
 
 def _validate_source_selection_metadata(
@@ -181,48 +222,26 @@ def _validate_source_selection_metadata(
     block_id: str,
     target: str,
 ) -> None:
-    for column in source_frame.columns:
-        normalized = re.sub(
-            r"[^a-z0-9]+", "_", str(column).strip().lower()
-        ).strip("_")
-        tokens = set(normalized.split("_"))
-        if not {"later", "issue"}.issubset(tokens) or not tokens.intersection(
-            {"fallback", "substitution"}
-        ):
-            continue
-        values = (
-            source_frame[column]
-            .fillna("")
-            .astype(str)
-            .str.strip()
-            .str.lower()
-            .str.replace(r"[^a-z0-9]+", "_", regex=True)
-            .str.strip("_")
+    active = source_frame.loc[:, list(feature_columns)].notna().any(axis=1)
+    if task2_later_issue_fallback_mask(source_frame).any():
+        raise ValueError(
+            f"{block_id}/{target} contains forbidden later issue fallback/substitution"
         )
-        if values.isin(
-            {
-                "1",
-                "1_0",
-                "true",
-                "yes",
-                "y",
-                "on",
-                "later_issue_fallback",
-                "later_issue_substitution",
-            }
-        ).any():
-            raise ValueError(
-                f"{block_id}/{target} contains forbidden later issue fallback/substitution"
-            )
+    _validate_source_provenance(
+        source_frame, feature_columns, block_id=block_id, target=target
+    )
     availability_columns = [
         str(column)
         for column in source_frame.columns
-        if (
-            "source_available" in str(column).lower()
-            or "data_available" in str(column).lower()
-            or str(column).lower() == "availability_kst_dtm"
+        if re.sub(r"[^a-z0-9]+", "_", str(column).strip().lower()).strip("_").endswith(
+            (
+                "availability_kst_dtm",
+                "source_available_kst_dtm",
+                "data_available_kst_dtm",
+                "observation_available_kst_dtm",
+                "nwp_available_kst_dtm",
+            )
         )
-        and "hours_before" not in str(column).lower()
     ]
     issue_columns = [
         str(column)
@@ -230,18 +249,13 @@ def _validate_source_selection_metadata(
         if "selected_issue_kst_dtm" in str(column).lower()
         and "earliest" not in str(column).lower()
     ]
-    evidence_columns = availability_columns or issue_columns
+    evidence_columns = [*issue_columns, *availability_columns]
     if not evidence_columns:
+        if not active.any():
+            return
         raise ValueError(
             f"{block_id}/{target} source frame lacks cutoff/issue selection evidence"
         )
-    evidence = pd.concat(
-        [
-            _kst_timestamps(source_frame[column], label=f"{block_id}/{column}")
-            for column in evidence_columns
-        ],
-        axis=1,
-    ).max(axis=1)
     targets = _kst_timestamps(
         source_frame[FORECAST_TIME_COLUMN],
         label=f"{block_id}/{FORECAST_TIME_COLUMN}",
@@ -250,11 +264,35 @@ def _validate_source_selection_metadata(
         [operational_cutoff(value) for value in targets],
         index=source_frame.index,
     )
-    active = source_frame.loc[:, list(feature_columns)].notna().any(axis=1)
-    if (active & ~evidence.lt(cutoffs)).any():
-        raise ValueError(
-            f"{block_id}/{target} source availability must be strictly before cutoff"
+    for column in evidence_columns:
+        evidence = _kst_timestamps(
+            source_frame[column], label=f"{block_id}/{column}", allow_missing=True
         )
+        if (active & (evidence.isna() | ~evidence.lt(cutoffs))).any():
+            raise ValueError(
+                f"{block_id}/{target} source issue/availability must be strictly before cutoff"
+            )
+
+
+def _validate_atomic_native_parity(bundle: FeatureBundle, target: str) -> None:
+    if target not in TARGET_COLS:
+        raise ValueError(f"unknown target: {target}")
+    for split, native, keys in (
+        ("train", bundle.x_train[target], bundle.base.train_df),
+        ("test", bundle.x_test[target], bundle.base.test_df),
+    ):
+        if FORECAST_TIME_COLUMN not in keys:
+            raise ValueError(f"base {split} frame lacks {FORECAST_TIME_COLUMN}")
+        if len(native) != len(keys):
+            raise ValueError(f"{target} native {split} row parity mismatch")
+        if not native.index.equals(keys.index):
+            raise ValueError(f"{target} native {split} ordered key/index parity mismatch")
+    if list(bundle.x_train[target].columns) != list(bundle.x_test[target].columns):
+        raise ValueError(f"{target} native train/test schema mismatch")
+    if bundle.x_train[target].dtypes.astype(str).tolist() != bundle.x_test[
+        target
+    ].dtypes.astype(str).tolist():
+        raise ValueError(f"{target} native train/test dtype parity mismatch")
 
 
 def _joined_source_projection(
@@ -535,6 +573,7 @@ def build_kma_compact(
     target: str,
     manifest: Mapping[str, Any] | Path,
 ) -> V9FeatureBlock:
+    _validate_atomic_native_parity(base_bundle, target)
     payload = _validate_source_manifest(manifest)
     entries = _entries_for(payload, "kma_compact", target)
     train_raw, test_raw, lineage, joins = _joined_source_projection(
@@ -595,11 +634,25 @@ def _add_gefs_derived(
             native_u,
             native_v,
             ratio=True,
-            cross=True,
+            cross=False,
         )
         for column, values in derived.items():
             out[column] = values
             lineage[column] = frozenset({"gefs", source})
+    kma_u = _numeric(native, "kma_east_wind_component")
+    kma_v = _numeric(native, "kma_north_wind_component")
+    kma_comparisons = _comparison_features(
+        "v9_gefs_kma_10m",
+        *vectors["10"],
+        kma_u,
+        kma_v,
+        ratio=False,
+        cross=False,
+    )
+    kma_comparisons.pop("v9_gefs_kma_10m_direction_alignment")
+    for column, values in kma_comparisons.items():
+        out[column] = values
+        lineage[column] = frozenset({"gefs", "kma_safe"})
     return out, lineage
 
 
@@ -609,6 +662,7 @@ def build_gefs_compact(
     target: str,
     manifest: Mapping[str, Any] | Path,
 ) -> V9FeatureBlock:
+    _validate_atomic_native_parity(base_bundle, target)
     payload = _validate_source_manifest(manifest)
     entries = _entries_for(payload, "gefs", target)
     train_raw, test_raw, lineage, joins = _joined_source_projection(
@@ -694,6 +748,7 @@ def build_ecmwf_det_compact(
 ) -> V9FeatureBlock:
     if target != "kpx_group_3":
         raise ValueError("ECMWF deterministic compact is G3-only (kpx_group_3)")
+    _validate_atomic_native_parity(base_bundle, target)
     payload = _validate_source_manifest(manifest)
     entries = _entries_for(payload, "ecmwf_det", target)
     train_raw, test_raw, lineage, joins = _joined_source_projection(
@@ -720,6 +775,7 @@ def build_ecmwf_det_compact(
 
 def _native_pair(native_frame: Any, target: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     if isinstance(native_frame, FeatureBundle):
+        _validate_atomic_native_parity(native_frame, target)
         return native_frame.x_train[target], native_frame.x_test[target]
     if isinstance(native_frame, Mapping):
         train = native_frame.get("train")
@@ -731,6 +787,36 @@ def _native_pair(native_frame: Any, target: str) -> tuple[pd.DataFrame, pd.DataF
         if isinstance(train, pd.DataFrame) and isinstance(test, pd.DataFrame):
             return train, test
     raise TypeError("native_frame must provide train and test feature frames")
+
+
+def _validate_interaction_parity(
+    train_native: pd.DataFrame,
+    test_native: pd.DataFrame,
+    source_blocks: Mapping[str, V9FeatureBlock],
+    *,
+    target: str,
+) -> None:
+    if list(train_native.columns) != list(test_native.columns):
+        raise ValueError(f"{target} interaction native train/test schema mismatch")
+    if train_native.dtypes.astype(str).tolist() != test_native.dtypes.astype(str).tolist():
+        raise ValueError(f"{target} interaction native train/test dtype parity mismatch")
+    for block_id, block in source_blocks.items():
+        if not isinstance(block, V9FeatureBlock):
+            raise TypeError(f"interaction source block is invalid: {block_id}")
+        if list(block.train.columns) != list(block.test.columns):
+            raise ValueError(f"{target}/{block_id} interaction block schema mismatch")
+        if block.train.dtypes.astype(str).tolist() != block.test.dtypes.astype(str).tolist():
+            raise ValueError(f"{target}/{block_id} interaction block dtype parity mismatch")
+        for split, native, external in (
+            ("train", train_native, block.train),
+            ("test", test_native, block.test),
+        ):
+            if len(native) != len(external):
+                raise ValueError(f"{target}/{block_id} {split} row parity mismatch")
+            if not native.index.equals(external.index):
+                raise ValueError(
+                    f"{target}/{block_id} {split} ordered key/index parity mismatch"
+                )
 
 
 def _interaction_sources(
@@ -797,32 +883,45 @@ def _interaction_frame(
         np.radians(consensus_direction)
     )
     direction_agreement = pd.Series(0.0, index=native.index, dtype="float64")
+    direction_valid_count = pd.Series(0.0, index=native.index, dtype="float64")
     for name in source_names:
         difference = _direction_difference(*vectors[name], consensus_u, consensus_v)
-        direction_agreement = direction_agreement.add(
-            difference.le(30.0).where(difference.notna()).astype("float64"),
-            fill_value=0.0,
-        )
+        valid = difference.notna()
+        direction_agreement += difference.le(30.0).astype("float64").where(valid, 0.0)
+        direction_valid_count += valid.astype("float64")
         result[f"v9_interaction_{name}_distance_to_consensus"] = _speed(
             vectors[name][0] - consensus_u, vectors[name][1] - consensus_v
         )
-    result["v9_interaction_direction_agreement_count"] = direction_agreement
+    result["v9_interaction_direction_agreement_count"] = direction_agreement.mask(
+        direction_valid_count.eq(0.0)
+    )
     speed_agreement = pd.Series(0.0, index=native.index, dtype="float64")
     vector_agreement = pd.Series(0.0, index=native.index, dtype="float64")
+    speed_valid_count = pd.Series(0.0, index=native.index, dtype="float64")
+    vector_valid_count = pd.Series(0.0, index=native.index, dtype="float64")
     for left_index, left_name in enumerate(source_names):
         for right_name in source_names[left_index + 1 :]:
             left_u, left_v = vectors[left_name]
             right_u, right_v = vectors[right_name]
-            speed_agreement += (
-                (_speed(left_u, left_v) - _speed(right_u, right_v)).abs()
-                <= SPEED_AGREEMENT_THRESHOLD_MPS
-            ).astype("float64")
-            vector_agreement += (
-                _speed(left_u - right_u, left_v - right_v)
-                <= VECTOR_AGREEMENT_THRESHOLD_MPS
-            ).astype("float64")
-    result["v9_interaction_speed_agreement_pair_count"] = speed_agreement
-    result["v9_interaction_vector_agreement_pair_count"] = vector_agreement
+            left_speed = _speed(left_u, left_v)
+            right_speed = _speed(right_u, right_v)
+            speed_valid = left_speed.notna() & right_speed.notna()
+            vector_distance = _speed(left_u - right_u, left_v - right_v)
+            vector_valid = vector_distance.notna()
+            speed_agreement += (left_speed - right_speed).abs().le(
+                SPEED_AGREEMENT_THRESHOLD_MPS
+            ).astype("float64").where(speed_valid, 0.0)
+            vector_agreement += vector_distance.le(
+                VECTOR_AGREEMENT_THRESHOLD_MPS
+            ).astype("float64").where(vector_valid, 0.0)
+            speed_valid_count += speed_valid.astype("float64")
+            vector_valid_count += vector_valid.astype("float64")
+    result["v9_interaction_speed_agreement_pair_count"] = speed_agreement.mask(
+        speed_valid_count.eq(0.0)
+    )
+    result["v9_interaction_vector_agreement_pair_count"] = vector_agreement.mask(
+        vector_valid_count.eq(0.0)
+    )
     token = f"g{TARGET_COLS.index(target) + 1}"
     for level in ("925", "850"):
         vertical_speeds = [
@@ -842,9 +941,10 @@ def _interaction_frame(
         result[f"v9_interaction_vertical_{level}_speed_mean"] = vertical.mean(
             axis=1, skipna=True
         )
-        result[f"v9_interaction_vertical_{level}_speed_range"] = vertical.max(
-            axis=1, skipna=True
-        ) - vertical.min(axis=1, skipna=True)
+        if target == "kpx_group_3":
+            result[f"v9_interaction_vertical_{level}_speed_range"] = vertical.max(
+                axis=1, skipna=True
+            ) - vertical.min(axis=1, skipna=True)
     capacity_factor = np.clip(
         (consensus_speed / CAPACITY_FACTOR_RATED_SPEED_MPS) ** 3, 0.0, 1.0
     )
@@ -875,6 +975,9 @@ def build_multisource_interactions(
 ) -> V9FeatureBlock:
     payload = _validate_source_manifest(manifest)
     train_native, test_native = _native_pair(native_frame, target)
+    _validate_interaction_parity(
+        train_native, test_native, source_blocks, target=target
+    )
     train = _interaction_frame(train_native, source_blocks, target, "train")
     test = _interaction_frame(test_native, source_blocks, target, "test")
     eligible = {"gfs", "ldaps", "kma_safe", "gefs"}
@@ -970,28 +1073,27 @@ def _native_lineage(column: str) -> frozenset[str]:
 def _append_block(
     bundle: FeatureBundle, target: str, block: V9FeatureBlock
 ) -> FeatureBundle:
-    x_train = {name: frame.copy(deep=True) for name, frame in bundle.x_train.items()}
-    x_test = {name: frame.copy(deep=True) for name, frame in bundle.x_test.items()}
     for split, native, external in (
-        ("train", x_train[target], block.train),
-        ("test", x_test[target], block.test),
+        ("train", bundle.x_train[target], block.train),
+        ("test", bundle.x_test[target], block.test),
     ):
         if len(native) != len(external):
             raise ValueError(f"{target} {split} block row parity mismatch")
         if not native.index.equals(external.index):
             raise ValueError(f"{target} {split} block index parity mismatch")
-    collisions = sorted(set(block.train.columns).intersection(x_train[target].columns))
+    collisions = sorted(
+        set(block.train.columns).intersection(bundle.x_train[target].columns)
+    )
     if collisions:
         raise ValueError(f"V9 feature collision for {target}: {collisions[:8]}")
-    x_train[target] = pd.concat([x_train[target], block.train.copy(deep=True)], axis=1)
-    x_test[target] = pd.concat([x_test[target], block.test.copy(deep=True)], axis=1)
-    return FeatureBundle(
-        base=bundle.base,
-        x_train=x_train,
-        x_test=x_test,
-        feature_columns={name: list(frame.columns) for name, frame in x_train.items()},
-        audit=copy.deepcopy(bundle.audit),
+    bundle.x_train[target] = pd.concat(
+        [bundle.x_train[target], block.train.copy(deep=True)], axis=1
     )
+    bundle.x_test[target] = pd.concat(
+        [bundle.x_test[target], block.test.copy(deep=True)], axis=1
+    )
+    bundle.feature_columns[target] = list(bundle.x_train[target].columns)
+    return bundle
 
 
 def build_v9_bundle(
@@ -1191,6 +1293,12 @@ def _derived_feature_contract() -> dict[str, Any]:
             "speed": SPEED_AGREEMENT_THRESHOLD_MPS,
             "vector": VECTOR_AGREEMENT_THRESHOLD_MPS,
         },
+        "agreement_missing_semantics": {"zero_valid_pairs": "NaN"},
+        "gefs_kma_10m_disagreement": [
+            "speed_difference",
+            "vector_distance",
+            "direction_difference",
+        ],
         "capacity_factor_proxy": {
             "formula": "clip((source_10m_speed_mean_mps / rated_speed_mps)^3, 0, 1)",
             "rated_speed_mps": CAPACITY_FACTOR_RATED_SPEED_MPS,
@@ -1204,12 +1312,99 @@ def _derived_feature_contract() -> dict[str, Any]:
     }
 
 
-def materialize_v9_candidate_target_schema(
-    final_schema: Mapping[str, Any] | Path,
-    candidate_id: str,
+def _schema_hash_from_materialized(features: Sequence[Mapping[str, Any]]) -> str:
+    return schema_canonical_sha256(
+        [
+            {
+                "feature": str(feature["feature"]),
+                "dtype": str(feature["dtype"]),
+                "source_lineage": list(map(str, feature["source_lineage"])),
+            }
+            for feature in features
+        ]
+    )
+
+
+def _materialize_schema_target(
+    payload: Mapping[str, Any],
+    candidate: Mapping[str, Any],
     target: str,
-) -> list[dict[str, Any]]:
-    payload = _manifest_payload(final_schema)
+) -> tuple[list[dict[str, Any]], tuple[str, ...], frozenset[str]]:
+    candidate_id = str(candidate["candidate_id"])
+    target_schema = candidate["targets"][target]
+    if type(target_schema) is not dict or set(target_schema) != {
+        "feature_count",
+        "schema_hash",
+        "materialized_schema_sha256",
+        "segments",
+    }:
+        raise ValueError(f"final schema target shape mismatch: {candidate_id}/{target}")
+    references = target_schema.get("segments")
+    if type(references) is not list or not references:
+        raise ValueError(f"final schema segments are missing: {candidate_id}/{target}")
+    definitions = payload["schema_definitions"]
+    materialized: list[dict[str, Any]] = []
+    segment_blocks: list[str] = []
+    referenced: set[str] = set()
+    for reference in references:
+        if type(reference) is not dict or tuple(reference) != (
+            "definition_id",
+            "start_position",
+        ):
+            raise ValueError("final schema segment reference shape mismatch")
+        if type(reference["start_position"]) is not int or reference[
+            "start_position"
+        ] != len(materialized):
+            raise ValueError("final schema segment start position is not cumulative")
+        definition_id = str(reference["definition_id"])
+        definition = definitions.get(definition_id)
+        if not isinstance(definition, Mapping):
+            raise ValueError(f"final schema definition is missing: {definition_id}")
+        features = definition["features"]
+        block_ids = tuple(dict.fromkeys(str(feature["block_id"]) for feature in features))
+        if len(block_ids) != 1:
+            raise ValueError(f"final schema definition crosses block boundaries: {definition_id}")
+        segment_blocks.append(block_ids[0])
+        referenced.add(definition_id)
+        for feature in features:
+            materialized.append(
+                {
+                    "position": len(materialized),
+                    "feature": str(feature["feature"]),
+                    "dtype": str(feature["dtype"]),
+                    "source_lineage": list(map(str, feature["source_lineage"])),
+                    "block_id": str(feature["block_id"]),
+                }
+            )
+    if len(materialized) != target_schema.get("feature_count"):
+        raise ValueError(f"final schema reconstructed count mismatch: {candidate_id}/{target}")
+    if canonical_sha256({"features": materialized}) != target_schema.get(
+        "materialized_schema_sha256"
+    ):
+        raise ValueError(f"final schema reconstructed hash mismatch: {candidate_id}/{target}")
+    if _schema_hash_from_materialized(materialized) != target_schema.get("schema_hash"):
+        raise ValueError(f"final schema feature/lineage hash mismatch: {candidate_id}/{target}")
+    return materialized, tuple(segment_blocks), frozenset(referenced)
+
+
+def _validate_final_schema_payload(
+    payload: Mapping[str, Any],
+) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    if set(payload) != {
+        "version",
+        "manifest_kind",
+        "gate_state",
+        "source_allowlist_manifest_sha256",
+        "candidate_catalog_scope",
+        "ordering",
+        "storage",
+        "derived_feature_contract",
+        "schema_definitions",
+        "candidates",
+        "mos",
+        "config_sha256",
+    }:
+        raise ValueError("final candidate schema header shape mismatch")
     if payload.get("manifest_kind") != "FINAL_CANDIDATE_SCHEMA":
         raise ValueError("final candidate schema manifest kind mismatch")
     if payload.get("config_sha256") != canonical_sha256(payload):
@@ -1228,53 +1423,30 @@ def materialize_v9_candidate_target_schema(
         raise ValueError("final candidate schema storage contract mismatch")
     if payload.get("derived_feature_contract") != _derived_feature_contract():
         raise ValueError("final candidate schema derived feature contract mismatch")
+    if payload.get("mos") != {
+        "state": "DEFERRED_CONDITIONAL_C6",
+        "contract_columns": list(MOS_COLUMNS),
+    }:
+        raise ValueError("final candidate schema MOS deferred contract mismatch")
+
     definitions = payload.get("schema_definitions")
-    if not isinstance(definitions, Mapping):
+    if type(definitions) is not dict or not definitions:
         raise ValueError("final candidate schema lacks factorized definitions")
-    candidates = payload.get("candidates")
-    if type(candidates) is not list:
-        raise ValueError("final candidate schema lacks candidate entries")
-    if [candidate.get("candidate_id") for candidate in candidates] != list(
-        CORE_CANDIDATE_IDS
-    ):
-        raise ValueError("final candidate schema catalog candidate order mismatch")
-    if [candidate.get("run_id") for candidate in candidates] != list(CORE_RUN_IDS):
-        raise ValueError("final candidate schema catalog run ID mismatch")
-    matched = [
-        candidate
-        for candidate in candidates
-        if candidate.get("candidate_id") == str(candidate_id)
-    ]
-    if len(matched) != 1:
-        raise ValueError(f"final schema candidate must exist exactly once: {candidate_id}")
-    if target not in TARGET_COLS:
-        raise ValueError(f"unknown target: {target}")
-    target_schema = matched[0].get("targets", {}).get(target)
-    if set(matched[0].get("targets", {})) != set(TARGET_COLS):
-        raise ValueError(f"final schema target scope mismatch: {candidate_id}")
-    if not isinstance(target_schema, Mapping):
-        raise ValueError(f"final schema target is missing: {candidate_id}/{target}")
-    references = target_schema.get("segments")
-    if type(references) is not list or not references:
-        raise ValueError(f"final schema segments are missing: {candidate_id}/{target}")
-    materialized: list[dict[str, Any]] = []
-    for reference in references:
-        if type(reference) is not dict or tuple(reference) != (
-            "definition_id",
-            "start_position",
-        ):
-            raise ValueError("final schema segment reference shape mismatch")
-        if int(reference["start_position"]) != len(materialized):
-            raise ValueError("final schema segment start position is not cumulative")
-        definition_id = str(reference["definition_id"])
-        definition = definitions.get(definition_id)
-        if not isinstance(definition, Mapping):
-            raise ValueError(f"final schema definition is missing: {definition_id}")
+    for definition_id, definition in definitions.items():
+        if type(definition) is not dict or set(definition) != {
+            "feature_count",
+            "schema_sha256",
+            "features",
+        }:
+            raise ValueError(f"final schema definition shape mismatch: {definition_id}")
         features = definition.get("features")
-        if type(features) is not list or len(features) != definition.get("feature_count"):
+        if type(features) is not list or not features or len(features) != definition.get(
+            "feature_count"
+        ):
             raise ValueError(f"final schema definition count mismatch: {definition_id}")
         if definition.get("schema_sha256") != _definition_hash(features):
             raise ValueError(f"final schema definition hash mismatch: {definition_id}")
+        names: list[str] = []
         for feature in features:
             if type(feature) is not dict or tuple(feature) != (
                 "feature",
@@ -1283,29 +1455,106 @@ def materialize_v9_candidate_target_schema(
                 "block_id",
             ):
                 raise ValueError(f"final schema definition feature shape mismatch: {definition_id}")
-            materialized.append(
-                {
-                    "position": len(materialized),
-                    "feature": str(feature["feature"]),
-                    "dtype": str(feature["dtype"]),
-                    "source_lineage": list(map(str, feature["source_lineage"])),
-                    "block_id": str(feature["block_id"]),
-                }
+            if type(feature["source_lineage"]) is not list or not feature[
+                "source_lineage"
+            ]:
+                raise ValueError(f"final schema definition lineage mismatch: {definition_id}")
+            names.append(str(feature["feature"]))
+        if len(names) != len(set(names)):
+            raise ValueError(f"final schema definition has duplicate features: {definition_id}")
+
+    candidates = payload.get("candidates")
+    if type(candidates) is not list or len(candidates) != len(CORE_CANDIDATE_IDS):
+        raise ValueError("final candidate schema lacks complete C0-C5 entries")
+    if any(type(candidate) is not dict for candidate in candidates):
+        raise ValueError("final candidate schema candidate shape mismatch")
+    if [candidate.get("candidate_id") for candidate in candidates] != list(
+        CORE_CANDIDATE_IDS
+    ):
+        raise ValueError("final candidate schema catalog candidate order mismatch")
+    if [candidate.get("run_id") for candidate in candidates] != list(CORE_RUN_IDS):
+        raise ValueError("final candidate schema catalog run ID mismatch")
+
+    materialized_by_candidate: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    used_definitions: set[str] = set()
+    for candidate in candidates:
+        candidate_id = str(candidate["candidate_id"])
+        if set(candidate) != {"candidate_id", "run_id", "targets"}:
+            raise ValueError(f"final schema candidate shape mismatch: {candidate_id}")
+        targets = candidate.get("targets")
+        if type(targets) is not dict or tuple(targets) != tuple(TARGET_COLS):
+            raise ValueError(f"final schema target scope is incomplete: {candidate_id}")
+        materialized_by_candidate[candidate_id] = {}
+        for target in TARGET_COLS:
+            materialized, segment_blocks, referenced = _materialize_schema_target(
+                payload, candidate, target
             )
-    if len(materialized) != target_schema.get("feature_count"):
-        raise ValueError(f"final schema reconstructed count mismatch: {candidate_id}/{target}")
-    materialized_hash = canonical_sha256({"features": materialized})
-    if materialized_hash != target_schema.get("materialized_schema_sha256"):
-        raise ValueError(f"final schema reconstructed hash mismatch: {candidate_id}/{target}")
-    block_sequence = tuple(
-        dict.fromkeys(str(feature["block_id"]) for feature in materialized)
-    )
-    expected_sequence = ("native", *EXPECTED_TARGET_BLOCKS[str(candidate_id)][target])
-    if block_sequence != expected_sequence:
-        raise ValueError(
-            f"final schema reconstructed block sequence mismatch: {candidate_id}/{target}"
-        )
-    return materialized
+            expected_blocks = ("native", *EXPECTED_TARGET_BLOCKS[candidate_id][target])
+            if segment_blocks != expected_blocks:
+                raise ValueError(
+                    f"final schema reconstructed block sequence mismatch: {candidate_id}/{target}"
+                )
+            materialized_by_candidate[candidate_id][target] = materialized
+            used_definitions.update(referenced)
+    if used_definitions != set(definitions):
+        raise ValueError("final schema definitions and references are not exact")
+
+    for target in TARGET_COLS:
+        if materialized_by_candidate["C0"][target] != materialized_by_candidate["C1"][target]:
+            raise ValueError(f"final schema C0/C1 native mismatch: {target}")
+        native = materialized_by_candidate["C0"][target]
+        if materialized_by_candidate["C2"][target][: len(native)] != native:
+            raise ValueError(f"final schema C2 native prefix mismatch: {target}")
+        for smaller, larger in (("C2", "C3"), ("C3", "C4"), ("C4", "C5")):
+            prefix = materialized_by_candidate[smaller][target]
+            if materialized_by_candidate[larger][target][: len(prefix)] != prefix:
+                raise ValueError(
+                    f"final schema {smaller}->{larger} is not cumulative: {target}"
+                )
+    return materialized_by_candidate
+
+
+def materialize_v9_candidate_target_schema(
+    final_schema: Mapping[str, Any] | Path,
+    candidate_id: str,
+    target: str,
+) -> list[dict[str, Any]]:
+    payload = _manifest_payload(final_schema)
+    if candidate_id not in CORE_CANDIDATE_IDS:
+        raise ValueError(f"final schema candidate must exist exactly once: {candidate_id}")
+    if target not in TARGET_COLS:
+        raise ValueError(f"unknown target: {target}")
+    validated = _validate_final_schema_payload(payload)
+    return copy.deepcopy(validated[str(candidate_id)][target])
+
+
+def _expected_writer_membership(
+    by_id: Mapping[str, FeatureBundle], candidate_id: str, target: str
+) -> tuple[dict[str, str], dict[str, int]]:
+    native = list(by_id["C0"].feature_columns[target])
+    c2 = list(by_id["C2"].feature_columns[target])
+    c3 = list(by_id["C3"].feature_columns[target])
+    c4 = list(by_id["C4"].feature_columns[target])
+    c5 = list(by_id["C5"].feature_columns[target])
+    segments = {
+        "native": native,
+        "kma_compact": c2[len(native) :],
+        "gefs": c3[len(c2) :],
+        "ecmwf_det": c4[len(c3) :],
+        "interaction": c5[len(c4) :],
+    }
+    expected_columns: list[str] = []
+    expected_membership: dict[str, str] = {}
+    expected_counts: dict[str, int] = {}
+    for block_id in ("native", *EXPECTED_TARGET_BLOCKS[candidate_id][target]):
+        block_columns = segments[block_id]
+        expected_counts[block_id] = len(block_columns)
+        for column in block_columns:
+            expected_columns.append(column)
+            expected_membership[column] = block_id
+    if expected_columns != list(by_id[candidate_id].feature_columns[target]):
+        raise ValueError(f"{candidate_id}/{target} block boundary reconstruction mismatch")
+    return expected_membership, expected_counts
 
 
 def write_v9_final_feature_schema(
@@ -1341,6 +1590,13 @@ def write_v9_final_feature_schema(
             membership = audit["block_membership"][target]
             if list(lineage_payload) != expected_columns or list(membership) != expected_columns:
                 raise ValueError(f"{candidate_id}/{target} schema mutation or audit drift")
+            expected_membership, expected_counts = _expected_writer_membership(
+                by_id, candidate_id, target
+            )
+            if dict(membership) != expected_membership:
+                raise ValueError(f"{candidate_id}/{target} block membership boundary mismatch")
+            if audit.get("block_counts", {}).get(target) != expected_counts:
+                raise ValueError(f"{candidate_id}/{target} block count boundary mismatch")
             lineage = {
                 column: frozenset(map(str, lineage_payload[column]))
                 for column in expected_columns
@@ -1424,6 +1680,7 @@ def write_v9_final_feature_schema(
         },
     }
     payload["config_sha256"] = canonical_sha256(payload)
+    _validate_final_schema_payload(payload)
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
     encoded = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=False) + "\n"

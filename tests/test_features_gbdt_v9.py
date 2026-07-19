@@ -126,7 +126,6 @@ def _source_frame(manifest: dict[str, Any], block_id: str) -> pd.DataFrame:
         elif column.endswith("_selected_variable_count"):
             frame[column] = pd.Series([4.0, 8.0, 4.0], dtype="float64")
     frame[f"{block_id}_selected_issue_kst_dtm"] = pd.Timestamp("2023-01-19 03:00:00")
-    frame[f"{block_id}_provider_path"] = "/forbidden/provider/object"
     return frame
 
 
@@ -297,12 +296,76 @@ def test_atomic_builder_rejects_noncausal_source_selection_metadata(
         )
 
 
+def test_atomic_builder_rejects_normalized_later_issue_state_and_checks_all_timestamps(
+    features, manifest: dict[str, Any]
+) -> None:
+    state_source = _source_frames(manifest)["kma_compact"]
+    state_source["selection_state"] = "Later issue substitution"
+    with pytest.raises(ValueError, match="later issue fallback|substitution"):
+        features.build_kma_compact(
+            _base_bundle(), state_source, "kpx_group_1", manifest
+        )
+
+    hidden_issue = _source_frames(manifest)["kma_compact"]
+    hidden_issue["source_available_flag"] = 1
+    hidden_issue["availability_kst_dtm"] = pd.Timestamp("2023-01-19 03:30:00")
+    hidden_issue["kma_compact_selected_issue_kst_dtm"] = pd.Timestamp(
+        "2023-01-19 14:00:00"
+    )
+    with pytest.raises(ValueError, match="strictly before.*cutoff|at or after.*cutoff"):
+        features.build_kma_compact(
+            _base_bundle(), hidden_issue, "kpx_group_1", manifest
+        )
+
+
+def test_atomic_builder_allows_missing_cutoff_evidence_for_fully_unavailable_rows(
+    features, manifest: dict[str, Any]
+) -> None:
+    source = _source_frames(manifest)["kma_compact"]
+    raw = _manifest_features(manifest, "kma_compact", "kpx_group_1")
+    source.loc[0, raw] = np.nan
+    source.loc[0, "kma_compact_selected_issue_kst_dtm"] = pd.NaT
+    block = features.build_kma_compact(
+        _base_bundle(), source, "kpx_group_1", manifest
+    )
+    assert block.train.loc[0, raw].isna().all()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("provider_path", "/tmp/forbidden/kma.parquet"),
+        ("selection_note", "https://api.open-meteo.com/v1/forecast"),
+        ("selection_note", "/tmp/forbidden/kma.parquet"),
+        ("open_meteo_source", "disabled"),
+    ],
+)
+def test_atomic_builder_rejects_forbidden_provenance_before_projection(
+    features,
+    manifest: dict[str, Any],
+    column: str,
+    value: object,
+) -> None:
+    source = _source_frames(manifest)["kma_compact"]
+    source[column] = value
+    with pytest.raises(ValueError, match="Open-Meteo|provenance|URL|path"):
+        features.build_kma_compact(
+            _base_bundle(), source, "kpx_group_1", manifest
+        )
+
+
 def test_gefs_compact_is_target_local_and_contains_spread_shear_and_disagreement(
     features, manifest: dict[str, Any]
 ) -> None:
     base = _base_bundle()
-    source = _source_frames(manifest)["gefs"]
-    block = features.build_gefs_compact(base, source, "kpx_group_2", manifest)
+    sources = _source_frames(manifest)
+    kma = features.build_kma_compact(
+        base, sources["kma_compact"], "kpx_group_2", manifest
+    )
+    augmented = _bundle_with_one_block(base, "kpx_group_2", kma)
+    block = features.build_gefs_compact(
+        augmented, sources["gefs"], "kpx_group_2", manifest
+    )
     raw = _manifest_features(manifest, "gefs", "kpx_group_2")
     derived = [
         f"v9_gefs_direction_{level}_{component}"
@@ -326,7 +389,14 @@ def test_gefs_compact_is_target_local_and_contains_spread_shear_and_disagreement
             "vector_distance",
             "direction_difference",
             "direction_alignment",
-            "direction_cross_product",
+        )
+    ]
+    derived += [
+        f"v9_gefs_kma_10m_{metric}"
+        for metric in (
+            "speed_difference",
+            "vector_distance",
+            "direction_difference",
         )
     ]
     expected = sorted(raw + derived)
@@ -336,7 +406,7 @@ def test_gefs_compact_is_target_local_and_contains_spread_shear_and_disagreement
         cap=int(manifest["frozen_caps"]["gefs"]),
         source_tokens={"gefs"},
     )
-    assert len(expected) == 47
+    assert len(expected) == 48
     assert all(not column.endswith(("_g1", "_g3")) for column in raw)
     assert {
         "gefs_geavg_gust_surface_g2",
@@ -347,6 +417,9 @@ def test_gefs_compact_is_target_local_and_contains_spread_shear_and_disagreement
     }.issubset(block.train.columns)
     assert np.isfinite(block.train.loc[0, "v9_gefs_speed_shear_850_minus_10"])
     assert np.isfinite(block.train.loc[1, "v9_gefs_gfs_10m_vector_distance"])
+    assert np.isfinite(block.train.loc[1, "v9_gefs_kma_10m_speed_difference"])
+    assert np.isfinite(block.train.loc[1, "v9_gefs_kma_10m_vector_distance"])
+    assert np.isfinite(block.train.loc[1, "v9_gefs_kma_10m_direction_difference"])
 
 
 def test_ecmwf_compact_is_g3_only_and_contains_vertical_and_source_distances(
@@ -354,8 +427,14 @@ def test_ecmwf_compact_is_g3_only_and_contains_vertical_and_source_distances(
 ) -> None:
     base = _base_bundle()
     sources = _source_frames(manifest)
-    gefs = features.build_gefs_compact(base, sources["gefs"], "kpx_group_3", manifest)
-    augmented = _bundle_with_one_block(base, "kpx_group_3", gefs)
+    kma = features.build_kma_compact(
+        base, sources["kma_compact"], "kpx_group_3", manifest
+    )
+    augmented_kma = _bundle_with_one_block(base, "kpx_group_3", kma)
+    gefs = features.build_gefs_compact(
+        augmented_kma, sources["gefs"], "kpx_group_3", manifest
+    )
+    augmented = _bundle_with_one_block(augmented_kma, "kpx_group_3", gefs)
     block = features.build_ecmwf_det_compact(
         augmented, sources["ecmwf_det"], "kpx_group_3", manifest
     )
@@ -417,6 +496,88 @@ def _bundle_with_one_block(
     )
 
 
+def test_public_atomic_builders_reject_native_base_row_index_or_dtype_drift(
+    features, manifest: dict[str, Any]
+) -> None:
+    sources = _source_frames(manifest)
+
+    for builder, target, block_id in (
+        (features.build_kma_compact, "kpx_group_1", "kma_compact"),
+        (features.build_gefs_compact, "kpx_group_2", "gefs"),
+        (features.build_ecmwf_det_compact, "kpx_group_3", "ecmwf_det"),
+    ):
+        index_drift = _base_bundle()
+        index_drift.x_train[target].index = pd.Index([10, 11])
+        with pytest.raises(ValueError, match="row.*parity|index.*parity|ordered.*key"):
+            builder(index_drift, sources[block_id], target, manifest)
+
+        dtype_drift = _base_bundle()
+        dtype_drift.x_test[target]["native_int"] = dtype_drift.x_test[target][
+            "native_int"
+        ].astype("float64")
+        with pytest.raises(ValueError, match="dtype.*parity|dtype.*mismatch"):
+            builder(dtype_drift, sources[block_id], target, manifest)
+
+
+def test_public_interaction_builder_rejects_native_or_block_index_drift(
+    features, manifest: dict[str, Any]
+) -> None:
+    base = _base_bundle()
+    sources = _source_frames(manifest)
+    kma = features.build_kma_compact(
+        base, sources["kma_compact"], "kpx_group_1", manifest
+    )
+    augmented = _bundle_with_one_block(base, "kpx_group_1", kma)
+    gefs = features.build_gefs_compact(
+        augmented, sources["gefs"], "kpx_group_1", manifest
+    )
+    blocks = {"kma_compact": kma, "gefs": gefs}
+
+    native_drift = copy.deepcopy(augmented)
+    native_drift.x_train["kpx_group_1"].index = pd.Index([10, 11])
+    with pytest.raises(ValueError, match="row.*parity|index.*parity|ordered.*key"):
+        features.build_multisource_interactions(
+            native_drift, blocks, "kpx_group_1", manifest
+        )
+
+    block_drift = dict(blocks)
+    block_drift["gefs"].train.index = pd.Index([10, 11])
+    with pytest.raises(ValueError, match="row.*parity|index.*parity|ordered.*key"):
+        features.build_multisource_interactions(
+            augmented, block_drift, "kpx_group_1", manifest
+        )
+
+
+def test_interaction_agreement_counts_preserve_all_missing_rows_as_nan(
+    features, manifest: dict[str, Any]
+) -> None:
+    base = _base_bundle()
+    for source in ("gfs", "ldaps"):
+        for component in ("10u", "10v"):
+            base.x_train["kpx_group_3"].loc[
+                0, f"{source}_heightAboveGround_10_{component}_mean"
+            ] = np.nan
+    sources = _source_frames(manifest)
+    for block_id, frame in sources.items():
+        feature_columns = sorted(
+            {
+                str(entry["feature"])
+                for entry in manifest["features"]
+                if entry["block_id"] == block_id
+            }
+        )
+        frame.loc[0, feature_columns] = np.nan
+        frame.loc[0, f"{block_id}_selected_issue_kst_dtm"] = pd.NaT
+    candidate = _catalog_candidates()["C5"]
+    built = features.build_v9_bundle(base, candidate, sources, manifest)
+    for column in (
+        "v9_interaction_direction_agreement_count",
+        "v9_interaction_speed_agreement_pair_count",
+        "v9_interaction_vector_agreement_pair_count",
+    ):
+        assert np.isnan(built.x_train["kpx_group_3"].loc[0, column])
+
+
 def test_cumulative_candidates_are_immutable_nested_and_order_invariant(
     features, manifest: dict[str, Any]
 ) -> None:
@@ -469,9 +630,15 @@ def test_cumulative_candidates_are_immutable_nested_and_order_invariant(
             else {"gefs"}
         )
         for level in ("925", "850"):
-            for stat in ("mean", "range"):
+            stats = ("mean", "range") if target == "kpx_group_3" else ("mean",)
+            for stat in stats:
                 column = f"v9_interaction_vertical_{level}_speed_{stat}"
                 assert set(built["C5"].audit["v9"]["lineage"][target][column]) == vertical_lineage
+            if target != "kpx_group_3":
+                assert (
+                    f"v9_interaction_vertical_{level}_speed_range"
+                    not in interaction_columns
+                )
     assert not any(
         column.startswith("ecmwf_") or column.startswith("v9_ecmwf_")
         for target in ("kpx_group_1", "kpx_group_2")
@@ -580,6 +747,18 @@ def test_final_schema_materializes_every_c0_c5_target_and_fails_closed(
             mutated, manifest, tmp_path / "mutated.json"
         )
 
+    bad_membership = copy.deepcopy(bundles)
+    first_native = bad_membership["C5"].feature_columns["kpx_group_1"][0]
+    bad_membership["C5"].audit["v9"]["block_membership"]["kpx_group_1"][
+        first_native
+    ] = "gefs"
+    bad_membership_path = tmp_path / "bad_membership.json"
+    with pytest.raises(ValueError, match="block membership|block boundary|audit drift"):
+        features.write_v9_final_feature_schema(
+            bad_membership, manifest, bad_membership_path
+        )
+    assert not bad_membership_path.exists()
+
     bad_mos = copy.deepcopy(manifest)
     bad_mos["deferred_blocks"]["mos"]["contract_columns"] = ["wrong"] * 6
     bad_mos["config_sha256"] = canonical_sha256(bad_mos)
@@ -619,6 +798,14 @@ def test_factorized_final_schema_reconstructs_every_candidate_target_exactly(
     assert payload["derived_feature_contract"]["capacity_factor_proxy"][
         "uses_model_predictions"
     ] is False
+    assert payload["derived_feature_contract"]["gefs_kma_10m_disagreement"] == [
+        "speed_difference",
+        "vector_distance",
+        "direction_difference",
+    ]
+    assert payload["derived_feature_contract"]["agreement_missing_semantics"] == {
+        "zero_valid_pairs": "NaN"
+    }
     for candidate_id, bundle in bundles.items():
         for target in TARGET_COLS:
             reconstructed = features.materialize_v9_candidate_target_schema(
@@ -659,3 +846,42 @@ def test_factorized_final_schema_reconstructs_every_candidate_target_exactly(
         features.materialize_v9_candidate_target_schema(
             formula_drift, "C5", "kpx_group_3"
         )
+
+    missing_unrelated_target = copy.deepcopy(payload)
+    del missing_unrelated_target["candidates"][2]["targets"]["kpx_group_1"]
+    missing_unrelated_target["config_sha256"] = canonical_sha256(
+        missing_unrelated_target
+    )
+    with pytest.raises(ValueError, match="target scope|complete|C2/kpx_group_1"):
+        features.materialize_v9_candidate_target_schema(
+            missing_unrelated_target, "C5", "kpx_group_3"
+        )
+
+    for mos_key, tampered_value in (
+        ("state", "MATERIALIZED"),
+        ("contract_columns", [*features.MOS_COLUMNS[:-1], "wrong"]),
+    ):
+        bad_final_mos = copy.deepcopy(payload)
+        bad_final_mos["mos"][mos_key] = tampered_value
+        bad_final_mos["config_sha256"] = canonical_sha256(bad_final_mos)
+        with pytest.raises(ValueError, match="MOS.*deferred|MOS.*contract|MOS schema"):
+            features.materialize_v9_candidate_target_schema(
+                bad_final_mos, "C5", "kpx_group_3"
+            )
+
+
+def test_checked_in_final_schema_loads_and_reconstructs_all_18_schemas(
+    features,
+) -> None:
+    path = ROOT / "configs" / "gbdt_v9_final_feature_schema.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["config_sha256"] == canonical_sha256(payload)
+    for candidate_id in ("C0", "C1", "C2", "C3", "C4", "C5"):
+        for target in TARGET_COLS:
+            reconstructed = features.materialize_v9_candidate_target_schema(
+                path, candidate_id, target
+            )
+            assert reconstructed
+            assert [row["position"] for row in reconstructed] == list(
+                range(len(reconstructed))
+            )

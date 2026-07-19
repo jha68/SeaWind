@@ -21,6 +21,14 @@
       "speed": 2.0,
       "vector": 2.0
     },
+    "agreement_missing_semantics": {
+      "zero_valid_pairs": "NaN"
+    },
+    "gefs_kma_10m_disagreement": [
+      "speed_difference",
+      "vector_distance",
+      "direction_difference"
+    ],
     "capacity_factor_proxy": {
       "formula": "clip((source_10m_speed_mean_mps / rated_speed_mps)^3, 0, 1)",
       "rated_speed_mps": 12.0,
@@ -32117,8 +32125,8 @@
       ]
     },
     "segment_0004": {
-      "feature_count": 47,
-      "schema_sha256": "2e2830b3aee0c9e320f3ddee59d2a206d934f1999c4c58fcb436231e53845ae5",
+      "feature_count": 48,
+      "schema_sha256": "b7ec0f887b57dade10dd8d271e4530bf1f892a12d62493168c4c1218a4a516e5",
       "features": [
         {
           "feature": "gefs_geavg_gust_surface_g1",
@@ -32386,15 +32394,6 @@
           "block_id": "gefs"
         },
         {
-          "feature": "v9_gefs_gfs_10m_direction_cross_product",
-          "dtype": "float64",
-          "source_lineage": [
-            "gefs",
-            "gfs"
-          ],
-          "block_id": "gefs"
-        },
-        {
           "feature": "v9_gefs_gfs_10m_direction_difference",
           "dtype": "float64",
           "source_lineage": [
@@ -32431,16 +32430,34 @@
           "block_id": "gefs"
         },
         {
-          "feature": "v9_gefs_ldaps_10m_direction_alignment",
+          "feature": "v9_gefs_kma_10m_direction_difference",
           "dtype": "float64",
           "source_lineage": [
             "gefs",
-            "ldaps"
+            "kma_safe"
           ],
           "block_id": "gefs"
         },
         {
-          "feature": "v9_gefs_ldaps_10m_direction_cross_product",
+          "feature": "v9_gefs_kma_10m_speed_difference",
+          "dtype": "float64",
+          "source_lineage": [
+            "gefs",
+            "kma_safe"
+          ],
+          "block_id": "gefs"
+        },
+        {
+          "feature": "v9_gefs_kma_10m_vector_distance",
+          "dtype": "float64",
+          "source_lineage": [
+            "gefs",
+            "kma_safe"
+          ],
+          "block_id": "gefs"
+        },
+        {
+          "feature": "v9_gefs_ldaps_10m_direction_alignment",
           "dtype": "float64",
           "source_lineage": [
             "gefs",
@@ -32511,8 +32528,8 @@
       ]
     },
     "segment_0005": {
-      "feature_count": 47,
-      "schema_sha256": "65492ea3c3b3c2c452cb5c2c4e0cee7a1fb85e051e3b9dff66de909cde48bd4f",
+      "feature_count": 48,
+      "schema_sha256": "99b1298699d7b6233a3b2cfa9a6b65fe56033a7b4207b692826c56de97c4a904",
       "features": [
         {
           "feature": "gefs_geavg_gust_surface_g2",
@@ -32780,15 +32797,6 @@
           "block_id": "gefs"
         },
         {
-          "feature": "v9_gefs_gfs_10m_direction_cross_product",
-          "dtype": "float64",
-          "source_lineage": [
-            "gefs",
-            "gfs"
-          ],
-          "block_id": "gefs"
-        },
-        {
           "feature": "v9_gefs_gfs_10m_direction_difference",
           "dtype": "float64",
           "source_lineage": [
@@ -32825,16 +32833,34 @@
           "block_id": "gefs"
         },
         {
-          "feature": "v9_gefs_ldaps_10m_direction_alignment",
+          "feature": "v9_gefs_kma_10m_direction_difference",
           "dtype": "float64",
           "source_lineage": [
             "gefs",
-            "ldaps"
+            "kma_safe"
           ],
           "block_id": "gefs"
         },
         {
-          "feature": "v9_gefs_ldaps_10m_direction_cross_product",
+          "feature": "v9_gefs_kma_10m_speed_difference",
+          "dtype": "float64",
+          "source_lineage": [
+            "gefs",
+            "kma_safe"
+          ],
+          "block_id": "gefs"
+        },
+        {
+          "feature": "v9_gefs_kma_10m_vector_distance",
+          "dtype": "float64",
+          "source_lineage": [
+            "gefs",
+            "kma_safe"
+          ],
+          "block_id": "gefs"
+        },
+        {
+          "feature": "v9_gefs_ldaps_10m_direction_alignment",
           "dtype": "float64",
           "source_lineage": [
             "gefs",
@@ -32905,8 +32931,8 @@
       ]
     },
     "segment_0006": {
-      "feature_count": 47,
-      "schema_sha256": "9928b14ee3d28503d013f8e7c4116fa9d7e09765de4091a866acecd1f3daba88",
+      "feature_count": 48,
+      "schema_sha256": "ed6a3321c64d4231dfab2f56024a4f68747eddcaff938a9c67e83fd0abef9c2e",
       "features": [
         {
           "feature": "gefs_geavg_gust_surface_g3",
@@ -33174,15 +33200,6 @@
           "block_id": "gefs"
         },
         {
-          "feature": "v9_gefs_gfs_10m_direction_cross_product",
-          "dtype": "float64",
-          "source_lineage": [
-            "gefs",
-            "gfs"
-          ],
-          "block_id": "gefs"
-        },
-        {
           "feature": "v9_gefs_gfs_10m_direction_difference",
           "dtype": "float64",
           "source_lineage": [
@@ -33219,16 +33236,34 @@
           "block_id": "gefs"
         },
         {
-          "feature": "v9_gefs_ldaps_10m_direction_alignment",
+          "feature": "v9_gefs_kma_10m_direction_difference",
           "dtype": "float64",
           "source_lineage": [
             "gefs",
-            "ldaps"
+            "kma_safe"
           ],
           "block_id": "gefs"
         },
         {
-          "feature": "v9_gefs_ldaps_10m_direction_cross_product",
+          "feature": "v9_gefs_kma_10m_speed_difference",
+          "dtype": "float64",
+          "source_lineage": [
+            "gefs",
+            "kma_safe"
+          ],
+          "block_id": "gefs"
+        },
+        {
+          "feature": "v9_gefs_kma_10m_vector_distance",
+          "dtype": "float64",
+          "source_lineage": [
+            "gefs",
+            "kma_safe"
+          ],
+          "block_id": "gefs"
+        },
+        {
+          "feature": "v9_gefs_ldaps_10m_direction_alignment",
           "dtype": "float64",
           "source_lineage": [
             "gefs",
@@ -33605,8 +33640,8 @@
       ]
     },
     "segment_0008": {
-      "feature_count": 29,
-      "schema_sha256": "b7410bf40c8f5d452d710eb392c407e4448ec3235c3d39376e4831c2d82aaeec",
+      "feature_count": 27,
+      "schema_sha256": "0a77fe61e356bcc1c9f162e7e73be329f0627cc9aa4390c9694bad1d652ad3ae",
       "features": [
         {
           "feature": "v9_interaction_cf_x_gefs_spread_10",
@@ -33892,23 +33927,7 @@
           "block_id": "interaction"
         },
         {
-          "feature": "v9_interaction_vertical_850_speed_range",
-          "dtype": "float64",
-          "source_lineage": [
-            "gefs"
-          ],
-          "block_id": "interaction"
-        },
-        {
           "feature": "v9_interaction_vertical_925_speed_mean",
-          "dtype": "float64",
-          "source_lineage": [
-            "gefs"
-          ],
-          "block_id": "interaction"
-        },
-        {
-          "feature": "v9_interaction_vertical_925_speed_range",
           "dtype": "float64",
           "source_lineage": [
             "gefs"
@@ -34407,9 +34426,9 @@
       "run_id": "v9_lgb_kma_gefs",
       "targets": {
         "kpx_group_1": {
-          "feature_count": 1424,
-          "schema_hash": "f56bcac2b3579f2430174d50972ed6dd00d5d9731dac58da537ee0f88473c2ac",
-          "materialized_schema_sha256": "bbc361db46c4d4a92254b30c3b0011373ce72d6d9387d8ec8bc5ed2b753db3a7",
+          "feature_count": 1425,
+          "schema_hash": "018922ae895c848810aa6b4675f21900405cada6e8148299803fba6716101cdd",
+          "materialized_schema_sha256": "e54840075d99663b3196d56855243b04c59846b566a6f4cbd4741dab5a52b64a",
           "segments": [
             {
               "definition_id": "segment_0000",
@@ -34426,9 +34445,9 @@
           ]
         },
         "kpx_group_2": {
-          "feature_count": 1424,
-          "schema_hash": "52d57bd46c8b353d9b4eb06a865e2e9ac7419584a33f875f82b6e47dcc5a1e68",
-          "materialized_schema_sha256": "ad03a7a797a3091cf68c12912d95c3ecab16742a86ef93365c66247eaed3fa01",
+          "feature_count": 1425,
+          "schema_hash": "2f713cbb044c66d5a29a920ef47ebf634c2d51c253d1aabe9861befa8b97595b",
+          "materialized_schema_sha256": "26cec7e6ec59306dea91f400bc085b22c1ead06a732e79cab0e6c932821c377c",
           "segments": [
             {
               "definition_id": "segment_0001",
@@ -34445,9 +34464,9 @@
           ]
         },
         "kpx_group_3": {
-          "feature_count": 1425,
-          "schema_hash": "85766c4f7eb691fb4243120e6856054ffd5f18f4655b1af73e3e8dbfd73e7ee3",
-          "materialized_schema_sha256": "c69fe274cfe3a1de976c5a317efcc216cc026c1504e45c9c21cc08c4ba4e46d2",
+          "feature_count": 1426,
+          "schema_hash": "c2374316e7386147f2d78d92c5d5897ad3e37d2656bbbaa88048b2fe0d63bf81",
+          "materialized_schema_sha256": "18c6351669d076fee37e4fc67987d2025bc78e12bdd4a084f1679e83fa43c0ff",
           "segments": [
             {
               "definition_id": "segment_0002",
@@ -34470,9 +34489,9 @@
       "run_id": "v9_lgb_full_source",
       "targets": {
         "kpx_group_1": {
-          "feature_count": 1424,
-          "schema_hash": "f56bcac2b3579f2430174d50972ed6dd00d5d9731dac58da537ee0f88473c2ac",
-          "materialized_schema_sha256": "bbc361db46c4d4a92254b30c3b0011373ce72d6d9387d8ec8bc5ed2b753db3a7",
+          "feature_count": 1425,
+          "schema_hash": "018922ae895c848810aa6b4675f21900405cada6e8148299803fba6716101cdd",
+          "materialized_schema_sha256": "e54840075d99663b3196d56855243b04c59846b566a6f4cbd4741dab5a52b64a",
           "segments": [
             {
               "definition_id": "segment_0000",
@@ -34489,9 +34508,9 @@
           ]
         },
         "kpx_group_2": {
-          "feature_count": 1424,
-          "schema_hash": "52d57bd46c8b353d9b4eb06a865e2e9ac7419584a33f875f82b6e47dcc5a1e68",
-          "materialized_schema_sha256": "ad03a7a797a3091cf68c12912d95c3ecab16742a86ef93365c66247eaed3fa01",
+          "feature_count": 1425,
+          "schema_hash": "2f713cbb044c66d5a29a920ef47ebf634c2d51c253d1aabe9861befa8b97595b",
+          "materialized_schema_sha256": "26cec7e6ec59306dea91f400bc085b22c1ead06a732e79cab0e6c932821c377c",
           "segments": [
             {
               "definition_id": "segment_0001",
@@ -34508,9 +34527,9 @@
           ]
         },
         "kpx_group_3": {
-          "feature_count": 1461,
-          "schema_hash": "e68bf3f6577fc01cdd1a4c3a24603eabce125041ed57381d399313d93c46911a",
-          "materialized_schema_sha256": "2dabdc55cdae82fb3808713f17acb8e90f149c3840deaa291d1156bcfdeac448",
+          "feature_count": 1462,
+          "schema_hash": "b7625474de9ab3b7f6e27155f810d1165b6b16e6e3e4b350b444e4d7e9cb6c7a",
+          "materialized_schema_sha256": "6e82a7d115e3ba9ebd0675193fd14429991045e0d5a6a3e5d30aab2e23e35543",
           "segments": [
             {
               "definition_id": "segment_0002",
@@ -34526,7 +34545,7 @@
             },
             {
               "definition_id": "segment_0007",
-              "start_position": 1425
+              "start_position": 1426
             }
           ]
         }
@@ -34537,9 +34556,9 @@
       "run_id": "v9_lgb_full_interaction",
       "targets": {
         "kpx_group_1": {
-          "feature_count": 1453,
-          "schema_hash": "053500d07bbe98ebee99c190a50b69dbc26f5a6ac9f7dafe1a130dc3583e9d40",
-          "materialized_schema_sha256": "dfeab1a3fbb755b68126d9311ee86570186062c18be6a373f7e2a01b25d31e05",
+          "feature_count": 1452,
+          "schema_hash": "e1acb45c9652ac30bcbb5bfac9463db9a8edb182b7cf4081cd5e3d886d52c4f1",
+          "materialized_schema_sha256": "ba3fd9e704e6fa3e26526bb29f353e754c69ee1928e54c3ca7ad021becf6b406",
           "segments": [
             {
               "definition_id": "segment_0000",
@@ -34555,14 +34574,14 @@
             },
             {
               "definition_id": "segment_0008",
-              "start_position": 1424
+              "start_position": 1425
             }
           ]
         },
         "kpx_group_2": {
-          "feature_count": 1453,
-          "schema_hash": "c5db1938279d37634052577b5184f4c8210bab3c06dcfd14f1ae7ade67ee6bdb",
-          "materialized_schema_sha256": "95e92692734d80881bbeac9394ffe537999b79efa25f2fe6e53cc955b85fdd38",
+          "feature_count": 1452,
+          "schema_hash": "d73e58d46870728068ae5870e55c4b765dc0810b2db9be8f9e9b7fb443ec6fb1",
+          "materialized_schema_sha256": "c1c97a2b15e61062d2a5e9f652647fa73fd62313ed61a706748d8adae4c97481",
           "segments": [
             {
               "definition_id": "segment_0001",
@@ -34578,14 +34597,14 @@
             },
             {
               "definition_id": "segment_0008",
-              "start_position": 1424
+              "start_position": 1425
             }
           ]
         },
         "kpx_group_3": {
-          "feature_count": 1491,
-          "schema_hash": "02171dd348d54594ed7ca0ae502aa5a1e5c90dc9f3208bdaca5601454ecb3049",
-          "materialized_schema_sha256": "6430409c26de3277d283e374b5cc3864aba4884824deaacea54b5fb10cf02a06",
+          "feature_count": 1492,
+          "schema_hash": "b5d6e6cb2fa2fea0c2badc1ff0020af13abcddee58586cff558842a40377b3af",
+          "materialized_schema_sha256": "80209024292e916e8deeb731e7531c54fdea2a801eef2984cc6d715b1a09922f",
           "segments": [
             {
               "definition_id": "segment_0002",
@@ -34601,11 +34620,11 @@
             },
             {
               "definition_id": "segment_0007",
-              "start_position": 1425
+              "start_position": 1426
             },
             {
               "definition_id": "segment_0009",
-              "start_position": 1461
+              "start_position": 1462
             }
           ]
         }
@@ -34623,5 +34642,5 @@
       "mos_kpx_group_3_wind_speed_missing"
     ]
   },
-  "config_sha256": "7e5db8b522d27c56da5a25a769c558a99563edcebd34751ed041c180ce2b50c9"
+  "config_sha256": "0b3dee660dd2b321db829dc274e516252ad1e2d6bcb32c1cd08217eb6323a548"
 }
