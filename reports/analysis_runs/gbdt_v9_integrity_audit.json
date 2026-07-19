@@ -5,7 +5,16 @@
     "reports/analysis_runs/gbdt_v9_feature_inventory.csv": "610e7237548c0efc3d2b2f637c2ea8eb3e7e5098ebdebae0c702821d07fca408",
     "reports/analysis_runs/gbdt_v9_source_inventory.csv": "82ded5fab05ea6992d527fa531a95cd5365f2efc3a3c4def908fd91e86fec836"
   },
-  "config_sha256": "e0f21641f5fc02d19978cd63d9126d2cd4989e5c9d12736614bf431f03f7e8b8",
+  "availability_semantics": {
+    "kma_safe": {
+      "contract_evidence": "ISSUE_TIME_WITHOUT_PUBLICATION_EVIDENCE",
+      "eligibility_scope": "LOCAL_PHASE0_ONLY",
+      "phase0_availability": "ISSUE_TIME_ONLY_PROXY",
+      "publication_evidence_verified": false,
+      "submission_provenance_state": "BLOCKED_PROVENANCE"
+    }
+  },
+  "config_sha256": "c94633b856a8b0fc7c8663dc9f8c0d5faf01f3f63cf901b7fc156dcc373fbe60",
   "manifest_config_sha256": "75764f15ec3ddb83a8626560c1ea30d1107777b200ddec5879e7f6f4a9f83381",
   "read_policy": {
     "external_contract_paths_only": true,

@@ -102,6 +102,18 @@ def test_issue_valid_availability_and_target_fields_remain_distinct() -> None:
     assert bool(result.loc[0, "eligible"])
 
 
+def test_availability_only_evidence_does_not_invent_issue_time() -> None:
+    frame = _availability_frame()
+    frame.loc[0, "issue_kst_dtm"] = pd.NaT
+
+    result = audit_issue_availability(
+        frame, "availability_only_fixture", _minimal_contract()
+    )
+
+    assert pd.isna(result.loc[0, "issue_kst_dtm"])
+    assert bool(result.loc[0, "eligible"])
+
+
 def test_duplicate_target_keys_with_conflicting_values_fail() -> None:
     frame = pd.concat([_availability_frame(), _availability_frame()])
     frame = frame.reset_index(drop=True)
@@ -116,6 +128,14 @@ def test_later_issue_fallback_fails_closed() -> None:
     frame["selection_state"] = "later_issue_fallback"
 
     with pytest.raises(ValueError, match="later.issue.fallback"):
+        audit_issue_availability(frame, "fixture", _minimal_contract())
+
+
+def test_source_operational_day_must_match_target_operating_day() -> None:
+    frame = _availability_frame()
+    frame.loc[0, "operational_day"] = "2025-01-12"
+
+    with pytest.raises(ValueError, match="operational day.*target"):
         audit_issue_availability(frame, "fixture", _minimal_contract())
 
 
@@ -339,6 +359,10 @@ def test_forbidden_lineage_substrings_and_native_entries_fail_closed(
                 "foo_oof_prediction",
                 "historical_actual_generation",
                 "target_generation_proxy",
+                "validation_metric",
+                "official_score",
+                "target_label",
+                "ground_truth_generation",
                 "residual_adjustment",
                 "kpx_group_2_smoothed",
             )
@@ -354,6 +378,34 @@ def test_forbidden_lineage_substrings_and_native_entries_fail_closed(
     assert [entry["feature"] for entry in manifest["features"]] == [
         "safe_native_wind"
     ]
+
+
+def test_external_metric_score_label_and_truth_fields_fail_closed(
+    tmp_path: Path,
+) -> None:
+    contract = _write_source_fixture(tmp_path)
+    path = tmp_path / "external" / "kma.csv"
+    frame = pd.read_csv(path)
+    frame["validation_metric"] = [0.1, 0.2]
+    frame["official_score"] = [0.3, 0.4]
+    frame["target_label"] = [1.0, 2.0]
+    frame["ground_truth_generation"] = [3.0, 4.0]
+    frame.to_csv(path, index=False)
+
+    inventory = build_source_inventory(tmp_path, contract)
+    manifest = build_feature_manifest(
+        tmp_path, inventory, contract, _catalog("kma_compact")
+    )
+
+    allowed = {entry["feature"] for entry in manifest["features"]}
+    assert not allowed.intersection(
+        {
+            "validation_metric",
+            "official_score",
+            "target_label",
+            "ground_truth_generation",
+        }
+    )
 
 
 def test_manifest_orders_native_then_catalog_blocks_then_lexical_features(
@@ -475,6 +527,50 @@ def test_phase0_rejects_later_issue_substitution_through_real_path(
         run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
 
 
+def test_phase0_accepts_multiple_pre_cutoff_kma_issues_as_issue_only_proxy(
+    tmp_path: Path,
+) -> None:
+    contract = _write_source_fixture(tmp_path)
+    contract["availability_evidence_classes"].append(
+        "ISSUE_TIME_WITHOUT_PUBLICATION_EVIDENCE"
+    )
+    contract["blocks"]["kma_safe"][
+        "availability_evidence"
+    ] = "ISSUE_TIME_WITHOUT_PUBLICATION_EVIDENCE"
+    _write_phase0_configs(tmp_path, contract)
+    path = tmp_path / "external" / "kma.csv"
+    frame = pd.read_csv(path).drop(columns=["availability_kst_dtm"])
+    frame["kma_east_selected_issue_kst_dtm"] = [
+        "2024-12-31 06:00:00+09:00",
+        "2024-12-31 06:00:00+09:00",
+    ]
+    frame["kma_west_selected_issue_kst_dtm"] = [
+        "2024-12-31 11:00:00+09:00",
+        "2024-12-31 11:00:00+09:00",
+    ]
+    frame["kma_earliest_selected_issue_kst_dtm"] = [
+        "2024-12-31 06:00:00+09:00",
+        "2024-12-31 06:00:00+09:00",
+    ]
+    frame.to_csv(path, index=False)
+
+    result = run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
+    inventory = pd.read_csv(
+        tmp_path / "reports" / "analysis_runs" / "gbdt_v9_source_inventory.csv"
+    )
+
+    assert result["availability_semantics"]["kma_safe"] == {
+        "contract_evidence": "ISSUE_TIME_WITHOUT_PUBLICATION_EVIDENCE",
+        "phase0_availability": "ISSUE_TIME_ONLY_PROXY",
+        "publication_evidence_verified": False,
+        "eligibility_scope": "LOCAL_PHASE0_ONLY",
+        "submission_provenance_state": "BLOCKED_PROVENANCE",
+    }
+    assert set(inventory["eligible_rows"]) == {2}
+    assert set(inventory["minimum_cutoff_margin_seconds"]) == {10800.0}
+    assert set(inventory["provenance_state"]) == {"BLOCKED_PROVENANCE"}
+
+
 def test_phase0_rejects_zero_filled_unavailable_source_rows(
     tmp_path: Path,
 ) -> None:
@@ -483,6 +579,40 @@ def test_phase0_rejects_zero_filled_unavailable_source_rows(
     path = tmp_path / "external" / "kma.csv"
     frame = pd.read_csv(path)
     frame["source_status"] = ["unavailable", "available"]
+    frame.loc[0, ["kma_wind_a", "kma_wind_z"]] = 0.0
+    frame.to_csv(path, index=False)
+
+    with pytest.raises(ValueError, match="unavailable.*NaN"):
+        run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["not_available", "not-available", "unavailable", "missing", "failed"],
+)
+def test_phase0_normalizes_unavailable_statuses_for_nan_enforcement(
+    tmp_path: Path, status: str
+) -> None:
+    contract = _write_source_fixture(tmp_path)
+    _write_phase0_configs(tmp_path, contract)
+    path = tmp_path / "external" / "kma.csv"
+    frame = pd.read_csv(path)
+    frame["source_status"] = [status, "available"]
+    frame.loc[0, ["kma_wind_a", "kma_wind_z"]] = 0.0
+    frame.to_csv(path, index=False)
+
+    with pytest.raises(ValueError, match="unavailable.*NaN"):
+        run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
+
+
+def test_phase0_treats_missing_availability_as_unavailable_for_values(
+    tmp_path: Path,
+) -> None:
+    contract = _write_source_fixture(tmp_path)
+    _write_phase0_configs(tmp_path, contract)
+    path = tmp_path / "external" / "kma.csv"
+    frame = pd.read_csv(path)
+    frame.loc[0, "availability_kst_dtm"] = np.nan
     frame.loc[0, ["kma_wind_a", "kma_wind_z"]] = 0.0
     frame.to_csv(path, index=False)
 
@@ -642,6 +772,40 @@ def test_phase0_publish_rolls_back_every_output_on_replace_failure(
         run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
 
     assert {path: path.read_bytes() for path in outputs} == old_contents
+    assert not list(tmp_path.rglob("*.tmp"))
+    assert not list(tmp_path.rglob("*.bak"))
+
+
+def test_atomic_publish_uses_unique_transaction_temp_and_backup_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = tmp_path / "output.json"
+    output.write_bytes(b"old")
+    original_write_bytes = Path.write_bytes
+    original_copy2 = source_audit.shutil.copy2
+    temporary_names: list[str] = []
+    backup_names: list[str] = []
+
+    def tracked_write_bytes(path: Path, content: bytes) -> int:
+        if path.name.endswith(".tmp"):
+            temporary_names.append(path.name)
+        return original_write_bytes(path, content)
+
+    def tracked_copy2(source: Path, destination: Path) -> str:
+        if Path(destination).name.endswith(".bak"):
+            backup_names.append(Path(destination).name)
+        return original_copy2(source, destination)
+
+    monkeypatch.setattr(Path, "write_bytes", tracked_write_bytes)
+    monkeypatch.setattr(source_audit.shutil, "copy2", tracked_copy2)
+
+    source_audit._atomic_write_group({output: b"first"})
+    source_audit._atomic_write_group({output: b"second"})
+
+    assert len(temporary_names) == 2
+    assert len(set(temporary_names)) == 2
+    assert len(backup_names) == 2
+    assert len(set(backup_names)) == 2
     assert not list(tmp_path.rglob("*.tmp"))
     assert not list(tmp_path.rglob("*.bak"))
 

@@ -6,6 +6,7 @@ import io
 import json
 import re
 import shutil
+import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -72,6 +73,9 @@ _QUALITY_TOKEN = re.compile(
     r"usable.*count|selected_variable_count|was_missing)$",
     re.IGNORECASE,
 )
+_UNAVAILABLE_STATUS = re.compile(
+    r"(?:^|_)(?:not_available|notavailable|unavailable|missing|failed)(?:_|$)"
+)
 
 
 def _as_kst(value: object) -> pd.Timestamp:
@@ -106,6 +110,13 @@ def operational_cutoff(forecast_kst_dtm: object) -> pd.Timestamp:
     if target.hour == 0:
         operational_day -= pd.Timedelta(days=1)
     return operational_day - pd.Timedelta(days=1) + pd.Timedelta(hours=14)
+
+
+def _operational_days_from_targets(targets: pd.Series) -> pd.Series:
+    operational_days = targets.dt.normalize()
+    return operational_days.where(
+        targets.dt.hour.ne(0), operational_days - pd.Timedelta(days=1)
+    )
 
 
 def point_in_time_row(
@@ -195,13 +206,18 @@ def audit_issue_availability(
             drop=True
         )
 
-    operational_days = pd.to_datetime(
-        result["operational_day"], errors="coerce"
-    ).dt.tz_localize("Asia/Seoul")
+    operational_days = _timestamp_series(result["operational_day"]).dt.normalize()
+    expected_operational_days = _operational_days_from_targets(result[target_column])
+    if operational_days.isna().any() or (
+        ~operational_days.eq(expected_operational_days)
+    ).any():
+        raise ValueError(f"{source_id} operational day does not match target time")
     cutoffs = (
-        operational_days - pd.Timedelta(days=1) + pd.Timedelta(hours=14)
+        expected_operational_days - pd.Timedelta(days=1) + pd.Timedelta(hours=14)
     )
-    chronological = result["issue_kst_dtm"].le(result["availability_kst_dtm"])
+    chronological = result["issue_kst_dtm"].isna() | result["issue_kst_dtm"].le(
+        result["availability_kst_dtm"]
+    )
     valid_target = result["valid_kst_dtm"].eq(result[target_column])
     if (
         result["issue_kst_dtm"].notna()
@@ -381,6 +397,7 @@ def _find_columns(columns: Sequence[str], kind: str) -> list[str]:
             for name in names
             if "selected_issue" in name.lower()
             and "earliest" not in name.lower()
+            and not name.lower().endswith("_hour")
         ]
         return preferred or [
             name
@@ -453,9 +470,12 @@ def _source_feature_columns(
 def _unavailable_status_mask(frame: pd.DataFrame, columns: Sequence[str]) -> pd.Series:
     unavailable = pd.Series(False, index=frame.index)
     for column in columns:
-        unavailable |= values_as_lower(frame[column]).str.contains(
-            r"unavailable|missing|failed", regex=True
+        normalized = (
+            values_as_lower(frame[column])
+            .str.replace(r"[^a-z0-9]+", "_", regex=True)
+            .str.strip("_")
         )
+        unavailable |= normalized.str.contains(_UNAVAILABLE_STATUS)
     return unavailable
 
 
@@ -513,10 +533,12 @@ def _source_profile(
 
     issues = _rowwise_latest_timestamp(frame, issue_columns)
     available = _rowwise_latest_timestamp(frame, availability_columns)
-    if not availability_columns:
+    issue_only_proxy = (
+        str(spec.get("availability_evidence", ""))
+        == "ISSUE_TIME_WITHOUT_PUBLICATION_EVIDENCE"
+    )
+    if not availability_columns and issue_only_proxy:
         available = issues.copy()
-    if not issue_columns:
-        issues = available.copy()
     valid = (
         _rowwise_latest_timestamp(frame, valid_columns)
         if valid_columns
@@ -550,7 +572,7 @@ def _source_profile(
     if cutoff_violation.any():
         raise ValueError(f"{source_id} availability is not strictly before cutoff")
 
-    unavailable = _unavailable_status_mask(frame, status_columns)
+    unavailable = _unavailable_status_mask(frame, status_columns) | available.isna()
     coverage = pd.Series(True, index=frame.index)
     if feature_columns:
         numeric = pd.DataFrame(index=frame.index)
@@ -655,6 +677,8 @@ def build_source_inventory(
         v6_state = v6_states.get(str(source_id), {})
         local_state = str(v6_state.get("local_state", "ELIGIBLE_FOR_LOCAL_EXPERIMENT"))
         provenance = str(v6_state.get("submission_state", "LOCAL_ONLY_PROVENANCE"))
+        if evidence == "ISSUE_TIME_WITHOUT_PUBLICATION_EVIDENCE":
+            provenance = "BLOCKED_PROVENANCE"
         allowed_targets = _scope_for_source(str(source_id))
         expected = (
             0 if bool(spec.get("static", False)) else _expected_hours(spec, contract)
@@ -733,7 +757,29 @@ def _forbidden_reason(
         for value in contract.get("forbidden_model_columns", [])
     }
     if (
-        tokens.intersection({"actual", "oof", "prediction", "predictions", "residual", "target"})
+        tokens.intersection(
+            {
+                "actual",
+                "actuals",
+                "groundtruth",
+                "groundtruths",
+                "label",
+                "labels",
+                "metric",
+                "metrics",
+                "oof",
+                "prediction",
+                "predictions",
+                "residual",
+                "residuals",
+                "score",
+                "scores",
+                "target",
+                "targets",
+                "truth",
+                "truths",
+            }
+        )
         or any(value and value in normalized for value in forbidden)
         or re.search(r"(?:^|_)kpx_group_[123](?:_|$)", normalized)
     ):
@@ -984,19 +1030,52 @@ def _sha256_bytes(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+def _availability_semantics(
+    contract: Mapping[str, object], source_inventory: pd.DataFrame
+) -> dict[str, dict[str, object]]:
+    blocks = contract.get("blocks", {})
+    semantics: dict[str, dict[str, object]] = {}
+    if not isinstance(blocks, Mapping):
+        return semantics
+    for source_id, spec in blocks.items():
+        if not isinstance(spec, Mapping):
+            continue
+        evidence = str(spec.get("availability_evidence", ""))
+        if evidence != "ISSUE_TIME_WITHOUT_PUBLICATION_EVIDENCE":
+            continue
+        states = set(
+            source_inventory.loc[
+                source_inventory["source_id"].eq(source_id), "provenance_state"
+            ].astype(str)
+        )
+        if states != {"BLOCKED_PROVENANCE"}:
+            raise ValueError(
+                f"{source_id} issue-only availability proxy must remain provenance-blocked"
+            )
+        semantics[str(source_id)] = {
+            "contract_evidence": evidence,
+            "phase0_availability": "ISSUE_TIME_ONLY_PROXY",
+            "publication_evidence_verified": False,
+            "eligibility_scope": "LOCAL_PHASE0_ONLY",
+            "submission_provenance_state": "BLOCKED_PROVENANCE",
+        }
+    return semantics
+
+
 def _atomic_write_group(files: Mapping[Path, bytes]) -> None:
+    transaction_id = uuid.uuid4().hex
     staged: list[tuple[Path, Path]] = []
     backups: dict[Path, Path | None] = {}
     snapshots_complete = False
     try:
         for path, content in files.items():
             path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_name(f".{path.name}.tmp")
+            temporary = path.with_name(f".{path.name}.{transaction_id}.tmp")
             temporary.write_bytes(content)
             staged.append((temporary, path))
         for _, path in staged:
             if path.exists():
-                backup = path.with_name(f".{path.name}.bak")
+                backup = path.with_name(f".{path.name}.{transaction_id}.bak")
                 shutil.copy2(path, backup)
                 backups[path] = backup
             else:
@@ -1082,6 +1161,9 @@ def run_phase0(
         "allowed_feature_count": int(len(manifest["features"])),
         "rejected_feature_count": int(feature_inventory["forbidden_reason"].ne("").sum()),
         "manifest_config_sha256": manifest["config_sha256"],
+        "availability_semantics": _availability_semantics(
+            contract, source_inventory
+        ),
         "artifact_sha256": {
             config_path.relative_to(root).as_posix(): _sha256_bytes(manifest_content),
             source_path.relative_to(root).as_posix(): _sha256_bytes(source_content),
