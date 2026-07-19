@@ -13,6 +13,7 @@ import pytest
 
 import closeout_gbdt_v9 as closeout
 import confirm_gbdt_v9 as confirmer
+import report_results
 from audit_gbdt_v9_sources import FEATURE_ENTRY_COLUMNS, SOURCE_INVENTORY_COLUMNS
 from closeout_gbdt_v9 import (
     PROVENANCE_REQUIRED_FIELDS,
@@ -2278,3 +2279,225 @@ def test_closeout_manifest_rejects_sparse_caller_supplied_promotion(
             report_dir=report_dir,
             closeout_path=closeout_path,
         )
+
+
+def _write_terminal_summary_fixture(
+    tmp_path: Path,
+    *,
+    metrics_rows: list[dict] | None = None,
+    migration_rows: list[dict] | None = None,
+    portfolio_rows: list[dict] | None = None,
+    portfolio_identity: dict | None = None,
+) -> tuple[Path, dict]:
+    _copy_v9_contract(tmp_path)
+    report_dir = tmp_path / "reports/analysis_runs"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    contract_sha256 = CONTRACT.config_sha256
+    standalone_identity = {
+        "candidate_id": "C2",
+        "candidate_run_id": "v9_lgb_kma_compact",
+        "control_candidate_id": "C0",
+        "control_run_id": "v9_lgb_native_replay",
+    }
+    metric_base = {
+        **standalone_identity,
+        "target": "ALL",
+        "official_score_delta": 0.001,
+        "official_ficr_delta": 0.001,
+        "official_one_minus_nmae_delta": 0.0,
+        "official_nmae_delta": 0.0,
+        "prediction_volume_ratio": 1.0,
+        "prediction_volume_abs_shift": 0.0,
+        "official_eval_rows": 10,
+    }
+    migration_base = {
+        **standalone_identity,
+        "target": "kpx_group_1",
+        "before_unit_price": 0,
+        "after_unit_price": 4,
+        "error_direction": "under",
+        "row_count": 8,
+        "actual_mass": 1200.0,
+        "settlement_delta_numerator": 4800.0,
+    }
+    metrics = (
+        [{**metric_base, "stage": stage} for stage in ("F2", "F3")]
+        if metrics_rows is None
+        else metrics_rows
+    )
+    migrations = (
+        [{**migration_base, "stage": stage} for stage in ("F2", "F3")]
+        if migration_rows is None
+        else migration_rows
+    )
+
+    def write_csv(name: str, columns: tuple[str, ...], rows: list[dict]) -> dict:
+        path = report_dir / name
+        frame = pd.DataFrame(rows, columns=columns)
+        frame.to_csv(path, index=False)
+        return {
+            "path": f"reports/analysis_runs/{name}",
+            "sha256": file_sha256(path),
+            "size_bytes": path.stat().st_size,
+            "row_count": len(frame),
+            "columns": list(columns),
+        }
+
+    metrics_entry = write_csv(
+        "gbdt_v9_standalone_metrics.csv",
+        report_results.V9_STANDALONE_COLUMNS,
+        metrics,
+    )
+    migration_entry = write_csv(
+        "gbdt_v9_ficr_migration.csv",
+        report_results.V9_FICR_MIGRATION_COLUMNS,
+        migrations,
+    )
+    _write_self_hashed_json(
+        report_dir / "gbdt_v9_standalone_summary.json",
+        {
+            "version": "gbdt_v9_standalone_summary_v1",
+            **standalone_identity,
+            "stages": ["F2", "F3"],
+            "stage_access": {},
+            "contract_sha256": contract_sha256,
+            "diagnostic_manifest_sha256": "3" * 64,
+            "files": {
+                "gbdt_v9_standalone_metrics.csv": metrics_entry,
+                "gbdt_v9_ficr_migration.csv": migration_entry,
+            },
+        },
+    )
+    selected_identity = {
+        "selected_candidate_id": "C2",
+        "selected_candidate_run_id": "v9_lgb_kma_compact",
+        "selected_parent_id": "C0",
+        "selected_parent_run_id": "v9_lgb_native_replay",
+        "candidate_policy": "frozen-test-policy",
+        "candidate_lineage_sha256": "1" * 64,
+    }
+    summary_identity = {**selected_identity, **(portfolio_identity or {})}
+    portfolio_base = {
+        **summary_identity,
+        "scope": "TOTAL",
+        "name": "portfolio",
+        "official_score_delta": 0.001,
+        "official_ficr_delta": 0.001,
+        "official_one_minus_nmae_delta": 0.0,
+        "official_nmae_delta": 0.0,
+        "prediction_volume_ratio": 1.0,
+        "prediction_volume_abs_shift": 0.0,
+        "official_eval_rows": 10,
+        "passed": True,
+        "anchor_rows_sha256": "4" * 64,
+        "candidate_rows_sha256": "5" * 64,
+        "contract_sha256": contract_sha256,
+        "closure_reason": "PROMOTE_V9_LGB_SLOT",
+        "portfolio_evaluated": True,
+        "standalone_status": "PASS",
+    }
+    portfolio_entry = write_csv(
+        "gbdt_v9_portfolio_metrics.csv",
+        report_results.V9_PORTFOLIO_COLUMNS,
+        [portfolio_base] if portfolio_rows is None else portfolio_rows,
+    )
+    _write_self_hashed_json(
+        report_dir / "gbdt_v9_portfolio_summary.json",
+        {
+            "version": "gbdt_v9_portfolio_summary_v1",
+            "status": "PROMOTE_V9_LGB_SLOT",
+            **summary_identity,
+            "contract_sha256": contract_sha256,
+            "summary": portfolio_entry,
+            "rows": {
+                "path": "reports/artifacts/gbdt_v9_portfolio/portfolio_rows.parquet",
+                "sha256": "6" * 64,
+                "size_bytes": 1,
+                "row_count": 1,
+            },
+        },
+    )
+    confirmation = _write_self_hashed_json(
+        report_dir / closeout.CONFIRMATION_NAME,
+        {
+            "version": "gbdt_v9_confirmation_v1",
+            "status": "PASS",
+            **selected_identity,
+            "task7_evidence_sha256": "2" * 64,
+            "outer_fit_count": 3,
+            "contract_sha256": contract_sha256,
+        },
+    )
+    _write_self_hashed_json(
+        report_dir / closeout.BUDGET_RECONCILIATION_NAME,
+        {
+            "version": "gbdt_v9_budget_reconciliation_v1",
+            "status": "PASS",
+            "contract_sha256": contract_sha256,
+            "confirmation_sha256": confirmation["config_sha256"],
+            "generation_outer_fits": {"confirmation_outer_fits": 3},
+            "artifact_runs": {"run_ids": ["v9_confirmation_seed_20260719"]},
+        },
+    )
+    evidence = {
+        "source_fusion": {
+            "status": "PASS",
+            "selected_candidate_id": "C2",
+            "selected_run_id": "v9_lgb_kma_compact",
+        },
+        "portfolio": {
+            "status": "PROMOTE_V9_LGB_SLOT",
+            **selected_identity,
+            "task7_evidence_sha256": "2" * 64,
+        },
+        "confirmation": confirmation,
+    }
+    return report_dir, evidence
+
+
+def test_closeout_summary_validator_rejects_candidate_identity_split(
+    tmp_path: Path,
+) -> None:
+    report_dir, evidence = _write_terminal_summary_fixture(
+        tmp_path,
+        portfolio_identity={
+            "selected_candidate_id": "C6",
+            "selected_candidate_run_id": "v9_lgb_full_mos",
+            "selected_parent_id": "C4",
+            "selected_parent_run_id": "v9_lgb_full_source",
+            "candidate_policy": "AUTHORIZED_C6_ACTUAL_F3",
+            "candidate_lineage_sha256": "c" * 64,
+        },
+    )
+
+    with pytest.raises(ValueError, match="candidate|lineage|identity"):
+        closeout._validate_closeout_report_summaries(
+            tmp_path, report_dir, closeout._PORTFOLIO_REPORTS, evidence
+        )
+
+
+@pytest.mark.parametrize("empty_component", ["standalone", "ficr", "portfolio"])
+def test_closeout_summary_validator_rejects_empty_terminal_rows(
+    tmp_path: Path, empty_component: str
+) -> None:
+    kwargs = {
+        "metrics_rows": [] if empty_component == "standalone" else None,
+        "migration_rows": [] if empty_component == "ficr" else None,
+        "portfolio_rows": [] if empty_component == "portfolio" else None,
+    }
+    report_dir, evidence = _write_terminal_summary_fixture(tmp_path, **kwargs)
+
+    with pytest.raises(ValueError, match="empty|row|stage|evidence"):
+        closeout._validate_closeout_report_summaries(
+            tmp_path, report_dir, closeout._PORTFOLIO_REPORTS, evidence
+        )
+
+
+def test_closeout_summary_validator_accepts_reconciled_stage_complete_rows(
+    tmp_path: Path,
+) -> None:
+    report_dir, evidence = _write_terminal_summary_fixture(tmp_path)
+
+    closeout._validate_closeout_report_summaries(
+        tmp_path, report_dir, closeout._PORTFOLIO_REPORTS, evidence
+    )

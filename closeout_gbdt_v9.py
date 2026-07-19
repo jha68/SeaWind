@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from audit_gbdt_v9_sources import FEATURE_ENTRY_COLUMNS, SOURCE_INVENTORY_COLUMNS
+from compose_gbdt_v9 import PORTFOLIO_SUMMARY_COLUMNS
 from confirm_gbdt_v9 import (
     CONFIRMATION_NAME,
     FROZEN_CONFIRMATION_SEED,
@@ -23,6 +24,7 @@ from confirm_gbdt_v9 import (
     validate_confirmation_result,
 )
 from evaluate_gbdt_v9 import (
+    _DIAGNOSTIC_FILE_SCHEMAS,
     evaluate_standalone_gate,
     load_forward_selection,
     load_standalone_diagnostics,
@@ -61,6 +63,14 @@ CLOSEOUT_GATE_KEYS = (
     "portfolio",
     "confirmation",
     "provenance",
+)
+SELECTED_IDENTITY_FIELDS = (
+    "selected_candidate_id",
+    "selected_candidate_run_id",
+    "selected_parent_id",
+    "selected_parent_run_id",
+    "candidate_policy",
+    "candidate_lineage_sha256",
 )
 _SURFACE_REPORTS = {"gbdt_v9_surface_decision.json"}
 _FORWARD_REPORTS = _SURFACE_REPORTS | {"gbdt_v9_forward_selection.json"}
@@ -1715,13 +1725,8 @@ def _required_closeout_report_names(
 def _required_c6_upstream_hashes(
     root: Path, report_dir: Path, evidence: Mapping[str, Any]
 ) -> dict[str, str]:
-    confirmation = evidence.get("confirmation")
     portfolio = evidence.get("portfolio")
     selected_candidate_id = (
-        confirmation.get("selected_candidate_id")
-        if isinstance(confirmation, Mapping)
-        else None
-    ) or (
         portfolio.get("selected_candidate_id")
         if isinstance(portfolio, Mapping)
         else None
@@ -1813,15 +1818,30 @@ def _validate_closeout_report_summaries(
             raise ValueError(f"required V9 closeout summary is invalid: {name}")
         return payload
 
-    def bound_file(entry: Any, name: str) -> None:
+    def bound_csv(
+        entry: Any, name: str, columns: tuple[str, ...]
+    ) -> pd.DataFrame:
         path = report_dir / name
+        try:
+            rows = pd.read_csv(path)
+        except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
+            raise ValueError(
+                f"required V9 closeout CSV is invalid: {name}"
+            ) from error
         if (
             not isinstance(entry, Mapping)
             or entry.get("path") != f"reports/analysis_runs/{name}"
             or entry.get("sha256") != _file_sha256(path)
             or entry.get("size_bytes") != path.stat().st_size
+            or entry.get("row_count") != len(rows)
+            or entry.get("columns") != list(columns)
+            or tuple(rows.columns) != columns
         ):
             raise ValueError(f"required V9 closeout file binding is invalid: {name}")
+        return rows
+
+    def identity(value: Mapping[str, Any]) -> dict[str, Any]:
+        return {field: value.get(field) for field in SELECTED_IDENTITY_FIELDS}
 
     if "gbdt_v9_standalone_summary.json" in required_names:
         standalone = signed(
@@ -1834,8 +1854,52 @@ def _validate_closeout_report_summaries(
             "gbdt_v9_ficr_migration.csv",
         }:
             raise ValueError("required V9 standalone file set is invalid")
-        for name in files:
-            bound_file(files[name], name)
+        if standalone.get("stages") != ["F2", "F3"]:
+            raise ValueError("required V9 standalone stage declaration is invalid")
+        source_fusion = evidence.get("source_fusion")
+        if not isinstance(source_fusion, Mapping) or (
+            standalone.get("candidate_id"), standalone.get("candidate_run_id")
+        ) != (
+            source_fusion.get("selected_candidate_id"),
+            source_fusion.get("selected_run_id"),
+        ):
+            raise ValueError("required V9 standalone candidate identity differs")
+        metrics = bound_csv(
+            files["gbdt_v9_standalone_metrics.csv"],
+            "gbdt_v9_standalone_metrics.csv",
+            _DIAGNOSTIC_FILE_SCHEMAS["gbdt_v9_standalone_metrics.csv"],
+        )
+        migration = bound_csv(
+            files["gbdt_v9_ficr_migration.csv"],
+            "gbdt_v9_ficr_migration.csv",
+            _DIAGNOSTIC_FILE_SCHEMAS["gbdt_v9_ficr_migration.csv"],
+        )
+        standalone_identity = {
+            "candidate_id": standalone.get("candidate_id"),
+            "candidate_run_id": standalone.get("candidate_run_id"),
+            "control_candidate_id": standalone.get("control_candidate_id"),
+            "control_run_id": standalone.get("control_run_id"),
+        }
+
+        def filtered_stages(rows: pd.DataFrame) -> set[str]:
+            if rows.empty:
+                return set()
+            mask = pd.Series(True, index=rows.index)
+            for field, expected in standalone_identity.items():
+                mask &= rows[field].astype(str).eq(str(expected))
+            return set(
+                rows.loc[mask & rows["stage"].isin({"F2", "F3", "POOLED"}), "stage"]
+                .astype(str)
+                .tolist()
+            )
+
+        if not {"F2", "F3"}.issubset(filtered_stages(metrics)) or not {
+            "F2",
+            "F3",
+        }.issubset(filtered_stages(migration)):
+            raise ValueError(
+                "required V9 standalone/FICR rows are empty or stage-incomplete"
+            )
 
     if "gbdt_v9_portfolio_summary.json" in required_names:
         portfolio = signed(
@@ -1844,7 +1908,37 @@ def _validate_closeout_report_summaries(
         )
         if portfolio.get("status") != _status(evidence.get("portfolio")):
             raise ValueError("required V9 portfolio state differs from closeout")
-        bound_file(portfolio.get("summary"), "gbdt_v9_portfolio_metrics.csv")
+        portfolio_evidence = evidence.get("portfolio")
+        confirmation = evidence.get("confirmation")
+        if not isinstance(portfolio_evidence, Mapping):
+            raise ValueError("required V9 portfolio evidence is invalid")
+        selected_identity = identity(portfolio_evidence)
+        if identity(portfolio) != selected_identity:
+            raise ValueError("required V9 portfolio candidate identity differs")
+        confirmation_path = report_dir / CONFIRMATION_NAME
+        confirmation_artifact = _read_json(confirmation_path, "confirmation")
+        if (
+            identity(confirmation_artifact) != selected_identity
+            or confirmation_artifact.get("task7_evidence_sha256")
+            != portfolio_evidence.get("task7_evidence_sha256")
+        ):
+            raise ValueError("required V9 confirmation candidate lineage differs")
+        if (
+            isinstance(confirmation, Mapping)
+            and confirmation.get("status") != "NOT_RUN"
+            and identity(confirmation) != selected_identity
+        ):
+            raise ValueError("closeout confirmation candidate identity differs")
+        portfolio_rows = bound_csv(
+            portfolio.get("summary"),
+            "gbdt_v9_portfolio_metrics.csv",
+            PORTFOLIO_SUMMARY_COLUMNS,
+        )
+        matching = pd.Series(True, index=portfolio_rows.index)
+        for field, expected in selected_identity.items():
+            matching &= portfolio_rows[field].astype(str).eq(str(expected))
+        if portfolio_rows.empty or not matching.any():
+            raise ValueError("required V9 portfolio rows are empty or identity-filtered")
 
     if BUDGET_RECONCILIATION_NAME in required_names:
         budget = signed(

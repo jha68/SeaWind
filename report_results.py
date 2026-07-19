@@ -119,6 +119,14 @@ V9_PROVENANCE_REQUIRED_FIELDS = (
     "test_feature_rebuild_recipe",
     "deterministic_test_feature_hash",
 )
+V9_SELECTED_IDENTITY_FIELDS = (
+    "selected_candidate_id",
+    "selected_candidate_run_id",
+    "selected_parent_id",
+    "selected_parent_run_id",
+    "candidate_policy",
+    "candidate_lineage_sha256",
+)
 V9_CLOSURE_STATES = (
     "CLOSED_NATIVE_REPLAY_FAILED",
     "CLOSED_NO_SOURCE_FUSION_GAIN",
@@ -1086,6 +1094,19 @@ def _v9_validate_confirmation(
     outer_fits = payload.get("outer_fit_count")
     status = payload.get("status")
     candidate_id = payload.get("selected_candidate_id")
+    not_run_shape = (
+        payload.get("mode") == "NOT_RUN"
+        and payload.get("deterministic_equivalent") is False
+        and outer_fits == 0
+        and payload.get("evaluated_candidate_ids") == []
+        and payload.get("portfolio_total_delta") is None
+        and payload.get("ficr_delta") is None
+        and payload.get("hard_cohort_deltas") == {}
+        and payload.get("worst_hard_cohort_delta") is None
+        and payload.get("hold_reasons") == ["upstream_portfolio_closed"]
+        and payload.get("perturbation_evidence_sha256") is None
+        and payload.get("perturbation") is None
+    )
     return bool(
         set(payload) == exact
         and status in {"PASS", "HOLD", "NOT_RUN_UPSTREAM_CLOSED"}
@@ -1111,6 +1132,7 @@ def _v9_validate_confirmation(
         )
         and payload.get("evaluated_candidate_ids")
         == ([candidate_id] if status in {"PASS", "HOLD"} else [])
+        and (status != "NOT_RUN_UPSTREAM_CLOSED" or not_run_shape)
     )
 
 
@@ -1302,17 +1324,9 @@ def _v9_required_artifact_keys(
 
 
 def _v9_c6_required_logical_paths(
-    declared: set[str], evidence_components: dict[str, Any]
+    declared: set[str], selected_candidate_id: Any
 ) -> set[str] | None:
-    confirmation = evidence_components.get("confirmation")
-    portfolio = evidence_components.get("portfolio")
-    c6_selected = (
-        isinstance(confirmation, dict)
-        and confirmation.get("selected_candidate_id") == "C6"
-    ) or (
-        isinstance(portfolio, dict)
-        and portfolio.get("selected_candidate_id") == "C6"
-    )
+    c6_selected = selected_candidate_id == "C6"
     c6_paths = {
         path for path in declared if path.startswith("reports/artifacts/gbdt_v9_c6_")
     }
@@ -1369,6 +1383,7 @@ def _v9_validate_closeout_manifest(
     forward: dict[str, Any],
     portfolio_summary: dict[str, Any],
     confirmation: dict[str, Any],
+    submission_provenance: dict[str, Any],
 ) -> bool:
     exact = {
         "version",
@@ -1462,18 +1477,31 @@ def _v9_validate_closeout_manifest(
     ):
         return False
     portfolio_component = evidence_components.get("portfolio")
-    if gates["portfolio"] != "NOT_RUN" and (
-        not isinstance(portfolio_component, dict)
-        or not portfolio_summary
-        or portfolio_component.get("status")
-        != portfolio_summary.get("status")
-        or re.fullmatch(
-            r"[0-9a-f]{64}",
-            str(portfolio_component.get("task7_evidence_sha256", "")),
-        )
-        is None
-    ):
-        return False
+    selected_identity: dict[str, Any] = {}
+    if gates["portfolio"] != "NOT_RUN":
+        if not isinstance(portfolio_component, dict) or not portfolio_summary:
+            return False
+        selected_identity = {
+            field: portfolio_summary.get(field)
+            for field in V9_SELECTED_IDENTITY_FIELDS
+        }
+        task7_sha256 = portfolio_component.get("task7_evidence_sha256")
+        if (
+            re.fullmatch(r"[0-9a-f]{64}", str(task7_sha256 or "")) is None
+            or portfolio_component
+            != {
+                "status": portfolio_summary.get("status"),
+                **selected_identity,
+                "task7_evidence_sha256": task7_sha256,
+            }
+            or not confirmation
+            or any(
+                confirmation.get(field) != expected
+                for field, expected in selected_identity.items()
+            )
+            or confirmation.get("task7_evidence_sha256") != task7_sha256
+        ):
+            return False
     confirmation_gate = (
         "NOT_RUN"
         if confirmation.get("status") == "NOT_RUN_UPSTREAM_CLOSED"
@@ -1527,13 +1555,17 @@ def _v9_validate_closeout_manifest(
         "test_feature_rebuild_recipe_sha256",
         "raw_input_binding_sha256",
     }
-    confirmation_candidate = (
-        confirmation.get("selected_candidate_id") if confirmation else None
-    ) or (
-        portfolio_component.get("selected_candidate_id")
-        if isinstance(portfolio_component, dict)
-        else None
-    )
+    selected_task7 = {
+        **selected_identity,
+        "portfolio_status": gates["portfolio"],
+        "task7_evidence_sha256": (
+            portfolio_component.get("task7_evidence_sha256")
+            if isinstance(portfolio_component, dict)
+            else None
+        ),
+    }
+    c6_lineage = submission_provenance.get("c6_mos_test_lineage")
+    c6_selected = selected_identity.get("selected_candidate_id") == "C6"
     if gates["provenance"] == "PASS" and (
         not isinstance(provenance, dict)
         or set(provenance) != provenance_exact
@@ -1559,16 +1591,33 @@ def _v9_validate_closeout_manifest(
         )
         or provenance.get("task7_evidence_sha256")
         != portfolio_component.get("task7_evidence_sha256")
+        or provenance.get("selected_candidate_lineage_sha256")
+        != _v9_canonical_sha256(selected_task7)
+        or submission_provenance.get("selected_candidate_lineage")
+        != selected_task7
         or (
-            confirmation_candidate == "C6"
-            and re.fullmatch(
-                r"[0-9a-f]{64}",
-                str(provenance.get("c6_mos_test_lineage_sha256", "")),
+            c6_selected
+            and (
+                not isinstance(c6_lineage, dict)
+                or c6_lineage.get("version")
+                != "gbdt_v9_c6_mos_test_lineage_v1"
+                or c6_lineage.get("config_sha256")
+                != _v9_canonical_sha256(c6_lineage)
+                or any(
+                    c6_lineage.get(field) != selected_identity.get(field)
+                    for field in (
+                        "selected_candidate_id",
+                        "selected_candidate_run_id",
+                        "selected_parent_id",
+                        "selected_parent_run_id",
+                    )
+                )
+                or provenance.get("c6_mos_test_lineage_sha256")
+                != c6_lineage.get("config_sha256")
             )
-            is None
         )
         or (
-            confirmation_candidate != "C6"
+            not c6_selected
             and provenance.get("c6_mos_test_lineage_sha256") is not None
         )
     ):
@@ -1600,7 +1649,7 @@ def _v9_validate_closeout_manifest(
         return False
     declared_set = set(declared_required)
     c6_required = _v9_c6_required_logical_paths(
-        declared_set, evidence_components
+        declared_set, selected_identity.get("selected_candidate_id")
     )
     if (
         not required_keys
@@ -1782,10 +1831,23 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
             migration = _v9_content_bound_diagnostic_rows(
                 migration, standalone_summary, candidates
             )
-            if statuses["standalone_metrics"] != "available" or statuses[
-                "ficr_migration"
-            ] != "available":
+            metric_stages = {str(row.get("stage")) for row in standalone}
+            migration_stages = {str(row.get("stage")) for row in migration}
+            if (
+                statuses["standalone_metrics"] != "available"
+                or statuses["ficr_migration"] != "available"
+                or not standalone
+                or not migration
+                or not {"F2", "F3"}.issubset(metric_stages)
+                or not {"F2", "F3"}.issubset(migration_stages)
+            ):
                 statuses["standalone_summary"] = "invalid"
+                if not standalone or not {"F2", "F3"}.issubset(metric_stages):
+                    statuses["standalone_metrics"] = "invalid"
+                if not migration or not {"F2", "F3"}.issubset(
+                    migration_stages
+                ):
+                    statuses["ficr_migration"] = "invalid"
                 standalone = []
                 migration = []
         else:
@@ -1858,8 +1920,10 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
             portfolio = _v9_content_bound_portfolio_rows(
                 portfolio, portfolio_summary
             )
-            if statuses["portfolio_metrics"] != "available":
+            if statuses["portfolio_metrics"] != "available" or not portfolio:
                 statuses["portfolio_summary"] = "invalid"
+                if not portfolio:
+                    statuses["portfolio_metrics"] = "invalid"
                 portfolio = []
         else:
             statuses["portfolio_summary"] = "invalid"
@@ -1890,7 +1954,7 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
         ):
             statuses[key] = "invalid"
 
-    _v9_read_signed_json(
+    submission_provenance = _v9_read_signed_json(
         "submission_provenance",
         paths["submission_provenance"],
         statuses,
@@ -1942,6 +2006,7 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
             forward=forward,
             portfolio_summary=portfolio_summary,
             confirmation=confirmation,
+            submission_provenance=submission_provenance,
         )
     ):
         if closeout_available:
