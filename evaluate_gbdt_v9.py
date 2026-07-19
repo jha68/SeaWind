@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import tempfile
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+import lightgbm as lgb
 
 from features_gbdt_v2 import CAPACITY_KWH, TARGET_COLS
 from features_gbdt_v9 import materialize_v9_candidate_target_schema
@@ -43,6 +46,7 @@ from train_gbdt_v9 import (
 from validation_gbdt_v3 import (
     FOLD_SCHEMA_VERSION,
     assert_oof_keys,
+    fold_masks,
     fold_schema_fingerprint,
     oof_key_fingerprint,
     rolling_fold_definitions,
@@ -51,6 +55,9 @@ from validation_gbdt_v3 import (
 
 FORECAST_TIME_COLUMN = "forecast_kst_dtm"
 OOF_KEYS = ("target", "fold_id", FORECAST_TIME_COLUMN)
+FINAL_SCHEMA_PATH = Path(__file__).resolve().with_name(
+    "configs"
+) / "gbdt_v9_final_feature_schema.json"
 SURFACE_RUN_IDS = {
     "C0": "v9_lgb_native_replay",
     "C1": "v9_lgb_official_only_control",
@@ -162,14 +169,29 @@ def pooled_official_delta(
     """Recompute candidate-minus-anchor official metrics on matched pooled rows."""
 
     anchor, candidate = _matched_metric_rows(anchor_rows, candidate_rows)
-    anchor_metrics = summarize_official_metrics(anchor)
-    candidate_metrics = summarize_official_metrics(candidate)
-    anchor_volume = float(anchor["prediction"].sum())
-    candidate_volume = float(candidate["prediction"].sum())
-    volume_ratio = (
-        candidate_volume / anchor_volume if anchor_volume != 0.0 else float("inf")
-    )
-    return {
+    official = anchor["actual"].ge(0.10 * anchor["capacity"])
+    if not official.any():
+        raise ValueError("pooled metric has an empty official population")
+    anchor_official = anchor.loc[official]
+    candidate_official = candidate.loc[official]
+    anchor_metrics = summarize_official_metrics(anchor_official)
+    candidate_metrics = summarize_official_metrics(candidate_official)
+    metric_values = [
+        float(value)
+        for metrics in (anchor_metrics, candidate_metrics)
+        for key, value in metrics.items()
+        if key != "official_eval_rows"
+    ]
+    if not np.isfinite(metric_values).all():
+        raise ValueError("pooled official metrics must all be finite")
+    anchor_volume = float(anchor_official["prediction"].sum())
+    candidate_volume = float(candidate_official["prediction"].sum())
+    if not np.isfinite(anchor_volume) or anchor_volume <= 0.0:
+        raise ValueError("anchor official prediction volume must be positive and finite")
+    if not np.isfinite(candidate_volume):
+        raise ValueError("candidate official prediction volume must be finite")
+    volume_ratio = candidate_volume / anchor_volume
+    result = {
         "official_score_delta": float(
             candidate_metrics["official_score"] - anchor_metrics["official_score"]
         ),
@@ -185,8 +207,15 @@ def pooled_official_delta(
         ),
         "prediction_volume_ratio": float(volume_ratio),
         "prediction_volume_abs_shift": float(abs(volume_ratio - 1.0)),
-        "official_eval_rows": float(candidate_metrics["official_eval_rows"]),
+        "official_eval_rows": int(candidate_metrics["official_eval_rows"]),
     }
+    if any(
+        not np.isfinite(float(value))
+        for key, value in result.items()
+        if key != "official_eval_rows"
+    ):
+        raise ValueError("pooled official delta contains non-finite evidence")
+    return result
 
 
 def ficr_migration(
@@ -284,11 +313,63 @@ def _selection_entry_rows(
             control, pd.DataFrame
         ):
             raise TypeError(f"selection {stage} rows must be DataFrames")
+        _assert_exact_stage_rows(candidate, stage, "candidate")
+        _assert_exact_stage_rows(control, stage, "control")
+        candidate_normalized, control_normalized = _matched_metric_rows(
+            candidate, control
+        )
+        for target in TARGET_COLS:
+            target_mask = candidate_normalized["target"].eq(target)
+            official_mask = target_mask & candidate_normalized["actual"].ge(
+                0.10 * candidate_normalized["capacity"]
+            )
+            if not target_mask.any() or not official_mask.any():
+                raise ValueError(
+                    f"selection {stage} rows must include official rows for every frozen target"
+                )
         candidate_rows.append(candidate)
         control_rows.append(control)
     return (
         pd.concat(candidate_rows, ignore_index=True),
         pd.concat(control_rows, ignore_index=True),
+    )
+
+
+def _assert_exact_stage_rows(
+    frame: pd.DataFrame,
+    stage: str,
+    label: str,
+) -> None:
+    if not isinstance(frame, pd.DataFrame) or frame.empty:
+        raise ValueError(f"{label} {stage} partition rows are empty")
+    required = {"target", "fold_id", FORECAST_TIME_COLUMN, "actual", "prediction"}
+    if not required.issubset(frame.columns):
+        raise ValueError(f"{label} {stage} partition lacks canonical columns")
+    if set(frame["target"].astype(str)) != set(TARGET_COLS):
+        raise ValueError(f"{label} {stage} partition must cover every frozen target")
+    expected_fold = {
+        "kpx_group_1": f"G12-{stage}",
+        "kpx_group_2": f"G12-{stage}",
+        "kpx_group_3": f"G3-{stage}",
+    }
+    expected = frame["target"].map(expected_fold)
+    if expected.isna().any() or not frame["fold_id"].astype(str).eq(expected).all():
+        raise ValueError(
+            f"{label} {stage} partition fold_id suffix/target role mismatch"
+        )
+
+
+@lru_cache(maxsize=None)
+def _frozen_candidate_feature_count(candidate_id: str) -> int:
+    return int(
+        sum(
+            len(
+                materialize_v9_candidate_target_schema(
+                    FINAL_SCHEMA_PATH, candidate_id, target
+                )
+            )
+            for target in TARGET_COLS
+        )
     )
 
 
@@ -306,8 +387,9 @@ def _candidate_scorecard(
     if frozen.candidate_id not in {"C2", "C3", "C4", "C5"}:
         raise ValueError("forward source selection accepts only C2 through C5")
     feature_count = entry.get("feature_count")
-    if type(feature_count) is not int or feature_count <= 0:
-        raise ValueError("selection feature_count must be a positive integer")
+    frozen_feature_count = _frozen_candidate_feature_count(frozen.candidate_id)
+    if type(feature_count) is not int or feature_count != frozen_feature_count:
+        raise ValueError("selection feature_count differs from frozen final schema")
     candidate_rows, control_rows = _selection_entry_rows(entry, stages)
     delta = pooled_official_delta(control_rows, candidate_rows)
     target_deltas = []
@@ -362,6 +444,8 @@ def select_f2_candidate(
 ) -> Selection:
     if not isinstance(contract, V9Contract):
         raise TypeError("contract must be a V9Contract")
+    if set(f1_partitions) != {"C2", "C3", "C4", "C5"}:
+        raise ValueError("F2 discovery requires the exact frozen C2-C5 candidate set")
     ranking = _rank_forward_candidates(f1_partitions, ("F1",), catalog)
     selected = catalog.by_id(ranking[0][0])
     return Selection(
@@ -380,6 +464,8 @@ def select_f3_candidate(
 ) -> Selection:
     if not isinstance(contract, V9Contract):
         raise TypeError("contract must be a V9Contract")
+    if len(f1_f2_partitions) != 1:
+        raise ValueError("F3 selection requires exactly one F2-authorized candidate")
     eligible = {
         candidate_id: entry
         for candidate_id, entry in f1_f2_partitions.items()
@@ -413,6 +499,12 @@ def evaluate_standalone_gate(
         required
     ):
         raise ValueError("standalone gate requires exact matched F2/F3 partitions")
+    for stage in required:
+        _assert_exact_stage_rows(candidate_partitions[stage], stage, "candidate")
+        _assert_exact_stage_rows(control_partitions[stage], stage, "control")
+        _matched_metric_rows(
+            control_partitions[stage], candidate_partitions[stage]
+        )
     deltas = {
         stage: pooled_official_delta(
             control_partitions[stage], candidate_partitions[stage]
@@ -598,6 +690,394 @@ def standalone_diagnostics(
         "hard_cohorts": hard_cohorts,
         "source_availability": source_availability,
     }
+
+
+def _signed_fold_prediction(artifact: Any) -> tuple[pd.DataFrame, dict[str, Any]]:
+    directory = Path(artifact.artifact_dir)
+    signature_path = Path(artifact.signature_path)
+    prediction_path = Path(artifact.prediction_path)
+    _reject_symlink_components(directory, "diagnostic fold artifact")
+    if (
+        signature_path != directory / "artifact_signature.json"
+        or prediction_path != directory / "prediction.parquet"
+    ):
+        raise ValueError("diagnostic fold artifact paths differ from frozen layout")
+    signature = json.loads(signature_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(signature, dict)
+        or set(signature) != SIGNATURE_FIELDS
+        or signature.get("artifact_signature") != _signature_hash(signature)
+        or signature.get("candidate_id") != artifact.candidate_id
+        or signature.get("run_id") != artifact.run_id
+        or signature.get("fold_id") != artifact.fold_id
+        or signature.get("target") != artifact.target
+    ):
+        raise ValueError("diagnostic fold artifact signature identity is invalid")
+    contents = signature.get("artifact_contents")
+    evidence = contents.get("prediction.parquet") if isinstance(contents, Mapping) else None
+    model_path = directory / "model/model.txt"
+    model_evidence = contents.get("model/model.txt") if isinstance(contents, Mapping) else None
+    if (
+        not isinstance(evidence, Mapping)
+        or evidence.get("sha256") != file_sha256(prediction_path)
+        or evidence.get("size_bytes") != prediction_path.stat().st_size
+    ):
+        raise ValueError("diagnostic prediction is not content-bound by its signature")
+    if (
+        not isinstance(model_evidence, Mapping)
+        or model_evidence.get("sha256") != file_sha256(model_path)
+        or model_evidence.get("size_bytes") != model_path.stat().st_size
+    ):
+        raise ValueError("diagnostic model is not content-bound by its signature")
+    frame = pd.read_parquet(prediction_path)
+    if (
+        evidence.get("row_count") != len(frame)
+        or evidence.get("columns") != list(map(str, frame.columns))
+        or evidence.get("dtypes") != frame.dtypes.astype(str).tolist()
+    ):
+        raise ValueError("diagnostic prediction schema differs from signed evidence")
+    return _normalize_oof(frame, "diagnostic fold prediction", require_f1=False), signature
+
+
+def _load_signed_candidate_rows(
+    artifact: CandidateArtifact,
+) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
+    if not isinstance(artifact, CandidateArtifact) or artifact.final_refit:
+        raise ValueError("diagnostics require a non-final CandidateArtifact")
+    if not artifact.folds:
+        raise ValueError("diagnostic candidate has no fold artifacts")
+    rows: list[pd.DataFrame] = []
+    signatures: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for fold_artifact in artifact.folds:
+        identity = (fold_artifact.fold_id, fold_artifact.target)
+        if identity in seen:
+            raise ValueError("diagnostic candidate has duplicate fold/target artifacts")
+        seen.add(identity)
+        if (
+            fold_artifact.candidate_id != artifact.candidate_id
+            or fold_artifact.run_id != artifact.run_id
+        ):
+            raise ValueError("diagnostic CandidateArtifact fold identity mismatch")
+        frame, signature = _signed_fold_prediction(fold_artifact)
+        rows.append(frame)
+        signatures.append(signature)
+    return pd.concat(rows, ignore_index=True), signatures
+
+
+def _default_importance_loader(model_path: Path) -> pd.DataFrame:
+    booster = lgb.Booster(model_file=str(model_path))
+    return pd.DataFrame(
+        {
+            "feature": booster.feature_name(),
+            "gain": booster.feature_importance(importance_type="gain"),
+            "split": booster.feature_importance(importance_type="split"),
+        }
+    )
+
+
+def _diagnostic_availability_and_importance(
+    artifact: CandidateArtifact,
+    bundle: Any,
+    importance_loader: Any,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, str], dict[str, str]]:
+    if not hasattr(bundle, "base") or not hasattr(bundle, "x_train"):
+        raise TypeError("diagnostics require a FeatureBundle-like object")
+    labels = bundle.base.train_df.copy()
+    if FORECAST_TIME_COLUMN not in labels:
+        raise ValueError("diagnostic bundle lacks forecast timestamps")
+    labels[FORECAST_TIME_COLUMN] = pd.to_datetime(
+        labels[FORECAST_TIME_COLUMN], errors="raise"
+    )
+    availability_rows: list[dict[str, Any]] = []
+    importance_rows: list[dict[str, Any]] = []
+    schema_hashes: dict[str, str] = {}
+    value_hashes: dict[str, str] = {}
+    for fold_artifact in artifact.folds:
+        stage = fold_artifact.fold_id.rsplit("-", 1)[-1]
+        fold = _expected_fold(fold_artifact.target, stage)
+        _, valid_mask = fold_masks(labels, fold)
+        schema = materialize_v9_candidate_target_schema(
+            FINAL_SCHEMA_PATH, artifact.candidate_id, fold_artifact.target
+        )
+        columns = [str(row["feature"]) for row in schema]
+        if (
+            fold_artifact.target not in bundle.x_train
+            or list(bundle.x_train[fold_artifact.target].columns) != columns
+            or list(bundle.feature_columns[fold_artifact.target]) != columns
+        ):
+            raise ValueError("diagnostic bundle differs from frozen candidate schema")
+        schema_hashes[fold_artifact.target] = canonical_sha256(
+            {"schema": schema}
+        )
+        valid_features = bundle.x_train[fold_artifact.target].loc[valid_mask, columns]
+        valid_times = labels.loc[valid_mask, FORECAST_TIME_COLUMN]
+        membership = {str(row["feature"]): str(row["block_id"]) for row in schema}
+        blocks = tuple(
+            dict.fromkeys(
+                str(row["block_id"])
+                for row in schema
+                if str(row["block_id"]) != "native"
+            )
+        )
+        external_columns = [
+            column for column in columns if membership[column] != "native"
+        ]
+        value_evidence = pd.concat(
+            [
+                valid_times.reset_index(drop=True).rename(FORECAST_TIME_COLUMN),
+                valid_features.loc[:, external_columns].reset_index(drop=True),
+            ],
+            axis=1,
+        )
+        hashed_values = pd.util.hash_pandas_object(
+            value_evidence, index=False, categorize=True
+        ).to_numpy(dtype=np.uint64)
+        value_hashes[
+            f"{fold_artifact.fold_id}/{fold_artifact.target}"
+        ] = hashlib.sha256(hashed_values.tobytes()).hexdigest()
+        for block_id in blocks:
+            block_columns = [
+                column for column in columns if membership[column] == block_id
+            ]
+            numeric = valid_features.loc[:, block_columns].apply(
+                pd.to_numeric, errors="coerce"
+            )
+            available = np.isfinite(numeric.to_numpy(dtype=float)).any(axis=1)
+            work = pd.DataFrame(
+                {
+                    "year_month": valid_times.dt.strftime("%Y-%m").to_numpy(),
+                    "available": available.astype(float),
+                }
+            )
+            for year_month, group in work.groupby("year_month", sort=True):
+                availability_rows.append(
+                    {
+                        "candidate_id": artifact.candidate_id,
+                        "target": fold_artifact.target,
+                        "fold_id": fold_artifact.fold_id,
+                        "year_month": year_month,
+                        "block_id": block_id,
+                        "row_count": int(len(group)),
+                        "available_rate": float(group["available"].mean()),
+                    }
+                )
+        importance = importance_loader(fold_artifact.artifact_dir / "model/model.txt")
+        if not isinstance(importance, pd.DataFrame) or set(importance.columns) != {
+            "feature",
+            "gain",
+            "split",
+        }:
+            raise ValueError("model importance loader returned an invalid schema")
+        if list(importance["feature"].astype(str)) != columns:
+            raise ValueError("model importance feature order differs from frozen schema")
+        importance = importance.copy()
+        importance["block_id"] = importance["feature"].map(membership)
+        if importance["block_id"].isna().any():
+            raise ValueError("model importance contains unknown feature lineage")
+        for block_id, group in importance.groupby("block_id", sort=True):
+            importance_rows.append(
+                {
+                    "candidate_id": artifact.candidate_id,
+                    "target": fold_artifact.target,
+                    "fold_id": fold_artifact.fold_id,
+                    "block_id": block_id,
+                    "feature_count": int(len(group)),
+                    "gain": float(pd.to_numeric(group["gain"], errors="raise").sum()),
+                    "split": float(pd.to_numeric(group["split"], errors="raise").sum()),
+                }
+            )
+    availability = pd.DataFrame(availability_rows)
+    importance = pd.DataFrame(importance_rows)
+    if availability.empty or importance.empty:
+        raise ValueError("diagnostics require nonempty external availability and importance")
+    return availability, importance, schema_hashes, value_hashes
+
+
+def _diagnostic_metric_rows(
+    control_rows: pd.DataFrame, candidate_rows: pd.DataFrame
+) -> pd.DataFrame:
+    rows: list[dict[str, Any]] = []
+    stages = sorted(
+        {str(value).rsplit("-", 1)[-1] for value in candidate_rows["fold_id"]}
+    )
+    for stage in (*stages, "POOLED"):
+        candidate_stage = (
+            candidate_rows
+            if stage == "POOLED"
+            else candidate_rows.loc[
+                candidate_rows["fold_id"].astype(str).str.endswith(f"-{stage}")
+            ]
+        )
+        control_stage = (
+            control_rows
+            if stage == "POOLED"
+            else control_rows.loc[
+                control_rows["fold_id"].astype(str).str.endswith(f"-{stage}")
+            ]
+        )
+        for target in (*TARGET_COLS, "ALL"):
+            candidate_slice = (
+                candidate_stage
+                if target == "ALL"
+                else candidate_stage.loc[candidate_stage["target"].eq(target)]
+            )
+            control_slice = (
+                control_stage
+                if target == "ALL"
+                else control_stage.loc[control_stage["target"].eq(target)]
+            )
+            delta = pooled_official_delta(control_slice, candidate_slice)
+            rows.append({"stage": stage, "target": target, **delta})
+    return pd.DataFrame(rows)
+
+
+def _write_diagnostic_frame(frame: pd.DataFrame, path: Path) -> dict[str, Any]:
+    frame.to_csv(path, index=False)
+    return {
+        "sha256": file_sha256(path),
+        "size_bytes": path.stat().st_size,
+        "row_count": len(frame),
+        "columns": list(map(str, frame.columns)),
+    }
+
+
+def write_standalone_diagnostics(
+    candidate_artifact: CandidateArtifact,
+    control_artifact: CandidateArtifact,
+    bundle: Any,
+    output_dir: Path,
+    *,
+    importance_loader: Any = _default_importance_loader,
+) -> dict[str, Any]:
+    """Persist content-bound Task 5 diagnostics from signed fold artifacts."""
+
+    candidate_rows, candidate_signatures = _load_signed_candidate_rows(
+        candidate_artifact
+    )
+    control_rows, control_signatures = _load_signed_candidate_rows(control_artifact)
+    stages = tuple(
+        sorted({str(value).rsplit("-", 1)[-1] for value in candidate_rows["fold_id"]})
+    )
+    control_stages = tuple(
+        sorted({str(value).rsplit("-", 1)[-1] for value in control_rows["fold_id"]})
+    )
+    if stages != control_stages or not stages:
+        raise ValueError("diagnostic candidate/control stage coverage differs")
+    for stage in stages:
+        _assert_exact_stage_rows(
+            candidate_rows.loc[
+                candidate_rows["fold_id"].astype(str).str.endswith(f"-{stage}")
+            ],
+            stage,
+            "candidate",
+        )
+        _assert_exact_stage_rows(
+            control_rows.loc[
+                control_rows["fold_id"].astype(str).str.endswith(f"-{stage}")
+            ],
+            stage,
+            "control",
+        )
+    _matched_metric_rows(control_rows, candidate_rows)
+    (
+        availability,
+        importance,
+        schema_hashes,
+        bundle_value_hashes,
+    ) = _diagnostic_availability_and_importance(
+        candidate_artifact, bundle, importance_loader
+    )
+    diagnostics = standalone_diagnostics(control_rows, candidate_rows)
+    diagnostics["source_availability"] = availability
+    metrics = _diagnostic_metric_rows(control_rows, candidate_rows)
+    rows = candidate_rows.copy()
+    rows.rename(columns={"prediction": "candidate_prediction"}, inplace=True)
+    rows["control_prediction"] = control_rows["prediction"].to_numpy(dtype=float)
+    frames = {
+        "gbdt_v9_standalone_rows.csv": rows,
+        "gbdt_v9_standalone_metrics.csv": metrics,
+        "gbdt_v9_ficr_migration.csv": diagnostics["ficr_migration"],
+        "gbdt_v9_error_direction_cf.csv": diagnostics["direction_cf"],
+        "gbdt_v9_hard_cohorts.csv": diagnostics["hard_cohorts"],
+        "gbdt_v9_source_availability.csv": availability,
+        "gbdt_v9_block_importance.csv": importance,
+    }
+    destination = Path(output_dir) / "gbdt_v9_standalone_diagnostics"
+    if destination.exists():
+        raise FileExistsError(f"standalone diagnostics already exist: {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(
+        tempfile.mkdtemp(
+            prefix=".gbdt_v9_standalone_diagnostics.",
+            suffix=".tmp",
+            dir=destination.parent,
+        )
+    )
+    try:
+        file_manifest = {
+            name: _write_diagnostic_frame(frame, staging / name)
+            for name, frame in frames.items()
+        }
+        manifest: dict[str, Any] = {
+            "version": "gbdt_v9_standalone_diagnostics_v1",
+            "candidate_id": candidate_artifact.candidate_id,
+            "candidate_run_id": candidate_artifact.run_id,
+            "control_candidate_id": control_artifact.candidate_id,
+            "control_run_id": control_artifact.run_id,
+            "stages": list(stages),
+            "candidate_artifact_signatures": sorted(
+                str(item["artifact_signature"]) for item in candidate_signatures
+            ),
+            "control_artifact_signatures": sorted(
+                str(item["artifact_signature"]) for item in control_signatures
+            ),
+            "bundle_schema_hashes": schema_hashes,
+            "bundle_external_value_hashes": bundle_value_hashes,
+            "files": file_manifest,
+        }
+        manifest["config_sha256"] = canonical_sha256(manifest)
+        (staging / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(staging, destination)
+    except BaseException:
+        if staging.exists():
+            import shutil
+
+            shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return manifest
+
+
+def load_standalone_diagnostics(path: Path) -> dict[str, Any]:
+    directory = Path(path)
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("config_sha256") != canonical_sha256(manifest)
+    ):
+        raise ValueError("standalone diagnostics manifest hash mismatch")
+    files = manifest.get("files")
+    if not isinstance(files, Mapping) or not files:
+        raise ValueError("standalone diagnostics file manifest is empty")
+    for name, evidence in files.items():
+        file_path = directory / str(name)
+        if (
+            not file_path.is_file()
+            or not isinstance(evidence, Mapping)
+            or evidence.get("sha256") != file_sha256(file_path)
+            or evidence.get("size_bytes") != file_path.stat().st_size
+        ):
+            raise ValueError("standalone diagnostics content identity mismatch")
+        frame = pd.read_csv(file_path)
+        if (
+            evidence.get("row_count") != len(frame)
+            or evidence.get("columns") != list(map(str, frame.columns))
+        ):
+            raise ValueError("standalone diagnostics persisted schema mismatch")
+    return manifest
 
 
 def _replay_failure(reason: str, **extra: Any) -> dict[str, Any]:
@@ -1378,6 +1858,7 @@ __all__ = [
     "evaluate_standalone_gate",
     "ficr_migration",
     "load_forward_partition",
+    "load_standalone_diagnostics",
     "load_v9_fold_artifact",
     "pooled_official_delta",
     "replay_parity",
@@ -1386,4 +1867,5 @@ __all__ = [
     "select_training_surface",
     "standalone_diagnostics",
     "train_selected_surface_control",
+    "write_standalone_diagnostics",
 ]

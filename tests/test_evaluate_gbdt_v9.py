@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -7,16 +8,20 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from features_gbdt_v2 import BaseFeatureFrames, FeatureBundle
+from features_gbdt_v9 import materialize_v9_candidate_target_schema
 from evaluate_gbdt_v9 import (
     evaluate_standalone_gate,
     ficr_migration,
     load_forward_partition,
+    load_standalone_diagnostics,
     pooled_official_delta,
     replay_parity,
     select_f2_candidate,
     select_f3_candidate,
     select_training_surface,
     standalone_diagnostics,
+    write_standalone_diagnostics,
     train_selected_surface_control,
 )
 from gbdt_v9 import (
@@ -26,6 +31,8 @@ from gbdt_v9 import (
     load_v9_contract,
 )
 from metrics_gbdt_v5 import summarize_official_metrics
+from train_gbdt_v9 import CandidateArtifact, FoldArtifact, SIGNATURE_FIELDS
+from train_gbdt_backbone_v3 import file_sha256
 from validation_gbdt_v3 import fold_schema_fingerprint
 
 
@@ -114,12 +121,22 @@ def _selection_entry(
     stages: tuple[str, ...],
     *,
     prediction: float = 9_000.0,
-    feature_count: int = 1_400,
+    feature_count: int | None = None,
 ) -> dict[str, object]:
+    frozen_feature_counts = {
+        "C2": 4_132,
+        "C3": 4_276,
+        "C4": 4_312,
+        "C5": 4_396,
+    }
     return {
         "candidate_id": candidate_id,
         "run_id": CATALOG.by_id(candidate_id).run_id,
-        "feature_count": feature_count,
+        "feature_count": (
+            frozen_feature_counts[candidate_id]
+            if feature_count is None
+            else feature_count
+        ),
         "candidate_rows": {
             stage: _selection_rows(
                 candidate_id, stage, candidate_prediction=prediction
@@ -137,8 +154,8 @@ def _selection_entry(
 
 def test_f2_selection_reads_only_f1_and_uses_frozen_tie_break() -> None:
     partitions = {
-        "C2": _selection_entry("C2", ("F1",), feature_count=1_390),
-        "C3": _selection_entry("C3", ("F1",), feature_count=1_440),
+        candidate_id: _selection_entry(candidate_id, ("F1",))
+        for candidate_id in ("C2", "C3", "C4", "C5")
     }
     # Identical pooled score and FiCR: lower feature count must win.
     selection = select_f2_candidate(partitions, CATALOG, CONTRACT)
@@ -153,6 +170,8 @@ def test_f2_selection_is_invariant_to_unread_f2_and_f3_outcomes() -> None:
     baseline = {
         "C2": _selection_entry("C2", ("F1",), prediction=9_000.0),
         "C3": _selection_entry("C3", ("F1",), prediction=8_800.0),
+        "C4": _selection_entry("C4", ("F1",), prediction=8_700.0),
+        "C5": _selection_entry("C5", ("F1",), prediction=8_600.0),
     }
     mutated = {
         key: {
@@ -174,6 +193,22 @@ def test_f2_selection_is_invariant_to_unread_f2_and_f3_outcomes() -> None:
     assert select_f2_candidate(baseline, CATALOG, CONTRACT) == select_f2_candidate(
         mutated, CATALOG, CONTRACT
     )
+
+
+def test_f2_selection_requires_exact_c2_to_c5_catalog_and_schema_counts() -> None:
+    partitions = {
+        candidate_id: _selection_entry(candidate_id, ("F1",))
+        for candidate_id in ("C2", "C3", "C4", "C5")
+    }
+    missing = dict(partitions)
+    missing.pop("C5")
+    with pytest.raises(ValueError, match="exact.*C2.*C5"):
+        select_f2_candidate(missing, CATALOG, CONTRACT)
+
+    tampered = {key: dict(value) for key, value in partitions.items()}
+    tampered["C5"]["feature_count"] = 1
+    with pytest.raises(ValueError, match="feature_count.*schema"):
+        select_f2_candidate(tampered, CATALOG, CONTRACT)
 
 
 def test_f3_selection_recomputes_pooled_f1_f2_and_never_reads_f3() -> None:
@@ -201,6 +236,91 @@ def test_f3_selection_recomputes_pooled_f1_f2_and_never_reads_f3() -> None:
     assert baseline.stage == "F3"
     assert baseline.selection_history == ("F1", "F2")
     assert baseline.selected_candidate_id == "C4"
+
+
+@pytest.mark.parametrize(
+    ("selector", "stage_key", "forged_suffix"),
+    [
+        ("F2", "F1", "F3"),
+        ("F3", "F2", "F3"),
+    ],
+)
+def test_forward_selection_rejects_rows_forged_under_wrong_stage_key(
+    selector: str, stage_key: str, forged_suffix: str
+) -> None:
+    if selector == "F2":
+        partitions = {
+            candidate_id: _selection_entry(candidate_id, ("F1",))
+            for candidate_id in ("C2", "C3", "C4", "C5")
+        }
+        partitions["C2"]["candidate_rows"][stage_key]["fold_id"] = (
+            "G12-" + forged_suffix
+        )
+        with pytest.raises(ValueError, match="partition.*suffix"):
+            select_f2_candidate(partitions, CATALOG, CONTRACT)
+    else:
+        partitions = {"C4": _selection_entry("C4", ("F1", "F2"))}
+        partitions["C4"]["candidate_rows"][stage_key]["fold_id"] = (
+            "G12-" + forged_suffix
+        )
+        with pytest.raises(ValueError, match="partition.*suffix"):
+            select_f3_candidate(partitions, CATALOG, CONTRACT)
+
+
+def test_selection_rejects_missing_target_or_empty_official_population() -> None:
+    partitions = {
+        candidate_id: _selection_entry(candidate_id, ("F1",))
+        for candidate_id in ("C2", "C3", "C4", "C5")
+    }
+    for side in ("candidate_rows", "control_rows"):
+        frame = partitions["C2"][side]["F1"]
+        partitions["C2"][side]["F1"] = frame.loc[
+            frame["target"].ne("kpx_group_3")
+        ].copy()
+    with pytest.raises(ValueError, match="every frozen target"):
+        select_f2_candidate(partitions, CATALOG, CONTRACT)
+
+    anchor = _pooled_rows((1.0, 1.0, 1.0, 1.0))
+    candidate = anchor.copy()
+    anchor["actual"] = 0.0
+    candidate["actual"] = 0.0
+    with pytest.raises(ValueError, match="official"):
+        pooled_official_delta(anchor, candidate)
+
+
+def test_pooled_delta_rejects_zero_anchor_official_prediction_volume() -> None:
+    anchor = _pooled_rows((0.0, 0.0, 0.0, 0.0))
+    candidate = _pooled_rows((1.0, 1.0, 1.0, 1.0))
+    with pytest.raises(ValueError, match="anchor official prediction volume"):
+        pooled_official_delta(anchor, candidate)
+
+
+def test_standalone_gate_rejects_stage_suffix_and_missing_target() -> None:
+    candidate = {
+        stage: _selection_rows("C4", stage, candidate_prediction=8_390.0)[0]
+        for stage in ("F2", "F3")
+    }
+    control = {
+        stage: _selection_rows("C4", stage, candidate_prediction=8_390.0)[1]
+        for stage in ("F2", "F3")
+    }
+    candidate["F2"]["fold_id"] = "G12-F3"
+    with pytest.raises(ValueError, match="partition.*suffix"):
+        evaluate_standalone_gate(candidate, control, CONTRACT)
+
+    candidate = {
+        stage: _selection_rows("C4", stage, candidate_prediction=8_390.0)[0]
+        for stage in ("F2", "F3")
+    }
+    control = {
+        stage: _selection_rows("C4", stage, candidate_prediction=8_390.0)[1]
+        for stage in ("F2", "F3")
+    }
+    candidate["F3"] = candidate["F3"].loc[
+        candidate["F3"]["target"].ne("kpx_group_3")
+    ]
+    with pytest.raises(ValueError, match="every frozen target|keys differ"):
+        evaluate_standalone_gate(candidate, control, CONTRACT)
 
 
 def test_unselected_f3_partition_is_rejected_before_file_read(tmp_path: Path) -> None:
@@ -266,6 +386,170 @@ def test_standalone_diagnostics_cover_migration_cf_tail_and_availability() -> No
     )
     assert set(diagnostics["direction_cf"]["error_direction"]) == {"under"}
     assert diagnostics["source_availability"]["available_rate"].between(0, 1).all()
+
+
+def test_signed_standalone_diagnostics_api_is_production_reachable() -> None:
+    assert callable(write_standalone_diagnostics)
+    assert callable(load_standalone_diagnostics)
+
+
+def _signed_fake_candidate(
+    root: Path,
+    candidate_id: str,
+    run_id: str,
+    prediction: float,
+) -> CandidateArtifact:
+    times_by_target = {
+        "kpx_group_1": pd.to_datetime(["2024-01-02", "2024-07-02"]),
+        "kpx_group_2": pd.to_datetime(["2024-01-02", "2024-07-02"]),
+        "kpx_group_3": pd.to_datetime(["2024-07-02"]),
+    }
+    folds: list[FoldArtifact] = []
+    for target, times in times_by_target.items():
+        fold_id = "G3-F3" if target == "kpx_group_3" else "G12-F3"
+        directory = root / run_id / fold_id / target
+        (directory / "model").mkdir(parents=True)
+        frame = pd.DataFrame(
+            {
+                "target": target,
+                "fold_id": fold_id,
+                "forecast_kst_dtm": times,
+                "actual": 10_000.0,
+                "prediction": prediction,
+                "capacity": 21_000.0 if target == "kpx_group_3" else 21_600.0,
+            }
+        )
+        prediction_path = directory / "prediction.parquet"
+        frame.to_parquet(prediction_path, index=False)
+        model_path = directory / "model/model.txt"
+        model_path.write_text("fake signed model\n", encoding="utf-8")
+        evidence = {
+            "sha256": file_sha256(prediction_path),
+            "size_bytes": prediction_path.stat().st_size,
+            "row_count": len(frame),
+            "columns": list(frame.columns),
+            "dtypes": frame.dtypes.astype(str).tolist(),
+        }
+        model_evidence = {
+            "sha256": file_sha256(model_path),
+            "size_bytes": model_path.stat().st_size,
+        }
+        signature = {field: None for field in SIGNATURE_FIELDS}
+        signature.update(
+            {
+                "candidate_id": candidate_id,
+                "run_id": run_id,
+                "fold_id": fold_id,
+                "target": target,
+                "artifact_contents": {
+                    "prediction.parquet": evidence,
+                    "model/model.txt": model_evidence,
+                },
+            }
+        )
+        signature["artifact_signature"] = canonical_sha256(
+            {key: value for key, value in signature.items() if key != "artifact_signature"}
+        )
+        signature_path = directory / "artifact_signature.json"
+        signature_path.write_text(json.dumps(signature), encoding="utf-8")
+        folds.append(
+            FoldArtifact(
+                candidate_id,
+                run_id,
+                fold_id,
+                target,
+                directory,
+                prediction_path,
+                signature_path,
+            )
+        )
+    return CandidateArtifact(candidate_id, run_id, tuple(folds))
+
+
+def _diagnostic_c2_bundle() -> FeatureBundle:
+    times = pd.to_datetime(["2024-01-02", "2024-07-02"])
+    labels = pd.DataFrame(
+        {
+            "forecast_kst_dtm": times,
+            "kpx_group_1": 10_000.0,
+            "kpx_group_2": 10_000.0,
+            "kpx_group_3": 10_000.0,
+        }
+    )
+    frames = {}
+    feature_columns = {}
+    for target in TARGETS:
+        schema = materialize_v9_candidate_target_schema(
+            ROOT / "configs/gbdt_v9_final_feature_schema.json", "C2", target
+        )
+        frame = pd.DataFrame(
+            {
+                row["feature"]: np.zeros(len(times), dtype=row["dtype"])
+                for row in schema
+            }
+        )
+        external = next(row["feature"] for row in schema if row["block_id"] != "native")
+        frame.loc[0, external] = np.nan
+        frames[target] = frame
+        feature_columns[target] = list(frame.columns)
+    base = BaseFeatureFrames(
+        train_df=labels,
+        test_df=pd.DataFrame({"forecast_kst_dtm": []}),
+        train_spatial={},
+        test_spatial={},
+        spatial_metadata=pd.DataFrame(),
+    )
+    return FeatureBundle(
+        base=base,
+        x_train=frames,
+        x_test={target: frame.iloc[0:0].copy() for target, frame in frames.items()},
+        feature_columns=feature_columns,
+        audit={},
+    )
+
+
+def test_signed_standalone_diagnostics_persist_real_artifact_bundle_evidence(
+    tmp_path: Path,
+) -> None:
+    candidate = _signed_fake_candidate(
+        tmp_path / "artifacts", "C2", "v9_lgb_kma_compact", 8_390.0
+    )
+    control = _signed_fake_candidate(
+        tmp_path / "artifacts", "C0", "v9_lgb_native_replay", 8_000.0
+    )
+    bundle = _diagnostic_c2_bundle()
+
+    def importance_loader(path: Path) -> pd.DataFrame:
+        target = path.parents[1].name
+        columns = bundle.feature_columns[target]
+        return pd.DataFrame(
+            {"feature": columns, "gain": np.ones(len(columns)), "split": 1}
+        )
+
+    manifest = write_standalone_diagnostics(
+        candidate,
+        control,
+        bundle,
+        tmp_path / "reports",
+        importance_loader=importance_loader,
+    )
+    directory = tmp_path / "reports/gbdt_v9_standalone_diagnostics"
+    loaded = load_standalone_diagnostics(directory)
+    availability = pd.read_csv(directory / "gbdt_v9_source_availability.csv")
+    importance = pd.read_csv(directory / "gbdt_v9_block_importance.csv")
+
+    assert loaded == manifest
+    assert not availability.empty
+    assert set(availability["block_id"]) == {"kma_compact"}
+    assert not importance.empty
+    assert {"native", "kma_compact"}.issubset(set(importance["block_id"]))
+    assert manifest["candidate_artifact_signatures"]
+    assert len(manifest["bundle_external_value_hashes"]) == 3
+
+    with (directory / "gbdt_v9_block_importance.csv").open("a") as handle:
+        handle.write("tamper\n")
+    with pytest.raises(ValueError, match="content identity"):
+        load_standalone_diagnostics(directory)
 
 
 def _surface_rows(*, improved: bool) -> tuple[pd.DataFrame, pd.DataFrame]:

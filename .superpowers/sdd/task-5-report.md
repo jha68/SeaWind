@@ -203,3 +203,31 @@ Inherited Task 1-5 verification:
 
 No real forecast fitting, MOS fitting, final refit, or submission output was
 performed in Task 5.
+
+## V9 Task 5 review-integrity correction
+
+Independent review found that row partitions and caller-provided feature counts
+were not sufficiently fail-closed, and that descriptive diagnostics were not
+yet reachable from signed production artifacts. Strict RED tests reproduced
+six integrity failures. The correction now:
+
+- enforces exact target-aware fold IDs for every F1/F2/F3 partition before any
+  metric calculation;
+- requires all three targets and nonempty official rows in every required stage;
+- rejects zero/nonfinite anchor official volume and every nonfinite metric;
+- requires the exact C2-C5 F1 discovery catalog and derives the tie-break count
+  from the self-validated final candidate schema;
+- restricts F3 selection to exactly one F2-authorized candidate and pooled
+  F1+F2 evidence;
+- persists signed-artifact diagnostics atomically with content hashes for
+  standalone rows/metrics, FiCR migration, error-direction × CF, hard cohorts,
+  finite external-block availability, and gain/split importance by frozen block;
+- binds diagnostics to prediction and model signatures plus hashes of the
+  consumed external bundle values, and rejects persisted-output tampering.
+
+Review-fix GREEN evidence:
+
+```text
+train + evaluate focused: 66 passed in 66.45s
+Task 1-5 inherited:       171 passed in 92.98s
+```
