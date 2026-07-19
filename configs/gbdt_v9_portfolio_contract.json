@@ -1,0 +1,56 @@
+{
+  "version": "gbdt_v9_portfolio_contract_v1",
+  "anchor_run_id": "gbdt_weighted_ensemble_v3",
+  "anchor_oof_path": "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv",
+  "anchor_test_path": "open/gbdt_weighted_ensemble_v3_submit.csv",
+  "incumbent_lgb_run_id": "lgb_spatial_l1_mixed_a225_b025_v3",
+  "components": {
+    "cat_group3_target_composed_v3": {
+      "family": "catboost",
+      "oof_path": "open/cat_group3_target_composed_v3_models/oof_predictions.csv",
+      "test_path": "open/cat_group3_target_composed_v3_submit.csv"
+    },
+    "xgb_group3_target_composed_v3": {
+      "family": "xgboost",
+      "oof_path": "open/xgb_group3_target_composed_v3_models/oof_predictions.csv",
+      "test_path": "open/xgb_group3_target_composed_v3_submit.csv"
+    },
+    "lgb_group3_target_composed_v3": {
+      "family": "lightgbm",
+      "oof_path": "open/lgb_group3_target_composed_v3_models/oof_predictions.csv",
+      "test_path": "open/lgb_group3_target_composed_v3_submit.csv"
+    },
+    "lgb_spatial_l1_mixed_a225_b025_v3": {
+      "family": "lightgbm",
+      "oof_path": "open/lgb_spatial_l1_mixed_a225_b025_v3_models/oof_predictions.csv",
+      "test_path": "open/lgb_spatial_l1_mixed_a225_b025_v3_submit.csv"
+    }
+  },
+  "target_weights": {
+    "kpx_group_1": {
+      "cat_group3_target_composed_v3": 0.7,
+      "xgb_group3_target_composed_v3": 0.1,
+      "lgb_group3_target_composed_v3": 0.0,
+      "lgb_spatial_l1_mixed_a225_b025_v3": 0.2
+    },
+    "kpx_group_2": {
+      "cat_group3_target_composed_v3": 0.25,
+      "xgb_group3_target_composed_v3": 0.25,
+      "lgb_group3_target_composed_v3": 0.0,
+      "lgb_spatial_l1_mixed_a225_b025_v3": 0.5
+    },
+    "kpx_group_3": {
+      "cat_group3_target_composed_v3": 0.6,
+      "xgb_group3_target_composed_v3": 0.35,
+      "lgb_group3_target_composed_v3": 0.0,
+      "lgb_spatial_l1_mixed_a225_b025_v3": 0.05
+    }
+  },
+  "lgb_slot_weights": {
+    "kpx_group_1": 0.2,
+    "kpx_group_2": 0.5,
+    "kpx_group_3": 0.05
+  },
+  "renormalization_allowed": false,
+  "config_sha256": "b86b88364246669527ccadbd1cc70f952b89bfd53bafb66aa885111215d1bc47"
+}

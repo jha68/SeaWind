@@ -1,0 +1,45 @@
+{
+  "version": "gbdt_v9_mos_contract_v1",
+  "columns": [
+    "mos_kpx_group_1_wind_speed_pred",
+    "mos_kpx_group_1_wind_speed_missing",
+    "mos_kpx_group_2_wind_speed_pred",
+    "mos_kpx_group_2_wind_speed_missing",
+    "mos_kpx_group_3_wind_speed_pred",
+    "mos_kpx_group_3_wind_speed_missing"
+  ],
+  "feature_sources": [
+    "gfs",
+    "ldaps",
+    "kma_compact"
+  ],
+  "target_label": "historical_scada_wind_speed",
+  "train_prediction_mode": "inner_prequential_oof",
+  "validation_fit_scope": "outer_training_role_only",
+  "test_prediction_mode": "full_historical_refit",
+  "missing_prediction_policy": "nan_with_missing_flag",
+  "max_auxiliary_prepromotion_fits": 12,
+  "final_refits_after_promotion": 3,
+  "opening_gate": {
+    "pooled_f1_f2_total_min": 0.0005,
+    "ficr_min": 0.0,
+    "worst_target_min": -0.0005,
+    "source_availability_required": true,
+    "chronology_audit_required": true
+  },
+  "model_parameters": {
+    "family": "lightgbm",
+    "objective": "regression_l1",
+    "n_estimators": 200,
+    "learning_rate": 0.03,
+    "num_leaves": 15,
+    "max_depth": 4,
+    "min_child_samples": 96,
+    "reg_alpha": 0.1,
+    "reg_lambda": 4.0,
+    "random_state": 42,
+    "deterministic": true,
+    "force_col_wise": true
+  },
+  "config_sha256": "945a59206cbf110ea44d43e2366c61a3b073e0b2f45f71ec899855f7e86cc6a6"
+}
