@@ -260,6 +260,7 @@ git commit -m "feat: audit V9 external sources"
 
 - Create: `features_gbdt_v9.py`
 - Create: `tests/test_features_gbdt_v9.py`
+- Create: `configs/gbdt_v9_final_feature_schema.json`
 
 **Interfaces:**
 
@@ -270,6 +271,7 @@ git commit -m "feat: audit V9 external sources"
 - `build_ecmwf_det_compact(base_bundle, source_frame, target, manifest) -> V9FeatureBlock`.
 - `build_multisource_interactions(native_frame, source_blocks, target, manifest) -> V9FeatureBlock`.
 - `build_v9_bundle(base_bundle, candidate, source_frames, manifest) -> FeatureBundle`.
+- `write_v9_final_feature_schema(bundles, source_manifest, output_path) -> dict`.
 
 - [ ] **Step 1: Write failing atomic-block tests**
 
@@ -305,7 +307,11 @@ The interaction builder uses only target-eligible source columns and a manifest-
 
 Deep-copy each target frame, append blocks in catalog order, verify manifest order/dtype/lineage, and recompute `feature_columns`. C0 must have exact native schema; C2⊂C3⊂C4⊂C5 must hold for each eligible target.
 
-- [ ] **Step 6: Run focused and inherited integrity tests**
+- [ ] **Step 6: Freeze the complete candidate schema before metrics**
+
+Write `configs/gbdt_v9_final_feature_schema.json` from the fully materialized C0~C5 train/test bundles before any candidate OOF metric file is opened. The artifact must be a separate canonical self-hashed `FINAL_CANDIDATE_SCHEMA`, reference the immutable Phase 0 `SOURCE_ALLOWLIST_MANIFEST` hash, and contain every candidate×target column name, order, dtype, lineage, and block membership. A changed/missing source hash, unmaterialized interaction, MOS schema mismatch, or later schema mutation must fail closed. Task 4 may train only when this final-schema gate is `PASS`.
+
+- [ ] **Step 7: Run focused and inherited integrity tests**
 
 ```bash
 .venv/bin/pytest tests/test_features_gbdt_v9.py tests/test_external_features_gbdt_v6.py tests/test_features_gbdt_v7.py -q
@@ -313,10 +319,10 @@ Deep-copy each target frame, append blocks in catalog order, verify manifest ord
 
 Expected: all tests pass.
 
-- [ ] **Step 7: Commit Task 3**
+- [ ] **Step 8: Commit Task 3**
 
 ```bash
-git add features_gbdt_v9.py tests/test_features_gbdt_v9.py
+git add features_gbdt_v9.py tests/test_features_gbdt_v9.py configs/gbdt_v9_final_feature_schema.json
 git commit -m "feat: build V9 compact fusion features"
 ```
 
