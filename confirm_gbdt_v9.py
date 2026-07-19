@@ -97,6 +97,8 @@ def _not_run_confirmation(selected: Mapping[str, Any], contract: V9Contract) -> 
         "selected_candidate_run_id": selected["selected_candidate_run_id"],
         "candidate_policy": selected["candidate_policy"],
         "candidate_lineage_sha256": selected["candidate_lineage_sha256"],
+        "selected_parent_id": selected["selected_parent_id"],
+        "selected_parent_run_id": selected["selected_parent_run_id"],
         "evaluated_candidate_ids": [],
         "portfolio_total_delta": None,
         "ficr_delta": None,
@@ -107,6 +109,7 @@ def _not_run_confirmation(selected: Mapping[str, Any], contract: V9Contract) -> 
         "contract_sha256": contract.config_sha256,
         "task7_evidence_sha256": selected["task7_evidence_sha256"],
         "perturbation_evidence_sha256": None,
+        "perturbation": None,
     }
     result["config_sha256"] = canonical_sha256(result)
     return result
@@ -214,6 +217,8 @@ def run_confirmation(
         "selected_candidate_run_id": selected["selected_candidate_run_id"],
         "candidate_policy": selected["candidate_policy"],
         "candidate_lineage_sha256": selected["candidate_lineage_sha256"],
+        "selected_parent_id": selected["selected_parent_id"],
+        "selected_parent_run_id": selected["selected_parent_run_id"],
         "evaluated_candidate_ids": list(evaluated),
         "portfolio_total_delta": portfolio_total,
         "ficr_delta": ficr,
@@ -224,6 +229,7 @@ def run_confirmation(
         "contract_sha256": contract.config_sha256,
         "task7_evidence_sha256": selected["task7_evidence_sha256"],
         "perturbation_evidence_sha256": perturbation_hash,
+        "perturbation": dict(evidence),
     }
     result["config_sha256"] = canonical_sha256(result)
     return result
@@ -431,6 +437,69 @@ def deterministic_day_block_perturbation(
     return perturbation
 
 
+def recompute_confirmation_from_task7(
+    task7_evidence: Mapping[str, Any],
+    *,
+    seed: int,
+    contract: V9Contract,
+) -> dict[str, Any]:
+    """Reconstruct confirmation only from current recomputed Task 7 evidence."""
+
+    if seed != FROZEN_CONFIRMATION_SEED:
+        raise ValueError("confirmation seed differs from frozen seed 20260719")
+    selected = task7_evidence.get("selected_candidate")
+    if not isinstance(selected, Mapping):
+        raise ValueError("current signed Task 7 evidence lacks its selected policy")
+    frozen = _validate_selected_candidate(selected)
+    perturbation: Mapping[str, Any]
+    if frozen["portfolio_status"] == "PROMOTE_V9_LGB_SLOT":
+        perturbation = deterministic_day_block_perturbation(
+            task7_evidence, seed=seed, contract=contract
+        )
+    else:
+        perturbation = {}
+    return run_confirmation(frozen, perturbation, contract)
+
+
+def validate_confirmation_result(
+    confirmation: Mapping[str, Any], contract: V9Contract
+) -> dict[str, Any]:
+    """Strictly rederive every confirmation result field from its perturbation."""
+
+    if not isinstance(confirmation, Mapping):
+        raise TypeError("confirmation must be a mapping")
+    supplied = dict(confirmation)
+    if supplied.get("config_sha256") != canonical_sha256(supplied):
+        raise ValueError("confirmation result self-hash mismatch")
+    selected = {
+        "selected_candidate_id": supplied.get("selected_candidate_id"),
+        "selected_candidate_run_id": supplied.get("selected_candidate_run_id"),
+        "selected_parent_id": supplied.get("selected_parent_id"),
+        "selected_parent_run_id": supplied.get("selected_parent_run_id"),
+        "candidate_policy": supplied.get("candidate_policy"),
+        "candidate_lineage_sha256": supplied.get("candidate_lineage_sha256"),
+        "portfolio_status": (
+            "CLOSED_NO_ENSEMBLE_GAIN"
+            if supplied.get("status") == "NOT_RUN_UPSTREAM_CLOSED"
+            else "PROMOTE_V9_LGB_SLOT"
+        ),
+        "task7_evidence_sha256": supplied.get("task7_evidence_sha256"),
+    }
+    perturbation = supplied.get("perturbation")
+    if selected["portfolio_status"] == "PROMOTE_V9_LGB_SLOT" and not isinstance(
+        perturbation, Mapping
+    ):
+        raise ValueError("confirmation result lacks full perturbation content")
+    expected = run_confirmation(
+        selected,
+        {} if perturbation is None else perturbation,
+        contract,
+    )
+    if supplied != expected:
+        raise ValueError("confirmation result differs from recomputed perturbation")
+    return expected
+
+
 def _atomic_json(payload: Mapping[str, Any], path: Path) -> None:
     if path.exists():
         raise FileExistsError(f"confirmation evidence already exists: {path}")
@@ -455,21 +524,17 @@ def execute_confirmation(
     *,
     root: Path = Path("."),
 ) -> dict[str, Any]:
+    if seed != FROZEN_CONFIRMATION_SEED:
+        raise ValueError("confirmation seed differs from frozen seed 20260719")
     root = Path(root).absolute()
     report_dir = _absolute(Path(report_dir), root)
     if report_dir != (root / "reports/analysis_runs").absolute():
         raise ValueError("confirmation report directory must be reports/analysis_runs")
     contract = load_v9_contract(root / "configs/gbdt_v9_contract.json")
     task7 = load_signed_task7_evidence(report_dir, root=root)
-    selected = task7["selected_candidate"]
-    perturbation: Mapping[str, Any]
-    if selected["portfolio_status"] == "PROMOTE_V9_LGB_SLOT":
-        perturbation = deterministic_day_block_perturbation(
-            task7, seed=seed, contract=contract
-        )
-    else:
-        perturbation = {}
-    result = run_confirmation(selected, perturbation, contract)
+    result = recompute_confirmation_from_task7(
+        task7, seed=seed, contract=contract
+    )
     _atomic_json(result, report_dir / CONFIRMATION_NAME)
     return result
 
@@ -507,5 +572,7 @@ __all__ = [
     "deterministic_day_block_perturbation",
     "execute_confirmation",
     "load_signed_task7_evidence",
+    "recompute_confirmation_from_task7",
     "run_confirmation",
+    "validate_confirmation_result",
 ]

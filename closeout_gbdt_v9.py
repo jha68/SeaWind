@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -9,10 +10,22 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
-from confirm_gbdt_v9 import CONFIRMATION_NAME, load_signed_task7_evidence
-from evaluate_gbdt_v9 import load_forward_selection
+from audit_gbdt_v9_sources import FEATURE_ENTRY_COLUMNS, SOURCE_INVENTORY_COLUMNS
+from confirm_gbdt_v9 import (
+    CONFIRMATION_NAME,
+    FROZEN_CONFIRMATION_SEED,
+    load_signed_task7_evidence,
+    recompute_confirmation_from_task7,
+    validate_confirmation_result,
+)
+from evaluate_gbdt_v9 import (
+    evaluate_standalone_gate,
+    load_forward_selection,
+    load_standalone_diagnostics,
+)
 from gbdt_v9 import V9Contract, canonical_sha256, load_v9_contract
 
 
@@ -24,13 +37,15 @@ PROVENANCE_REQUIRED_FIELDS = (
     "collection_timestamp",
     "availability_issue_evidence",
     "license_terms_evidence",
+    "issue_fallback_collection_code",
     "preprocessing_code",
     "environment_lock",
     "raw_or_reconstructible_files",
+    "test_feature_artifact",
+    "test_feature_schema",
     "deterministic_test_feature_hash",
 )
-_SOURCE_FIELDS = PROVENANCE_REQUIRED_FIELDS[:5]
-_ARTIFACT_FIELDS = PROVENANCE_REQUIRED_FIELDS[5:]
+_SOURCE_FIELDS = PROVENANCE_REQUIRED_FIELDS[:6]
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
@@ -61,26 +76,6 @@ def _present(value: Any) -> bool:
         return True
 
 
-def _source_records(source_inventory: Any) -> list[dict[str, Any]]:
-    if isinstance(source_inventory, pd.DataFrame):
-        return [
-            {str(key): _jsonable(value) for key, value in row.items()}
-            for row in source_inventory.to_dict(orient="records")
-        ]
-    if isinstance(source_inventory, Mapping):
-        if "sources" in source_inventory:
-            sources = source_inventory["sources"]
-            if not isinstance(sources, Sequence) or isinstance(sources, (str, bytes)):
-                raise ValueError("provenance sources must be a sequence")
-            return [dict(item) for item in sources if isinstance(item, Mapping)]
-        return [dict(source_inventory)]
-    if isinstance(source_inventory, Sequence) and not isinstance(
-        source_inventory, (str, bytes)
-    ):
-        return [dict(item) for item in source_inventory if isinstance(item, Mapping)]
-    raise TypeError("source_inventory must be a frame, mapping, or sequence")
-
-
 def _valid_collection_timestamp(value: Any) -> bool:
     if not _present(value):
         return False
@@ -91,63 +86,554 @@ def _valid_collection_timestamp(value: Any) -> bool:
     return parsed.tzinfo is not None
 
 
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _has_symlink_component(path: Path, root: Path) -> bool:
+    current = root
+    try:
+        relative = path.relative_to(root)
+    except ValueError:
+        return True
+    for part in relative.parts:
+        current /= part
+        if current.is_symlink():
+            return True
+    return False
+
+
+def _load_json_object(path: Path, label: str) -> dict[str, Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"{label} is not valid JSON") from error
+    if not isinstance(payload, dict):
+        raise ValueError(f"{label} must be a JSON object")
+    return payload
+
+
+def _validated_schema(schema: Mapping[str, Any]) -> list[dict[str, Any]]:
+    if schema.get("version") != "gbdt_v9_test_feature_schema_v1":
+        raise ValueError("test_feature_schema version is invalid")
+    if schema.get("config_sha256") != canonical_sha256(schema):
+        raise ValueError("test_feature_schema config_sha256 mismatch")
+    columns = schema.get("columns")
+    if not isinstance(columns, list) or not columns:
+        raise ValueError("test_feature_schema columns must be non-empty")
+    result: list[dict[str, Any]] = []
+    names: list[str] = []
+    for column in columns:
+        if not isinstance(column, Mapping) or set(column) != {
+            "name",
+            "dtype",
+            "allow_nan",
+        }:
+            raise ValueError("test_feature_schema column integrity failure")
+        name = column.get("name")
+        dtype = column.get("dtype")
+        allow_nan = column.get("allow_nan")
+        if (
+            not isinstance(name, str)
+            or not name
+            or not isinstance(dtype, str)
+            or not dtype
+            or not isinstance(allow_nan, bool)
+        ):
+            raise ValueError("test_feature_schema column value is invalid")
+        names.append(name)
+        result.append(dict(column))
+    if len(set(names)) != len(names):
+        raise ValueError("test_feature_schema columns must be unique")
+    return result
+
+
+def recompute_test_feature_sha256(
+    test_features: pd.DataFrame,
+    test_feature_schema: Mapping[str, Any],
+) -> str:
+    """Hash canonical test features only after enforcing their signed schema."""
+
+    if not isinstance(test_features, pd.DataFrame):
+        raise TypeError("test_features must be a pandas DataFrame")
+    if not isinstance(test_feature_schema, Mapping):
+        raise TypeError("test_feature_schema must be a mapping")
+    columns = _validated_schema(test_feature_schema)
+    names = [str(column["name"]) for column in columns]
+    if list(test_features.columns) != names:
+        raise ValueError("test_feature artifact columns do not exactly match schema")
+    for column in columns:
+        name = str(column["name"])
+        series = test_features[name]
+        if str(series.dtype) != column["dtype"]:
+            raise ValueError(f"test_feature dtype mismatch for {name}")
+        if not pd.api.types.is_numeric_dtype(series.dtype):
+            raise ValueError(f"test_feature {name} must be numeric")
+        values = series.to_numpy(dtype="float64", na_value=np.nan)
+        if np.isinf(values).any():
+            raise ValueError(f"test_feature {name} must be finite or allowed NaN")
+        if not bool(column["allow_nan"]) and np.isnan(values).any():
+            raise ValueError(f"test_feature {name} contains disallowed NaN")
+    digest = hashlib.sha256()
+    digest.update(str(test_feature_schema["config_sha256"]).encode("ascii"))
+    digest.update(str(len(test_features)).encode("ascii"))
+    row_hashes = pd.util.hash_pandas_object(
+        test_features[names], index=False, categorize=True
+    )
+    digest.update(row_hashes.to_numpy(dtype="uint64", copy=False).tobytes())
+    return digest.hexdigest()
+
+
+def _provenance_result(
+    *,
+    failures: Sequence[str],
+    checks: Mapping[str, bool],
+    source_count: int,
+    contract: V9Contract,
+    phase0_sha256: str | None = None,
+    inventory_sha256: str | None = None,
+    feature_sha256: str | None = None,
+) -> dict[str, Any]:
+    ordered_failures = list(dict.fromkeys(str(reason) for reason in failures))
+    result: dict[str, Any] = {
+        "version": "gbdt_v9_submission_provenance_v2",
+        "status": "HOLD_PROVENANCE" if ordered_failures else "PASS",
+        "source_count": source_count,
+        "required_fields": list(PROVENANCE_REQUIRED_FIELDS),
+        "checks": {
+            field: bool(checks.get(field, False))
+            for field in PROVENANCE_REQUIRED_FIELDS
+        },
+        "failure_reasons": ordered_failures,
+        "phase0_audit_sha256": phase0_sha256,
+        "source_inventory_file_sha256": inventory_sha256,
+        "test_feature_recomputed_sha256": feature_sha256,
+        "contract_sha256": contract.config_sha256,
+    }
+    result["config_sha256"] = canonical_sha256(result)
+    return result
+
+
 def audit_submission_provenance(
     source_inventory: Any,
     artifact_manifest: Mapping[str, Any],
     contract: V9Contract,
 ) -> dict[str, Any]:
-    """Audit every V9 submission-provenance evidence class, fail closed."""
+    """Verify the current Phase-0 and submission artifact graph, fail closed."""
 
     if not isinstance(contract, V9Contract):
         raise TypeError("contract must be a V9Contract")
     if not isinstance(artifact_manifest, Mapping):
         raise TypeError("artifact_manifest must be a mapping")
-    sources = _source_records(source_inventory)
-    missing: set[str] = set()
-    missing_by_source: dict[str, list[str]] = {}
-    if not sources:
-        missing.update(_SOURCE_FIELDS)
-    for index, source in enumerate(sources):
-        source_id = str(source.get("source_id", f"source_{index}"))
-        absent = [field for field in _SOURCE_FIELDS if not _present(source.get(field))]
-        if "collection_timestamp" not in absent and not _valid_collection_timestamp(
-            source.get("collection_timestamp")
-        ):
-            absent.append("collection_timestamp")
-        if absent:
-            missing.update(absent)
-            missing_by_source[source_id] = sorted(set(absent))
-    for field in _ARTIFACT_FIELDS:
-        value = artifact_manifest.get(field)
-        if not _present(value):
-            missing.add(field)
-    test_hash = artifact_manifest.get("deterministic_test_feature_hash")
-    if _present(test_hash) and (
-        not isinstance(test_hash, str) or _SHA256.fullmatch(test_hash) is None
+    failures: list[str] = []
+    checks = {field: True for field in PROVENANCE_REQUIRED_FIELDS}
+    if not isinstance(source_inventory, (str, os.PathLike, Path)):
+        return _provenance_result(
+            failures=["source_inventory must be the canonical on-disk Phase0 inventory"],
+            checks={field: False for field in PROVENANCE_REQUIRED_FIELDS},
+            source_count=0,
+            contract=contract,
+        )
+    inventory_path = Path(source_inventory).absolute()
+    if inventory_path.name != "gbdt_v9_source_inventory.csv":
+        failures.append("source_inventory path is not canonical")
+    try:
+        root = inventory_path.parents[2]
+    except IndexError:
+        root = inventory_path.parent
+        failures.append("source_inventory path cannot establish repository root")
+    canonical_inventory = root / "reports/analysis_runs/gbdt_v9_source_inventory.csv"
+    if inventory_path != canonical_inventory or _has_symlink_component(
+        inventory_path, root
     ):
-        missing.add("deterministic_test_feature_hash")
-    missing_fields = [
-        field for field in PROVENANCE_REQUIRED_FIELDS if field in missing
-    ]
-    inventory_payload = {"sources": _jsonable(sources)}
-    manifest_payload = _jsonable(dict(artifact_manifest))
-    result: dict[str, Any] = {
-        "version": "gbdt_v9_submission_provenance_v1",
-        "status": "HOLD_PROVENANCE" if missing_fields else "PASS",
-        "source_count": len(sources),
-        "required_fields": list(PROVENANCE_REQUIRED_FIELDS),
-        "evidence_fields": {
-            field: "MISSING" if field in missing else "PASS"
-            for field in PROVENANCE_REQUIRED_FIELDS
-        },
-        "missing_fields": missing_fields,
-        "missing_by_source": missing_by_source,
-        "source_inventory_sha256": canonical_sha256(inventory_payload),
-        "artifact_manifest_sha256": canonical_sha256(manifest_payload),
-        "contract_sha256": contract.config_sha256,
-    }
-    result["config_sha256"] = canonical_sha256(result)
-    return result
+        failures.append("source_inventory path is invalid, unresolved, or symlinked")
+
+    def verify_entry(value: Any, label: str) -> Path | None:
+        if not isinstance(value, Mapping):
+            failures.append(f"{label} is missing or not an evidence mapping")
+            return None
+        relative = value.get("path")
+        expected_hash = value.get("sha256")
+        expected_size = value.get("size_bytes")
+        if (
+            not isinstance(relative, str)
+            or not relative
+            or Path(relative).is_absolute()
+            or ".." in Path(relative).parts
+        ):
+            failures.append(f"{label} has an invalid or unresolved evidence path")
+            return None
+        path = root / relative
+        if (
+            path.absolute() != path
+            or _has_symlink_component(path, root)
+            or not path.is_file()
+        ):
+            failures.append(f"{label} evidence path is missing or symlinked")
+            return None
+        if not isinstance(expected_hash, str) or _SHA256.fullmatch(expected_hash) is None:
+            failures.append(f"{label} has an invalid evidence sha256")
+            return None
+        if _file_sha256(path) != expected_hash:
+            failures.append(f"{label} evidence sha256 mismatch")
+            return None
+        if not isinstance(expected_size, int) or path.stat().st_size != expected_size:
+            failures.append(f"{label} evidence size mismatch")
+            return None
+        return path
+
+    inventory: pd.DataFrame
+    try:
+        inventory = pd.read_csv(inventory_path, keep_default_na=False)
+    except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
+        failures.append(f"source_inventory cannot be read: {type(error).__name__}")
+        inventory = pd.DataFrame()
+    if tuple(inventory.columns) != SOURCE_INVENTORY_COLUMNS:
+        failures.append("source_inventory schema integrity failure")
+    source_count = len(inventory)
+    inventory_sha = _file_sha256(inventory_path) if inventory_path.is_file() else None
+
+    audit_path = root / "reports/analysis_runs/gbdt_v9_integrity_audit.json"
+    audit: dict[str, Any] = {}
+    feature_inventory = pd.DataFrame()
+    feature_manifest: dict[str, Any] = {}
+    phase0_sha: str | None = None
+    try:
+        audit = _load_json_object(audit_path, "Phase0 integrity audit")
+        phase0_sha = _file_sha256(audit_path)
+    except ValueError as error:
+        failures.append(str(error))
+    if audit:
+        if audit.get("config_sha256") != canonical_sha256(audit):
+            failures.append("Phase0 integrity audit config_sha256 mismatch")
+        if audit.get("version") != "gbdt_v9_integrity_audit_v1":
+            failures.append("Phase0 integrity audit version mismatch")
+        if audit.get("status") != "PASS" or audit.get("teacher_blind") is not True:
+            failures.append("Phase0 integrity audit status/teacher_blind is not PASS")
+        if audit.get("source_rows") != source_count:
+            failures.append("Phase0 integrity audit source_rows mismatch")
+        required_policy = {
+            "external_contract_paths_only": True,
+            "sample_timestamp_column_only": True,
+            "target_values_read": False,
+            "prediction_values_read": False,
+            "score_values_read": False,
+        }
+        if audit.get("read_policy") != required_policy:
+            failures.append("Phase0 integrity audit read_policy mismatch")
+        artifact_hashes = audit.get("artifact_sha256")
+        if not isinstance(artifact_hashes, Mapping):
+            failures.append("Phase0 integrity audit artifact_sha256 is invalid")
+        else:
+            for relative in (
+                "configs/gbdt_v9_feature_manifest.json",
+                "reports/analysis_runs/gbdt_v9_source_inventory.csv",
+                "reports/analysis_runs/gbdt_v9_feature_inventory.csv",
+            ):
+                path = root / relative
+                if not path.is_file() or artifact_hashes.get(relative) != _file_sha256(path):
+                    failures.append(f"Phase0 artifact hash mismatch: {relative}")
+        feature_inventory_path = (
+            root / "reports/analysis_runs/gbdt_v9_feature_inventory.csv"
+        )
+        try:
+            feature_inventory = pd.read_csv(
+                feature_inventory_path, keep_default_na=False
+            )
+            if tuple(feature_inventory.columns) != FEATURE_ENTRY_COLUMNS:
+                failures.append("Phase0 feature_inventory schema integrity failure")
+            else:
+                allowed_count = int(feature_inventory["forbidden_reason"].eq("").sum())
+                rejected_count = len(feature_inventory) - allowed_count
+                if (
+                    audit.get("allowed_feature_count") != allowed_count
+                    or audit.get("rejected_feature_count") != rejected_count
+                ):
+                    failures.append("Phase0 feature_inventory status counts mismatch")
+        except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
+            failures.append(
+                f"Phase0 feature_inventory cannot be read: {type(error).__name__}"
+            )
+        feature_manifest_path = root / "configs/gbdt_v9_feature_manifest.json"
+        try:
+            feature_manifest = _load_json_object(
+                feature_manifest_path, "Phase0 feature manifest"
+            )
+            if feature_manifest.get("config_sha256") != canonical_sha256(
+                feature_manifest
+            ):
+                failures.append("Phase0 feature manifest config_sha256 mismatch")
+            if audit.get("manifest_config_sha256") != feature_manifest.get(
+                "config_sha256"
+            ):
+                failures.append("Phase0 manifest_config_sha256 binding mismatch")
+            required_manifest_fields = {
+                "version",
+                "manifest_kind",
+                "source_contract_version",
+                "catalog_version",
+                "ordering",
+                "final_candidate_schema",
+                "features",
+                "frozen_caps",
+                "deferred_blocks",
+                "config_sha256",
+            }
+            if (
+                set(feature_manifest) != required_manifest_fields
+                or feature_manifest.get("version")
+                != "gbdt_v9_feature_manifest_v1"
+                or feature_manifest.get("manifest_kind")
+                != "SOURCE_ALLOWLIST_MANIFEST"
+                or feature_manifest.get("ordering")
+                != "native_then_catalog_block_then_lexical_feature"
+                or feature_manifest.get("final_candidate_schema")
+                != {
+                    "state": "REQUIRED_BEFORE_CANDIDATE_METRICS",
+                    "separate_self_hash_required": True,
+                    "phase0_manifest_mutation_allowed": False,
+                }
+                or not isinstance(feature_manifest.get("features"), list)
+            ):
+                failures.append("Phase0 feature manifest schema integrity failure")
+            elif tuple(feature_inventory.columns) == FEATURE_ENTRY_COLUMNS:
+                expected_features: list[dict[str, Any]] = []
+                allowed = feature_inventory.loc[
+                    feature_inventory["forbidden_reason"].eq("")
+                ]
+                for _, row in allowed.iterrows():
+                    quality = row["is_quality_flag"]
+                    if isinstance(quality, bool):
+                        quality_flag = quality
+                    elif str(quality).casefold() in {"true", "false"}:
+                        quality_flag = str(quality).casefold() == "true"
+                    else:
+                        failures.append(
+                            "Phase0 feature_inventory is_quality_flag is invalid"
+                        )
+                        quality_flag = False
+                    expected_features.append(
+                        {
+                            "feature": str(row["feature"]),
+                            "dtype": str(row["dtype"]),
+                            "block_id": str(row["block_id"]),
+                            "target_scope": str(row["target_scope"]).split("|"),
+                            "source_lineage": str(row["source_lineage"]).split("|"),
+                            "is_quality_flag": quality_flag,
+                            "forbidden_reason": "",
+                        }
+                    )
+                if feature_manifest.get("features") != expected_features:
+                    failures.append(
+                        "Phase0 feature manifest features differ from feature_inventory"
+                    )
+        except ValueError as error:
+            failures.append(str(error))
+
+    contract_relative = audit.get("source_contract")
+    source_contract: dict[str, Any] = {}
+    if not isinstance(contract_relative, str) or Path(contract_relative).is_absolute():
+        failures.append("Phase0 source_contract path is invalid")
+    else:
+        try:
+            source_contract = _load_json_object(
+                root / contract_relative, "Phase0 source contract"
+            )
+            if feature_manifest.get("source_contract_version") != source_contract.get(
+                "version"
+            ):
+                failures.append(
+                    "Phase0 feature manifest source_contract_version mismatch"
+                )
+        except ValueError as error:
+            failures.append(str(error))
+
+    blocked_tokens = ("BLOCKED_PROVENANCE", "BLOCKED_MOS_CAUSALITY")
+    if not inventory.empty:
+        for index, row in inventory.iterrows():
+            source_id = str(row.get("source_id", index))
+            for column in ("provenance_state", "exclusion_reason"):
+                value = str(row.get(column, ""))
+                for token in blocked_tokens:
+                    if token in value:
+                        failures.append(f"{source_id} {column} contains {token}")
+    eligible_sources = sorted(
+        {
+            str(value)
+            for value in inventory.loc[
+                inventory.get("model_scope_state", pd.Series(dtype=str))
+                == "MODEL_ELIGIBLE",
+                "source_id",
+            ].tolist()
+        }
+    ) if "source_id" in inventory and "model_scope_state" in inventory else []
+    availability = audit.get("availability_semantics")
+    blocks = source_contract.get("blocks") if isinstance(source_contract, Mapping) else None
+    for source_id in eligible_sources:
+        semantics = availability.get(source_id) if isinstance(availability, Mapping) else None
+        if not isinstance(semantics, Mapping):
+            failures.append(f"{source_id} availability semantics are unresolved")
+            continue
+        expected = None
+        if isinstance(blocks, Mapping) and isinstance(blocks.get(source_id), Mapping):
+            expected = blocks[source_id].get("availability_evidence")
+        observed = set(
+            inventory.loc[inventory["source_id"].astype(str) == source_id, "availability_evidence"]
+            .astype(str)
+            .tolist()
+        )
+        if semantics.get("contract_evidence") != expected or observed != {str(expected)}:
+            failures.append(f"{source_id} availability semantics do not match contract")
+        if semantics.get("publication_evidence_verified") is not True:
+            failures.append(f"{source_id} publication_evidence_verified is not true")
+        if semantics.get("submission_provenance_state") != "PASS":
+            failures.append(
+                f"{source_id} submission_provenance_state is "
+                f"{semantics.get('submission_provenance_state')}"
+            )
+
+    if artifact_manifest.get("config_sha256") != canonical_sha256(artifact_manifest):
+        failures.append("submission provenance manifest config_sha256 mismatch")
+    if artifact_manifest.get("version") != "gbdt_v9_submission_provenance_manifest_v1":
+        failures.append("submission provenance manifest version mismatch")
+    phase0_entry = verify_entry(
+        artifact_manifest.get("phase0_integrity_audit"), "phase0_integrity_audit"
+    )
+    if phase0_entry is not None and phase0_entry != audit_path:
+        failures.append("phase0_integrity_audit does not bind the canonical audit")
+    contract_entry = verify_entry(
+        artifact_manifest.get("source_contract"), "source_contract"
+    )
+    expected_contract_path = root / str(contract_relative)
+    if contract_entry is not None and contract_entry != expected_contract_path:
+        failures.append("source_contract does not bind the Phase0 contract")
+
+    source_evidence = artifact_manifest.get("source_evidence")
+    verified_code_paths: set[str] = set()
+    for source_id in eligible_sources:
+        evidence = source_evidence.get(source_id) if isinstance(source_evidence, Mapping) else None
+        if not isinstance(evidence, Mapping):
+            for field in _SOURCE_FIELDS:
+                checks[field] = False
+                failures.append(f"{field} missing for source {source_id}")
+            continue
+        if not isinstance(evidence.get("source_location"), str) or not evidence[
+            "source_location"
+        ].strip():
+            checks["source_location"] = False
+            failures.append(f"source_location missing for source {source_id}")
+        collection = verify_entry(
+            evidence.get("collection_method"), f"collection_method[{source_id}]"
+        )
+        if collection is None:
+            checks["collection_method"] = False
+        else:
+            verified_code_paths.add(str(collection.relative_to(root)))
+        if not _valid_collection_timestamp(evidence.get("collection_timestamp")):
+            checks["collection_timestamp"] = False
+            failures.append(f"collection_timestamp invalid for source {source_id}")
+        for field in ("availability_issue_evidence", "license_terms_evidence"):
+            if verify_entry(evidence.get(field), f"{field}[{source_id}]") is None:
+                checks[field] = False
+        issue_code = evidence.get("issue_fallback_collection_code")
+        if not isinstance(issue_code, list) or not issue_code:
+            checks["issue_fallback_collection_code"] = False
+            failures.append(f"issue_fallback_collection_code missing for source {source_id}")
+        else:
+            for index, entry in enumerate(issue_code):
+                path = verify_entry(
+                    entry, f"issue_fallback_collection_code[{source_id}][{index}]"
+                )
+                if path is None:
+                    checks["issue_fallback_collection_code"] = False
+                else:
+                    verified_code_paths.add(str(path.relative_to(root)))
+
+    preprocessing = artifact_manifest.get("preprocessing_code")
+    if not isinstance(preprocessing, list) or not preprocessing:
+        checks["preprocessing_code"] = False
+        failures.append("preprocessing_code missing")
+    else:
+        for index, entry in enumerate(preprocessing):
+            path = verify_entry(entry, f"preprocessing_code[{index}]")
+            if path is None:
+                checks["preprocessing_code"] = False
+            else:
+                verified_code_paths.add(str(path.relative_to(root)))
+    for source_id in eligible_sources:
+        block = blocks.get(source_id) if isinstance(blocks, Mapping) else None
+        expected_scripts = block.get("expected_scripts") if isinstance(block, Mapping) else None
+        if not isinstance(expected_scripts, list) or not expected_scripts:
+            failures.append(f"{source_id} expected_scripts contract is unresolved")
+            checks["issue_fallback_collection_code"] = False
+        else:
+            missing_scripts = set(map(str, expected_scripts)) - verified_code_paths
+            if missing_scripts:
+                failures.append(
+                    f"{source_id} expected issue/fallback collection code missing: "
+                    f"{sorted(missing_scripts)}"
+                )
+                checks["issue_fallback_collection_code"] = False
+
+    if verify_entry(artifact_manifest.get("environment_lock"), "environment_lock") is None:
+        checks["environment_lock"] = False
+    raw_files = artifact_manifest.get("raw_or_reconstructible_files")
+    if not isinstance(raw_files, list) or not raw_files:
+        checks["raw_or_reconstructible_files"] = False
+        failures.append("raw_or_reconstructible_files missing")
+    else:
+        for index, entry in enumerate(raw_files):
+            if verify_entry(entry, f"raw_or_reconstructible_files[{index}]") is None:
+                checks["raw_or_reconstructible_files"] = False
+
+    feature_path = verify_entry(
+        artifact_manifest.get("test_feature_artifact"), "test_feature_artifact"
+    )
+    if feature_path is None:
+        checks["test_feature_artifact"] = False
+    schema_path = verify_entry(
+        artifact_manifest.get("test_feature_schema"), "test_feature_schema"
+    )
+    if schema_path is None:
+        checks["test_feature_schema"] = False
+    recomputed_hash: str | None = None
+    if feature_path is not None and schema_path is not None:
+        try:
+            schema = _load_json_object(schema_path, "test_feature_schema")
+            if feature_path.suffix.casefold() == ".parquet":
+                features = pd.read_parquet(feature_path)
+            elif feature_path.suffix.casefold() == ".csv":
+                features = pd.read_csv(feature_path)
+            else:
+                raise ValueError("test_feature artifact format is unsupported")
+            recomputed_hash = recompute_test_feature_sha256(features, schema)
+        except (OSError, ValueError, TypeError, pd.errors.ParserError) as error:
+            checks["test_feature_schema"] = False
+            failures.append(f"test_feature validation failed: {error}")
+    claimed_hash = artifact_manifest.get("deterministic_test_feature_hash")
+    if (
+        not isinstance(claimed_hash, str)
+        or _SHA256.fullmatch(claimed_hash) is None
+        or recomputed_hash != claimed_hash
+    ):
+        checks["deterministic_test_feature_hash"] = False
+        failures.append(
+            "deterministic_test_feature_hash does not match canonical artifact/schema"
+        )
+
+    return _provenance_result(
+        failures=failures,
+        checks=checks,
+        source_count=source_count,
+        contract=contract,
+        phase0_sha256=phase0_sha,
+        inventory_sha256=inventory_sha,
+        feature_sha256=recomputed_hash,
+    )
 
 
 def _status(value: Any) -> str:
@@ -214,10 +700,33 @@ def authorize_final_refit(evidence: Mapping[str, Any]) -> bool:
         return False
     portfolio = evidence.get("portfolio")
     confirmation = evidence.get("confirmation")
+    recomputed_confirmation = evidence.get("confirmation_recomputed")
     provenance = evidence.get("provenance")
+    recomputed_provenance = evidence.get("provenance_recomputed")
     if not isinstance(portfolio, Mapping) or not isinstance(confirmation, Mapping):
         return False
-    if not isinstance(provenance, Mapping):
+    if not isinstance(provenance, Mapping) or not isinstance(
+        recomputed_provenance, Mapping
+    ):
+        return False
+    if (
+        not isinstance(recomputed_confirmation, Mapping)
+        or dict(confirmation) != dict(recomputed_confirmation)
+    ):
+        return False
+    if dict(provenance) != dict(recomputed_provenance):
+        return False
+    if (
+        provenance.get("version") != "gbdt_v9_submission_provenance_v2"
+        or provenance.get("failure_reasons") != []
+        or provenance.get("checks")
+        != {field: True for field in PROVENANCE_REQUIRED_FIELDS}
+    ):
+        return False
+    try:
+        validate_confirmation_result(confirmation, contract)
+        validate_confirmation_result(recomputed_confirmation, contract)
+    except (TypeError, ValueError, PermissionError):
         return False
     if any(
         item.get("config_sha256") != canonical_sha256(item)
@@ -306,55 +815,185 @@ def load_v9_closeout_evidence(
         raise ValueError("closeout report directory must be reports/analysis_runs")
     contract = load_v9_contract(root / "configs/gbdt_v9_contract.json")
     surface_path = report_dir / "gbdt_v9_surface_decision.json"
-    confirmation_path = report_dir / CONFIRMATION_NAME
-    inventory_path = report_dir / "gbdt_v9_source_inventory.csv"
-    audit_path = report_dir / "gbdt_v9_integrity_audit.json"
-    for path in (surface_path, confirmation_path, inventory_path, audit_path):
-        if not path.is_file():
-            raise FileNotFoundError(f"missing closeout evidence: {path}")
+    if not surface_path.is_file():
+        raise FileNotFoundError(f"missing closeout evidence: {surface_path}")
     surface = _read_json(surface_path, "surface decision")
-    if surface.get("config_sha256") != canonical_sha256(surface):
-        raise ValueError("surface decision hash mismatch")
-    confirmation = _read_json(confirmation_path, "confirmation")
-    if confirmation.get("config_sha256") != canonical_sha256(confirmation):
-        raise ValueError("confirmation evidence hash mismatch")
-    task7 = load_signed_task7_evidence(report_dir, root=root)
-    if confirmation.get("task7_evidence_sha256") != task7["task7_evidence_sha256"]:
-        raise ValueError("confirmation is not bound to current signed Task 7 evidence")
-    inventory = pd.read_csv(inventory_path)
-    artifact_manifest = _read_json(audit_path, "integrity audit")
-    provenance = audit_submission_provenance(inventory, artifact_manifest, contract)
-    portfolio = {
-        "status": task7["decision"]["status"],
-        "task7_evidence_sha256": task7["task7_evidence_sha256"],
-    }
+    if (
+        surface.get("config_sha256") != canonical_sha256(surface)
+        or surface.get("version") != "gbdt_v9_surface_decision_v1"
+        or surface.get("contract_sha256") != contract.config_sha256
+        or surface.get("fold_schema") != contract.fold_schema
+        or not isinstance(surface.get("replay"), Mapping)
+    ):
+        raise ValueError("surface decision integrity mismatch")
     native_status = (
         "FAIL"
         if surface.get("status") == "CLOSED_NATIVE_REPLAY_FAILED"
         else _status(surface.get("replay"))
     )
-    forward_path = report_dir / "gbdt_v9_forward_selection.json"
+    if native_status not in {"PASS", "FAIL"}:
+        raise ValueError("surface decision replay status is invalid")
     if native_status == "PASS":
-        load_forward_selection(
-            forward_path,
-            root=root,
-            artifact_root=root / "reports/artifacts",
-            surface_decision=surface_path,
-        )
-        source_fusion = {"status": "PASS"}
-        f3_confirmation = {"status": "PASS"}
-    else:
-        source_fusion = {"status": "NOT_RUN"}
-        f3_confirmation = {"status": "NOT_RUN"}
-    return {
+        if (
+            surface.get("status")
+            not in {"SELECT_C1_TRAINING_SURFACE", "RETAIN_C0_TRAINING_SURFACE"}
+            or surface.get("selected_candidate_id") not in {"C0", "C1"}
+            or surface.get("selected_run_id")
+            not in {"v9_lgb_native_replay", "v9_lgb_official_only_control"}
+        ):
+            raise ValueError("passing surface decision lineage is invalid")
+    elif (
+        surface.get("status") != "CLOSED_NATIVE_REPLAY_FAILED"
+        or surface.get("selected_candidate_id") is not None
+        or surface.get("selected_run_id") is not None
+    ):
+        raise ValueError("failed replay surface decision is invalid")
+
+    evidence: dict[str, Any] = {
         "surface": {"status": surface.get("status")},
         "native_replay": {"status": native_status},
-        "source_fusion": source_fusion,
-        "f3_confirmation": f3_confirmation,
-        "portfolio": portfolio,
-        "confirmation": confirmation,
-        "provenance": provenance,
+        "source_fusion": {"status": "NOT_RUN"},
+        "f3_confirmation": {"status": "NOT_RUN"},
+        "portfolio": {"status": "NOT_RUN"},
+        "confirmation": {"status": "NOT_RUN"},
+        "provenance": {"status": "NOT_RUN"},
     }
+    if native_status != "PASS":
+        return evidence
+
+    forward_path = report_dir / "gbdt_v9_forward_selection.json"
+    _f2_selection, f3_selection, _stage_access, _forward = load_forward_selection(
+        forward_path,
+        root=root,
+        artifact_root=root / "reports/artifacts",
+        surface_decision=surface_path,
+    )
+    ranking = getattr(f3_selection, "ranking", None)
+    if not isinstance(ranking, tuple) or len(ranking) != 1 or len(ranking[0]) != 6:
+        raise ValueError("forward selection has invalid source-fusion ranking")
+    scorecard = ranking[0]
+    if (
+        scorecard[0] != getattr(f3_selection, "selected_candidate_id", None)
+        or scorecard[0] not in {"C2", "C3", "C4", "C5", "C6"}
+    ):
+        raise ValueError("forward selection source-fusion lineage mismatch")
+    gate = contract.standalone_gate
+    source_gates = {
+        "pooled_materiality": bool(
+            scorecard[1] >= gate["pooled_total_min"]
+            or scorecard[2] >= gate["pooled_ficr_alternative_min"]
+        ),
+        "worst_target": bool(scorecard[3] >= gate["worst_target_min"]),
+    }
+    evidence["source_fusion"] = {
+        "status": "PASS" if all(source_gates.values()) else "FAIL",
+        "selected_candidate_id": scorecard[0],
+        "selected_run_id": getattr(f3_selection, "selected_run_id", None),
+        "ranking_scorecard": list(scorecard),
+        "gates": source_gates,
+    }
+    if evidence["source_fusion"]["status"] != "PASS":
+        return evidence
+
+    diagnostics_dir = report_dir / "gbdt_v9_standalone_diagnostics"
+    diagnostics = load_standalone_diagnostics(diagnostics_dir)
+    if (
+        diagnostics.get("candidate_id")
+        != getattr(f3_selection, "selected_candidate_id", None)
+        or diagnostics.get("candidate_run_id")
+        != getattr(f3_selection, "selected_run_id", None)
+    ):
+        raise ValueError("standalone diagnostics lineage differs from forward selection")
+    rows_path = diagnostics_dir / "gbdt_v9_standalone_rows.csv"
+    try:
+        rows = pd.read_csv(rows_path)
+    except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
+        raise ValueError("invalid standalone row evidence") from error
+    required_columns = (
+        "target",
+        "fold_id",
+        "forecast_kst_dtm",
+        "actual",
+        "capacity",
+        "candidate_prediction",
+        "control_prediction",
+    )
+    if tuple(rows.columns) != required_columns:
+        raise ValueError("standalone row evidence schema mismatch")
+    rows["forecast_kst_dtm"] = pd.to_datetime(
+        rows["forecast_kst_dtm"], errors="raise"
+    )
+
+    def partitions(prediction_column: str) -> dict[str, pd.DataFrame]:
+        result: dict[str, pd.DataFrame] = {}
+        for stage in ("F2", "F3"):
+            frame = rows.loc[rows["fold_id"].astype(str).str.endswith(f"-{stage}")].copy()
+            frame["prediction"] = frame[prediction_column]
+            result[stage] = frame.loc[
+                :, ["target", "fold_id", "forecast_kst_dtm", "actual", "prediction", "capacity"]
+            ]
+        return result
+
+    standalone_gate = evaluate_standalone_gate(
+        partitions("candidate_prediction"),
+        partitions("control_prediction"),
+        contract,
+    )
+    if not isinstance(standalone_gate, Mapping) or _status(standalone_gate) not in {
+        "PASS",
+        "FAIL",
+    }:
+        raise ValueError("standalone gate result is invalid")
+    evidence["f3_confirmation"] = {
+        "status": _status(standalone_gate),
+        "gate": dict(standalone_gate),
+    }
+    if evidence["f3_confirmation"]["status"] != "PASS":
+        return evidence
+
+    task7 = load_signed_task7_evidence(report_dir, root=root)
+    decision = task7.get("decision")
+    task7_hash = task7.get("task7_evidence_sha256")
+    if not isinstance(decision, Mapping) or not isinstance(task7_hash, str) or (
+        _SHA256.fullmatch(task7_hash) is None
+    ):
+        raise ValueError("Task 7 closeout evidence identity is invalid")
+    evidence["portfolio"] = {
+        "status": decision.get("status"),
+        "task7_evidence_sha256": task7_hash,
+    }
+    if evidence["portfolio"]["status"] != "PROMOTE_V9_LGB_SLOT":
+        return evidence
+
+    confirmation_path = report_dir / CONFIRMATION_NAME
+    if not confirmation_path.is_file():
+        raise FileNotFoundError(f"missing closeout evidence: {confirmation_path}")
+    confirmation = _read_json(confirmation_path, "confirmation")
+    confirmation_recomputed = recompute_confirmation_from_task7(
+        task7,
+        seed=FROZEN_CONFIRMATION_SEED,
+        contract=contract,
+    )
+    if confirmation != confirmation_recomputed:
+        raise ValueError("confirmation differs from current recomputed Task 7 evidence")
+    evidence["confirmation"] = confirmation
+    evidence["confirmation_recomputed"] = confirmation_recomputed
+    if _status(confirmation) != "PASS":
+        return evidence
+
+    inventory_path = report_dir / "gbdt_v9_source_inventory.csv"
+    provenance_path = report_dir / "gbdt_v9_submission_provenance.json"
+    artifact_manifest = (
+        _read_json(provenance_path, "submission provenance manifest")
+        if provenance_path.is_file()
+        else {}
+    )
+    provenance = audit_submission_provenance(
+        inventory_path, artifact_manifest, contract
+    )
+    evidence["provenance"] = provenance
+    evidence["provenance_recomputed"] = dict(provenance)
+    return evidence
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -399,6 +1038,7 @@ __all__ = [
     "audit_submission_provenance",
     "authorize_final_refit",
     "load_v9_closeout_evidence",
+    "recompute_test_feature_sha256",
     "resolve_v9_terminal_state",
     "write_v9_closeout",
 ]
