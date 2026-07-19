@@ -1771,6 +1771,8 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
     standalone = []
     migration = []
     if standalone_summary:
+        forward_f3 = forward.get("f3_selection")
+        source_fusion = _v9_source_fusion_component(forward, contract)
         exact_summary = {
             "version",
             "candidate_id",
@@ -1789,6 +1791,20 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
             and standalone_summary.get("contract_sha256")
             == contract.get("config_sha256")
             and standalone_summary.get("stages") == ["F2", "F3"]
+            and isinstance(forward_f3, dict)
+            and source_fusion is not None
+            and (
+                standalone_summary.get("candidate_id"),
+                standalone_summary.get("candidate_run_id"),
+            )
+            == (
+                forward_f3.get("selected_candidate_id"),
+                forward_f3.get("selected_run_id"),
+            )
+            == (
+                source_fusion.get("selected_candidate_id"),
+                source_fusion.get("selected_run_id"),
+            )
             and _v9_valid_identity(
                 standalone_summary.get("candidate_id"),
                 standalone_summary.get("candidate_run_id"),

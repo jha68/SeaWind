@@ -394,6 +394,7 @@ def _production_standalone_summaries(
     migration_stages: tuple[str, ...] = ("F2", "F3"),
     metrics_identity_overrides: dict | None = None,
     migration_identity_overrides: dict | None = None,
+    identity_overrides: dict | None = None,
 ) -> list[Path]:
     identity = {
         "candidate_id": "C2",
@@ -401,6 +402,7 @@ def _production_standalone_summaries(
         "control_candidate_id": "C0",
         "control_run_id": "v9_lgb_native_replay",
     }
+    identity.update(identity_overrides or {})
     metric_base = {
         **identity,
         "target": "ALL",
@@ -1311,6 +1313,41 @@ def test_v9_dashboard_accepts_reconciled_nonempty_c2_promotion(
     run = _v9_run(tmp_path / "reports")
     assert run["lifecycle_status"] == "COMPLETE"
     assert run["terminal_state"] == "PROMOTE_V9_LGB_SLOT"
+
+
+@pytest.mark.parametrize(
+    ("identity_overrides", "expected_lifecycle", "expected_terminal"),
+    [
+        ({}, "COMPLETE", "PROMOTE_V9_LGB_SLOT"),
+        (
+            {
+                "candidate_id": "C3",
+                "candidate_run_id": "v9_lgb_kma_gefs",
+            },
+            "RUNNING",
+            "not run",
+        ),
+    ],
+)
+def test_v9_dashboard_requires_standalone_identity_to_match_forward_selection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity_overrides: dict,
+    expected_lifecycle: str,
+    expected_terminal: str,
+) -> None:
+    analysis, tracked = _configure_secure_dashboard(tmp_path, monkeypatch)
+    upstream_paths, closeout_path, manifest_path = _production_promotion_bundle(
+        analysis,
+        standalone_kwargs={"identity_overrides": identity_overrides},
+    )
+    _track(tracked, *upstream_paths, closeout_path, manifest_path)
+
+    report_results.build_dashboard()
+
+    run = _v9_run(tmp_path / "reports")
+    assert run["lifecycle_status"] == expected_lifecycle
+    assert run["terminal_state"] == expected_terminal
 
 
 def test_v9_dashboard_completes_producer_shaped_no_ensemble_with_not_run_confirmation(
