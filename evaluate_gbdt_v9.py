@@ -979,7 +979,9 @@ def write_standalone_diagnostics(
             stage,
             "control",
         )
-    _matched_metric_rows(control_rows, candidate_rows)
+    control_rows, candidate_rows = _matched_metric_rows(
+        control_rows, candidate_rows
+    )
     (
         availability,
         importance,
