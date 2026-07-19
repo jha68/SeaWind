@@ -14,6 +14,7 @@ from evaluate_gbdt_v9 import (
     evaluate_standalone_gate,
     ficr_migration,
     load_forward_partition,
+    load_forward_selection,
     load_standalone_diagnostics,
     pooled_official_delta,
     replay_parity,
@@ -22,6 +23,7 @@ from evaluate_gbdt_v9 import (
     select_training_surface,
     standalone_diagnostics,
     write_standalone_diagnostics,
+    write_forward_selection,
     train_selected_surface_control,
 )
 from gbdt_v9 import (
@@ -152,6 +154,20 @@ def _selection_entry(
     }
 
 
+def _prior_f2_selection(selected: str = "C4"):
+    predictions = {"C2": 8_200.0, "C3": 8_250.0, "C4": 8_390.0, "C5": 8_300.0}
+    if selected != "C4":
+        predictions[selected] = 8_390.0
+        predictions["C4"] = 8_250.0
+    partitions = {
+        candidate_id: _selection_entry(
+            candidate_id, ("F1",), prediction=predictions[candidate_id]
+        )
+        for candidate_id in ("C2", "C3", "C4", "C5")
+    }
+    return select_f2_candidate(partitions, CATALOG, CONTRACT)
+
+
 def test_f2_selection_reads_only_f1_and_uses_frozen_tie_break() -> None:
     partitions = {
         candidate_id: _selection_entry(candidate_id, ("F1",))
@@ -229,8 +245,9 @@ def test_f3_selection_recomputes_pooled_f1_f2_and_never_reads_f3() -> None:
         }
     }
 
-    baseline = select_f3_candidate(partitions, CATALOG, CONTRACT)
-    changed = select_f3_candidate(mutated, CATALOG, CONTRACT)
+    prior = _prior_f2_selection("C4")
+    baseline = select_f3_candidate(partitions, CATALOG, CONTRACT, prior)
+    changed = select_f3_candidate(mutated, CATALOG, CONTRACT, prior)
 
     assert baseline == changed
     assert baseline.stage == "F3"
@@ -264,7 +281,17 @@ def test_forward_selection_rejects_rows_forged_under_wrong_stage_key(
             "G12-" + forged_suffix
         )
         with pytest.raises(ValueError, match="partition.*suffix"):
-            select_f3_candidate(partitions, CATALOG, CONTRACT)
+            select_f3_candidate(
+                partitions, CATALOG, CONTRACT, _prior_f2_selection("C4")
+            )
+
+
+def test_f3_selection_rejects_a_sole_lineage_not_selected_by_prior_f2() -> None:
+    prior = _prior_f2_selection("C2")
+    partitions = {"C5": _selection_entry("C5", ("F1", "F2"))}
+
+    with pytest.raises(ValueError, match="prior F2|lineage"):
+        select_f3_candidate(partitions, CATALOG, CONTRACT, prior)
 
 
 def test_selection_rejects_missing_target_or_empty_official_population() -> None:
@@ -398,16 +425,22 @@ def _signed_fake_candidate(
     candidate_id: str,
     run_id: str,
     prediction: float,
+    stages: tuple[str, ...] = ("F2", "F3"),
 ) -> CandidateArtifact:
-    times_by_target = {
-        "kpx_group_1": pd.to_datetime(["2024-01-02", "2024-07-02"]),
-        "kpx_group_2": pd.to_datetime(["2024-01-02", "2024-07-02"]),
-        "kpx_group_3": pd.to_datetime(["2024-07-02"]),
+    time_by_stage_target = {
+        ("F2", "kpx_group_1"): pd.to_datetime(["2023-07-02"]),
+        ("F2", "kpx_group_2"): pd.to_datetime(["2023-07-02"]),
+        ("F2", "kpx_group_3"): pd.to_datetime(["2024-01-02"]),
+        ("F3", "kpx_group_1"): pd.to_datetime(["2024-01-02"]),
+        ("F3", "kpx_group_2"): pd.to_datetime(["2024-01-02"]),
+        ("F3", "kpx_group_3"): pd.to_datetime(["2024-07-02"]),
     }
     folds: list[FoldArtifact] = []
-    for target, times in times_by_target.items():
-        fold_id = "G3-F3" if target == "kpx_group_3" else "G12-F3"
-        directory = root / run_id / fold_id / target
+    for stage in stages:
+      for target in TARGETS:
+        times = time_by_stage_target[(stage, target)]
+        fold_id = f"G3-{stage}" if target == "kpx_group_3" else f"G12-{stage}"
+        directory = root / f"gbdt_v9_{run_id}" / fold_id / target
         (directory / "model").mkdir(parents=True)
         frame = pd.DataFrame(
             {
@@ -467,7 +500,7 @@ def _signed_fake_candidate(
 
 
 def _diagnostic_c2_bundle() -> FeatureBundle:
-    times = pd.to_datetime(["2024-01-02", "2024-07-02"])
+    times = pd.to_datetime(["2023-07-02", "2024-01-02", "2024-07-02"])
     labels = pd.DataFrame(
         {
             "forecast_kst_dtm": times,
@@ -508,6 +541,20 @@ def _diagnostic_c2_bundle() -> FeatureBundle:
     )
 
 
+def _forward_chain(selected: str = "C2"):
+    f2 = _prior_f2_selection(selected)
+    partitions = {
+        selected: _selection_entry(selected, ("F1", "F2"), prediction=8_390.0)
+    }
+    f3 = select_f3_candidate(partitions, CATALOG, CONTRACT, f2)
+    access = StageAccess(
+        catalog_run_ids=tuple(candidate.run_id for candidate in CATALOG.candidates),
+        f1_selected_run_id=f2.selected_run_id,
+        pooled_f1_f2_selected_run_id=f2.selected_run_id,
+    )
+    return f2, f3, access
+
+
 def test_signed_standalone_diagnostics_persist_real_artifact_bundle_evidence(
     tmp_path: Path,
 ) -> None:
@@ -518,6 +565,7 @@ def test_signed_standalone_diagnostics_persist_real_artifact_bundle_evidence(
         tmp_path / "artifacts", "C0", "v9_lgb_native_replay", 8_000.0
     )
     bundle = _diagnostic_c2_bundle()
+    f2, f3, access = _forward_chain("C2")
 
     def importance_loader(path: Path) -> pd.DataFrame:
         target = path.parents[1].name
@@ -526,13 +574,28 @@ def test_signed_standalone_diagnostics_persist_real_artifact_bundle_evidence(
             {"feature": columns, "gain": np.ones(len(columns)), "split": 1}
         )
 
-    manifest = write_standalone_diagnostics(
-        candidate,
-        control,
-        bundle,
-        tmp_path / "reports",
-        importance_loader=importance_loader,
-    )
+    with patch(
+        "evaluate_gbdt_v9._load_strict_candidate_rows",
+        side_effect=[
+            __import__("evaluate_gbdt_v9")._load_signed_candidate_rows(candidate),
+            __import__("evaluate_gbdt_v9")._load_signed_candidate_rows(control),
+        ],
+    ):
+        manifest = write_standalone_diagnostics(
+            candidate,
+            control,
+            bundle,
+            tmp_path / "reports",
+            f2_selection=f2,
+            f3_selection=f3,
+            stage_access=access,
+            surface_decision={
+                "selected_candidate_id": "C0",
+                "selected_run_id": "v9_lgb_native_replay",
+            },
+            root=ROOT,
+            importance_loader=importance_loader,
+        )
     directory = tmp_path / "reports/gbdt_v9_standalone_diagnostics"
     loaded = load_standalone_diagnostics(directory)
     availability = pd.read_csv(directory / "gbdt_v9_source_availability.csv")
@@ -544,12 +607,224 @@ def test_signed_standalone_diagnostics_persist_real_artifact_bundle_evidence(
     assert not importance.empty
     assert {"native", "kma_compact"}.issubset(set(importance["block_id"]))
     assert manifest["candidate_artifact_signatures"]
-    assert len(manifest["bundle_external_value_hashes"]) == 3
+    assert len(manifest["bundle_external_value_hashes"]) == 6
 
+    extra = directory / "undeclared.csv"
+    extra.write_text("x\n1\n")
+    with pytest.raises(ValueError, match="undeclared"):
+        load_standalone_diagnostics(directory)
+    extra.unlink()
     with (directory / "gbdt_v9_block_importance.csv").open("a") as handle:
         handle.write("tamper\n")
     with pytest.raises(ValueError, match="content identity"):
         load_standalone_diagnostics(directory)
+
+
+def test_diagnostics_reject_unselected_or_f3_only_before_artifact_io(
+    tmp_path: Path,
+) -> None:
+    f2, f3, access = _forward_chain("C2")
+    unselected = _signed_fake_candidate(
+        tmp_path / "artifacts", "C5", "v9_lgb_full_interaction", 8_390.0
+    )
+    control = _signed_fake_candidate(
+        tmp_path / "artifacts", "C0", "v9_lgb_native_replay", 8_000.0
+    )
+    with patch("evaluate_gbdt_v9._load_strict_candidate_rows") as reader:
+        with pytest.raises(PermissionError, match="selected|lineage"):
+            write_standalone_diagnostics(
+                unselected,
+                control,
+                _diagnostic_c2_bundle(),
+                tmp_path / "reports-a",
+                f2_selection=f2,
+                f3_selection=f3,
+                stage_access=access,
+                surface_decision={},
+                root=ROOT,
+            )
+        reader.assert_not_called()
+
+    f3_only = _signed_fake_candidate(
+        tmp_path / "other", "C2", "v9_lgb_kma_compact", 8_390.0, ("F3",)
+    )
+    with patch("evaluate_gbdt_v9._load_strict_candidate_rows") as reader:
+        with pytest.raises(ValueError, match=r"F2\+F3"):
+            write_standalone_diagnostics(
+                f3_only,
+                control,
+                _diagnostic_c2_bundle(),
+                tmp_path / "reports-b",
+                f2_selection=f2,
+                f3_selection=f3,
+                stage_access=access,
+                surface_decision={},
+                root=ROOT,
+            )
+        reader.assert_not_called()
+
+
+def test_diagnostics_reject_nonfinite_importance(tmp_path: Path) -> None:
+    candidate = _signed_fake_candidate(
+        tmp_path / "artifacts", "C2", "v9_lgb_kma_compact", 8_390.0
+    )
+    control = _signed_fake_candidate(
+        tmp_path / "artifacts", "C0", "v9_lgb_native_replay", 8_000.0
+    )
+    bundle = _diagnostic_c2_bundle()
+    f2, f3, access = _forward_chain("C2")
+
+    def bad_importance(path: Path) -> pd.DataFrame:
+        columns = bundle.feature_columns[path.parents[1].name]
+        return pd.DataFrame(
+            {"feature": columns, "gain": [np.inf] * len(columns), "split": 1}
+        )
+
+    with patch(
+        "evaluate_gbdt_v9._load_strict_candidate_rows",
+        side_effect=[
+            __import__("evaluate_gbdt_v9")._load_signed_candidate_rows(candidate),
+            __import__("evaluate_gbdt_v9")._load_signed_candidate_rows(control),
+        ],
+    ):
+        with pytest.raises(ValueError, match="finite"):
+            write_standalone_diagnostics(
+                candidate,
+                control,
+                bundle,
+                tmp_path / "reports",
+                f2_selection=f2,
+                f3_selection=f3,
+                stage_access=access,
+                surface_decision={
+                    "selected_candidate_id": "C0",
+                    "selected_run_id": "v9_lgb_native_replay",
+                },
+                root=ROOT,
+                importance_loader=bad_importance,
+            )
+
+
+def test_forward_selection_writer_loader_roundtrip_and_tamper(tmp_path: Path) -> None:
+    f2, f3, access = _forward_chain("C2")
+    path = tmp_path / "gbdt_v9_forward_selection.json"
+
+    payload = write_forward_selection(f2, f3, access, CONTRACT, CATALOG, path)
+    loaded_f2, loaded_f3, loaded_access, loaded_payload = load_forward_selection(
+        path, root=ROOT
+    )
+
+    assert (loaded_f2, loaded_f3, loaded_access) == (f2, f3, access)
+    assert loaded_payload == payload
+    tampered = json.loads(path.read_text())
+    tampered["f3_selection"]["selected_candidate_id"] = "C5"
+    path.write_text(json.dumps(tampered))
+    with pytest.raises(ValueError, match="integrity"):
+        load_forward_selection(path, root=ROOT)
+
+
+def test_forward_selection_loader_rejects_rehashed_incomplete_evidence(
+    tmp_path: Path,
+) -> None:
+    f2, f3, access = _forward_chain("C2")
+    path = tmp_path / "gbdt_v9_forward_selection.json"
+    write_forward_selection(f2, f3, access, CONTRACT, CATALOG, path)
+
+    tampered = json.loads(path.read_text())
+    tampered["f2_selection"]["evidence_hashes"] = []
+    tampered["f3_selection"]["evidence_hashes"] = [
+        [
+            "prior_f2_selection",
+            canonical_sha256(tampered["f2_selection"]),
+        ]
+    ]
+    tampered["config_sha256"] = canonical_sha256(tampered)
+    path.write_text(json.dumps(tampered))
+
+    with pytest.raises(ValueError, match="evidence"):
+        load_forward_selection(path, root=ROOT)
+
+
+def test_diagnostics_reject_rehashed_partial_signature_under_strict_reader(
+    tmp_path: Path,
+) -> None:
+    candidate = _signed_fake_candidate(
+        tmp_path / "artifacts", "C2", "v9_lgb_kma_compact", 8_390.0
+    )
+    control = _signed_fake_candidate(
+        tmp_path / "artifacts", "C0", "v9_lgb_native_replay", 8_000.0
+    )
+    f2, f3, access = _forward_chain("C2")
+
+    with pytest.raises(ValueError, match="frozen contract|signature|evidence"):
+        write_standalone_diagnostics(
+            candidate,
+            control,
+            _diagnostic_c2_bundle(),
+            tmp_path / "reports",
+            f2_selection=f2,
+            f3_selection=f3,
+            stage_access=access,
+            surface_decision={
+                "selected_candidate_id": "C0",
+                "selected_run_id": "v9_lgb_native_replay",
+            },
+            root=ROOT,
+            importance_loader=lambda _path: pd.DataFrame(),
+        )
+
+
+def test_cli_exposes_forward_and_diagnostics_actions_fail_closed(
+    tmp_path: Path,
+) -> None:
+    import evaluate_gbdt_v9 as evaluator
+
+    with pytest.raises(SystemExit):
+        evaluator.main(["--stage", "diagnostics", "--root", str(ROOT)])
+
+    forward = tmp_path / "forward.json"
+    surface = tmp_path / "surface.json"
+    with patch.object(
+        evaluator, "_run_forward_cli", return_value={"status": "PASS"}, create=True
+    ) as action:
+        assert (
+            evaluator.main(
+                [
+                    "--stage",
+                    "forward-selection",
+                    "--root",
+                    str(ROOT),
+                    "--forward-input",
+                    str(forward),
+                    "--report-dir",
+                    str(tmp_path),
+                ]
+            )
+            == 0
+        )
+        action.assert_called_once()
+
+    with patch.object(
+        evaluator, "_run_diagnostics_cli", return_value={"status": "PASS"}, create=True
+    ) as action:
+        assert (
+            evaluator.main(
+                [
+                    "--stage",
+                    "diagnostics",
+                    "--root",
+                    str(ROOT),
+                    "--forward-selection",
+                    str(forward),
+                    "--surface-control-from",
+                    str(surface),
+                    "--report-dir",
+                    str(tmp_path),
+                ]
+            )
+            == 0
+        )
+        action.assert_called_once()
 
 
 def _surface_rows(*, improved: bool) -> tuple[pd.DataFrame, pd.DataFrame]:

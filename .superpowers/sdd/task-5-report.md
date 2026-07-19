@@ -231,3 +231,54 @@ Review-fix GREEN evidence:
 train + evaluate focused: 66 passed in 66.45s
 Task 1-5 inherited:       171 passed in 92.98s
 ```
+
+## V9 Task 5 final F3 evidence-chain binding
+
+The final review loop binds every F3 decision and diagnostic artifact to the
+actual frozen F2 selection rather than accepting a caller-supplied candidate.
+The implementation now:
+
+- requires the prior `Selection(stage="F2")` before F3 selection and admits
+  only its exact candidate/run lineage;
+- persists canonical hashes of the F1 discovery rows, pooled F1/F2 rows, and
+  prior F2 selection;
+- validates the exact C2-C5 F2 ranking, one-lineage F3 ranking, complete
+  evidence-key sets, SHA-256 syntax, StageAccess, and current frozen final
+  feature schema on write and load;
+- exposes self-hashed `forward-selection` and `diagnostics` CLI actions that
+  fail closed on missing inputs and refuse artifact overwrite;
+- requires diagnostics to consume the frozen selected lineage's exact F2/F3
+  signed artifacts through the Task 4 strict reader before producing finite,
+  nonempty availability and importance outputs.
+
+Final RED evidence included a rehashed forward-selection artifact whose F1/F2
+evidence lists were removed. It was initially accepted:
+
+```text
+1 failed: DID NOT RAISE ValueError
+```
+
+After enforcing exact evidence sets, the regression and round-trip tests
+passed:
+
+```text
+2 passed in 7.39s
+```
+
+Independent six-case review suite:
+
+```text
+6 passed, 43 deselected in 16.97s
+```
+
+Fresh final verification:
+
+```text
+train + evaluate focused: 73 passed in 80.79s
+Task 1-5 inherited:       178 passed in 108.23s
+py_compile:               PASS
+git diff --check:         PASS
+```
+
+No real forecast fitting, final refit, test prediction, or submission artifact
+was performed in this review-fix loop.
