@@ -1931,7 +1931,7 @@ def test_real_closeout_loader_recomputes_f3_failure_without_task7(
     assert evidence["portfolio"]["status"] == "NOT_RUN"
 
 
-def test_real_closeout_loader_closes_no_ensemble_without_confirmation(
+def test_real_closeout_loader_closes_no_ensemble_with_explicit_not_run_confirmation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _copy_v9_contract(tmp_path)
@@ -1957,13 +1957,23 @@ def test_real_closeout_loader_closes_no_ensemble_without_confirmation(
         lambda *_args, **_kwargs: {"status": "PASS", "gates": {"f3_total": True}},
         raising=False,
     )
+    selected = _selected_candidate()
+    selected["portfolio_status"] = "CLOSED_NO_ENSEMBLE_GAIN"
+    task7 = {
+        "selected_candidate": selected,
+        "decision": {"status": "CLOSED_NO_ENSEMBLE_GAIN"},
+        "task7_evidence_sha256": "b" * 64,
+    }
+    confirmation = recompute_confirmation_from_task7(
+        task7, seed=FROZEN_CONFIRMATION_SEED, contract=CONTRACT
+    )
+    (tmp_path / "reports/analysis_runs" / closeout.CONFIRMATION_NAME).write_text(
+        json.dumps(confirmation, sort_keys=True) + "\n", encoding="utf-8"
+    )
     monkeypatch.setattr(
         closeout,
         "load_signed_task7_evidence",
-        lambda *_args, **_kwargs: {
-            "decision": {"status": "CLOSED_NO_ENSEMBLE_GAIN"},
-            "task7_evidence_sha256": "b" * 64,
-        },
+        lambda *_args, **_kwargs: task7,
     )
 
     evidence = closeout.load_v9_closeout_evidence(
@@ -1973,7 +1983,11 @@ def test_real_closeout_loader_closes_no_ensemble_without_confirmation(
     assert resolve_v9_terminal_state(evidence, CONTRACT) == (
         "CLOSED_NO_ENSEMBLE_GAIN"
     )
-    assert evidence["confirmation"]["status"] == "NOT_RUN"
+    assert evidence["confirmation"] == {
+        "status": "NOT_RUN",
+        "artifact_status": "NOT_RUN_UPSTREAM_CLOSED",
+        "artifact_sha256": confirmation["config_sha256"],
+    }
     assert evidence["provenance"]["status"] == "NOT_RUN"
 
 
@@ -1983,7 +1997,16 @@ def test_closeout_task10_cli_writes_budget_markdown_and_bound_manifest(
     _copy_v9_contract(tmp_path)
     report_dir = tmp_path / "reports/analysis_runs"
     report_dir.mkdir(parents=True)
-    evidence = _passing_closeout_evidence()
+    _write_surface_decision(tmp_path, replay_status="FAIL")
+    evidence = {
+        "surface": {"status": "CLOSED_NATIVE_REPLAY_FAILED"},
+        "native_replay": {"status": "FAIL"},
+        "source_fusion": {"status": "NOT_RUN"},
+        "f3_confirmation": {"status": "NOT_RUN"},
+        "portfolio": {"status": "NOT_RUN"},
+        "confirmation": {"status": "NOT_RUN"},
+        "provenance": {"status": "NOT_RUN"},
+    }
     monkeypatch.setattr(
         closeout,
         "load_v9_closeout_evidence",
@@ -2012,7 +2035,16 @@ def test_closeout_cli_resolves_relative_report_dir_under_explicit_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _copy_v9_contract(tmp_path)
-    evidence = _passing_closeout_evidence()
+    _write_surface_decision(tmp_path, replay_status="FAIL")
+    evidence = {
+        "surface": {"status": "CLOSED_NATIVE_REPLAY_FAILED"},
+        "native_replay": {"status": "FAIL"},
+        "source_fusion": {"status": "NOT_RUN"},
+        "f3_confirmation": {"status": "NOT_RUN"},
+        "portfolio": {"status": "NOT_RUN"},
+        "confirmation": {"status": "NOT_RUN"},
+        "provenance": {"status": "NOT_RUN"},
+    }
     monkeypatch.setattr(
         closeout,
         "load_v9_closeout_evidence",
@@ -2202,6 +2234,13 @@ def test_closeout_manifest_binds_terminal_policy_evidence_and_upstream_bytes(
             surface_path
         )
     }
+    assert manifest["required_upstream_artifacts"] == [
+        "reports/analysis_runs/gbdt_v9_surface_decision.json"
+    ]
+    assert manifest["evidence_components"] == evidence
+    assert manifest["evidence_sha256"] == canonical_sha256(
+        {"evidence": evidence}
+    )
     assert set(manifest["evidence_component_sha256"]) == set(evidence)
     assert all(
         len(digest) == 64
@@ -2211,6 +2250,29 @@ def test_closeout_manifest_binds_terminal_policy_evidence_and_upstream_bytes(
     assert json.loads(manifest_path.read_text(encoding="utf-8")) == manifest
     with pytest.raises(FileExistsError):
         writer(
+            evidence,
+            root=tmp_path,
+            report_dir=report_dir,
+            closeout_path=closeout_path,
+        )
+
+
+def test_closeout_manifest_rejects_sparse_caller_supplied_promotion(
+    tmp_path: Path,
+) -> None:
+    _copy_v9_contract(tmp_path)
+    report_dir = tmp_path / "reports/analysis_runs"
+    report_dir.mkdir(parents=True)
+    _write_surface_decision(tmp_path, replay_status="PASS")
+    evidence = _passing_closeout_evidence()
+    evidence["surface"] = {"status": "RETAIN_C0_TRAINING_SURFACE"}
+    closeout_path = report_dir / closeout.CLOSEOUT_NAME
+    write_v9_closeout(evidence, closeout_path)
+
+    with pytest.raises(
+        (FileNotFoundError, ValueError), match="evidence|required|missing|invalid"
+    ):
+        closeout.write_v9_closeout_manifest(
             evidence,
             root=tmp_path,
             report_dir=report_dir,

@@ -53,21 +53,34 @@ ROOT = Path(__file__).resolve().parent
 CLOSEOUT_NAME = "gbdt_v9_closeout.md"
 CLOSEOUT_MANIFEST_NAME = "gbdt_v9_closeout_manifest.json"
 BUDGET_RECONCILIATION_NAME = "gbdt_v9_budget_reconciliation.json"
-CLOSEOUT_UPSTREAM_NAMES = (
-    "gbdt_v9_integrity_audit.json",
-    "gbdt_v9_source_inventory.csv",
-    "gbdt_v9_feature_inventory.csv",
-    "gbdt_v9_surface_decision.json",
-    "gbdt_v9_forward_selection.json",
+CLOSEOUT_GATE_KEYS = (
+    "surface",
+    "native_replay",
+    "source_fusion",
+    "f3_confirmation",
+    "portfolio",
+    "confirmation",
+    "provenance",
+)
+_SURFACE_REPORTS = {"gbdt_v9_surface_decision.json"}
+_FORWARD_REPORTS = _SURFACE_REPORTS | {"gbdt_v9_forward_selection.json"}
+_STANDALONE_REPORTS = _FORWARD_REPORTS | {
     "gbdt_v9_standalone_summary.json",
     "gbdt_v9_standalone_metrics.csv",
     "gbdt_v9_ficr_migration.csv",
+}
+_PORTFOLIO_REPORTS = _STANDALONE_REPORTS | {
     "gbdt_v9_portfolio_summary.json",
     "gbdt_v9_portfolio_metrics.csv",
     "gbdt_v9_confirmation.json",
-    "gbdt_v9_submission_provenance.json",
     BUDGET_RECONCILIATION_NAME,
-)
+}
+_PROVENANCE_REPORTS = _PORTFOLIO_REPORTS | {
+    "gbdt_v9_integrity_audit.json",
+    "gbdt_v9_source_inventory.csv",
+    "gbdt_v9_feature_inventory.csv",
+    "gbdt_v9_submission_provenance.json",
+}
 PROVENANCE_REQUIRED_FIELDS = (
     "source_location",
     "collection_method",
@@ -1676,6 +1689,200 @@ def _status(value: Any) -> str:
     return str(value) if value is not None else ""
 
 
+def _required_closeout_report_names(
+    terminal_state: str, gates: Mapping[str, str]
+) -> set[str]:
+    if terminal_state == "CLOSED_NATIVE_REPLAY_FAILED":
+        required = set(_SURFACE_REPORTS)
+    elif terminal_state == "CLOSED_NO_SOURCE_FUSION_GAIN":
+        required = set(_FORWARD_REPORTS)
+    elif terminal_state == "CLOSED_NO_F3_CONFIRMATION" and gates.get(
+        "f3_confirmation"
+    ) != "PASS":
+        required = set(_STANDALONE_REPORTS)
+    elif terminal_state in {
+        "CLOSED_NO_F3_CONFIRMATION",
+        "CLOSED_NO_ENSEMBLE_GAIN",
+    }:
+        required = set(_PORTFOLIO_REPORTS)
+    elif terminal_state in {"HOLD_PROVENANCE", "PROMOTE_V9_LGB_SLOT"}:
+        required = set(_PROVENANCE_REPORTS)
+    else:
+        raise ValueError("V9 closeout terminal state has no evidence policy")
+    return required
+
+
+def _required_c6_upstream_hashes(
+    root: Path, report_dir: Path, evidence: Mapping[str, Any]
+) -> dict[str, str]:
+    confirmation = evidence.get("confirmation")
+    portfolio = evidence.get("portfolio")
+    selected_candidate_id = (
+        confirmation.get("selected_candidate_id")
+        if isinstance(confirmation, Mapping)
+        else None
+    ) or (
+        portfolio.get("selected_candidate_id")
+        if isinstance(portfolio, Mapping)
+        else None
+    )
+    if selected_candidate_id != "C6":
+        return {}
+    artifact_manifest = _read_json(
+        report_dir / "gbdt_v9_submission_provenance.json",
+        "submission provenance manifest",
+    )
+    lineage = artifact_manifest.get("c6_mos_test_lineage")
+    provenance = evidence.get("provenance")
+    if (
+        not isinstance(lineage, Mapping)
+        or lineage.get("version") != "gbdt_v9_c6_mos_test_lineage_v1"
+        or lineage.get("config_sha256") != canonical_sha256(lineage)
+        or not isinstance(provenance, Mapping)
+        or provenance.get("c6_mos_test_lineage_sha256")
+        != lineage.get("config_sha256")
+    ):
+        raise ValueError("C6 closeout lineage is missing or not canonical")
+
+    entries: dict[str, str] = {}
+
+    def collect(value: Any) -> None:
+        if isinstance(value, Mapping):
+            if set(value) == {"path", "sha256", "size_bytes"}:
+                relative = value.get("path")
+                if not isinstance(relative, str) or not relative.startswith(
+                    "reports/artifacts/gbdt_v9_c6_"
+                ):
+                    raise ValueError("C6 closeout artifact path is not canonical")
+                path = (root / relative).absolute()
+                if (
+                    not path.is_file()
+                    or _has_symlink_component(path, root)
+                    or value.get("sha256") != _file_sha256(path)
+                    or value.get("size_bytes") != path.stat().st_size
+                ):
+                    raise ValueError("C6 closeout artifact binding is stale")
+                entries[relative] = str(value["sha256"])
+                return
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                collect(item)
+
+    collect(lineage)
+    expected_fixed = {
+        "reports/artifacts/gbdt_v9_c6_mos/gbdt_v9_c6_pipeline.json",
+        "reports/artifacts/gbdt_v9_c6_mos/gbdt_v9_c6_availability_ablation.json",
+        *{
+            "reports/artifacts/gbdt_v9_c6_mos/mos_artifacts/"
+            f"{('G3-F3' if target == 'kpx_group_3' else 'G12-F3')}/"
+            f"{target}/{name}"
+            for target in TARGET_COLS
+            for name in ("artifact.json", "model.txt")
+        },
+    }
+    ledger_paths = {
+        path
+        for path in entries
+        if re.fullmatch(
+            r"reports/artifacts/gbdt_v9_c6_mos_state/[0-9a-f]{64}/fit_ledger\.json",
+            path,
+        )
+    }
+    if set(entries) != expected_fixed | ledger_paths or len(ledger_paths) != 1:
+        raise ValueError("C6 closeout required artifact set is incomplete")
+    return entries
+
+
+def _validate_closeout_report_summaries(
+    root: Path,
+    report_dir: Path,
+    required_names: set[str],
+    evidence: Mapping[str, Any],
+) -> None:
+    contract = load_v9_contract(root / "configs/gbdt_v9_contract.json")
+
+    def signed(name: str, version: str) -> dict[str, Any]:
+        payload = _read_json(report_dir / name, name)
+        if (
+            payload.get("version") != version
+            or payload.get("config_sha256") != canonical_sha256(payload)
+            or payload.get("contract_sha256") != contract.config_sha256
+        ):
+            raise ValueError(f"required V9 closeout summary is invalid: {name}")
+        return payload
+
+    def bound_file(entry: Any, name: str) -> None:
+        path = report_dir / name
+        if (
+            not isinstance(entry, Mapping)
+            or entry.get("path") != f"reports/analysis_runs/{name}"
+            or entry.get("sha256") != _file_sha256(path)
+            or entry.get("size_bytes") != path.stat().st_size
+        ):
+            raise ValueError(f"required V9 closeout file binding is invalid: {name}")
+
+    if "gbdt_v9_standalone_summary.json" in required_names:
+        standalone = signed(
+            "gbdt_v9_standalone_summary.json",
+            "gbdt_v9_standalone_summary_v1",
+        )
+        files = standalone.get("files")
+        if not isinstance(files, Mapping) or set(files) != {
+            "gbdt_v9_standalone_metrics.csv",
+            "gbdt_v9_ficr_migration.csv",
+        }:
+            raise ValueError("required V9 standalone file set is invalid")
+        for name in files:
+            bound_file(files[name], name)
+
+    if "gbdt_v9_portfolio_summary.json" in required_names:
+        portfolio = signed(
+            "gbdt_v9_portfolio_summary.json",
+            "gbdt_v9_portfolio_summary_v1",
+        )
+        if portfolio.get("status") != _status(evidence.get("portfolio")):
+            raise ValueError("required V9 portfolio state differs from closeout")
+        bound_file(portfolio.get("summary"), "gbdt_v9_portfolio_metrics.csv")
+
+    if BUDGET_RECONCILIATION_NAME in required_names:
+        budget = signed(
+            BUDGET_RECONCILIATION_NAME,
+            "gbdt_v9_budget_reconciliation_v1",
+        )
+        if budget.get("status") != "PASS":
+            raise ValueError("required V9 budget reconciliation is not PASS")
+        confirmation_path = report_dir / CONFIRMATION_NAME
+        confirmation = (
+            _read_json(confirmation_path, "confirmation")
+            if confirmation_path.is_file()
+            else None
+        )
+        generation = budget.get("generation_outer_fits")
+        artifact_runs = budget.get("artifact_runs")
+        if not isinstance(generation, Mapping) or not isinstance(
+            artifact_runs, Mapping
+        ):
+            raise ValueError("required V9 budget sections are invalid")
+        active = bool(
+            confirmation
+            and confirmation.get("status") in {"PASS", "HOLD"}
+        )
+        expected_fits = (
+            confirmation.get("outer_fit_count") if active and confirmation else 0
+        )
+        run_ids = artifact_runs.get("run_ids")
+        if (
+            not isinstance(run_ids, list)
+            or budget.get("confirmation_sha256")
+            != (confirmation.get("config_sha256") if confirmation else None)
+            or generation.get("confirmation_outer_fits") != expected_fits
+            or ("v9_confirmation_seed_20260719" in run_ids) is not active
+        ):
+            raise ValueError("required V9 budget confirmation binding is invalid")
+
+
 def resolve_v9_terminal_state(
     evidence: Mapping[str, Any], contract: V9Contract
 ) -> str:
@@ -2118,41 +2325,48 @@ def write_v9_closeout_manifest(
     ):
         raise ValueError("V9 closeout Markdown is missing or unsafe")
     contract = load_v9_contract(root / "configs/gbdt_v9_contract.json")
-    terminal_state = resolve_v9_terminal_state(evidence, contract)
+    canonical_evidence = load_v9_closeout_evidence(report_dir, root=root)
+    jsonable_supplied = _jsonable(dict(evidence))
+    jsonable_evidence = _jsonable(canonical_evidence)
+    if jsonable_supplied != jsonable_evidence:
+        raise ValueError("supplied closeout evidence differs from canonical evidence")
+    terminal_state = resolve_v9_terminal_state(canonical_evidence, contract)
     gates = {
-        key: _status(evidence.get(key)) or "MISSING"
-        for key in (
-            "surface",
-            "native_replay",
-            "source_fusion",
-            "f3_confirmation",
-            "portfolio",
-            "confirmation",
-            "provenance",
-        )
+        key: _status(canonical_evidence.get(key)) or "MISSING"
+        for key in CLOSEOUT_GATE_KEYS
     }
+    required_names = _required_closeout_report_names(terminal_state, gates)
+    _validate_closeout_report_summaries(
+        root, report_dir, required_names, canonical_evidence
+    )
     upstream: dict[str, str] = {}
-    for name in CLOSEOUT_UPSTREAM_NAMES:
+    for name in sorted(required_names):
         path = report_dir / name
-        if not path.exists():
-            continue
         if not path.is_file() or path.is_symlink():
-            raise ValueError("V9 closeout upstream evidence is unsafe")
+            raise FileNotFoundError(
+                f"missing required V9 closeout evidence: {path}"
+            )
         logical = f"reports/analysis_runs/{name}"
         upstream[logical] = _file_sha256(path)
-    jsonable_evidence = _jsonable(dict(evidence))
+    upstream.update(
+        _required_c6_upstream_hashes(root, report_dir, canonical_evidence)
+    )
     manifest: dict[str, Any] = {
         "version": "gbdt_v9_closeout_manifest_v1",
         "terminal_state": terminal_state,
-        "final_refit_authorized": authorize_final_refit(evidence),
-        "submission_written": bool(evidence.get("submission_written", False)),
+        "final_refit_authorized": authorize_final_refit(canonical_evidence),
+        "submission_written": bool(
+            canonical_evidence.get("submission_written", False)
+        ),
         "gates": gates,
         "contract_sha256": contract.config_sha256,
         "evidence_sha256": canonical_sha256({"evidence": jsonable_evidence}),
+        "evidence_components": jsonable_evidence,
         "evidence_component_sha256": {
             key: canonical_sha256({"value": value})
             for key, value in sorted(jsonable_evidence.items())
         },
+        "required_upstream_artifacts": sorted(upstream),
         "upstream_artifact_sha256": upstream,
         "closeout_markdown": {
             "path": f"reports/analysis_runs/{CLOSEOUT_NAME}",
@@ -2338,7 +2552,42 @@ def load_v9_closeout_evidence(
         "status": decision.get("status"),
         "task7_evidence_sha256": task7_hash,
     }
+    selected_candidate = task7.get("selected_candidate")
+    if isinstance(selected_candidate, Mapping):
+        for key in (
+            "selected_candidate_id",
+            "selected_candidate_run_id",
+            "selected_parent_id",
+            "selected_parent_run_id",
+            "candidate_policy",
+            "candidate_lineage_sha256",
+        ):
+            if key in selected_candidate:
+                evidence["portfolio"][key] = selected_candidate[key]
     if evidence["portfolio"]["status"] != "PROMOTE_V9_LGB_SLOT":
+        confirmation_path = report_dir / CONFIRMATION_NAME
+        if not confirmation_path.is_file():
+            raise FileNotFoundError(
+                f"missing closeout evidence: {confirmation_path}"
+            )
+        confirmation = _read_json(confirmation_path, "confirmation")
+        confirmation_recomputed = recompute_confirmation_from_task7(
+            task7,
+            seed=FROZEN_CONFIRMATION_SEED,
+            contract=contract,
+        )
+        if (
+            confirmation != confirmation_recomputed
+            or _status(confirmation) != "NOT_RUN_UPSTREAM_CLOSED"
+        ):
+            raise ValueError(
+                "upstream-closed confirmation differs from current Task 7 evidence"
+            )
+        evidence["confirmation"] = {
+            "status": "NOT_RUN",
+            "artifact_status": "NOT_RUN_UPSTREAM_CLOSED",
+            "artifact_sha256": confirmation["config_sha256"],
+        }
         return evidence
 
     confirmation_path = report_dir / CONFIRMATION_NAME

@@ -164,7 +164,11 @@ def _production_confirmation(
             "version": "gbdt_v9_confirmation_v1",
             "status": status,
             "seed": 20260719,
-            "mode": "nested_confirmation",
+            "mode": (
+                "NOT_RUN"
+                if status == "NOT_RUN_UPSTREAM_CLOSED"
+                else "nested_confirmation"
+            ),
             "deterministic_equivalent": False,
             "outer_fit_count": outer_fit_count,
             "selected_candidate_id": "C2",
@@ -173,17 +177,25 @@ def _production_confirmation(
             "candidate_lineage_sha256": "1" * 64,
             "selected_parent_id": "C0",
             "selected_parent_run_id": "v9_lgb_native_replay",
-            "evaluated_candidate_ids": ["C2"],
+            "evaluated_candidate_ids": (
+                [] if status == "NOT_RUN_UPSTREAM_CLOSED" else ["C2"]
+            ),
             "portfolio_total_delta": 0.001,
             "ficr_delta": 0.001,
             "hard_cohort_deltas": {},
             "worst_hard_cohort_delta": 0.0,
-            "hold_reasons": [],
+            "hold_reasons": (
+                ["upstream_portfolio_closed"]
+                if status == "NOT_RUN_UPSTREAM_CLOSED"
+                else []
+            ),
             "confirmation_hold": contract["confirmation_hold"],
             "contract_sha256": contract["config_sha256"],
             "task7_evidence_sha256": "2" * 64,
             "perturbation_evidence_sha256": None,
-            "perturbation": {},
+            "perturbation": (
+                None if status == "NOT_RUN_UPSTREAM_CLOSED" else {}
+            ),
         },
     )
     return path
@@ -281,10 +293,12 @@ def _write_closeout_bundle(
             "gates": gates,
             "contract_sha256": contract["config_sha256"],
             "evidence_sha256": canonical_sha256({"evidence": evidence}),
+            "evidence_components": evidence,
             "evidence_component_sha256": {
                 key: canonical_sha256({"value": value})
                 for key, value in sorted(evidence.items())
             },
+            "required_upstream_artifacts": sorted(upstream),
             "upstream_artifact_sha256": upstream,
             "closeout_markdown": {
                 "path": "reports/analysis_runs/gbdt_v9_closeout.md",
@@ -296,7 +310,9 @@ def _write_closeout_bundle(
     return closeout_path, manifest_path
 
 
-def _production_forward(analysis: Path) -> tuple[Path, dict]:
+def _production_forward(
+    analysis: Path, *, source_pass: bool = True
+) -> tuple[Path, dict]:
     contract = json.loads((ROOT / "configs/gbdt_v9_contract.json").read_text())
     catalog = json.loads(
         (ROOT / "configs/gbdt_v9_candidate_catalog.json").read_text()
@@ -314,7 +330,16 @@ def _production_forward(analysis: Path) -> tuple[Path, dict]:
         "selected_candidate_id": "C2",
         "selected_run_id": "v9_lgb_kma_compact",
         "selection_history": ["C2"],
-        "ranking": [["C2", 0.001, 0.001, 0.0, 48, 2]],
+        "ranking": [
+            [
+                "C2",
+                0.001 if source_pass else -1.0,
+                0.001 if source_pass else -1.0,
+                0.0 if source_pass else -1.0,
+                48,
+                2,
+            ]
+        ],
         "evidence_hashes": [[f"C2/{stage}", "1" * 64]],
     }
     payload = {
@@ -348,6 +373,278 @@ def _write_bound_csv(
         "row_count": len(frame),
         "columns": list(columns),
     }
+
+
+def _production_standalone_summaries(
+    analysis: Path, stage_access: dict
+) -> list[Path]:
+    identity = {
+        "candidate_id": "C2",
+        "candidate_run_id": "v9_lgb_kma_compact",
+        "control_candidate_id": "C0",
+        "control_run_id": "v9_lgb_native_replay",
+    }
+    metric_base = {
+        **identity,
+        "target": "ALL",
+        "official_score_delta": 0.001,
+        "official_ficr_delta": 0.001,
+        "official_one_minus_nmae_delta": 0.0,
+        "official_nmae_delta": 0.0,
+        "prediction_volume_ratio": 1.0,
+        "prediction_volume_abs_shift": 0.0,
+        "official_eval_rows": 10,
+    }
+    metrics_path, metrics_evidence = _write_bound_csv(
+        analysis,
+        "gbdt_v9_standalone_metrics.csv",
+        report_results.V9_STANDALONE_COLUMNS,
+        [{**metric_base, "stage": stage} for stage in ("F2", "F3")],
+    )
+    migration_base = {
+        **identity,
+        "target": "kpx_group_1",
+        "before_unit_price": 0,
+        "after_unit_price": 4,
+        "error_direction": "under",
+        "row_count": 8,
+        "actual_mass": 1200.0,
+        "settlement_delta_numerator": 4800.0,
+    }
+    migration_path, migration_evidence = _write_bound_csv(
+        analysis,
+        "gbdt_v9_ficr_migration.csv",
+        report_results.V9_FICR_MIGRATION_COLUMNS,
+        [{**migration_base, "stage": stage} for stage in ("F2", "F3")],
+    )
+    contract = json.loads((ROOT / "configs/gbdt_v9_contract.json").read_text())
+    summary_path = analysis / "gbdt_v9_standalone_summary.json"
+    _write_signed_json(
+        summary_path,
+        {
+            "version": "gbdt_v9_standalone_summary_v1",
+            **identity,
+            "stages": ["F2", "F3"],
+            "stage_access": stage_access,
+            "contract_sha256": contract["config_sha256"],
+            "diagnostic_manifest_sha256": "3" * 64,
+            "files": {
+                metrics_path.name: metrics_evidence,
+                migration_path.name: migration_evidence,
+            },
+        },
+    )
+    return [summary_path, metrics_path, migration_path]
+
+
+def _production_portfolio_summaries(
+    analysis: Path, *, status: str
+) -> list[Path]:
+    contract = json.loads((ROOT / "configs/gbdt_v9_contract.json").read_text())
+    identity = {
+        "selected_candidate_id": "C2",
+        "selected_candidate_run_id": "v9_lgb_kma_compact",
+        "selected_parent_id": "C0",
+        "selected_parent_run_id": "v9_lgb_native_replay",
+        "candidate_policy": "frozen-test-policy",
+        "candidate_lineage_sha256": "1" * 64,
+    }
+    row = {column: "" for column in report_results.V9_PORTFOLIO_COLUMNS}
+    row.update(
+        {
+            **identity,
+            "scope": "TOTAL",
+            "name": "portfolio",
+            "official_score_delta": 0.001,
+            "official_ficr_delta": 0.001,
+            "official_one_minus_nmae_delta": 0.0,
+            "official_nmae_delta": 0.0,
+            "prediction_volume_ratio": 1.0,
+            "prediction_volume_abs_shift": 0.0,
+            "official_eval_rows": 10,
+            "passed": status == "PROMOTE_V9_LGB_SLOT",
+            "anchor_rows_sha256": "4" * 64,
+            "candidate_rows_sha256": "5" * 64,
+            "contract_sha256": contract["config_sha256"],
+            "closure_reason": status,
+            "portfolio_evaluated": True,
+            "standalone_status": "PASS",
+        }
+    )
+    metrics_path, metrics_evidence = _write_bound_csv(
+        analysis,
+        "gbdt_v9_portfolio_metrics.csv",
+        report_results.V9_PORTFOLIO_COLUMNS,
+        [row],
+    )
+    summary_path = analysis / "gbdt_v9_portfolio_summary.json"
+    _write_signed_json(
+        summary_path,
+        {
+            "version": "gbdt_v9_portfolio_summary_v1",
+            "status": status,
+            **identity,
+            "contract_sha256": contract["config_sha256"],
+            "summary": metrics_evidence,
+            "rows": {
+                "path": "reports/artifacts/gbdt_v9_portfolio/portfolio_rows.parquet",
+                "sha256": "6" * 64,
+                "size_bytes": 1,
+                "row_count": 1,
+            },
+        },
+    )
+    return [summary_path, metrics_path]
+
+
+def _production_phase0_and_provenance(
+    analysis: Path, *, status: str
+) -> tuple[list[Path], dict]:
+    source_path = analysis / "gbdt_v9_source_inventory.csv"
+    feature_path = analysis / "gbdt_v9_feature_inventory.csv"
+    pd.DataFrame(columns=report_results.V9_SOURCE_INVENTORY_COLUMNS).to_csv(
+        source_path, index=False
+    )
+    pd.DataFrame(columns=report_results.V9_FEATURE_INVENTORY_COLUMNS).to_csv(
+        feature_path, index=False
+    )
+    integrity_path = analysis / "gbdt_v9_integrity_audit.json"
+    _write_signed_json(
+        integrity_path,
+        {
+            "version": "gbdt_v9_integrity_audit_v1",
+            "status": "PASS",
+            "teacher_blind": True,
+            "source_contract": "configs/gbdt_v9_source_contract.json",
+            "sample_timestamp_source": "open/sample_submission.csv",
+            "source_rows": 0,
+            "allowed_feature_count": 0,
+            "rejected_feature_count": 0,
+            "manifest_config_sha256": "7" * 64,
+            "availability_semantics": {},
+            "artifact_sha256": {
+                "configs/gbdt_v9_feature_manifest.json": "8" * 64,
+                "reports/analysis_runs/gbdt_v9_source_inventory.csv": file_sha256(
+                    source_path
+                ),
+                "reports/analysis_runs/gbdt_v9_feature_inventory.csv": file_sha256(
+                    feature_path
+                ),
+            },
+            "read_policy": {
+                "external_contract_paths_only": True,
+                "sample_timestamp_column_only": True,
+                "target_values_read": False,
+                "prediction_values_read": False,
+                "score_values_read": False,
+            },
+        },
+    )
+    raw_provenance_path = analysis / "gbdt_v9_submission_provenance.json"
+    _write_signed_json(
+        raw_provenance_path,
+        {
+            "version": "gbdt_v9_submission_provenance_manifest_v1",
+            "status": status,
+        },
+    )
+    required_fields = list(report_results.V9_PROVENANCE_REQUIRED_FIELDS)
+    passing = status == "PASS"
+    provenance = {
+        "version": "gbdt_v9_submission_provenance_v2",
+        "status": status,
+        "source_count": 0,
+        "required_fields": required_fields,
+        "checks": {field: passing for field in required_fields},
+        "failure_reasons": [] if passing else ["fixture_provenance_hold"],
+        "phase0_audit_sha256": file_sha256(integrity_path),
+        "source_inventory_file_sha256": file_sha256(source_path),
+        "test_feature_recomputed_sha256": "9" * 64 if passing else None,
+        "task7_evidence_sha256": "2" * 64,
+        "selected_candidate_lineage_sha256": "a" * 64,
+        "final_feature_schema_sha256": "b" * 64,
+        "source_manifest_sha256": "c" * 64,
+        "sample_test_keys_sha256": "d" * 64,
+        "test_feature_rebuild_recipe_sha256": "e" * 64,
+        "raw_input_binding_sha256": "f" * 64,
+        "c6_mos_test_lineage_sha256": None,
+        "contract_sha256": json.loads(
+            (ROOT / "configs/gbdt_v9_contract.json").read_text()
+        )["config_sha256"],
+    }
+    provenance["config_sha256"] = canonical_sha256(provenance)
+    return [
+        integrity_path,
+        source_path,
+        feature_path,
+        raw_provenance_path,
+    ], provenance
+
+
+def _production_promotion_bundle(analysis: Path) -> tuple[list[Path], Path, Path]:
+    surface_path = _production_surface(analysis)
+    forward_path, stage_access = _production_forward(analysis)
+    standalone_paths = _production_standalone_summaries(analysis, stage_access)
+    portfolio_paths = _production_portfolio_summaries(
+        analysis, status="PROMOTE_V9_LGB_SLOT"
+    )
+    confirmation_path = _production_confirmation(analysis)
+    confirmation = json.loads(confirmation_path.read_text(encoding="utf-8"))
+    budget_path = _production_budget(
+        analysis,
+        confirmation_sha256=confirmation["config_sha256"],
+        confirmation_outer_fits=confirmation["outer_fit_count"],
+        confirmation_run=True,
+    )
+    phase0_paths, provenance = _production_phase0_and_provenance(
+        analysis, status="PASS"
+    )
+    upstream_paths = [
+        surface_path,
+        forward_path,
+        *standalone_paths,
+        *portfolio_paths,
+        confirmation_path,
+        budget_path,
+        *phase0_paths,
+    ]
+    gates = {
+        "surface": "RETAIN_C0_TRAINING_SURFACE",
+        "native_replay": "PASS",
+        "source_fusion": "PASS",
+        "f3_confirmation": "PASS",
+        "portfolio": "PROMOTE_V9_LGB_SLOT",
+        "confirmation": "PASS",
+        "provenance": "PASS",
+    }
+    closeout_path, manifest_path = _write_closeout_bundle(
+        analysis,
+        terminal_state="PROMOTE_V9_LGB_SLOT",
+        gates=gates,
+        upstream_paths=upstream_paths,
+        final_refit_authorized=True,
+        evidence_overrides={
+            "source_fusion": {
+                "status": "PASS",
+                "selected_candidate_id": "C2",
+                "selected_run_id": "v9_lgb_kma_compact",
+                "ranking_scorecard": ["C2", 0.001, 0.001, 0.0, 48, 2],
+                "gates": {"pooled_materiality": True, "worst_target": True},
+            },
+            "f3_confirmation": {
+                "status": "PASS",
+                "gate": {"status": "PASS"},
+            },
+            "portfolio": {
+                "status": "PROMOTE_V9_LGB_SLOT",
+                "task7_evidence_sha256": "2" * 64,
+            },
+            "confirmation": confirmation,
+            "provenance": provenance,
+            "provenance_recomputed": provenance,
+        },
+    )
+    return upstream_paths, closeout_path, manifest_path
 
 
 def _v9_run(reports: Path) -> dict:
@@ -740,6 +1037,173 @@ def test_v9_dashboard_completes_from_consistent_bound_closeout_manifest(
     assert run["terminal_state"] == "CLOSED_NATIVE_REPLAY_FAILED"
 
 
+def test_v9_dashboard_rejects_forged_sparse_promotion_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analysis, tracked = _configure_secure_dashboard(tmp_path, monkeypatch)
+    surface_path = _production_surface(analysis)
+    confirmation_path = _production_confirmation(analysis)
+    provenance_path = analysis / "gbdt_v9_submission_provenance.json"
+    _write_json(provenance_path, {})
+    gates = {
+        "surface": "RETAIN_C0_TRAINING_SURFACE",
+        "native_replay": "PASS",
+        "source_fusion": "PASS",
+        "f3_confirmation": "PASS",
+        "portfolio": "PROMOTE_V9_LGB_SLOT",
+        "confirmation": "PASS",
+        "provenance": "PASS",
+    }
+    closeout_path, manifest_path = _write_closeout_bundle(
+        analysis,
+        terminal_state="PROMOTE_V9_LGB_SLOT",
+        gates=gates,
+        upstream_paths=[surface_path, confirmation_path, provenance_path],
+        final_refit_authorized=True,
+        evidence_overrides={
+            "confirmation": json.loads(confirmation_path.read_text(encoding="utf-8"))
+        },
+    )
+    _track(
+        tracked,
+        surface_path,
+        confirmation_path,
+        provenance_path,
+        closeout_path,
+        manifest_path,
+    )
+
+    report_results.build_dashboard()
+
+    run = _v9_run(tmp_path / "reports")
+    assert run["lifecycle_status"] == "RUNNING"
+    assert run["terminal_state"] == "not run"
+    assert run["artifact_status"]["closeout_manifest"] == "invalid"
+
+
+@pytest.mark.parametrize(
+    "missing_name",
+    [
+        "gbdt_v9_integrity_audit.json",
+        "gbdt_v9_source_inventory.csv",
+        "gbdt_v9_feature_inventory.csv",
+        "gbdt_v9_surface_decision.json",
+        "gbdt_v9_forward_selection.json",
+        "gbdt_v9_standalone_summary.json",
+        "gbdt_v9_standalone_metrics.csv",
+        "gbdt_v9_ficr_migration.csv",
+        "gbdt_v9_portfolio_summary.json",
+        "gbdt_v9_portfolio_metrics.csv",
+        "gbdt_v9_confirmation.json",
+        "gbdt_v9_budget_reconciliation.json",
+        "gbdt_v9_submission_provenance.json",
+    ],
+)
+def test_v9_dashboard_rejects_promotion_missing_each_required_component(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    missing_name: str,
+) -> None:
+    analysis, tracked = _configure_secure_dashboard(tmp_path, monkeypatch)
+    upstream_paths, closeout_path, manifest_path = _production_promotion_bundle(
+        analysis
+    )
+    committed = [path for path in upstream_paths if path.name != missing_name]
+    _track(tracked, *committed, closeout_path, manifest_path)
+
+    report_results.build_dashboard()
+
+    run = _v9_run(tmp_path / "reports")
+    assert run["lifecycle_status"] == "RUNNING"
+    assert run["terminal_state"] == "not run"
+    assert run["artifact_status"]["closeout_manifest"] == "invalid"
+
+
+def test_v9_dashboard_completes_producer_shaped_no_ensemble_with_not_run_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analysis, tracked = _configure_secure_dashboard(tmp_path, monkeypatch)
+    surface_path = _production_surface(analysis)
+    forward_path, stage_access = _production_forward(analysis)
+    standalone_paths = _production_standalone_summaries(analysis, stage_access)
+    portfolio_paths = _production_portfolio_summaries(
+        analysis, status="CLOSED_NO_ENSEMBLE_GAIN"
+    )
+    confirmation_path = _production_confirmation(
+        analysis,
+        status="NOT_RUN_UPSTREAM_CLOSED",
+        outer_fit_count=0,
+    )
+    confirmation = json.loads(confirmation_path.read_text(encoding="utf-8"))
+    budget_path = _production_budget(
+        analysis,
+        confirmation_sha256=confirmation["config_sha256"],
+        confirmation_outer_fits=0,
+        confirmation_run=False,
+    )
+    gates = {
+        "surface": "RETAIN_C0_TRAINING_SURFACE",
+        "native_replay": "PASS",
+        "source_fusion": "PASS",
+        "f3_confirmation": "PASS",
+        "portfolio": "CLOSED_NO_ENSEMBLE_GAIN",
+        "confirmation": "NOT_RUN",
+        "provenance": "NOT_RUN",
+    }
+    closeout_path, manifest_path = _write_closeout_bundle(
+        analysis,
+        terminal_state="CLOSED_NO_ENSEMBLE_GAIN",
+        gates=gates,
+        upstream_paths=[
+            surface_path,
+            forward_path,
+            *standalone_paths,
+            *portfolio_paths,
+            confirmation_path,
+            budget_path,
+        ],
+        evidence_overrides={
+            "source_fusion": {
+                "status": "PASS",
+                "selected_candidate_id": "C2",
+                "selected_run_id": "v9_lgb_kma_compact",
+                "ranking_scorecard": ["C2", 0.001, 0.001, 0.0, 48, 2],
+                "gates": {"pooled_materiality": True, "worst_target": True},
+            },
+            "f3_confirmation": {
+                "status": "PASS",
+                "gate": {"status": "PASS"},
+            },
+            "portfolio": {
+                "status": "CLOSED_NO_ENSEMBLE_GAIN",
+                "task7_evidence_sha256": "2" * 64,
+            },
+            "confirmation": {
+                "status": "NOT_RUN",
+                "artifact_status": "NOT_RUN_UPSTREAM_CLOSED",
+                "artifact_sha256": confirmation["config_sha256"],
+            },
+        },
+    )
+    _track(
+        tracked,
+        surface_path,
+        forward_path,
+        *standalone_paths,
+        *portfolio_paths,
+        confirmation_path,
+        budget_path,
+        closeout_path,
+        manifest_path,
+    )
+
+    report_results.build_dashboard()
+
+    run = _v9_run(tmp_path / "reports")
+    assert run["lifecycle_status"] == "COMPLETE"
+    assert run["terminal_state"] == "CLOSED_NO_ENSEMBLE_GAIN"
+
+
 def test_v9_dashboard_rejects_budget_not_bound_to_confirmation_hash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1058,16 +1522,77 @@ def test_v9_dashboard_completes_only_for_exact_tracked_closeout_states(
     )
     upstream_paths = [surface_path]
     evidence_overrides: dict[str, dict] = {}
-    if gates["confirmation"] == "PASS":
-        confirmation_path = _production_confirmation(analysis)
-        upstream_paths.append(confirmation_path)
-        evidence_overrides["confirmation"] = json.loads(
-            confirmation_path.read_text(encoding="utf-8")
+    if terminal_state != "CLOSED_NATIVE_REPLAY_FAILED":
+        forward_path, stage_access = _production_forward(
+            analysis,
+            source_pass=terminal_state != "CLOSED_NO_SOURCE_FUSION_GAIN",
         )
-    if gates["provenance"] == "PASS":
-        provenance_path = analysis / "gbdt_v9_submission_provenance.json"
-        _write_json(provenance_path, {"status": "PASS"})
-        upstream_paths.append(provenance_path)
+        upstream_paths.append(forward_path)
+        evidence_overrides["source_fusion"] = (
+            report_results._v9_source_fusion_component(
+                json.loads(forward_path.read_text(encoding="utf-8")),
+                json.loads(
+                    (ROOT / "configs/gbdt_v9_contract.json").read_text()
+                ),
+            )
+        )
+    if terminal_state not in {
+        "CLOSED_NATIVE_REPLAY_FAILED",
+        "CLOSED_NO_SOURCE_FUSION_GAIN",
+    }:
+        upstream_paths.extend(
+            _production_standalone_summaries(analysis, stage_access)
+        )
+    if terminal_state in {
+        "CLOSED_NO_ENSEMBLE_GAIN",
+        "HOLD_PROVENANCE",
+        "PROMOTE_V9_LGB_SLOT",
+    }:
+        portfolio_status = gates["portfolio"]
+        upstream_paths.extend(
+            _production_portfolio_summaries(
+                analysis, status=portfolio_status
+            )
+        )
+        confirmation_status = (
+            "NOT_RUN_UPSTREAM_CLOSED"
+            if terminal_state == "CLOSED_NO_ENSEMBLE_GAIN"
+            else "PASS"
+        )
+        confirmation_path = _production_confirmation(
+            analysis,
+            status=confirmation_status,
+            outer_fit_count=(0 if confirmation_status.startswith("NOT_RUN") else 3),
+        )
+        confirmation = json.loads(confirmation_path.read_text(encoding="utf-8"))
+        upstream_paths.append(confirmation_path)
+        budget_path = _production_budget(
+            analysis,
+            confirmation_sha256=confirmation["config_sha256"],
+            confirmation_outer_fits=confirmation["outer_fit_count"],
+            confirmation_run=confirmation_status == "PASS",
+        )
+        upstream_paths.append(budget_path)
+        evidence_overrides["portfolio"] = {
+            "status": portfolio_status,
+            "task7_evidence_sha256": "2" * 64,
+        }
+        evidence_overrides["confirmation"] = (
+            confirmation
+            if confirmation_status == "PASS"
+            else {
+                "status": "NOT_RUN",
+                "artifact_status": "NOT_RUN_UPSTREAM_CLOSED",
+                "artifact_sha256": confirmation["config_sha256"],
+            }
+        )
+    if terminal_state in {"HOLD_PROVENANCE", "PROMOTE_V9_LGB_SLOT"}:
+        provenance_status = gates["provenance"]
+        phase0_paths, provenance = _production_phase0_and_provenance(
+            analysis, status=provenance_status
+        )
+        upstream_paths.extend(phase0_paths)
+        evidence_overrides["provenance"] = provenance
     closeout_path, manifest_path = _write_closeout_bundle(
         analysis,
         terminal_state=terminal_state,

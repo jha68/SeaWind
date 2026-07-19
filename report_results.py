@@ -81,6 +81,44 @@ V9_COUNT_LIMITS = {
     "generation_outer_fits": 72,
     "mos_auxiliary_prepromotion_fits": 12,
 }
+V9_SURFACE_REQUIRED_ARTIFACTS = {"surface_decision"}
+V9_FORWARD_REQUIRED_ARTIFACTS = V9_SURFACE_REQUIRED_ARTIFACTS | {
+    "forward_selection"
+}
+V9_STANDALONE_REQUIRED_ARTIFACTS = V9_FORWARD_REQUIRED_ARTIFACTS | {
+    "standalone_summary",
+    "standalone_metrics",
+    "ficr_migration",
+}
+V9_PORTFOLIO_REQUIRED_ARTIFACTS = V9_STANDALONE_REQUIRED_ARTIFACTS | {
+    "portfolio_summary",
+    "portfolio_metrics",
+    "budget_reconciliation",
+    "confirmation",
+}
+V9_PROMOTION_REQUIRED_ARTIFACTS = V9_PORTFOLIO_REQUIRED_ARTIFACTS | {
+    "integrity_audit",
+    "source_inventory",
+    "feature_inventory",
+    "submission_provenance",
+}
+V9_PROVENANCE_REQUIRED_FIELDS = (
+    "source_location",
+    "collection_method",
+    "collection_timestamp",
+    "availability_issue_evidence",
+    "license_terms_evidence",
+    "issue_fallback_collection_code",
+    "preprocessing_code",
+    "environment_lock",
+    "raw_or_reconstructible_files",
+    "test_feature_artifact",
+    "test_feature_schema",
+    "selected_candidate_lineage",
+    "canonical_sample_test_keys",
+    "test_feature_rebuild_recipe",
+    "deterministic_test_feature_hash",
+)
 V9_CLOSURE_STATES = (
     "CLOSED_NATIVE_REPLAY_FAILED",
     "CLOSED_NO_SOURCE_FUSION_GAIN",
@@ -860,6 +898,46 @@ def _v9_validate_forward(
     ].get("selected_run_id")
 
 
+def _v9_source_fusion_component(
+    forward: dict[str, Any], contract: dict[str, Any]
+) -> dict[str, Any] | None:
+    selection = forward.get("f3_selection")
+    ranking = selection.get("ranking") if isinstance(selection, dict) else None
+    if (
+        not isinstance(ranking, list)
+        or len(ranking) != 1
+        or not isinstance(ranking[0], list)
+        or len(ranking[0]) != 6
+    ):
+        return None
+    scorecard = ranking[0]
+    if scorecard[0] != selection.get("selected_candidate_id"):
+        return None
+    gate = contract.get("standalone_gate")
+    if not isinstance(gate, dict):
+        return None
+    try:
+        source_gates = {
+            "pooled_materiality": bool(
+                float(scorecard[1]) >= float(gate["pooled_total_min"])
+                or float(scorecard[2])
+                >= float(gate["pooled_ficr_alternative_min"])
+            ),
+            "worst_target": bool(
+                float(scorecard[3]) >= float(gate["worst_target_min"])
+            ),
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+    return {
+        "status": "PASS" if all(source_gates.values()) else "FAIL",
+        "selected_candidate_id": scorecard[0],
+        "selected_run_id": selection.get("selected_run_id"),
+        "ranking_scorecard": scorecard,
+        "gates": source_gates,
+    }
+
+
 def _v9_validate_budget(
     payload: dict[str, Any],
     contract: dict[str, Any],
@@ -1201,6 +1279,67 @@ def _v9_resolve_manifest_state(gates: dict[str, str]) -> str:
     return "PROMOTE_V9_LGB_SLOT"
 
 
+def _v9_required_artifact_keys(
+    terminal_state: str, gates: dict[str, str]
+) -> set[str]:
+    if terminal_state == "CLOSED_NATIVE_REPLAY_FAILED":
+        return set(V9_SURFACE_REQUIRED_ARTIFACTS)
+    if terminal_state == "CLOSED_NO_SOURCE_FUSION_GAIN":
+        return set(V9_FORWARD_REQUIRED_ARTIFACTS)
+    if (
+        terminal_state == "CLOSED_NO_F3_CONFIRMATION"
+        and gates["f3_confirmation"] != "PASS"
+    ):
+        return set(V9_STANDALONE_REQUIRED_ARTIFACTS)
+    if terminal_state in {
+        "CLOSED_NO_F3_CONFIRMATION",
+        "CLOSED_NO_ENSEMBLE_GAIN",
+    }:
+        return set(V9_PORTFOLIO_REQUIRED_ARTIFACTS)
+    if terminal_state in {"HOLD_PROVENANCE", "PROMOTE_V9_LGB_SLOT"}:
+        return set(V9_PROMOTION_REQUIRED_ARTIFACTS)
+    return set()
+
+
+def _v9_c6_required_logical_paths(
+    declared: set[str], evidence_components: dict[str, Any]
+) -> set[str] | None:
+    confirmation = evidence_components.get("confirmation")
+    portfolio = evidence_components.get("portfolio")
+    c6_selected = (
+        isinstance(confirmation, dict)
+        and confirmation.get("selected_candidate_id") == "C6"
+    ) or (
+        isinstance(portfolio, dict)
+        and portfolio.get("selected_candidate_id") == "C6"
+    )
+    c6_paths = {
+        path for path in declared if path.startswith("reports/artifacts/gbdt_v9_c6_")
+    }
+    if not c6_selected:
+        return set() if not c6_paths else None
+    fixed = {
+        "reports/artifacts/gbdt_v9_c6_mos/gbdt_v9_c6_pipeline.json",
+        "reports/artifacts/gbdt_v9_c6_mos/gbdt_v9_c6_availability_ablation.json",
+        *{
+            "reports/artifacts/gbdt_v9_c6_mos/mos_artifacts/"
+            f"{('G3-F3' if target == 'kpx_group_3' else 'G12-F3')}/"
+            f"{target}/{name}"
+            for target in TARGET_COLS
+            for name in ("artifact.json", "model.txt")
+        },
+    }
+    ledgers = {
+        path
+        for path in c6_paths
+        if re.fullmatch(
+            r"reports/artifacts/gbdt_v9_c6_mos_state/[0-9a-f]{64}/fit_ledger\.json",
+            path,
+        )
+    }
+    return c6_paths if c6_paths == fixed | ledgers and len(ledgers) == 1 else None
+
+
 def _v9_manifest_gate_sequence_is_exact(gates: dict[str, str]) -> bool:
     """Require unevaluated downstream gates to remain NOT_RUN."""
 
@@ -1227,6 +1366,8 @@ def _v9_validate_closeout_manifest(
     statuses: dict[str, str],
     contract: dict[str, Any],
     surface: dict[str, Any],
+    forward: dict[str, Any],
+    portfolio_summary: dict[str, Any],
     confirmation: dict[str, Any],
 ) -> bool:
     exact = {
@@ -1237,7 +1378,9 @@ def _v9_validate_closeout_manifest(
         "gates",
         "contract_sha256",
         "evidence_sha256",
+        "evidence_components",
         "evidence_component_sha256",
+        "required_upstream_artifacts",
         "upstream_artifact_sha256",
         "closeout_markdown",
         "config_sha256",
@@ -1252,6 +1395,7 @@ def _v9_validate_closeout_manifest(
         "provenance",
     }
     gates = manifest.get("gates")
+    evidence_components = manifest.get("evidence_components")
     state = manifest.get("terminal_state")
     expected_authorization = state == "PROMOTE_V9_LGB_SLOT"
     fields = _v9_closeout_fields(closeout)
@@ -1267,10 +1411,23 @@ def _v9_validate_closeout_manifest(
         "confirmation": {"PASS", "HOLD", "NOT_RUN_UPSTREAM_CLOSED", "NOT_RUN"},
         "provenance": {"PASS", "HOLD_PROVENANCE", "NOT_RUN"},
     }
+    if not isinstance(evidence_components, dict) or not gate_keys.issubset(
+        evidence_components
+    ):
+        return False
+    derived_gates = {
+        key: str(
+            evidence_components[key].get("status", "")
+            if isinstance(evidence_components[key], dict)
+            else evidence_components[key]
+        )
+        for key in gate_keys
+    }
     if (
         set(manifest) != exact
         or not isinstance(gates, dict)
         or set(gates) != gate_keys
+        or gates != derived_gates
         or not all(isinstance(value, str) for value in gates.values())
         or any(gates[key] not in allowed for key, allowed in gate_domains.items())
         or state not in V9_CLOSURE_STATES
@@ -1284,6 +1441,8 @@ def _v9_validate_closeout_manifest(
         or fields.get("provenance") != gates["provenance"]
         or fields.get("confirmation") != gates["confirmation"]
         or fields.get("evidence_sha256") != manifest.get("evidence_sha256")
+        or manifest.get("evidence_sha256")
+        != _v9_canonical_sha256({"evidence": evidence_components})
         or not surface
         or gates["surface"] != surface.get("status")
     ):
@@ -1296,14 +1455,123 @@ def _v9_validate_closeout_manifest(
     )
     if gates["native_replay"] != native_status:
         return False
+    if gates["source_fusion"] != "NOT_RUN" and (
+        not forward
+        or evidence_components.get("source_fusion")
+        != _v9_source_fusion_component(forward, contract)
+    ):
+        return False
+    portfolio_component = evidence_components.get("portfolio")
+    if gates["portfolio"] != "NOT_RUN" and (
+        not isinstance(portfolio_component, dict)
+        or not portfolio_summary
+        or portfolio_component.get("status")
+        != portfolio_summary.get("status")
+        or re.fullmatch(
+            r"[0-9a-f]{64}",
+            str(portfolio_component.get("task7_evidence_sha256", "")),
+        )
+        is None
+    ):
+        return False
+    confirmation_gate = (
+        "NOT_RUN"
+        if confirmation.get("status") == "NOT_RUN_UPSTREAM_CLOSED"
+        else confirmation.get("status")
+    ) if confirmation else "NOT_RUN"
     if confirmation:
-        if gates["confirmation"] != confirmation.get("status"):
+        if gates["confirmation"] != confirmation_gate:
+            return False
+        expected_confirmation_component = (
+            {
+                "status": "NOT_RUN",
+                "artifact_status": "NOT_RUN_UPSTREAM_CLOSED",
+                "artifact_sha256": confirmation.get("config_sha256"),
+            }
+            if confirmation_gate == "NOT_RUN"
+            else confirmation
+        )
+        if evidence_components.get("confirmation") != expected_confirmation_component:
             return False
     elif gates["confirmation"] != "NOT_RUN":
         return False
-    if gates["provenance"] == "PASS" and statuses.get(
-        "submission_provenance"
-    ) != "available":
+    provenance = evidence_components.get("provenance")
+    provenance_exact = {
+        "version",
+        "status",
+        "source_count",
+        "required_fields",
+        "checks",
+        "failure_reasons",
+        "phase0_audit_sha256",
+        "source_inventory_file_sha256",
+        "test_feature_recomputed_sha256",
+        "task7_evidence_sha256",
+        "selected_candidate_lineage_sha256",
+        "final_feature_schema_sha256",
+        "source_manifest_sha256",
+        "sample_test_keys_sha256",
+        "test_feature_rebuild_recipe_sha256",
+        "raw_input_binding_sha256",
+        "c6_mos_test_lineage_sha256",
+        "contract_sha256",
+        "config_sha256",
+    }
+    provenance_sha_fields = {
+        "test_feature_recomputed_sha256",
+        "task7_evidence_sha256",
+        "selected_candidate_lineage_sha256",
+        "final_feature_schema_sha256",
+        "source_manifest_sha256",
+        "sample_test_keys_sha256",
+        "test_feature_rebuild_recipe_sha256",
+        "raw_input_binding_sha256",
+    }
+    confirmation_candidate = (
+        confirmation.get("selected_candidate_id") if confirmation else None
+    ) or (
+        portfolio_component.get("selected_candidate_id")
+        if isinstance(portfolio_component, dict)
+        else None
+    )
+    if gates["provenance"] == "PASS" and (
+        not isinstance(provenance, dict)
+        or set(provenance) != provenance_exact
+        or provenance.get("version") != "gbdt_v9_submission_provenance_v2"
+        or provenance.get("status") != "PASS"
+        or provenance.get("failure_reasons") != []
+        or provenance.get("required_fields")
+        != list(V9_PROVENANCE_REQUIRED_FIELDS)
+        or provenance.get("checks")
+        != {field: True for field in V9_PROVENANCE_REQUIRED_FIELDS}
+        or provenance.get("contract_sha256") != contract.get("config_sha256")
+        or provenance.get("config_sha256") != _v9_canonical_sha256(provenance)
+        or statuses.get("integrity_audit") != "available"
+        or statuses.get("source_inventory") != "available"
+        or provenance.get("phase0_audit_sha256")
+        != _v9_file_sha256(paths["integrity_audit"])
+        or provenance.get("source_inventory_file_sha256")
+        != _v9_file_sha256(paths["source_inventory"])
+        or any(
+            re.fullmatch(r"[0-9a-f]{64}", str(provenance.get(field, "")))
+            is None
+            for field in provenance_sha_fields
+        )
+        or provenance.get("task7_evidence_sha256")
+        != portfolio_component.get("task7_evidence_sha256")
+        or (
+            confirmation_candidate == "C6"
+            and re.fullmatch(
+                r"[0-9a-f]{64}",
+                str(provenance.get("c6_mos_test_lineage_sha256", "")),
+            )
+            is None
+        )
+        or (
+            confirmation_candidate != "C6"
+            and provenance.get("c6_mos_test_lineage_sha256") is not None
+        )
+    ):
         return False
 
     markdown = manifest.get("closeout_markdown")
@@ -1319,43 +1587,61 @@ def _v9_validate_closeout_manifest(
         return False
 
     upstream = manifest.get("upstream_artifact_sha256")
-    upstream_keys = set(paths) - {"closeout", "closeout_manifest"}
-    if any(
-        paths[key].exists() and statuses.get(key) != "available"
-        for key in upstream_keys
+    required_keys = _v9_required_artifact_keys(str(state), gates)
+    base_required_logical = {
+        f"reports/analysis_runs/{paths[key].name}" for key in required_keys
+    }
+    declared_required = manifest.get("required_upstream_artifacts")
+    if (
+        not isinstance(declared_required, list)
+        or declared_required != sorted(set(declared_required))
+        or not all(isinstance(path, str) for path in declared_required)
+    ):
+        return False
+    declared_set = set(declared_required)
+    c6_required = _v9_c6_required_logical_paths(
+        declared_set, evidence_components
+    )
+    if (
+        not required_keys
+        or c6_required is None
+        or declared_set != base_required_logical | c6_required
+        or any(statuses.get(key) != "available" for key in required_keys)
     ):
         return False
     expected_upstream = {
         f"reports/analysis_runs/{paths[key].name}": _v9_file_sha256(paths[key])
-        for key in upstream_keys
-        if statuses.get(key) == "available"
+        for key in required_keys
     }
+    root = Path(__file__).resolve().parent
+    for logical in c6_required:
+        artifact_path = root / logical
+        if (
+            not artifact_path.is_file()
+            or artifact_path.is_symlink()
+            or any(parent.is_symlink() for parent in artifact_path.parents)
+        ):
+            return False
+        expected_upstream[logical] = _v9_file_sha256(artifact_path)
     if upstream != expected_upstream:
         return False
 
     components = manifest.get("evidence_component_sha256")
     if (
         not isinstance(components, dict)
-        or not gate_keys.issubset(components)
-        or not all(
-            isinstance(key, str)
-            and re.fullmatch(r"[0-9a-f]{64}", str(value)) is not None
-            for key, value in components.items()
-        )
+        or set(components) != set(evidence_components)
+        or components
+        != {
+            key: _v9_canonical_sha256({"value": value})
+            for key, value in sorted(evidence_components.items())
+        }
     ):
         return False
-    recomputable: dict[str, Any] = {
-        "surface": {"status": gates["surface"]},
-        "native_replay": {"status": gates["native_replay"]},
-    }
-    for key in gate_keys - recomputable.keys():
-        if gates[key] == "NOT_RUN":
-            recomputable[key] = {"status": "NOT_RUN"}
-    if confirmation:
-        recomputable["confirmation"] = confirmation
-    return all(
-        components.get(key) == _v9_canonical_sha256({"value": value})
-        for key, value in recomputable.items()
+    return (
+        evidence_components.get("surface")
+        == {"status": gates["surface"]}
+        and evidence_components.get("native_replay")
+        == {"status": gates["native_replay"]}
     )
 
 
@@ -1604,8 +1890,12 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
         ):
             statuses[key] = "invalid"
 
-    _v9_path_available(
-        "submission_provenance", paths["submission_provenance"], statuses
+    _v9_read_signed_json(
+        "submission_provenance",
+        paths["submission_provenance"],
+        statuses,
+        version="gbdt_v9_submission_provenance_manifest_v1",
+        required={"config_sha256"},
     )
 
     closeout = ""
@@ -1631,7 +1921,9 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
             "gates",
             "contract_sha256",
             "evidence_sha256",
+            "evidence_components",
             "evidence_component_sha256",
+            "required_upstream_artifacts",
             "upstream_artifact_sha256",
             "closeout_markdown",
             "config_sha256",
@@ -1647,6 +1939,8 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
             statuses=statuses,
             contract=contract,
             surface=surface,
+            forward=forward,
+            portfolio_summary=portfolio_summary,
             confirmation=confirmation,
         )
     ):
