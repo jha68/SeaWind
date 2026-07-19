@@ -57,6 +57,24 @@ G3_VERSION_A_PUBLICATION_MANIFEST_NAME = (
     "gbdt_g3_version_a_publication_manifest.json"
 )
 G3_VERSION_A_REPORT_NAME = "gbdt_g3_version_a_report_ko.md"
+V9_ANALYSIS_TYPE = "gbdt_v9_fusion_lifecycle"
+V9_SUMMARY_ARTIFACTS = {
+    "integrity_audit": "gbdt_v9_integrity_audit.json",
+    "source_inventory": "gbdt_v9_source_inventory.csv",
+    "feature_inventory": "gbdt_v9_feature_inventory.csv",
+    "surface_decision": "gbdt_v9_surface_decision.json",
+    "standalone_metrics": "gbdt_v9_standalone_metrics.csv",
+    "ficr_migration": "gbdt_v9_ficr_migration.csv",
+    "forward_selection": "gbdt_v9_forward_selection.json",
+    "portfolio_metrics": "gbdt_v9_portfolio_metrics.csv",
+    "confirmation": "gbdt_v9_confirmation.json",
+    "closeout": "gbdt_v9_closeout.md",
+}
+V9_COUNT_LIMITS = {
+    "artifact_runs": 8,
+    "generation_outer_fits": 72,
+    "mos_auxiliary_prepromotion_fits": 12,
+}
 
 
 def utc_now() -> datetime:
@@ -334,6 +352,261 @@ def load_g3_version_a_dashboard_run() -> dict[str, Any]:
         },
         "information_submission": decision.get("information_submission", []),
     } | _g3_version_a_report_payload()
+
+
+def _read_v9_json(path: Path, label: str) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"invalid V9 {label} summary") from error
+    if not isinstance(payload, dict):
+        raise ValueError(f"V9 {label} summary must be a JSON object")
+    return payload
+
+
+def _v9_logical_paths() -> dict[str, Path]:
+    paths = {
+        key: ANALYSIS_RUN_DIR / filename
+        for key, filename in V9_SUMMARY_ARTIFACTS.items()
+    }
+    diagnostic_dir = ANALYSIS_RUN_DIR / "gbdt_v9_standalone_diagnostics"
+    for key, filename in (
+        ("standalone_metrics", "gbdt_v9_standalone_metrics.csv"),
+        ("ficr_migration", "gbdt_v9_ficr_migration.csv"),
+    ):
+        nested = diagnostic_dir / filename
+        if not paths[key].exists() and nested.exists():
+            paths[key] = nested
+    return paths
+
+
+def _nested_numeric_value(payloads: list[dict[str, Any]], aliases: tuple[str, ...]) -> tuple[int | str, str]:
+    def visit(value: Any) -> int | None:
+        if not isinstance(value, dict):
+            return None
+        for key in aliases:
+            item = value.get(key)
+            if isinstance(item, Integral) and not isinstance(item, bool) and item >= 0:
+                return int(item)
+        for item in value.values():
+            found = visit(item)
+            if found is not None:
+                return found
+        return None
+
+    for payload in payloads:
+        found = visit(payload)
+        if found is not None:
+            return found, "tracked V9 summary"
+    return "not run", "not run"
+
+
+def _v9_candidate_access(forward: dict[str, Any]) -> list[dict[str, str]]:
+    access = forward.get("stage_access")
+    if not isinstance(access, dict):
+        return []
+    catalog_run_ids = access.get("catalog_run_ids")
+    if not isinstance(catalog_run_ids, list) or not all(
+        isinstance(run_id, str) for run_id in catalog_run_ids
+    ):
+        return []
+    f2_run_id = access.get("f1_selected_run_id")
+    f3_run_id = access.get("pooled_f1_f2_selected_run_id")
+    rows = []
+    for run_id in catalog_run_ids:
+        f2_access = "OPEN" if run_id == f2_run_id else "SEALED"
+        f3_access = "OPEN" if run_id == f3_run_id else "SEALED"
+        rows.append(
+            {
+                "run_id": run_id,
+                "f1_access": "OPEN",
+                "f2_access": f2_access,
+                "f3_access": f3_access,
+                "visible_through": (
+                    "F3" if f3_access == "OPEN" else "F2" if f2_access == "OPEN" else "F1"
+                ),
+            }
+        )
+    return rows
+
+
+def _v9_row_candidate(row: dict[str, Any]) -> str | None:
+    for key in (
+        "candidate_run_id",
+        "selected_candidate_run_id",
+        "run_id",
+        "selected_run_id",
+    ):
+        value = row.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _v9_row_stage(row: dict[str, Any]) -> str:
+    values = " ".join(
+        str(row.get(key, ""))
+        for key in ("stage", "fold", "fold_id", "name", "evaluation_fold")
+    ).upper()
+    if re.search(r"(?:^|[^A-Z0-9])F3(?:$|[^A-Z0-9])", values):
+        return "F3"
+    if re.search(r"(?:^|[^A-Z0-9])F2(?:$|[^A-Z0-9])", values):
+        return "F2"
+    if re.search(r"(?:^|[^A-Z0-9])F1(?:$|[^A-Z0-9])", values):
+        return "F1"
+    return ""
+
+
+def _visible_v9_rows(
+    rows: list[dict[str, Any]], forward: dict[str, Any], *, closeout_complete: bool
+) -> list[dict[str, Any]]:
+    if closeout_complete:
+        return rows
+    access = forward.get("stage_access")
+    selected_f3 = (
+        access.get("pooled_f1_f2_selected_run_id")
+        if isinstance(access, dict)
+        else None
+    )
+    visible = []
+    for row in rows:
+        candidate = _v9_row_candidate(row)
+        if _v9_row_stage(row) == "F3" and candidate and candidate != selected_f3:
+            continue
+        visible.append(row)
+    return visible
+
+
+def _v9_terminal_state(closeout: str) -> str:
+    match = re.search(r"^Terminal state:\s*`([^`]+)`\s*$", closeout, re.MULTILINE)
+    return match.group(1) if match else "not run"
+
+
+def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
+    """Build the V9 lifecycle exclusively from bounded tracked summaries."""
+
+    paths = _v9_logical_paths()
+    integrity = _read_v9_json(paths["integrity_audit"], "integrity audit")
+    surface = _read_v9_json(paths["surface_decision"], "surface decision")
+    forward = _read_v9_json(paths["forward_selection"], "forward selection")
+    confirmation = _read_v9_json(paths["confirmation"], "confirmation")
+    standalone = _read_dashboard_csv(paths["standalone_metrics"])
+    portfolio = _read_dashboard_csv(paths["portfolio_metrics"])
+    migration = _read_dashboard_csv(paths["ficr_migration"])
+    closeout = (
+        paths["closeout"].read_text(encoding="utf-8")
+        if paths["closeout"].exists()
+        else ""
+    )
+    terminal_state = _v9_terminal_state(closeout)
+    closeout_complete = terminal_state != "not run"
+    available_paths = [path for path in paths.values() if path.exists()]
+    if closeout_complete:
+        lifecycle_status = "COMPLETE"
+    elif available_paths:
+        lifecycle_status = "RUNNING"
+    else:
+        lifecycle_status = "NOT_RUN"
+
+    payloads = [forward, confirmation, surface, integrity]
+    count_aliases = {
+        "artifact_runs": (
+            "artifact_runs",
+            "artifact_run_count",
+            "executed_artifact_runs",
+            "artifact_runs_total",
+        ),
+        "generation_outer_fits": (
+            "generation_outer_fits",
+            "generation_outer_fit_count",
+            "executed_outer_fits",
+            "outer_fits",
+        ),
+        "mos_auxiliary_prepromotion_fits": (
+            "mos_auxiliary_prepromotion_fits",
+            "mos_auxiliary_fit_count",
+            "auxiliary_fit_count",
+        ),
+    }
+    counts: dict[str, dict[str, Any]] = {}
+    for key, aliases in count_aliases.items():
+        executed, source = _nested_numeric_value(payloads, aliases)
+        counts[key] = {
+            "executed": executed,
+            "maximum": V9_COUNT_LIMITS[key],
+            "source": source,
+        }
+
+    if available_paths:
+        latest = max(path.stat().st_mtime for path in available_paths)
+        latest_source = datetime.fromtimestamp(latest, timezone.utc).strftime(
+            "%Y-%m-%d %H:%M:%S UTC"
+        )
+    else:
+        latest_source = "not run"
+    artifact_status = {
+        key: "available" if path.exists() else "not run"
+        for key, path in paths.items()
+    }
+    surface_payload = surface or {
+        "status": "not run",
+        "selected_candidate_id": None,
+        "selected_run_id": None,
+    }
+    report_payload = (
+        {
+            "report_path": str(paths["closeout"]),
+            "report_ko_path": str(paths["closeout"]),
+            "report_markdown_ko": closeout,
+        }
+        if closeout
+        else {}
+    )
+    return {
+        "run_id": "gbdt_v9_fusion_lifecycle",
+        "run_name": "GBDT V9 Feature-Level Multi-NWP Fusion",
+        "run_type": "analysis",
+        "analysis_type": V9_ANALYSIS_TYPE,
+        "created_at_utc": (
+            latest_source
+            if latest_source != "not run"
+            else "2026-07-19 00:00:00 UTC"
+        ),
+        "lifecycle_status": lifecycle_status,
+        "terminal_state": terminal_state,
+        "surface_decision": surface_payload,
+        "integrity_audit": integrity or {"status": "not run"},
+        "forward_selection": forward or {"status": "not run"},
+        "confirmation": confirmation or {"status": "not run"},
+        "standalone_metrics": _visible_v9_rows(
+            standalone, forward, closeout_complete=closeout_complete
+        ),
+        "portfolio_metrics": _visible_v9_rows(
+            portfolio, forward, closeout_complete=closeout_complete
+        ),
+        "ficr_migration": migration,
+        "candidate_access": _v9_candidate_access(forward),
+        "run_fit_counts": counts,
+        "closeout_markdown": closeout,
+        "artifact_status": artifact_status,
+        "artifact_sources": {key: str(path) for key, path in paths.items()},
+        "freshness": {
+            "latest_source_updated_at_utc": latest_source,
+            "available_source_count": len(available_paths),
+            "expected_source_count": len(paths),
+            "missing_sources": [
+                str(path) for path in paths.values() if not path.exists()
+            ],
+        },
+        "caveats": [
+            "Only bounded V9 JSON, CSV, and Markdown summaries are dashboard sources.",
+            "Missing summaries are shown as not run; V8 and G3 Version A are never fallback evidence.",
+            "Local models and row-level Parquet artifacts are intentionally not required.",
+            "Unselected F3 candidate rows remain sealed until terminal closeout.",
+        ],
+    } | report_payload
 
 
 def fmt(value: float | None, digits: int = 4) -> str:
@@ -3742,6 +4015,89 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtV9Lifecycle(run) {{
+      showRunView('analysis');
+      const status = run.lifecycle_status || 'NOT_RUN';
+      const terminal = run.terminal_state || 'not run';
+      const surface = run.surface_decision || {{status: 'not run'}};
+      const freshness = run.freshness || {{}};
+      const recordTable = (rows, preferredKeys) => {{
+        if (!rows.length) return '<div class="sub">not run</div>';
+        const present = new Set(rows.flatMap(row => Object.keys(row || {{}})));
+        const keys = [
+          ...preferredKeys.filter(key => present.has(key)),
+          ...[...present].filter(key => !preferredKeys.includes(key)).sort()
+        ].slice(0, 12);
+        return table(
+          keys.map(key => key.replaceAll('_', ' ')),
+          rows.map(row => keys.map(key => {{
+            const value = row?.[key];
+            return esc(value && typeof value === 'object' ? JSON.stringify(value) : (value ?? ''));
+          }}))
+        );
+      }};
+      const statusRows = Object.entries(run.artifact_status || {{}}).map(([artifact, value]) => ({{artifact, status: value}}));
+      const countRows = Object.entries(run.run_fit_counts || {{}}).map(([name, value]) => ({{
+        name,
+        executed: value?.executed ?? 'not run',
+        maximum: value?.maximum ?? 'not run',
+        source: value?.source ?? 'not run'
+      }}));
+      setAnalysisSectionText({{
+        analysisChart1Title: 'Training surface decision',
+        analysisChart1Tip: 'F1 native replay and C0/C1 surface decision from the tracked V9 summary JSON.',
+        analysisChart2Title: 'Standalone LightGBM metrics',
+        analysisChart2Tip: 'Tracked pooled and target-level V9 standalone summaries. Unselected F3 rows stay sealed before closeout.',
+        analysisChart3Title: 'Fixed-slot portfolio metrics',
+        analysisChart3Tip: 'Tracked fixed V3 LightGBM-slot replacement summaries; no local row-level Parquet is loaded.',
+        analysisChart4Title: 'FiCR migration',
+        analysisChart4Tip: 'Tracked before/after settlement-class migration counts and actual mass.',
+        analysisTable1Title: 'Candidate access stage',
+        analysisTable1Tip: 'F1 is discovery, F2 is first validation, and only the frozen pooled F1+F2 selection may open F3.',
+        analysisTable2Title: 'Run / fit counts',
+        analysisTable2Tip: 'Executed counts are displayed only when a tracked V9 summary states them; frozen maxima are 8 / 72 / 12.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML =
+        `<strong>GBDT V9 Feature-Level Multi-NWP Fusion</strong> — ` +
+        `Lifecycle status: <strong>${{esc(status)}}</strong>. ` +
+        `Terminal state: <strong>${{esc(terminal)}}</strong>. ` +
+        `Latest tracked summary: ${{esc(freshness.latest_source_updated_at_utc || 'not run')}}.`;
+      document.getElementById('analysisCards').innerHTML = [
+        ['Lifecycle status', status, 'artifact-driven'],
+        ['Training surface', surface.status || 'not run', surface.selected_run_id || 'not run'],
+        ['Standalone rows', (run.standalone_metrics || []).length || 'not run', 'tracked summary rows'],
+        ['Portfolio rows', (run.portfolio_metrics || []).length || 'not run', 'tracked summary rows'],
+        ['Terminal state', terminal, 'closeout Markdown only'],
+        ['Freshness', freshness.latest_source_updated_at_utc || 'not run', `${{freshness.available_source_count || 0}}/${{freshness.expected_source_count || 0}} sources`]
+      ].map(card => `<div class="card"><div class="label">${{esc(card[0])}}</div><div class="value">${{esc(card[1])}}</div><div class="sub">${{esc(card[2])}}</div></div>`).join('');
+      document.getElementById('analysisRegimeDistributionChart').innerHTML = recordTable(
+        [surface],
+        ['status', 'selected_candidate_id', 'selected_run_id', 'selection_partition', 'metric_combination']
+      );
+      document.getElementById('analysisGenerationByRegimeChart').innerHTML = recordTable(
+        run.standalone_metrics || [],
+        ['stage', 'target', 'candidate_run_id', 'official_score_delta', 'official_ficr_delta', 'prediction_volume_ratio']
+      );
+      document.getElementById('analysisCorrelationChart').innerHTML = recordTable(
+        run.portfolio_metrics || [],
+        ['scope', 'name', 'selected_candidate_run_id', 'official_score_delta', 'official_ficr_delta', 'passed']
+      );
+      document.getElementById('analysisPowerCurveChart').innerHTML = recordTable(
+        run.ficr_migration || [],
+        ['target', 'before_unit_price', 'after_unit_price', 'error_direction', 'row_count', 'actual_mass', 'settlement_delta_numerator']
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = recordTable(
+        run.candidate_access || [],
+        ['run_id', 'f1_access', 'f2_access', 'f3_access', 'visible_through']
+      );
+      document.getElementById('analysisRegimeSummary').innerHTML =
+        recordTable(countRows, ['name', 'executed', 'maximum', 'source']) +
+        '<h2 style="padding:16px 0 6px">Freshness and caveats</h2>' +
+        recordTable(statusRows, ['artifact', 'status']) +
+        '<ul>' + (run.caveats || []).map(item => `<li>${{esc(item)}}</li>`).join('') + '</ul>';
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderG3VersionA(run) {{
       showRunView('analysis');
       const replay = run.replay_metrics || [];
@@ -4050,7 +4406,9 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         renderGbdtV6CoreCloseout(run);
         return;
       }}
-      if (run.analysis_type === 'gbdt_v7_source_quality') {{
+      if (run.analysis_type === 'gbdt_v9_fusion_lifecycle') {{
+        renderGbdtV9Lifecycle(run);
+      }} else if (run.analysis_type === 'gbdt_v7_source_quality') {{
         renderGbdtV7SourceQuality(run);
       }} else if (run.analysis_type === 'gbdt_v7_source_experts') {{
         renderGbdtV7SourceExperts(run);
@@ -4317,6 +4675,13 @@ def build_dashboard() -> None:
         run = json_safe(run)
         path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
         analysis_runs.append(run)
+
+    # V9 is always rebuilt from its bounded summary allowlist. A generic JSON
+    # copy must never shadow current lifecycle state or resurrect legacy data.
+    analysis_runs = [
+        run for run in analysis_runs if run.get("analysis_type") != V9_ANALYSIS_TYPE
+    ]
+    analysis_runs.append(load_gbdt_v9_dashboard_run())
 
     if not any(
         run.get("analysis_type") == G3_VERSION_A_ANALYSIS_TYPE

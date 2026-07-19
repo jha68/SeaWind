@@ -76,6 +76,81 @@ G3A_PHASE_ALIASES = {
     "g3a-family-transfer": "family-transfer",
     "g3a-confirm": "confirm",
 }
+V9_PHASE_COMMANDS = {
+    "v9-phase0": [
+        "python",
+        "audit_gbdt_v9_sources.py",
+        "--root",
+        ".",
+        "--write-config",
+        "configs/gbdt_v9_feature_manifest.json",
+        "--report-dir",
+        "reports/analysis_runs",
+    ],
+    "v9-controls": [
+        "python",
+        "train_gbdt_v9.py",
+        "--candidates",
+        "C0",
+        "C1",
+        "--folds",
+        "F1",
+        "--output-root",
+        "reports/artifacts",
+    ],
+    "v9-source": [
+        "python",
+        "train_gbdt_v9.py",
+        "--candidates",
+        "C2",
+        "C3",
+        "C4",
+        "--folds",
+        "F1",
+        "--surface-control-from",
+        "reports/analysis_runs/gbdt_v9_surface_decision.json",
+        "--output-root",
+        "reports/artifacts",
+    ],
+    "v9-interaction": [
+        "python",
+        "train_gbdt_v9.py",
+        "--candidates",
+        "C5",
+        "--folds",
+        "F1",
+        "--surface-control-from",
+        "reports/analysis_runs/gbdt_v9_surface_decision.json",
+        "--output-root",
+        "reports/artifacts",
+    ],
+    "v9-mos": [
+        "python",
+        "mos_gbdt_v9.py",
+        "--forward-selection",
+        "reports/analysis_runs/gbdt_v9_forward_selection.json",
+        "--surface-control-from",
+        "reports/analysis_runs/gbdt_v9_surface_decision.json",
+        "--fold",
+        "F3",
+        "--output-root",
+        "reports/artifacts/gbdt_v9_c6_mos",
+    ],
+    "v9-compose": [
+        "python",
+        "compose_gbdt_v9.py",
+        "--selection",
+        "reports/analysis_runs/gbdt_v9_forward_selection.json",
+        "--report-dir",
+        "reports/analysis_runs",
+    ],
+    "v9-closeout": [
+        "python",
+        "closeout_gbdt_v9.py",
+        "--report-dir",
+        "reports/analysis_runs",
+    ],
+}
 V8_RESIDUAL_CONTRACT_SHA256 = (
     "84e716f29a90673df70386a0b2b4cc58742a60438c28fe1ccdea84534d1f5d9f"
 )
@@ -101,6 +176,13 @@ V8_RESIDUAL_REQUIRED_INPUTS = [
 
 
 def expand_command_alias(command: list[str]) -> list[str]:
+    if command and command[0] in V9_PHASE_COMMANDS:
+        if len(command) != 1:
+            raise ValueError(
+                "V9 Colab phase aliases do not accept trailing arguments; "
+                "use an explicit Python command for a different bounded stage."
+            )
+        return list(V9_PHASE_COMMANDS[command[0]])
     if command and command[0] == "v8-residual-pairs":
         if len(command) != 1:
             raise ValueError(
@@ -404,6 +486,7 @@ def remote_runner_code(config: dict[str, object]) -> str:
             if configs_dir.exists():
                 candidates.extend(configs_dir.glob("gbdt_v7*.json"))
                 candidates.extend(configs_dir.glob("gbdt_g3_version_a*.json"))
+                candidates.extend(configs_dir.glob("gbdt_v9*.json"))
             open_dir = workdir / "open"
             if open_dir.exists():
                 candidates.extend(open_dir.glob("*_submit.csv"))

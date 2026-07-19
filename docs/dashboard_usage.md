@@ -144,6 +144,54 @@ hard-cohort·bootstrap·월별 distribution gate를 통과하지 못했습니다
 `HOLD_LOCAL_ONLY`를 우선 표시합니다. 이 상태에서는 information queue가 비어 있고
 sample-submission 형식 CSV도 생성되지 않습니다.
 
+## GBDT V9 Feature-Level Multi-NWP Fusion
+
+V9 화면은 `report_results.py`가 다음 allowlist의 tracked summary JSON/CSV/Markdown만
+읽어 구성합니다. `reports/artifacts/`의 model과 row-level Parquet은 대시보드 입력이
+아니며 로컬에 없어도 정상입니다.
+
+- Phase 0 integrity: `reports/analysis_runs/gbdt_v9_integrity_audit.json`
+- Phase 0 source inventory: `reports/analysis_runs/gbdt_v9_source_inventory.csv`
+- Phase 0 feature inventory: `reports/analysis_runs/gbdt_v9_feature_inventory.csv`
+- training surface: `reports/analysis_runs/gbdt_v9_surface_decision.json`
+- forward access: `reports/analysis_runs/gbdt_v9_forward_selection.json`
+- standalone table: `reports/analysis_runs/gbdt_v9_standalone_metrics.csv`
+- FiCR migration: `reports/analysis_runs/gbdt_v9_ficr_migration.csv`
+- fixed-slot portfolio table: `reports/analysis_runs/gbdt_v9_portfolio_metrics.csv`
+- confirmation: `reports/analysis_runs/gbdt_v9_confirmation.json`
+- terminal report: `reports/analysis_runs/gbdt_v9_closeout.md`
+
+파일이 없으면 해당 card/table/terminal state는 `not run`으로 표시합니다. V8이나 G3
+Version A 값을 fallback으로 사용하지 않습니다. 화면의 freshness는 가장 최근 tracked
+V9 summary의 파일 수정 시각과 available/missing source 수를 함께 표시합니다. 실행 수와
+fit 수는 summary에 명시된 값만 게시하며 값이 없으면 역시 `not run`입니다.
+
+Candidate access 표는 forward-selection의 `stage_access`를 그대로 표시합니다. 모든
+catalog candidate는 F1 discovery만 볼 수 있고, F1에서 동결한 한 후보만 F2, pooled
+F1+F2에서 동결한 한 후보만 F3가 `OPEN`입니다. Terminal closeout 전에는 unselected
+candidate의 F3 summary row를 렌더링하지 않습니다.
+
+Colab alias는 각각 단일 bounded command입니다. Alias 뒤에 임의 인자를 붙일 수 없고,
+prior gate artifact가 없거나 실패하면 다음 alias가 자체 입력 검증에서 중단됩니다.
+`run all` alias와 gate를 넘는 implicit chaining은 없습니다.
+
+```bash
+python scripts/colab_train.py -- v9-phase0
+python scripts/colab_train.py -- v9-controls
+# controls 학습 뒤 surface decision을 명시적으로 생성하고 PASS를 확인
+python evaluate_gbdt_v9.py --stage surface --report-dir reports/analysis_runs
+python scripts/colab_train.py -- v9-source
+python scripts/colab_train.py -- v9-interaction
+# F2/F3 forward-selection 명령은 승인된 implementation plan 순서로 별도 실행
+python scripts/colab_train.py -- v9-mos
+python scripts/colab_train.py -- v9-compose
+python scripts/colab_train.py -- v9-closeout
+```
+
+각 alias는 성공한 이전 단계의 summary를 자동 생성하거나 재사용하지 않습니다. 특히
+`v9-mos`, `v9-compose`, `v9-closeout`은 각각 frozen forward selection, standalone
+gate, portfolio/provenance evidence가 준비됐다는 전제에서만 실행합니다.
+
 ## 주요 파일
 
 - 서버: `serve_dashboard.py`

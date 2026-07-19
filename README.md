@@ -28,6 +28,14 @@ attribution 표도 같은 대시보드에서 확인할 수 있습니다. 실험 
 [`G3 Version A design`](docs/superpowers/specs/2026-07-18-g3-external-upgrade-version-a-design.md),
 상태와 artifact 표 설명은 [`dashboard_usage.md`](docs/dashboard_usage.md#g3-external-upgrade-version-a)에서 확인합니다.
 
+GBDT V9 Feature-Level Multi-NWP Fusion lifecycle도 같은 정적 대시보드에서
+확인할 수 있습니다. 아직 생성되지 않은 V9 요약은 `not run`으로 표시되며 V8 또는
+G3 Version A 결과로 대체하지 않습니다. 기준 문서는
+[`V9 approved design`](docs/superpowers/specs/2026-07-19-gbdt-v9-feature-level-multi-nwp-fusion-design.md),
+[`V9 implementation plan`](docs/superpowers/plans/2026-07-19-gbdt-v9-feature-level-multi-nwp-fusion.md),
+실행 후 단일 terminal state는
+[`V9 closeout report`](reports/analysis_runs/gbdt_v9_closeout.md)입니다.
+
 ### G3 Version A A0–A2 결과 (2026-07-18)
 
 - A0 native replay는 실제 Version A zero-block 경로로 재학습했으며 V3 LGB
