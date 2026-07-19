@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -26,7 +27,18 @@ from evaluate_gbdt_v9 import (
     load_forward_selection,
     load_standalone_diagnostics,
 )
-from gbdt_v9 import V9Contract, canonical_sha256, load_v9_contract
+from features_gbdt_v2 import TARGET_COLS, build_feature_bundle
+from features_gbdt_v9 import (
+    build_v9_bundle,
+    materialize_v9_candidate_target_schema,
+)
+from gbdt_v9 import (
+    V9Contract,
+    canonical_sha256,
+    load_v9_catalog,
+    load_v9_contract,
+)
+from train_gbdt_v9 import _load_external_source_frames
 
 
 ROOT = Path(__file__).resolve().parent
@@ -43,10 +55,27 @@ PROVENANCE_REQUIRED_FIELDS = (
     "raw_or_reconstructible_files",
     "test_feature_artifact",
     "test_feature_schema",
+    "selected_candidate_lineage",
+    "canonical_sample_test_keys",
+    "test_feature_rebuild_recipe",
     "deterministic_test_feature_hash",
 )
 _SOURCE_FIELDS = PROVENANCE_REQUIRED_FIELDS[:6]
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_REBUILD_CODE_PATHS = (
+    "features_gbdt_v2.py",
+    "features_gbdt_v9.py",
+    "train_gbdt_v9.py",
+)
+_NATIVE_RAW_PATHS = (
+    "open/train/train_labels.csv",
+    "open/train/gfs_train.csv",
+    "open/train/ldaps_train.csv",
+    "open/test/gfs_test.csv",
+    "open/test/ldaps_test.csv",
+    "open/sample_submission.csv",
+    "open/info.xlsx",
+)
 
 
 def _jsonable(value: Any) -> Any:
@@ -92,6 +121,41 @@ def _file_sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _tracked_rebuild_code_hashes(root: Path) -> dict[str, str]:
+    try:
+        tracked = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--error-unmatch", *_REBUILD_CODE_PATHS],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError("internal rebuild tracked code cannot be resolved") from error
+    if set(tracked.stdout.splitlines()) != set(_REBUILD_CODE_PATHS):
+        raise ValueError("internal rebuild tracked code set is incomplete")
+    hashes: dict[str, str] = {}
+    for relative in _REBUILD_CODE_PATHS:
+        path = root / relative
+        try:
+            committed = subprocess.run(
+                ["git", "-C", str(root), "show", f"HEAD:{relative}"],
+                check=True,
+                capture_output=True,
+            ).stdout
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise ValueError(
+                f"internal rebuild tracked code cannot load HEAD:{relative}"
+            ) from error
+        if not path.is_file() or hashlib.sha256(committed).hexdigest() != _file_sha256(
+            path
+        ):
+            raise ValueError(
+                f"internal rebuild tracked code differs from HEAD: {relative}"
+            )
+        hashes[relative] = _file_sha256(path)
+    return hashes
 
 
 def _has_symlink_component(path: Path, root: Path) -> bool:
@@ -188,6 +252,128 @@ def recompute_test_feature_sha256(
     return digest.hexdigest()
 
 
+def _canonical_sample_keys(root: Path) -> pd.DataFrame:
+    path = root / "open/sample_submission.csv"
+    try:
+        sample = pd.read_csv(path, encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
+        raise ValueError("canonical sample/test keys are unavailable") from error
+    expected = ["forecast_id", "forecast_kst_dtm", *TARGET_COLS]
+    if list(sample.columns) != expected or sample.empty:
+        raise ValueError("canonical sample/test keys have invalid schema")
+    keys = sample.loc[:, ["forecast_id", "forecast_kst_dtm"]].copy()
+    keys["forecast_id"] = keys["forecast_id"].astype(str)
+    keys["forecast_kst_dtm"] = pd.to_datetime(
+        keys["forecast_kst_dtm"], errors="raise"
+    )
+    if keys.isna().any().any() or keys.duplicated().any():
+        raise ValueError("canonical sample/test keys are null or duplicated")
+    return keys
+
+
+def _canonical_test_surface_sha256(
+    keys: pd.DataFrame,
+    surfaces: Mapping[str, pd.DataFrame],
+    schemas: Mapping[str, Sequence[Mapping[str, Any]]],
+    final_schema_sha256: str,
+) -> str:
+    digest = hashlib.sha256()
+    digest.update(final_schema_sha256.encode("ascii"))
+    normalized_keys = keys.copy()
+    normalized_keys["forecast_kst_dtm"] = normalized_keys[
+        "forecast_kst_dtm"
+    ].dt.strftime("%Y-%m-%dT%H:%M:%S")
+    digest.update(
+        pd.util.hash_pandas_object(
+            normalized_keys, index=False, categorize=True
+        ).to_numpy(dtype="uint64", copy=False).tobytes()
+    )
+    for target in TARGET_COLS:
+        schema = list(schemas[target])
+        frame = surfaces[target]
+        digest.update(target.encode("ascii"))
+        digest.update(canonical_sha256({"schema": schema}).encode("ascii"))
+        digest.update(
+            pd.util.hash_pandas_object(
+                frame, index=False, categorize=True
+            ).to_numpy(dtype="uint64", copy=False).tobytes()
+        )
+    return digest.hexdigest()
+
+
+def _rebuild_canonical_test_feature_surface(
+    root: Path,
+    candidate_id: str,
+    candidate_run_id: str,
+    feature_manifest: Mapping[str, Any],
+    final_schema: Mapping[str, Any],
+) -> tuple[dict[str, pd.DataFrame], dict[str, list[dict[str, Any]]], pd.DataFrame]:
+    """Rebuild the selected test surface through the frozen internal pipeline."""
+
+    catalog = load_v9_catalog(
+        root / "configs/gbdt_v9_candidate_catalog.json",
+        load_v9_contract(root / "configs/gbdt_v9_contract.json"),
+    )
+    candidate = catalog.by_id(candidate_id)
+    if candidate.run_id != candidate_run_id:
+        raise ValueError("selected candidate/run differs from frozen catalog")
+    if candidate_id == "C6":
+        raise ValueError("C6 canonical test rebuild requires unresolved MOS lineage")
+    schemas = {
+        target: materialize_v9_candidate_target_schema(
+            final_schema, candidate_id, target
+        )
+        for target in TARGET_COLS
+    }
+    native = build_feature_bundle(root / "open")
+    source_frames = _load_external_source_frames(root)
+    rebuilt = build_v9_bundle(native, candidate, source_frames, feature_manifest)
+    keys = _canonical_sample_keys(root)
+    base_keys = rebuilt.base.test_df.loc[
+        :, ["forecast_id", "forecast_kst_dtm"]
+    ].copy()
+    base_keys["forecast_id"] = base_keys["forecast_id"].astype(str)
+    base_keys["forecast_kst_dtm"] = pd.to_datetime(
+        base_keys["forecast_kst_dtm"], errors="raise"
+    )
+    if not base_keys.reset_index(drop=True).equals(keys.reset_index(drop=True)):
+        raise ValueError("internal rebuild differs from canonical sample/test keys")
+    surfaces: dict[str, pd.DataFrame] = {}
+    for target in TARGET_COLS:
+        schema = schemas[target]
+        expected_columns = [str(row["feature"]) for row in schema]
+        expected_dtypes = [str(row["dtype"]) for row in schema]
+        frame = rebuilt.x_test[target]
+        if (
+            list(frame.columns) != expected_columns
+            or frame.dtypes.astype(str).tolist() != expected_dtypes
+            or len(frame) != len(keys)
+            or not frame.index.equals(rebuilt.base.test_df.index)
+        ):
+            raise ValueError(
+                f"internal test feature rebuild schema mismatch for {target}"
+            )
+        numeric = frame.apply(pd.to_numeric, errors="raise")
+        values = numeric.to_numpy(dtype=float)
+        if np.isinf(values).any():
+            raise ValueError(
+                f"internal test feature rebuild contains non-finite infinity for {target}"
+            )
+        non_float_nan = [
+            str(row["feature"])
+            for row in schema
+            if str(row["dtype"]) != "float64"
+            and numeric[str(row["feature"])].isna().any()
+        ]
+        if non_float_nan:
+            raise ValueError(
+                "internal test feature rebuild has NaN outside the frozen "
+                f"float64 native-missing policy: {non_float_nan[:8]}"
+            )
+        surfaces[target] = frame.reset_index(drop=True)
+    return surfaces, schemas, keys
+
+
 def _provenance_result(
     *,
     failures: Sequence[str],
@@ -197,6 +383,13 @@ def _provenance_result(
     phase0_sha256: str | None = None,
     inventory_sha256: str | None = None,
     feature_sha256: str | None = None,
+    task7_sha256: str | None = None,
+    selected_lineage_sha256: str | None = None,
+    final_schema_sha256: str | None = None,
+    source_manifest_sha256: str | None = None,
+    sample_keys_sha256: str | None = None,
+    rebuild_recipe_sha256: str | None = None,
+    raw_input_binding_sha256: str | None = None,
 ) -> dict[str, Any]:
     ordered_failures = list(dict.fromkeys(str(reason) for reason in failures))
     result: dict[str, Any] = {
@@ -212,6 +405,13 @@ def _provenance_result(
         "phase0_audit_sha256": phase0_sha256,
         "source_inventory_file_sha256": inventory_sha256,
         "test_feature_recomputed_sha256": feature_sha256,
+        "task7_evidence_sha256": task7_sha256,
+        "selected_candidate_lineage_sha256": selected_lineage_sha256,
+        "final_feature_schema_sha256": final_schema_sha256,
+        "source_manifest_sha256": source_manifest_sha256,
+        "sample_test_keys_sha256": sample_keys_sha256,
+        "test_feature_rebuild_recipe_sha256": rebuild_recipe_sha256,
+        "raw_input_binding_sha256": raw_input_binding_sha256,
         "contract_sha256": contract.config_sha256,
     }
     result["config_sha256"] = canonical_sha256(result)
@@ -452,6 +652,68 @@ def audit_submission_provenance(
         except ValueError as error:
             failures.append(str(error))
 
+    task7: dict[str, Any] = {}
+    selected_candidate: dict[str, Any] = {}
+    try:
+        task7 = load_signed_task7_evidence(
+            root / "reports/analysis_runs", root=root
+        )
+        selected = task7.get("selected_candidate")
+        if (
+            not isinstance(selected, Mapping)
+            or task7.get("decision", {}).get("status")
+            != "PROMOTE_V9_LGB_SLOT"
+        ):
+            raise ValueError("signed Task 7 has no promoted selected lineage")
+        selected_candidate = dict(selected)
+    except (
+        FileNotFoundError,
+        OSError,
+        TypeError,
+        ValueError,
+        PermissionError,
+    ) as error:
+        failures.append(f"current signed Task 7 evidence is unavailable: {error}")
+
+    final_schema_path = root / "configs/gbdt_v9_final_feature_schema.json"
+    final_schema: dict[str, Any] = {}
+    try:
+        final_schema = _load_json_object(
+            final_schema_path, "frozen final feature schema"
+        )
+        if (
+            final_schema.get("version")
+            != "gbdt_v9_final_candidate_schema_v1"
+            or final_schema.get("manifest_kind") != "FINAL_CANDIDATE_SCHEMA"
+            or final_schema.get("gate_state") != "PASS"
+            or final_schema.get("config_sha256")
+            != canonical_sha256(final_schema)
+            or final_schema.get("source_allowlist_manifest_sha256")
+            != feature_manifest.get("config_sha256")
+        ):
+            raise ValueError("frozen final feature schema integrity mismatch")
+        if selected_candidate:
+            candidate_id = str(selected_candidate["selected_candidate_id"])
+            for target in TARGET_COLS:
+                materialize_v9_candidate_target_schema(
+                    final_schema, candidate_id, target
+                )
+    except (
+        FileNotFoundError,
+        OSError,
+        TypeError,
+        ValueError,
+        PermissionError,
+    ) as error:
+        failures.append(f"frozen final feature schema is unavailable: {error}")
+        final_schema = {}
+
+    sample_keys: pd.DataFrame | None = None
+    try:
+        sample_keys = _canonical_sample_keys(root)
+    except (OSError, TypeError, ValueError) as error:
+        failures.append(f"canonical sample/test keys are unavailable: {error}")
+
     blocked_tokens = ("BLOCKED_PROVENANCE", "BLOCKED_MOS_CAUSALITY")
     if not inventory.empty:
         for index, row in inventory.iterrows():
@@ -511,6 +773,24 @@ def audit_submission_provenance(
     expected_contract_path = root / str(contract_relative)
     if contract_entry is not None and contract_entry != expected_contract_path:
         failures.append("source_contract does not bind the Phase0 contract")
+    lineage = artifact_manifest.get("selected_candidate_lineage")
+    if not selected_candidate or not isinstance(lineage, Mapping) or dict(
+        lineage
+    ) != selected_candidate:
+        checks["selected_candidate_lineage"] = False
+        failures.append(
+            "selected_candidate_lineage does not match current signed Task 7"
+        )
+    sample_entry = verify_entry(
+        artifact_manifest.get("canonical_sample_test_keys"),
+        "canonical_sample_test_keys",
+    )
+    canonical_sample_path = root / "open/sample_submission.csv"
+    if sample_entry is None or sample_entry != canonical_sample_path:
+        checks["canonical_sample_test_keys"] = False
+        failures.append(
+            "canonical sample/test keys are not bound to open/sample_submission.csv"
+        )
 
     source_evidence = artifact_manifest.get("source_evidence")
     verified_code_paths: set[str] = set()
@@ -582,38 +862,199 @@ def audit_submission_provenance(
     if verify_entry(artifact_manifest.get("environment_lock"), "environment_lock") is None:
         checks["environment_lock"] = False
     raw_files = artifact_manifest.get("raw_or_reconstructible_files")
-    if not isinstance(raw_files, list) or not raw_files:
+    required_raw_groups = {"native", *eligible_sources}
+    verified_raw_hashes: dict[str, str] = {}
+    verified_raw_paths: dict[str, set[str]] = {}
+    if not isinstance(raw_files, Mapping) or set(raw_files) != required_raw_groups:
         checks["raw_or_reconstructible_files"] = False
-        failures.append("raw_or_reconstructible_files missing")
+        failures.append(
+            "raw_or_reconstructible_files missing: per-eligible-source "
+            "raw/reconstructible coverage is required"
+        )
     else:
-        for index, entry in enumerate(raw_files):
-            if verify_entry(entry, f"raw_or_reconstructible_files[{index}]") is None:
+        for source_id in sorted(required_raw_groups):
+            entries = raw_files.get(source_id)
+            if not isinstance(entries, list) or not entries:
                 checks["raw_or_reconstructible_files"] = False
+                failures.append(
+                    f"per-eligible-source raw/reconstructible coverage missing for {source_id}"
+                )
+                continue
+            verified_raw_paths[source_id] = set()
+            for index, entry in enumerate(entries):
+                path = verify_entry(
+                    entry,
+                    f"raw_or_reconstructible_files[{source_id}][{index}]",
+                )
+                if path is None:
+                    checks["raw_or_reconstructible_files"] = False
+                    continue
+                relative = str(path.relative_to(root))
+                verified_raw_paths[source_id].add(relative)
+                verified_raw_hashes[relative] = _file_sha256(path)
+        missing_native = set(_NATIVE_RAW_PATHS) - verified_raw_paths.get(
+            "native", set()
+        )
+        if missing_native:
+            checks["raw_or_reconstructible_files"] = False
+            failures.append(
+                "internal test feature rebuild lacks canonical native raw inputs: "
+                f"{sorted(missing_native)}"
+            )
+        for source_id in eligible_sources:
+            wide_paths = set(
+                inventory.loc[
+                    inventory["source_id"].astype(str).eq(source_id), "wide_path"
+                ].astype(str)
+            )
+            if len(wide_paths) != 1 or not wide_paths.issubset(
+                verified_raw_paths.get(source_id, set())
+            ):
+                checks["raw_or_reconstructible_files"] = False
+                failures.append(
+                    "per-eligible-source raw/reconstructible coverage does not "
+                    f"bind canonical inventory path for {source_id}"
+                )
 
-    feature_path = verify_entry(
-        artifact_manifest.get("test_feature_artifact"), "test_feature_artifact"
-    )
-    if feature_path is None:
+    feature_entries = artifact_manifest.get("test_feature_artifact")
+    feature_paths: dict[str, Path] = {}
+    if not isinstance(feature_entries, Mapping) or set(feature_entries) != set(
+        TARGET_COLS
+    ):
         checks["test_feature_artifact"] = False
+        failures.append(
+            "test_feature_artifact must contain exact per-target canonical surfaces"
+        )
+    else:
+        for target in TARGET_COLS:
+            path = verify_entry(
+                feature_entries[target], f"test_feature_artifact[{target}]"
+            )
+            if path is None:
+                checks["test_feature_artifact"] = False
+            else:
+                feature_paths[target] = path
     schema_path = verify_entry(
         artifact_manifest.get("test_feature_schema"), "test_feature_schema"
     )
-    if schema_path is None:
+    if schema_path is None or schema_path != final_schema_path:
         checks["test_feature_schema"] = False
-    recomputed_hash: str | None = None
-    if feature_path is not None and schema_path is not None:
+        failures.append(
+            "test_feature_schema does not bind frozen gbdt_v9_final_feature_schema.json"
+        )
+
+    recipe = artifact_manifest.get("test_feature_rebuild_recipe")
+    recipe_valid = True
+    if not isinstance(recipe, Mapping):
+        recipe_valid = False
+        failures.append("test_feature_rebuild_recipe is missing")
+    else:
+        required_recipe_fields = {
+            "version",
+            "implementation",
+            "nan_policy",
+            "code_sha256",
+            "raw_input_sha256",
+            "config_sha256",
+        }
         try:
-            schema = _load_json_object(schema_path, "test_feature_schema")
-            if feature_path.suffix.casefold() == ".parquet":
-                features = pd.read_parquet(feature_path)
-            elif feature_path.suffix.casefold() == ".csv":
-                features = pd.read_csv(feature_path)
-            else:
-                raise ValueError("test_feature artifact format is unsupported")
-            recomputed_hash = recompute_test_feature_sha256(features, schema)
-        except (OSError, ValueError, TypeError, pd.errors.ParserError) as error:
+            expected_code_hashes = _tracked_rebuild_code_hashes(root)
+        except ValueError as error:
+            expected_code_hashes = {}
+            recipe_valid = False
+            failures.append(f"internal rebuild tracked code verification failed: {error}")
+        if (
+            set(recipe) != required_recipe_fields
+            or recipe.get("version") != "gbdt_v9_test_feature_rebuild_v1"
+            or recipe.get("implementation")
+            != "INTERNAL_BUILD_FEATURE_BUNDLE_THEN_BUILD_V9_BUNDLE"
+            or recipe.get("nan_policy")
+            != "FLOAT64_NATIVE_MISSING_ALLOWED_INFINITY_FORBIDDEN"
+            or recipe.get("config_sha256") != canonical_sha256(recipe)
+            or recipe.get("code_sha256") != expected_code_hashes
+            or set(expected_code_hashes) != set(_REBUILD_CODE_PATHS)
+            or recipe.get("raw_input_sha256") != verified_raw_hashes
+        ):
+            recipe_valid = False
+            failures.append(
+                "internal test feature rebuild recipe/code/raw hash binding is invalid"
+            )
+    if not recipe_valid:
+        checks["test_feature_rebuild_recipe"] = False
+
+    recomputed_hash: str | None = None
+    rebuild_prerequisites = bool(
+        selected_candidate
+        and final_schema
+        and sample_keys is not None
+        and len(feature_paths) == len(TARGET_COLS)
+        and schema_path == final_schema_path
+        and recipe_valid
+        and checks["raw_or_reconstructible_files"]
+    )
+    if rebuild_prerequisites:
+        try:
+            rebuilt, schemas, rebuilt_keys = _rebuild_canonical_test_feature_surface(
+                root,
+                str(selected_candidate["selected_candidate_id"]),
+                str(selected_candidate["selected_candidate_run_id"]),
+                feature_manifest,
+                final_schema,
+            )
+            persisted_surfaces: dict[str, pd.DataFrame] = {}
+            for target in TARGET_COLS:
+                path = feature_paths[target]
+                if path.suffix.casefold() == ".parquet":
+                    persisted = pd.read_parquet(path)
+                elif path.suffix.casefold() == ".csv":
+                    persisted = pd.read_csv(path)
+                else:
+                    raise ValueError(
+                        f"test feature artifact format is unsupported for {target}"
+                    )
+                expected_columns = [
+                    "forecast_id",
+                    "forecast_kst_dtm",
+                    *[str(row["feature"]) for row in schemas[target]],
+                ]
+                if list(persisted.columns) != expected_columns:
+                    raise ValueError(
+                        f"persisted test feature schema mismatch for {target}"
+                    )
+                persisted["forecast_id"] = persisted["forecast_id"].astype(str)
+                persisted["forecast_kst_dtm"] = pd.to_datetime(
+                    persisted["forecast_kst_dtm"], errors="raise"
+                )
+                expected = pd.concat(
+                    [rebuilt_keys, rebuilt[target]], axis=1
+                ).reset_index(drop=True)
+                pd.testing.assert_frame_equal(
+                    persisted.reset_index(drop=True),
+                    expected,
+                    check_dtype=True,
+                    check_exact=True,
+                )
+                persisted_surfaces[target] = rebuilt[target]
+            recomputed_hash = _canonical_test_surface_sha256(
+                rebuilt_keys,
+                persisted_surfaces,
+                schemas,
+                str(final_schema["config_sha256"]),
+            )
+        except (
+            AssertionError,
+            OSError,
+            ValueError,
+            TypeError,
+            pd.errors.ParserError,
+        ) as error:
             checks["test_feature_schema"] = False
-            failures.append(f"test_feature validation failed: {error}")
+            checks["test_feature_artifact"] = False
+            failures.append(f"internal test feature rebuild validation failed: {error}")
+    else:
+        failures.append(
+            "internal test feature rebuild cannot run from canonical signed inputs"
+        )
     claimed_hash = artifact_manifest.get("deterministic_test_feature_hash")
     if (
         not isinstance(claimed_hash, str)
@@ -633,6 +1074,36 @@ def audit_submission_provenance(
         phase0_sha256=phase0_sha,
         inventory_sha256=inventory_sha,
         feature_sha256=recomputed_hash,
+        task7_sha256=(
+            str(task7.get("task7_evidence_sha256")) if task7 else None
+        ),
+        selected_lineage_sha256=(
+            canonical_sha256(selected_candidate) if selected_candidate else None
+        ),
+        final_schema_sha256=(
+            _file_sha256(final_schema_path) if final_schema_path.is_file() else None
+        ),
+        source_manifest_sha256=(
+            _file_sha256(root / "configs/gbdt_v9_feature_manifest.json")
+            if (root / "configs/gbdt_v9_feature_manifest.json").is_file()
+            else None
+        ),
+        sample_keys_sha256=(
+            _file_sha256(root / "open/sample_submission.csv")
+            if (root / "open/sample_submission.csv").is_file()
+            else None
+        ),
+        rebuild_recipe_sha256=(
+            str(recipe.get("config_sha256"))
+            if isinstance(recipe, Mapping)
+            and recipe.get("config_sha256") == canonical_sha256(recipe)
+            else None
+        ),
+        raw_input_binding_sha256=(
+            canonical_sha256({"raw_input_sha256": verified_raw_hashes})
+            if checks["raw_or_reconstructible_files"]
+            else None
+        ),
     )
 
 
@@ -690,10 +1161,11 @@ def resolve_v9_terminal_state(
     return state
 
 
-def authorize_final_refit(evidence: Mapping[str, Any]) -> bool:
-    """Authorize refit only; submission writing remains a separate invocation."""
+def _authorize_recomputed_final_refit(
+    evidence: Mapping[str, Any], contract: V9Contract
+) -> bool:
+    """Apply the pure authorization policy to already canonical evidence."""
 
-    contract = load_v9_contract(ROOT / "configs/gbdt_v9_contract.json")
     try:
         state = resolve_v9_terminal_state(evidence, contract)
     except (TypeError, ValueError):
@@ -744,6 +1216,29 @@ def authorize_final_refit(evidence: Mapping[str, Any]) -> bool:
         and confirmation.get("task7_evidence_sha256") == task7_hash
         and not bool(evidence.get("submission_written", False))
     )
+
+
+def authorize_final_refit(evidence: Mapping[str, Any]) -> bool:
+    """Authorize only evidence independently rebuilt from this module's root."""
+
+    if not isinstance(evidence, Mapping):
+        return False
+    contract = load_v9_contract(ROOT / "configs/gbdt_v9_contract.json")
+    try:
+        canonical = load_v9_closeout_evidence(
+            ROOT / "reports/analysis_runs", root=ROOT
+        )
+    except (
+        FileNotFoundError,
+        OSError,
+        TypeError,
+        ValueError,
+        PermissionError,
+    ):
+        return False
+    if _jsonable(dict(evidence)) != _jsonable(canonical):
+        return False
+    return _authorize_recomputed_final_refit(canonical, contract)
 
 
 def _atomic_text(text: str, path: Path) -> None:

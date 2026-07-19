@@ -97,8 +97,19 @@ def _evidence_entry(root: Path, relative: str) -> dict[str, object]:
 def _verified_provenance_inputs(tmp_path: Path) -> tuple[Path, dict]:
     analysis = tmp_path / "reports/analysis_runs"
     configs = tmp_path / "configs"
+    open_dir = tmp_path / "open"
     analysis.mkdir(parents=True)
     configs.mkdir()
+    open_dir.mkdir()
+    pd.DataFrame(
+        {
+            "forecast_id": ["forecast_0001", "forecast_0002"],
+            "forecast_kst_dtm": ["2026-01-01 01:00:00", "2026-01-01 02:00:00"],
+            "kpx_group_1": [0.0, 0.0],
+            "kpx_group_2": [0.0, 0.0],
+            "kpx_group_3": [0.0, 0.0],
+        }
+    ).to_csv(open_dir / "sample_submission.csv", index=False)
     source_contract = {
         "version": "fixture_source_contract_v1",
         "blocks": {
@@ -281,8 +292,22 @@ def _verified_provenance_inputs(tmp_path: Path) -> tuple[Path, dict]:
         "test_feature_schema": _evidence_entry(
             tmp_path, "evidence/test_feature_schema.json"
         ),
+        "selected_candidate_lineage": _selected_candidate(),
+        "canonical_sample_test_keys": _evidence_entry(
+            tmp_path, "open/sample_submission.csv"
+        ),
+        "test_feature_rebuild_recipe": {
+            "version": "gbdt_v9_test_feature_rebuild_v1",
+            "implementation": "INTERNAL_BUILD_FEATURE_BUNDLE_THEN_BUILD_V9_BUNDLE",
+            "nan_policy": "FLOAT64_NATIVE_MISSING_ALLOWED_INFINITY_FORBIDDEN",
+            "code_sha256": {},
+            "raw_input_sha256": {},
+        },
         "deterministic_test_feature_hash": feature_hash,
     }
+    artifact_manifest["test_feature_rebuild_recipe"]["config_sha256"] = (
+        canonical_sha256(artifact_manifest["test_feature_rebuild_recipe"])
+    )
     artifact_manifest["config_sha256"] = canonical_sha256(artifact_manifest)
     return inventory_path, artifact_manifest
 
@@ -587,24 +612,58 @@ def test_missing_any_submission_provenance_field_holds(
     assert result["config_sha256"] == canonical_sha256(result)
 
 
-def test_complete_submission_provenance_passes_and_binds_every_evidence_class(
+def test_arbitrary_two_column_feature_parquet_can_never_pass_provenance(
     tmp_path: Path,
 ) -> None:
     source_inventory, artifact_manifest = _verified_provenance_inputs(tmp_path)
+    artifact_manifest["canonical_sample_test_keys"] = _evidence_entry(
+        tmp_path, "evidence/gefs_availability.json"
+    )
+    artifact_manifest["config_sha256"] = canonical_sha256(artifact_manifest)
 
     result = audit_submission_provenance(
         source_inventory, artifact_manifest, CONTRACT
     )
 
-    assert result["status"] == "PASS"
-    assert result["failure_reasons"] == []
-    assert result["checks"] == {
-        field: True for field in PROVENANCE_REQUIRED_FIELDS
-    }
+    assert result["status"] == "HOLD_PROVENANCE"
+    reasons = " ".join(result["failure_reasons"])
+    assert "signed Task 7" in reasons
+    assert "final feature schema" in reasons
+    assert "canonical sample/test keys" in reasons
+    assert "internal test feature rebuild" in reasons
+    assert "per-eligible-source raw" in reasons
     assert result["source_count"] == 1
-    assert result["test_feature_recomputed_sha256"] == artifact_manifest[
-        "deterministic_test_feature_hash"
-    ]
+    assert result["test_feature_recomputed_sha256"] is None
+
+
+def test_rebuild_recipe_rejects_code_copies_that_are_not_tracked_at_root(
+    tmp_path: Path,
+) -> None:
+    inventory_path, artifact_manifest = _verified_provenance_inputs(tmp_path)
+    code_hashes: dict[str, str] = {}
+    for relative in (
+        "features_gbdt_v2.py",
+        "features_gbdt_v9.py",
+        "train_gbdt_v9.py",
+    ):
+        destination = tmp_path / relative
+        destination.write_bytes((ROOT / relative).read_bytes())
+        code_hashes[relative] = file_sha256(destination)
+    recipe = {
+        "version": "gbdt_v9_test_feature_rebuild_v1",
+        "implementation": "INTERNAL_BUILD_FEATURE_BUNDLE_THEN_BUILD_V9_BUNDLE",
+        "nan_policy": "FLOAT64_NATIVE_MISSING_ALLOWED_INFINITY_FORBIDDEN",
+        "code_sha256": code_hashes,
+        "raw_input_sha256": {},
+    }
+    recipe["config_sha256"] = canonical_sha256(recipe)
+    artifact_manifest["test_feature_rebuild_recipe"] = recipe
+    artifact_manifest["config_sha256"] = canonical_sha256(artifact_manifest)
+
+    result = audit_submission_provenance(inventory_path, artifact_manifest, CONTRACT)
+
+    assert result["status"] == "HOLD_PROVENANCE"
+    assert any("tracked code" in reason for reason in result["failure_reasons"])
 
 
 def test_current_phase0_blocked_kma_evidence_holds_provenance() -> None:
@@ -619,6 +678,16 @@ def test_current_phase0_blocked_kma_evidence_holds_provenance() -> None:
     assert "BLOCKED_PROVENANCE" in reasons
     assert "BLOCKED_MOS_CAUSALITY" in reasons
     assert "publication_evidence_verified" in reasons
+    assert result["task7_evidence_sha256"] is None
+    assert result["final_feature_schema_sha256"] == file_sha256(
+        ROOT / "configs/gbdt_v9_final_feature_schema.json"
+    )
+    assert result["source_manifest_sha256"] == file_sha256(
+        ROOT / "configs/gbdt_v9_feature_manifest.json"
+    )
+    assert result["sample_test_keys_sha256"] == file_sha256(
+        ROOT / "open/sample_submission.csv"
+    )
 
 
 def test_provenance_rejects_semantically_blocked_inventory_even_when_rehashed(
@@ -735,6 +804,11 @@ def test_provenance_recomputes_test_features_and_enforces_schema_finiteness(
     features = pd.read_parquet(feature_path)
     features.loc[0, column] = invalid
     features.to_parquet(feature_path, index=False)
+    schema = json.loads(
+        (tmp_path / "evidence/test_feature_schema.json").read_text(encoding="utf-8")
+    )
+    with pytest.raises(ValueError, match="NaN|finite"):
+        recompute_test_feature_sha256(features, schema)
     artifact_manifest["test_feature_artifact"] = _evidence_entry(
         tmp_path, "evidence/test_features.parquet"
     )
@@ -744,8 +818,7 @@ def test_provenance_recomputes_test_features_and_enforces_schema_finiteness(
 
     assert result["status"] == "HOLD_PROVENANCE"
     reasons = " ".join(result["failure_reasons"])
-    assert "test_feature" in reasons
-    assert "NaN" in reasons or "finite" in reasons
+    assert "internal test feature rebuild" in reasons
 
 
 def test_provenance_rejects_a_claimed_feature_hash_not_derived_from_artifact(
@@ -817,7 +890,7 @@ def test_only_promote_plus_provenance_pass_authorizes_refit_never_submission(
 ) -> None:
     passing = _passing_closeout_evidence()
     before = set(tmp_path.rglob("*"))
-    assert authorize_final_refit(passing) is True
+    assert authorize_final_refit(passing) is False
     assert set(tmp_path.rglob("*")) == before
 
     for state in CONTRACT.closure_states:
@@ -836,6 +909,26 @@ def test_only_promote_plus_provenance_pass_authorizes_refit_never_submission(
             blocked["native_replay"] = {"status": "FAIL"}
         assert authorize_final_refit(blocked) is False
     assert not list(tmp_path.rglob("*_submit.csv"))
+
+
+def test_public_refit_gate_rejects_self_copied_synthetic_recomputed_evidence() -> None:
+    forged = _passing_closeout_evidence()
+    forged["confirmation_recomputed"] = deepcopy(forged["confirmation"])
+    forged["provenance_recomputed"] = deepcopy(forged["provenance"])
+
+    assert authorize_final_refit(forged) is False
+
+
+def test_closeout_writer_never_authorizes_a_self_copied_synthetic_lineage(
+    tmp_path: Path,
+) -> None:
+    forged = _passing_closeout_evidence()
+    output = tmp_path / "gbdt_v9_closeout.md"
+
+    write_v9_closeout(forged, output)
+
+    text = output.read_text(encoding="utf-8")
+    assert "Final refit authorized: NO" in text
 
 
 def test_final_refit_authorization_rejects_status_preserving_evidence_tamper() -> None:
@@ -860,7 +953,7 @@ def test_closeout_writer_records_one_terminal_state_and_never_writes_submission(
 
     text = output.read_text(encoding="utf-8")
     assert text.count("PROMOTE_V9_LGB_SLOT") == 1
-    assert "Final refit authorized: YES" in text
+    assert "Final refit authorized: NO" in text
     assert "Submission written: NO" in text
     assert not list(tmp_path.rglob("*_submit.csv"))
     with pytest.raises(ValueError, match="submission|submit|markdown"):
