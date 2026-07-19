@@ -172,8 +172,26 @@ def _base_keys(bundle: FeatureBundle, split: str) -> pd.DataFrame:
 def _kst_timestamps(
     values: pd.Series, *, label: str, allow_missing: bool = False
 ) -> pd.Series:
-    parsed = pd.to_datetime(values, errors="coerce", format="mixed")
     supplied = values.notna() & values.astype(str).str.strip().ne("")
+    if pd.api.types.is_datetime64_any_dtype(values.dtype):
+        parsed = pd.to_datetime(values, errors="coerce", format="mixed")
+    elif pd.api.types.is_bool_dtype(values.dtype) or pd.api.types.is_numeric_dtype(
+        values.dtype
+    ):
+        if supplied.any():
+            raise ValueError(f"{label} datetime evidence cannot be boolean or numeric")
+        parsed = pd.Series(pd.NaT, index=values.index, dtype="datetime64[ns]")
+    else:
+        non_string = supplied & ~values.map(lambda value: isinstance(value, str))
+        normalized = values.fillna("").astype(str).str.strip()
+        numeric_string = supplied & normalized.str.fullmatch(
+            r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+        )
+        if non_string.any() or numeric_string.any():
+            raise ValueError(
+                f"{label} datetime evidence must be nonnumeric datetime strings"
+            )
+        parsed = pd.to_datetime(values, errors="coerce", format="mixed")
     if (supplied & parsed.isna()).any() or (not allow_missing and parsed.isna().any()):
         raise ValueError(f"{label} contains invalid point-in-time metadata")
     if isinstance(parsed.dtype, pd.DatetimeTZDtype):
@@ -246,8 +264,9 @@ def _validate_source_selection_metadata(
     issue_columns = [
         str(column)
         for column in source_frame.columns
-        if "selected_issue_kst_dtm" in str(column).lower()
-        and "earliest" not in str(column).lower()
+        if re.sub(r"[^a-z0-9]+", "_", str(column).strip().lower()).strip("_").endswith(
+            "issue_kst_dtm"
+        )
     ]
     evidence_columns = [*issue_columns, *availability_columns]
     if not evidence_columns:
@@ -264,14 +283,25 @@ def _validate_source_selection_metadata(
         [operational_cutoff(value) for value in targets],
         index=source_frame.index,
     )
+    parsed_evidence: dict[str, pd.Series] = {}
     for column in evidence_columns:
         evidence = _kst_timestamps(
             source_frame[column], label=f"{block_id}/{column}", allow_missing=True
         )
+        parsed_evidence[column] = evidence
         if (active & (evidence.isna() | ~evidence.lt(cutoffs))).any():
             raise ValueError(
                 f"{block_id}/{target} source issue/availability must be strictly before cutoff"
             )
+    if issue_columns and availability_columns:
+        latest_issue = pd.concat(
+            [parsed_evidence[column] for column in issue_columns], axis=1
+        ).max(axis=1)
+        earliest_availability = pd.concat(
+            [parsed_evidence[column] for column in availability_columns], axis=1
+        ).min(axis=1)
+        if (active & latest_issue.gt(earliest_availability)).any():
+            raise ValueError(f"{block_id}/{target} source issue occurs after availability")
 
 
 def _validate_atomic_native_parity(bundle: FeatureBundle, target: str) -> None:

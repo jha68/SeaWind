@@ -318,6 +318,59 @@ def test_atomic_builder_rejects_normalized_later_issue_state_and_checks_all_time
         )
 
 
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("availability_kst_dtm", 1),
+        ("raw_issue_kst_dtm", True),
+    ],
+)
+def test_atomic_builder_rejects_numeric_or_boolean_datetime_evidence_before_parsing(
+    features,
+    manifest: dict[str, Any],
+    column: str,
+    value: object,
+) -> None:
+    source = _source_frames(manifest)["kma_compact"]
+    source[column] = value
+    with pytest.raises(ValueError, match="datetime.*evidence|numeric|boolean"):
+        features.build_kma_compact(
+            _base_bundle(), source, "kpx_group_1", manifest
+        )
+
+
+def test_atomic_builder_discovers_raw_issue_timestamp_and_validates_cutoff_and_chronology(
+    features, manifest: dict[str, Any]
+) -> None:
+    cutoff_violation = _source_frames(manifest)["kma_compact"]
+    cutoff_violation["availability_kst_dtm"] = "2023-01-19 03:30:00"
+    cutoff_violation["raw_issue_kst_dtm"] = "2023-01-19 14:00:00"
+    with pytest.raises(ValueError, match="strictly before.*cutoff|issue.*cutoff"):
+        features.build_kma_compact(
+            _base_bundle(), cutoff_violation, "kpx_group_1", manifest
+        )
+
+    chronology_violation = _source_frames(manifest)["kma_compact"]
+    chronology_violation["availability_kst_dtm"] = "2023-01-19 03:30:00"
+    chronology_violation["raw_issue_kst_dtm"] = "2023-01-19 04:00:00"
+    with pytest.raises(ValueError, match="issue.*after.*availability|chronolog"):
+        features.build_kma_compact(
+            _base_bundle(), chronology_violation, "kpx_group_1", manifest
+        )
+
+
+def test_atomic_builder_accepts_explicit_nonnumeric_datetime_string_evidence(
+    features, manifest: dict[str, Any]
+) -> None:
+    source = _source_frames(manifest)["kma_compact"]
+    source["availability_kst_dtm"] = "2023-01-19 04:00:00"
+    source["raw_issue_kst_dtm"] = "2023-01-19 03:30:00"
+    block = features.build_kma_compact(
+        _base_bundle(), source, "kpx_group_1", manifest
+    )
+    assert len(block.train) == len(_base_bundle().x_train["kpx_group_1"])
+
+
 def test_atomic_builder_allows_missing_cutoff_evidence_for_fully_unavailable_rows(
     features, manifest: dict[str, Any]
 ) -> None:
