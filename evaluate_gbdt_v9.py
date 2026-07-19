@@ -16,13 +16,18 @@ from features_gbdt_v2 import CAPACITY_KWH, TARGET_COLS
 from features_gbdt_v9 import materialize_v9_candidate_target_schema
 from gbdt_v9 import V9Contract, canonical_sha256, load_v9_contract
 from metrics_gbdt_v5 import summarize_official_metrics
-from train_gbdt_backbone_v3 import feature_schema_hash, file_sha256
+from train_gbdt_backbone_v3 import feature_schema_hash, file_sha256, software_versions
 from train_gbdt_v9 import (
     SIGNATURE_FIELDS,
     CandidateArtifact,
+    _code_hashes,
+    _fingerprint_rows,
     _fold_payload,
     _load_training_gate,
+    _reject_symlink_components,
     _signature_hash,
+    build_surface_artifact_evidence,
+    fit_row_masks,
     train_v9_candidate,
     validate_surface_authorization,
     v9_lgb_spec,
@@ -478,6 +483,23 @@ def _expected_fold(target: str, partition: str):
     return matches[0]
 
 
+def _current_training_labels(root: Path) -> pd.DataFrame:
+    path = Path(root) / "open/train/train_labels.csv"
+    try:
+        labels = pd.read_csv(path, encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
+        raise ValueError(f"invalid current training labels: {path}") from error
+    labels = labels.rename(columns={"kst_dtm": FORECAST_TIME_COLUMN})
+    required = {FORECAST_TIME_COLUMN, *TARGET_COLS}
+    if not required.issubset(labels.columns):
+        raise ValueError("current training labels lack frozen timestamp/targets")
+    labels = labels.loc[:, [FORECAST_TIME_COLUMN, *TARGET_COLS]].copy()
+    labels[FORECAST_TIME_COLUMN] = pd.to_datetime(
+        labels[FORECAST_TIME_COLUMN], errors="raise"
+    )
+    return labels
+
+
 def _load_v9_fold_artifact_with_signature(
     artifact_root: Path,
     candidate_id: str,
@@ -497,6 +519,7 @@ def _load_v9_fold_artifact_with_signature(
     fold = _expected_fold(target, partition)
     fold_id = fold.fold_id
     directory = Path(artifact_root) / f"gbdt_v9_{run_id}" / fold_id / target
+    _reject_symlink_components(directory, "V9 artifact source")
     signature_path = directory / "artifact_signature.json"
     try:
         signature = json.loads(signature_path.read_text(encoding="utf-8"))
@@ -513,7 +536,7 @@ def _load_v9_fold_artifact_with_signature(
         or signature.get("fold_id") != fold_id
     ):
         raise ValueError("V9 artifact signature partition mismatch")
-    expected_spec = asdict(v9_lgb_spec(candidate, seed=signature.get("seed")))
+    expected_spec = asdict(v9_lgb_spec(candidate, seed=42))
     expected_schema = materialize_v9_candidate_target_schema(
         gate.final_schema, candidate_id, target
     )
@@ -539,21 +562,25 @@ def _load_v9_fold_artifact_with_signature(
         or signature["objective"] != expected_spec["objective"]
         or signature["clipping_policy"] != expected_spec["clip_policy"]
         or signature["candidate_spec"] != expected_spec
-        or type(signature["seed"]) is not int
-        or signature["verified_model_seed"] != signature["seed"]
+        or signature["seed"] != 42
+        or signature["verified_model_seed"] != 42
     ):
         raise ValueError("V9 artifact signature differs from the current frozen contract")
-    if any(
-        not isinstance(value, str) or _SHA256_PATTERN.fullmatch(value) is None
-        for value in (
-            signature["code_hashes"].values()
-            if isinstance(signature["code_hashes"], Mapping)
-            else ()
-        )
+    if signature["code_hashes"] != _code_hashes():
+        raise ValueError("V9 artifact code hash evidence differs from current code")
+    if signature["software_versions"] != software_versions():
+        raise ValueError("V9 artifact software version evidence differs from current runtime")
+    current_labels = _current_training_labels(root)
+    train_mask, current_valid_mask = fit_row_masks(
+        current_labels, fold, target, candidate
+    )
+    if (
+        not train_mask.any()
+        or not current_valid_mask.any()
+        or signature["training_row_fingerprint"]
+        != _fingerprint_rows(current_labels, train_mask, target, fold_id)
     ):
-        raise ValueError("V9 artifact signature has malformed code hash evidence")
-    if not isinstance(signature["code_hashes"], Mapping) or not signature["code_hashes"]:
-        raise ValueError("V9 artifact signature lacks code hash evidence")
+        raise ValueError("V9 artifact training-row fingerprint differs from current labels")
 
     manifest = signature["artifact_contents"]
     if not isinstance(manifest, Mapping):
@@ -561,7 +588,8 @@ def _load_v9_fold_artifact_with_signature(
     actual_files = {
         path.relative_to(directory).as_posix()
         for path in directory.rglob("*")
-        if path.is_file() and path.name != "artifact_signature.json"
+        if path.is_file()
+        and path.relative_to(directory).as_posix() != "artifact_signature.json"
     }
     required = {"prediction.parquet", "metrics.json", "feature_schema.csv"}
     actual_directories = {
@@ -611,14 +639,31 @@ def _load_v9_fold_artifact_with_signature(
     ):
         raise ValueError("V9 prediction parquet rows/schema differ from signed evidence")
     normalized = _normalize_oof(prediction, "V9 fold artifact", require_f1=False)
+    current_validation = pd.DataFrame(
+        {
+            "target": target,
+            "fold_id": fold_id,
+            FORECAST_TIME_COLUMN: current_labels.loc[
+                current_valid_mask, FORECAST_TIME_COLUMN
+            ].to_numpy(),
+            "actual": current_labels.loc[current_valid_mask, target].to_numpy(
+                dtype=float
+            ),
+        }
+    )
     expected = expected_keys.loc[:, OOF_KEYS].copy()
     assert_oof_keys(normalized, expected)
+    assert_oof_keys(normalized, current_validation.loc[:, OOF_KEYS])
     if (
         not normalized["target"].eq(target).all()
         or not normalized["fold_id"].eq(fold_id).all()
         or signature["validation_key_fingerprint"] != oof_key_fingerprint(expected)
         or signature["validation_key_fingerprint"]
         != oof_key_fingerprint(normalized.loc[:, OOF_KEYS])
+        or not np.array_equal(
+            normalized["actual"].to_numpy(dtype=float),
+            current_validation["actual"].to_numpy(dtype=float),
+        )
     ):
         raise ValueError("V9 artifact validation key fingerprint mismatch")
 
@@ -808,6 +853,9 @@ def _run_surface_stage(root: Path, artifact_root: Path, report_dir: Path) -> dic
     else:
         decision = select_training_surface(c0, c1, contract)
         decision["replay"] = replay
+        decision["artifact_evidence"] = build_surface_artifact_evidence(
+            artifact_root, root, anchor, anchor_config
+        )
         decision["config_sha256"] = canonical_sha256(decision)
     _atomic_json(decision, Path(report_dir) / "gbdt_v9_surface_decision.json")
     return decision

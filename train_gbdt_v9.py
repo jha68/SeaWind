@@ -402,6 +402,192 @@ def _all_finite(value: Any) -> bool:
     return True
 
 
+def _current_training_labels(root: Path) -> pd.DataFrame:
+    path = Path(root) / "open/train/train_labels.csv"
+    try:
+        labels = pd.read_csv(path, encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
+        raise ValueError(f"invalid current training labels: {path}") from error
+    labels = labels.rename(columns={"kst_dtm": FORECAST_TIME_COLUMN})
+    required = {FORECAST_TIME_COLUMN, *TARGET_COLS}
+    if not required.issubset(labels.columns):
+        raise ValueError("current training labels lack frozen timestamp/targets")
+    labels = labels.loc[:, [FORECAST_TIME_COLUMN, *TARGET_COLS]].copy()
+    labels[FORECAST_TIME_COLUMN] = pd.to_datetime(
+        labels[FORECAST_TIME_COLUMN], errors="raise"
+    )
+    return labels
+
+
+def _oof_content_identity(frame: pd.DataFrame) -> str:
+    required = ["target", "fold_id", FORECAST_TIME_COLUMN, "actual", "prediction"]
+    if not isinstance(frame, pd.DataFrame) or not set(required).issubset(frame.columns):
+        raise ValueError("replay identity frame lacks canonical OOF content")
+    normalized = frame.loc[:, required].copy()
+    normalized[FORECAST_TIME_COLUMN] = pd.to_datetime(
+        normalized[FORECAST_TIME_COLUMN], errors="raise"
+    ).dt.strftime("%Y-%m-%dT%H:%M:%S")
+    normalized.sort_values(required[:3], kind="stable", inplace=True)
+    for column in ("actual", "prediction"):
+        normalized[column] = pd.to_numeric(normalized[column], errors="raise").astype(
+            float
+        )
+    return canonical_sha256({"rows": normalized.to_dict("records")})
+
+
+def _surface_artifact_entry(
+    directory: Path,
+    candidate_id: str,
+    target: str,
+    gate: _TrainingGate,
+    labels: pd.DataFrame,
+) -> dict[str, Any]:
+    run_id = SURFACE_RUN_IDS[candidate_id]
+    fold = next(
+        item
+        for item in rolling_fold_definitions()
+        if item.target == target and item.fold_id.endswith("-F1")
+    )
+    _reject_symlink_components(directory, "surface artifact evidence")
+    signature = _read_json(
+        directory / "artifact_signature.json", "surface artifact signature"
+    )
+    if set(signature) != SIGNATURE_FIELDS or signature.get(
+        "artifact_signature"
+    ) != _signature_hash(signature):
+        raise ValueError("surface artifact signature evidence is invalid")
+    candidate = gate.catalog.by_id(candidate_id)
+    spec = asdict(v9_lgb_spec(candidate, seed=42))
+    train_mask, valid_mask = fit_row_masks(labels, fold, target, candidate)
+    if not train_mask.any() or not valid_mask.any():
+        raise ValueError("surface artifact evidence has empty current fold rows")
+    selected_columns = [
+        str(row["feature"])
+        for row in materialize_v9_candidate_target_schema(
+            gate.final_schema, candidate_id, target
+        )
+    ]
+    target_schema = next(
+        item
+        for item in gate.final_schema["candidates"]
+        if item["candidate_id"] == candidate_id
+    )["targets"][target]
+    validation_keys = pd.DataFrame(
+        {
+            "target": target,
+            "fold_id": fold.fold_id,
+            FORECAST_TIME_COLUMN: labels.loc[
+                valid_mask, FORECAST_TIME_COLUMN
+            ].to_numpy(),
+        }
+    )
+    if (
+        signature["candidate_id"] != candidate_id
+        or signature["run_id"] != run_id
+        or signature["target"] != target
+        or signature["fold_id"] != fold.fold_id
+        or signature["contract_sha256"] != gate.contract.config_sha256
+        or signature["catalog_sha256"] != gate.catalog.config_sha256
+        or signature["source_manifest_sha256"]
+        != gate.source_manifest["config_sha256"]
+        or signature["final_candidate_schema_sha256"]
+        != gate.final_schema["config_sha256"]
+        or signature["fold_schema"] != gate.contract.fold_schema
+        or signature["fold_schema_fingerprint"] != fold_schema_fingerprint()
+        or signature["fold_definition"] != _fold_payload(fold)
+        or signature["code_hashes"] != _code_hashes()
+        or signature["software_versions"] != software_versions()
+        or signature["training_row_fingerprint"]
+        != _fingerprint_rows(labels, train_mask, target, fold.fold_id)
+        or signature["validation_key_fingerprint"]
+        != oof_key_fingerprint(validation_keys)
+        or signature["selected_columns"] != selected_columns
+        or signature["objective"] != "regression_l1"
+        or signature["seed"] != 42
+        or signature["verified_model_seed"] != 42
+        or signature["clipping_policy"] != "capacity"
+        or signature["native_feature_hash"] != feature_schema_hash(selected_columns)
+        or signature["final_feature_schema_hash"] != target_schema["schema_hash"]
+        or signature["candidate_spec"] != spec
+    ):
+        raise ValueError("surface artifact signature differs from frozen current evidence")
+    manifest = signature["artifact_contents"]
+    actual_files = {
+        path.relative_to(directory).as_posix()
+        for path in directory.rglob("*")
+        if path.is_file()
+        and path.relative_to(directory).as_posix() != "artifact_signature.json"
+    }
+    if not isinstance(manifest, Mapping) or set(manifest) != actual_files:
+        raise ValueError("surface artifact content identity set mismatch")
+    for relative, evidence in manifest.items():
+        path = directory / relative
+        if (
+            not isinstance(evidence, Mapping)
+            or evidence.get("sha256") != file_sha256(path)
+            or evidence.get("size_bytes") != path.stat().st_size
+        ):
+            raise ValueError("surface artifact content identity mismatch")
+    prediction_sha256 = manifest.get("prediction.parquet", {}).get("sha256")
+    if not isinstance(prediction_sha256, str):
+        raise ValueError("surface artifact lacks prediction content identity")
+    return {
+        "run_id": run_id,
+        "fold_id": fold.fold_id,
+        "target": target,
+        "artifact_signature": signature["artifact_signature"],
+        "prediction_sha256": prediction_sha256,
+        "validation_key_fingerprint": signature["validation_key_fingerprint"],
+        "training_row_fingerprint": signature["training_row_fingerprint"],
+        "native_feature_hash": signature["native_feature_hash"],
+    }
+
+
+def build_surface_artifact_evidence(
+    artifact_root: Path,
+    root: Path,
+    anchor_oof: pd.DataFrame,
+    anchor_config: Mapping[str, Any],
+) -> dict[str, Any]:
+    artifact_root = Path(artifact_root).absolute()
+    root = Path(root)
+    gate = _load_training_gate(root)
+    labels = _current_training_labels(root)
+    controls: dict[str, dict[str, Any]] = {}
+    for candidate_id, run_id in SURFACE_RUN_IDS.items():
+        controls[candidate_id] = {}
+        for target in TARGET_COLS:
+            fold_id = "G3-F1" if target == "kpx_group_3" else "G12-F1"
+            directory = (
+                artifact_root / f"gbdt_v9_{run_id}" / fold_id / target
+            )
+            controls[candidate_id][target] = _surface_artifact_entry(
+                directory, candidate_id, target, gate, labels
+            )
+    anchor_oof_path = (
+        root
+        / "open/lgb_spatial_l1_mixed_a225_b025_v3_models/oof_predictions.csv"
+    )
+    anchor_config_path = anchor_oof_path.with_name("candidate_config.json")
+    return {
+        "version": "gbdt_v9_surface_artifact_evidence_v1",
+        "artifact_root": str(artifact_root),
+        "controls": controls,
+        "replay_inputs": {
+            "anchor_run_id": "lgb_spatial_l1_mixed_a225_b025_v3",
+            "anchor_oof_sha256": file_sha256(anchor_oof_path),
+            "anchor_config_sha256": file_sha256(anchor_config_path),
+            "anchor_artifact_signature": anchor_config.get("artifact_signature"),
+            "anchor_f1_content_identity": _oof_content_identity(anchor_oof),
+            "replay_run_id": SURFACE_RUN_IDS["C0"],
+            "replay_artifact_signatures": {
+                target: controls["C0"][target]["artifact_signature"]
+                for target in TARGET_COLS
+            },
+        },
+    }
+
+
 def validate_surface_authorization(
     source: Mapping[str, Any] | Path,
     candidate_id: str,
@@ -428,11 +614,43 @@ def validate_surface_authorization(
         "surface_gate",
         "contract_sha256",
         "replay",
+        "artifact_evidence",
         "config_sha256",
     }
     if set(decision) != expected_fields:
-        raise ValueError("surface authorization field set is incomplete or unexpected")
+        raise ValueError(
+            "surface authorization artifact evidence field set is incomplete or unexpected"
+        )
     gate = _load_training_gate(Path(root))
+    artifact_evidence = decision["artifact_evidence"]
+    if (
+        not isinstance(artifact_evidence, Mapping)
+        or artifact_evidence.get("version")
+        != "gbdt_v9_surface_artifact_evidence_v1"
+        or not isinstance(artifact_evidence.get("artifact_root"), str)
+    ):
+        raise ValueError("surface artifact evidence is missing or malformed")
+    anchor_oof_path = (
+        Path(root)
+        / "open/lgb_spatial_l1_mixed_a225_b025_v3_models/oof_predictions.csv"
+    )
+    anchor_config_path = anchor_oof_path.with_name("candidate_config.json")
+    try:
+        anchor_oof = pd.read_csv(anchor_oof_path, encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
+        raise ValueError("surface replay anchor evidence is unreadable") from error
+    anchor_oof = anchor_oof.loc[
+        anchor_oof["fold_id"].astype(str).str.endswith("-F1")
+    ].copy()
+    anchor_config = _read_json(anchor_config_path, "surface replay anchor config")
+    rebuilt_evidence = build_surface_artifact_evidence(
+        Path(artifact_evidence["artifact_root"]),
+        Path(root),
+        anchor_oof,
+        anchor_config,
+    )
+    if dict(artifact_evidence) != rebuilt_evidence:
+        raise ValueError("surface artifact/replay input evidence identity mismatch")
     if (
         decision["version"] != "gbdt_v9_surface_decision_v1"
         or decision["fold_schema"] != gate.contract.fold_schema
@@ -730,7 +948,8 @@ def _artifact_contents(
     files = sorted(
         path
         for path in staging.rglob("*")
-        if path.is_file() and path.name != "artifact_signature.json"
+        if path.is_file()
+        and path.relative_to(staging).as_posix() != "artifact_signature.json"
     )
     relative = [path.relative_to(staging).as_posix() for path in files]
     required = {"prediction.parquet", "metrics.json", "feature_schema.csv"}
@@ -775,6 +994,13 @@ def _artifact_dir(output_root: Path, run_id: str, fold_id: str, target: str) -> 
     return Path(output_root) / f"gbdt_v9_{run_id}" / fold_id / target
 
 
+def _reject_symlink_components(path: Path, label: str) -> None:
+    absolute = Path(path).absolute()
+    for component in (absolute, *absolute.parents):
+        if component.is_symlink():
+            raise ValueError(f"{label} contains a symbolic-link path component")
+
+
 def train_v9_fold(
     candidate: V9Candidate | Mapping[str, Any] | str,
     target: str,
@@ -784,6 +1010,7 @@ def train_v9_fold(
     *,
     root: Path = Path("."),
     seed: int = 42,
+    surface_decision: Mapping[str, Any] | Path | None = None,
     fit_model_fn: Callable[..., Any] | None = None,
     fit_weights_fn: Callable[..., tuple[np.ndarray, np.ndarray, float]] = fit_fold_weights,
     model_saver_fn: Callable[[Any, Path], None] = _default_model_saver,
@@ -794,10 +1021,19 @@ def train_v9_fold(
     partition = frozen_fold.fold_id.rsplit("-", 1)[-1]
     if partition not in FOLD_PARTITIONS:
         raise ValueError("fold ID must end in F1, F2, or F3")
+    if partition != "F1":
+        if surface_decision is None:
+            raise PermissionError(
+                "non-F1 fold training requires a frozen surface authorization"
+            )
+        validate_surface_authorization(
+            surface_decision, frozen_candidate.candidate_id, root=Path(root)
+        )
     schema = _validate_bundle_schema(bundle, frozen_candidate, target, gate)
     destination = _artifact_dir(
         output_root, frozen_candidate.run_id, frozen_fold.fold_id, target
     )
+    _reject_symlink_components(destination, "V9 artifact destination")
     if destination.exists():
         raise FileExistsError(f"V9 fold artifact already exists: {destination}")
 
@@ -938,6 +1174,8 @@ def train_v9_fold(
         model_dir = staging / "model"
         model_dir.mkdir()
         model_saver_fn(model, model_dir / "model.txt")
+        if any(path.is_symlink() for path in staging.rglob("*")):
+            raise ValueError("staged V9 artifact contains a symbolic link")
         signature["artifact_contents"] = _artifact_contents(
             staging, prediction_frame, metrics, schema_frame
         )
@@ -1041,6 +1279,7 @@ def train_v9_candidate(
             artifact_root,
             root=root,
             seed=seed,
+            surface_decision=surface_decision,
             fit_model_fn=fit_model_fn,
             fit_weights_fn=fit_weights_fn,
             model_saver_fn=model_saver_fn,

@@ -91,3 +91,25 @@ LD_LIBRARY_PATH=/config/workspace/.tools/seawind-lgbm/lib .venv/bin/pytest tests
 Result: `117 passed in 66.73s`.
 
 Final verification: `py_compile` passed for both V9 modules and tests, and `git diff --check` passed. No real LightGBM training, later candidate, final refit, or unrelated artifact mutation was performed.
+
+## Second review hardening follow-up
+
+- Moved non-F1 authorization enforcement to the public `train_v9_fold` boundary and threaded the decision through candidate, selected-surface, and CLI calls. Direct F2/F3 calls cannot reach schema checks, masks, or fitting without validation.
+- Bound selectable decisions to exact current F1 C0/C1 artifact signatures and prediction-content identities plus the fixed incumbent/C0 replay input identities. Authorization rebuilds those references from current files, configs, labels, code, and runtime before accepting a decision; synthetic self-consistent maps without those references fail closed.
+- Fixed manifest exclusion to omit only the root-relative `artifact_signature.json`, so a nested file with that basename is an unexpected signed artifact.
+- Recompute exact current code hashes, nonempty exact software versions, and the training-row fingerprint from current frozen labels/fold/surface. Task 4 artifacts also require the frozen objective, verified seed 42, capacity clip, feature hashes, config references, and exact validation keys.
+- Reject symbolic-link components at artifact destination/source boundaries and symbolic links created during staging.
+
+### Second follow-up TDD evidence
+
+Initial focused RED: `3 failed, 39 passed in 53.06s`. The evidence mutation loop was then split into independent cases as requested.
+
+Independent RED: `7 failed in 16.35s`, covering direct F2 fold training, arbitrary rehashed code hashes, empty software versions, forged training-row fingerprint, nested signature basename, symlinked artifact target, and synthetic authorization without F1 references.
+
+Targeted GREEN: `7 passed in 12.98s`.
+
+Final focused GREEN: `47 passed in 60.23s`.
+
+Final inherited GREEN: `124 passed in 74.82s` using the Task 4 plus inherited V3/V7 command above.
+
+Fresh `py_compile` and `git diff --check` passed. No Task 5 candidate, real training, final refit, or unrelated report artifact was touched.

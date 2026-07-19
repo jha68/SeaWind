@@ -115,9 +115,27 @@ def _fold() -> FoldDefinition:
     )
 
 
+def _fold_f2() -> FoldDefinition:
+    return next(
+        fold
+        for fold in rolling_fold_definitions()
+        if fold.fold_id == "G12-F2" and fold.target == "kpx_group_1"
+    )
+
+
 def _candidate(candidate_id: str):
     contract = load_v9_contract(CONTRACT_PATH)
     return load_v9_catalog(CATALOG_PATH, contract).by_id(candidate_id)
+
+
+def _write_test_training_root(root: Path, bundle: FeatureBundle) -> None:
+    _copy_gate_configs(root)
+    train_dir = root / "open/train"
+    train_dir.mkdir(parents=True)
+    labels = bundle.base.train_df.rename(
+        columns={"forecast_kst_dtm": "kst_dtm"}
+    )
+    labels.to_csv(train_dir / "train_labels.csv", index=False)
 
 
 def test_v9_c0_and_c1_specs_inherit_the_exact_frozen_lgb_contract() -> None:
@@ -175,6 +193,30 @@ def test_train_fold_rejects_forged_dates_for_a_real_fold_id_before_fit(
     assert list(tmp_path.iterdir()) == []
 
 
+def test_direct_train_fold_requires_surface_authorization_for_f2(
+    tmp_path: Path,
+) -> None:
+    called = False
+
+    def fit_model(**_kwargs: Any) -> _FakeModel:
+        nonlocal called
+        called = True
+        return _FakeModel()
+
+    with pytest.raises(PermissionError, match="surface authorization"):
+        train_v9_fold(
+            _candidate("C0"),
+            "kpx_group_1",
+            _fold_f2(),
+            _tiny_c0_bundle(),
+            tmp_path,
+            root=ROOT,
+            fit_model_fn=fit_model,
+        )
+    assert called is False
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_v3_fold_weights_are_fit_from_outer_training_labels_and_mean_one() -> None:
     fit, valid, normalization = fit_fold_weights(
         np.array([1_000.0, 5_000.0]),
@@ -192,6 +234,8 @@ def test_train_fold_writes_exact_partition_artifacts_and_signature(
     tmp_path: Path,
 ) -> None:
     bundle = _tiny_c0_bundle("C1")
+    test_root = tmp_path / "root"
+    _write_test_training_root(test_root, bundle)
     seen: dict[str, Any] = {}
 
     def fit_weights(
@@ -219,7 +263,7 @@ def test_train_fold_writes_exact_partition_artifacts_and_signature(
         _fold(),
         bundle,
         tmp_path,
-        root=ROOT,
+        root=test_root,
         fit_model_fn=fit_model,
         fit_weights_fn=fit_weights,
         model_saver_fn=save_model,
@@ -326,7 +370,7 @@ def test_train_fold_writes_exact_partition_artifacts_and_signature(
         "C1",
         "kpx_group_1",
         "F1",
-        root=ROOT,
+        root=test_root,
         expected_keys=expected_keys,
     )
     pd.testing.assert_frame_equal(loaded.reset_index(drop=True), prediction)
@@ -338,7 +382,7 @@ def test_train_fold_writes_exact_partition_artifacts_and_signature(
             "C1",
             "kpx_group_1",
             "F1",
-            root=ROOT,
+            root=test_root,
             expected_keys=wrong_keys,
         )
     signature_path = expected_dir / "artifact_signature.json"
@@ -352,7 +396,7 @@ def test_train_fold_writes_exact_partition_artifacts_and_signature(
             "C1",
             "kpx_group_1",
             "F1",
-            root=ROOT,
+            root=test_root,
             expected_keys=expected_keys,
         )
     for field, value in (
@@ -371,13 +415,16 @@ def test_train_fold_writes_exact_partition_artifacts_and_signature(
         mutated[field] = value
         mutated["artifact_signature"] = evaluator._signature_hash(mutated)
         signature_path.write_text(json.dumps(mutated), encoding="utf-8")
-        with pytest.raises(ValueError, match="contract|fingerprint|validation|signature"):
+        with pytest.raises(
+            ValueError,
+            match="contract|fingerprint|validation|signature",
+        ):
             evaluator.load_v9_fold_artifact(
                 tmp_path,
                 "C1",
                 "kpx_group_1",
                 "F1",
-                root=ROOT,
+                root=test_root,
                 expected_keys=expected_keys,
             )
     signature_path.write_text(json.dumps(original_signature), encoding="utf-8")
@@ -396,7 +443,7 @@ def test_train_fold_writes_exact_partition_artifacts_and_signature(
                 "C1",
                 "kpx_group_1",
                 "F1",
-                root=ROOT,
+                root=test_root,
                 expected_keys=expected_keys,
             )
         path.write_bytes(original)
@@ -408,7 +455,117 @@ def test_train_fold_writes_exact_partition_artifacts_and_signature(
             "C1",
             "kpx_group_1",
             "F1",
-            root=ROOT,
+            root=test_root,
+            expected_keys=expected_keys,
+        )
+
+
+@pytest.fixture(scope="module")
+def _artifact_template(tmp_path_factory):
+    output_root = tmp_path_factory.mktemp("v9_artifact_template")
+    bundle = _tiny_c0_bundle("C1")
+    test_root = output_root / "root"
+    _write_test_training_root(test_root, bundle)
+    artifact_root = output_root / "artifacts"
+    train_v9_fold(
+        _candidate("C1"),
+        "kpx_group_1",
+        _fold(),
+        bundle,
+        artifact_root,
+        root=test_root,
+        fit_model_fn=lambda **_kwargs: _FakeModel(),
+        model_saver_fn=lambda _model, path: path.write_text(
+            "fake model\n", encoding="utf-8"
+        ),
+    )
+    return artifact_root, test_root
+
+
+@pytest.fixture
+def _artifact_copy(_artifact_template, tmp_path: Path):
+    template, test_root = _artifact_template
+    artifact_root = tmp_path / "artifacts"
+    shutil.copytree(template, artifact_root)
+    directory = (
+        artifact_root
+        / "gbdt_v9_v9_lgb_official_only_control/G12-F1/kpx_group_1"
+    )
+    prediction = pd.read_parquet(directory / "prediction.parquet")
+    expected_keys = prediction.loc[
+        :, ["target", "fold_id", "forecast_kst_dtm"]
+    ]
+    return artifact_root, directory, test_root, expected_keys
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["code_hashes", "software_versions", "training_row_fingerprint"],
+)
+def test_reader_rejects_rehashed_arbitrary_frozen_evidence(
+    _artifact_copy, field: str
+) -> None:
+    import evaluate_gbdt_v9 as evaluator
+
+    artifact_root, directory, test_root, expected_keys = _artifact_copy
+    signature_path = directory / "artifact_signature.json"
+    signature = json.loads(signature_path.read_text(encoding="utf-8"))
+    if field == "code_hashes":
+        signature[field] = {key: "0" * 64 for key in signature[field]}
+    elif field == "software_versions":
+        signature[field] = {}
+    else:
+        signature[field] = "0" * 64
+    signature["artifact_signature"] = evaluator._signature_hash(signature)
+    signature_path.write_text(json.dumps(signature), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="code|software|training|fingerprint"):
+        evaluator.load_v9_fold_artifact(
+            artifact_root,
+            "C1",
+            "kpx_group_1",
+            "F1",
+            root=test_root,
+            expected_keys=expected_keys,
+        )
+
+
+def test_reader_does_not_exclude_nested_artifact_signature_basename(
+    _artifact_copy,
+) -> None:
+    import evaluate_gbdt_v9 as evaluator
+
+    artifact_root, directory, test_root, expected_keys = _artifact_copy
+    (directory / "model/artifact_signature.json").write_text(
+        "unexpected nested signature\n", encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="artifact set|content manifest"):
+        evaluator.load_v9_fold_artifact(
+            artifact_root,
+            "C1",
+            "kpx_group_1",
+            "F1",
+            root=test_root,
+            expected_keys=expected_keys,
+        )
+
+
+def test_reader_rejects_symbolic_link_artifact_directory(_artifact_copy) -> None:
+    import evaluate_gbdt_v9 as evaluator
+
+    artifact_root, directory, test_root, expected_keys = _artifact_copy
+    real_directory = directory.with_name("kpx_group_1_real")
+    directory.rename(real_directory)
+    directory.symlink_to(real_directory, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="symbolic|symlink"):
+        evaluator.load_v9_fold_artifact(
+            artifact_root,
+            "C1",
+            "kpx_group_1",
+            "F1",
+            root=test_root,
             expected_keys=expected_keys,
         )
 

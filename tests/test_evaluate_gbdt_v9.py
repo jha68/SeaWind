@@ -298,6 +298,17 @@ def _authorized_surface_decision() -> dict[str, object]:
     return decision
 
 
+def test_surface_authorization_rejects_synthetic_decision_without_f1_artifact_refs(
+    tmp_path: Path,
+) -> None:
+    decision = _authorized_surface_decision()
+
+    with patch("evaluate_gbdt_v9.train_v9_candidate") as trainer:
+        with pytest.raises((ValueError, PermissionError), match="artifact|evidence"):
+            train_selected_surface_control(decision, ["F2"], ROOT, tmp_path)
+        trainer.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "mutator",
     [
