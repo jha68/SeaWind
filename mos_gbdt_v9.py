@@ -1474,6 +1474,8 @@ def run_c6_pipeline(
     surface_decision: Path,
     seed: int = 42,
 ) -> dict[str, Any]:
+    if type(seed) is not int or seed != 42:
+        raise ValueError("signed V9 C6 pipeline seed must equal frozen value 42")
     import train_gbdt_v9 as trainer
     from analyze_gbdt_monthly_residual_diagnostics_v4 import _load_scada_hourly_wind
     from features_gbdt_v2 import build_feature_bundle

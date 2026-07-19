@@ -767,3 +767,47 @@ def test_mos_cli_dispatches_the_signed_c6_pipeline(
     assert called["forward_selection"] == tmp_path / "selection.json"
     assert called["surface_decision"] == tmp_path / "surface.json"
     assert json.loads(capsys.readouterr().out)["candidate_id"] == "C6"
+
+
+def test_c6_pipeline_rejects_noncanonical_seed_before_any_state_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    artifact_root = tmp_path / "artifacts"
+    output_root = tmp_path / "mos"
+    ledger = output_root / "fit_ledger.json"
+    artifact = artifact_root / "existing-model.txt"
+    ledger.parent.mkdir(parents=True)
+    artifact.parent.mkdir(parents=True)
+    ledger.write_text("reserved_fits=0\n", encoding="utf-8")
+    artifact.write_text("existing artifact\n", encoding="utf-8")
+    before = {
+        path.relative_to(tmp_path).as_posix(): path.read_bytes()
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    }
+
+    def authorization_would_begin_mutation(*_args: object, **_kwargs: object) -> None:
+        ledger.write_text("reserved_fits=4\n", encoding="utf-8")
+        artifact.write_text("changed artifact\n", encoding="utf-8")
+        raise AssertionError("authorization was reached before seed validation")
+
+    monkeypatch.setattr(
+        trainer, "authorize_c6", authorization_would_begin_mutation
+    )
+
+    with pytest.raises(ValueError, match="seed.*42|42.*seed"):
+        mos.run_c6_pipeline(
+            root=ROOT,
+            artifact_root=artifact_root,
+            output_root=output_root,
+            forward_selection=tmp_path / "selection.json",
+            surface_decision=tmp_path / "surface.json",
+            seed=7,
+        )
+
+    after = {
+        path.relative_to(tmp_path).as_posix(): path.read_bytes()
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    }
+    assert after == before
