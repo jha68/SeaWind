@@ -156,3 +156,50 @@ authorize a frozen deployment detector under the precommitted contract.
 The common-condition and availability files contain explicit `NOT_RUN` rows,
 not fabricated evidence. No `_submit.csv` or sample-submission-shaped file was
 created.
+
+---
+
+# V9 Task 5 — Cumulative source selection
+
+This section supersedes the stale V8 material above for the current task.
+
+## Implemented
+
+- Added canonical-key/actual-parity pooled official deltas that concatenate row
+  partitions and recompute the nonlinear FiCR metric instead of averaging fold
+  deltas.
+- Added actual-weighted FiCR class migration with a settlement numerator that
+  reconciles to the pooled FiCR delta.
+- Added frozen forward selection: F2 reads F1 only; F3 admits exactly the one
+  F2-authorized lineage and reads pooled F1+F2 only. Ranking is total score,
+  FiCR, worst target, lower feature count, then catalog order.
+- Added fail-closed partition loading that checks `StageAccess` before invoking
+  Parquet I/O.
+- Added the standalone F2/F3 gate with the frozen total-or-FiCR materiality
+  condition and mandatory fold, target, FiCR, and volume guards.
+- Extended direct training from C0/C1 to C2-C5 while retaining the independently
+  validated C0/C1 training-surface authorization. C1 fit-row eligibility is
+  applied to source candidates only when the frozen surface decision selects C1.
+- Added pooled descriptive outputs for FiCR migration, error direction × CF
+  bucket, frozen hard cohorts, upper-tail frequency, volume, and external
+  availability by target × fold × month.
+
+## TDD evidence
+
+Initial RED checkpoints failed on missing `pooled_official_delta`,
+`ficr_migration`, forward-selection/gate functions, `train_v9_stage`, and
+`standalone_diagnostics`. The completed focused suites passed:
+
+```text
+tests/test_train_gbdt_v9.py: 23 passed in 59.02s
+tests/test_evaluate_gbdt_v9.py: 35 passed in 3.33s
+```
+
+Inherited Task 1-5 verification:
+
+```text
+163 passed in 87.45s
+```
+
+No real forecast fitting, MOS fitting, final refit, or submission output was
+performed in Task 5.
