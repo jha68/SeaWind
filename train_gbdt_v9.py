@@ -5,12 +5,13 @@ import json
 import os
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+import lightgbm as lgb
 
 from features_gbdt_v2 import (
     CAPACITY_KWH,
@@ -42,11 +43,11 @@ from train_gbdt_candidates_v2 import (
     best_iteration,
     clip_kwh,
     coerce_numeric_frame,
+    target_hyperparams,
 )
 from train_gbdt_weight_sweep_v3 import (
     WeightSweepSpec,
     fit_fold_weights,
-    fit_weighted_model,
 )
 from validation_gbdt_v3 import (
     FoldDefinition,
@@ -64,6 +65,45 @@ TASK4_CANDIDATES = {
     "C1": "v9_lgb_official_only_control",
 }
 FOLD_PARTITIONS = ("F1", "F2", "F3")
+SURFACE_RUN_IDS = TASK4_CANDIDATES
+V9_REPLAY_LIMITS = {
+    "correlation_min": 0.999,
+    "score_abs_delta_max": 0.0005,
+    "mean_absolute_delta_capacity_max": 0.001,
+    "p99_absolute_delta_capacity_max": 0.005,
+    "max_absolute_delta_capacity_max": 0.02,
+    "volume_abs_shift_max": 0.005,
+}
+
+SIGNATURE_FIELDS = frozenset(
+    {
+        "artifact_signature",
+        "candidate_id",
+        "run_id",
+        "fold_id",
+        "target",
+        "contract_sha256",
+        "catalog_sha256",
+        "fold_schema",
+        "fold_schema_fingerprint",
+        "fold_definition",
+        "source_manifest_sha256",
+        "final_candidate_schema_sha256",
+        "code_hashes",
+        "software_versions",
+        "training_row_fingerprint",
+        "validation_key_fingerprint",
+        "selected_columns",
+        "objective",
+        "seed",
+        "verified_model_seed",
+        "clipping_policy",
+        "native_feature_hash",
+        "final_feature_schema_hash",
+        "candidate_spec",
+        "artifact_contents",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -151,6 +191,111 @@ def v9_lgb_spec(
     )
 
 
+def _fold_payload(fold: FoldDefinition) -> dict[str, str]:
+    return {
+        key: value.isoformat() if isinstance(value, pd.Timestamp) else str(value)
+        for key, value in asdict(fold).items()
+    }
+
+
+def resolve_frozen_fold(fold: FoldDefinition, target: str) -> FoldDefinition:
+    """Resolve and compare the complete frozen definition before any data use."""
+    if not isinstance(fold, FoldDefinition) or fold.target != target:
+        raise ValueError("training requires an explicit matching frozen fold definition")
+    matches = [
+        expected
+        for expected in rolling_fold_definitions()
+        if expected.fold_id == fold.fold_id and expected.target == target
+    ]
+    if len(matches) != 1 or fold != matches[0]:
+        raise ValueError("provided fold differs from the complete frozen fold definition")
+    return matches[0]
+
+
+def make_v9_lgb_model(
+    spec: V9LGBSpec,
+    target: str,
+    n_estimators: int,
+    early_stopping: bool,
+) -> lgb.LGBMRegressor:
+    """Construct V9 LightGBM locally so its frozen seed is actually applied."""
+    del early_stopping  # callbacks are applied by fit_v9_weighted_model
+    if not isinstance(spec, V9LGBSpec) or spec.family != "lightgbm":
+        raise ValueError("V9 model construction requires a V9 LightGBM spec")
+    params = target_hyperparams(target, spec.family, spec.regularization_profile)
+    return lgb.LGBMRegressor(
+        objective=spec.objective,
+        metric="mae",
+        boosting_type="gbdt",
+        n_estimators=n_estimators,
+        learning_rate=spec.learning_rate,
+        max_depth=-1,
+        subsample=0.9,
+        subsample_freq=1,
+        reg_alpha=0.05,
+        random_state=spec.seed,
+        n_jobs=-1,
+        force_col_wise=True,
+        verbosity=-1,
+        **params,
+    )
+
+
+def fit_v9_weighted_model(
+    spec: V9LGBSpec,
+    target: str,
+    x_fit: pd.DataFrame,
+    y_fit: pd.Series,
+    x_valid: pd.DataFrame | None,
+    y_valid: pd.Series | None,
+    n_estimators: int,
+    early_stopping: bool,
+    sample_weight_fit: np.ndarray | None = None,
+    sample_weight_valid: np.ndarray | None = None,
+) -> lgb.LGBMRegressor:
+    model = make_v9_lgb_model(spec, target, n_estimators, early_stopping)
+    callbacks = []
+    eval_set = None
+    if early_stopping and x_valid is not None and y_valid is not None:
+        callbacks = [lgb.early_stopping(80, verbose=False)]
+        eval_set = [(x_valid, y_valid)]
+    eval_sample_weight = (
+        [sample_weight_valid]
+        if eval_set is not None and sample_weight_valid is not None
+        else None
+    )
+    model.fit(
+        x_fit,
+        y_fit,
+        sample_weight=sample_weight_fit,
+        eval_set=eval_set,
+        eval_sample_weight=eval_sample_weight,
+        eval_metric="mae",
+        callbacks=callbacks,
+    )
+    return model
+
+
+def _verified_model_seed(model: Any, expected: int) -> int:
+    evidence: list[int] = []
+    get_params = getattr(model, "get_params", None)
+    if callable(get_params):
+        value = get_params().get("random_state")
+        if type(value) is int:
+            evidence.append(value)
+    booster_params = getattr(getattr(model, "booster_", None), "params", None)
+    if isinstance(booster_params, Mapping):
+        for field in ("random_state", "seed"):
+            if field in booster_params:
+                try:
+                    evidence.append(int(booster_params[field]))
+                except (TypeError, ValueError) as error:
+                    raise ValueError("trained LightGBM seed evidence is malformed") from error
+    if not evidence or any(value != expected for value in evidence):
+        raise ValueError("trained LightGBM seed differs from the requested V9 seed")
+    return expected
+
+
 def fit_row_masks(
     labels: pd.DataFrame,
     fold: FoldDefinition,
@@ -233,6 +378,247 @@ def _validate_candidate(
     if frozen.run_id != run_id or TASK4_CANDIDATES.get(candidate_id) != run_id:
         raise ValueError("C0/C1 candidate differs from the frozen catalog")
     return frozen
+
+
+def _surface_payload(source: Mapping[str, Any] | Path) -> dict[str, Any]:
+    if isinstance(source, (str, Path)):
+        payload = _read_json(Path(source), "surface authorization")
+    elif isinstance(source, Mapping):
+        payload = dict(source)
+    else:
+        raise TypeError("surface authorization must be a mapping or JSON path")
+    if payload.get("config_sha256") != canonical_sha256(payload):
+        raise ValueError("surface authorization canonical hash mismatch")
+    return payload
+
+
+def _all_finite(value: Any) -> bool:
+    if isinstance(value, Mapping):
+        return all(_all_finite(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return all(_all_finite(item) for item in value)
+    if isinstance(value, (float, np.floating)):
+        return bool(np.isfinite(value))
+    return True
+
+
+def validate_surface_authorization(
+    source: Mapping[str, Any] | Path,
+    candidate_id: str,
+    *,
+    root: Path = Path("."),
+) -> dict[str, Any]:
+    """Validate the complete frozen F1 selection and replay authorization."""
+    decision = _surface_payload(source)
+    if decision.get("status") == "CLOSED_NATIVE_REPLAY_FAILED":
+        raise PermissionError("native replay failure seals later surface authorization")
+    expected_fields = {
+        "version",
+        "fold_schema",
+        "status",
+        "selected_candidate_id",
+        "selected_run_id",
+        "selection_partition",
+        "metric_combination",
+        "metrics",
+        "deltas",
+        "target_deltas",
+        "prediction_volume_ratio",
+        "gates",
+        "surface_gate",
+        "contract_sha256",
+        "replay",
+        "config_sha256",
+    }
+    if set(decision) != expected_fields:
+        raise ValueError("surface authorization field set is incomplete or unexpected")
+    gate = _load_training_gate(Path(root))
+    if (
+        decision["version"] != "gbdt_v9_surface_decision_v1"
+        or decision["fold_schema"] != gate.contract.fold_schema
+        or decision["contract_sha256"] != gate.contract.config_sha256
+    ):
+        raise ValueError("surface authorization contract identity mismatch")
+    selected = decision["selected_candidate_id"]
+    run_id = decision["selected_run_id"]
+    if selected not in SURFACE_RUN_IDS or run_id != SURFACE_RUN_IDS[selected]:
+        raise ValueError("surface authorization selects an invalid frozen identity")
+    if selected != candidate_id:
+        raise PermissionError("surface authorization does not select this candidate")
+    gates = decision["gates"]
+    expected_gates = {
+        "official_total",
+        "ficr",
+        "one_minus_nmae",
+        "worst_target",
+        "volume",
+    }
+    if (
+        decision["selection_partition"] != "F1"
+        or decision["metric_combination"] != "POOLED_CANONICAL_ROWS"
+        or not isinstance(gates, Mapping)
+        or set(gates) != expected_gates
+        or any(type(value) is not bool for value in gates.values())
+        or dict(decision["surface_gate"]) != dict(gate.contract.surface_gate)
+    ):
+        raise ValueError("surface authorization has invalid F1 gate evidence")
+    expected_selected = "C1" if all(gates.values()) else "C0"
+    expected_status = (
+        "SELECT_C1_TRAINING_SURFACE"
+        if expected_selected == "C1"
+        else "RETAIN_C0_TRAINING_SURFACE"
+    )
+    if selected != expected_selected or decision["status"] != expected_status:
+        raise ValueError("surface authorization status conflicts with its gate result")
+    if not _all_finite(
+        {
+            "metrics": decision["metrics"],
+            "deltas": decision["deltas"],
+            "target_deltas": decision["target_deltas"],
+            "prediction_volume_ratio": decision["prediction_volume_ratio"],
+        }
+    ):
+        raise ValueError("surface authorization contains non-finite metrics")
+    metrics = decision["metrics"]
+    deltas = decision["deltas"]
+    target_deltas = decision["target_deltas"]
+    metric_fields = {
+        "official_eval_rows",
+        "official_nmae",
+        "official_one_minus_nmae",
+        "official_ficr",
+        "official_score",
+    }
+    if (
+        not isinstance(metrics, Mapping)
+        or set(metrics) != {"C0", "C1"}
+        or any(
+            not isinstance(value, Mapping) or set(value) != metric_fields
+            for value in metrics.values()
+        )
+        or not isinstance(deltas, Mapping)
+        or set(deltas) != {"official_total", "ficr", "one_minus_nmae"}
+        or not isinstance(target_deltas, Mapping)
+        or set(target_deltas) != set(TARGET_COLS)
+        or type(decision["prediction_volume_ratio"]) not in {int, float}
+    ):
+        raise ValueError("surface authorization metric field set is invalid")
+    derived_deltas = {
+        "official_total": float(
+            metrics["C1"]["official_score"] - metrics["C0"]["official_score"]
+        ),
+        "ficr": float(
+            metrics["C1"]["official_ficr"] - metrics["C0"]["official_ficr"]
+        ),
+        "one_minus_nmae": float(
+            metrics["C1"]["official_one_minus_nmae"]
+            - metrics["C0"]["official_one_minus_nmae"]
+        ),
+    }
+    if dict(deltas) != derived_deltas:
+        raise ValueError("surface authorization deltas conflict with pooled metrics")
+    surface_gate = gate.contract.surface_gate
+    recomputed_gates = {
+        "official_total": bool(deltas["official_total"] >= surface_gate["total_min"]),
+        "ficr": bool(deltas["ficr"] >= surface_gate["ficr_min"]),
+        "one_minus_nmae": bool(
+            deltas["one_minus_nmae"] >= surface_gate["one_minus_nmae_min"]
+        ),
+        "worst_target": bool(
+            min(target_deltas.values()) >= surface_gate["worst_target_min"]
+        ),
+        "volume": bool(
+            abs(float(decision["prediction_volume_ratio"]) - 1.0)
+            <= surface_gate["volume_abs_max"]
+        ),
+    }
+    if dict(gates) != recomputed_gates:
+        raise ValueError("surface authorization gates conflict with frozen thresholds")
+    replay = decision["replay"]
+    replay_gates = replay.get("gates") if isinstance(replay, Mapping) else None
+    expected_replay_gates = {
+        "correlation",
+        "score_abs_delta",
+        "mean_absolute_delta_capacity",
+        "p99_absolute_delta_capacity",
+        "max_absolute_delta_capacity",
+        "volume_abs_shift",
+    }
+    if (
+        not isinstance(replay, Mapping)
+        or set(replay)
+        != {
+            "version",
+            "status",
+            "compatibility_status",
+            "classification",
+            "exact_deterministic_status",
+            "exact_thresholds",
+            "closure_state",
+            "failure_reason",
+            "metrics",
+            "gates",
+            "compatibility_limits",
+            "config_sha256",
+        }
+        or replay.get("version") != "gbdt_v9_replay_parity_v1"
+        or replay.get("status") != "PASS"
+        or replay.get("compatibility_status") != "PASS"
+        or replay.get("closure_state") is not None
+        or replay.get("failure_reason") is not None
+        or replay.get("compatibility_limits") != V9_REPLAY_LIMITS
+        or not isinstance(replay_gates, Mapping)
+        or set(replay_gates) != expected_replay_gates
+        or any(type(value) is not bool or not value for value in replay_gates.values())
+    ):
+        raise PermissionError("surface authorization lacks passing native replay evidence")
+    replay_metrics = replay.get("metrics")
+    if (
+        not isinstance(replay_metrics, Mapping)
+        or set(replay_metrics)
+        != {
+            "correlation",
+            "score_abs_delta",
+            "mean_absolute_delta_capacity",
+            "p99_absolute_delta_capacity",
+            "max_absolute_delta_capacity",
+            "volume_abs_shift",
+            "max_absolute_delta_kwh",
+        }
+        or not _all_finite(replay_metrics)
+    ):
+        raise PermissionError("surface replay metric evidence is invalid")
+    recomputed_replay_gates = {
+        "correlation": bool(
+            replay_metrics["correlation"] >= V9_REPLAY_LIMITS["correlation_min"]
+        ),
+        "score_abs_delta": bool(
+            replay_metrics["score_abs_delta"]
+            <= V9_REPLAY_LIMITS["score_abs_delta_max"]
+        ),
+        "mean_absolute_delta_capacity": bool(
+            replay_metrics["mean_absolute_delta_capacity"]
+            <= V9_REPLAY_LIMITS["mean_absolute_delta_capacity_max"]
+        ),
+        "p99_absolute_delta_capacity": bool(
+            replay_metrics["p99_absolute_delta_capacity"]
+            <= V9_REPLAY_LIMITS["p99_absolute_delta_capacity_max"]
+        ),
+        "max_absolute_delta_capacity": bool(
+            replay_metrics["max_absolute_delta_capacity"]
+            <= V9_REPLAY_LIMITS["max_absolute_delta_capacity_max"]
+        ),
+        "volume_abs_shift": bool(
+            replay_metrics["volume_abs_shift"]
+            <= V9_REPLAY_LIMITS["volume_abs_shift_max"]
+        ),
+    }
+    if dict(replay_gates) != recomputed_replay_gates:
+        raise PermissionError("surface replay gates conflict with frozen thresholds")
+    replay_hash = replay.get("config_sha256")
+    if replay_hash != canonical_sha256(replay):
+        raise ValueError("surface replay evidence canonical hash mismatch")
+    return decision
 
 
 def _validate_bundle_schema(
@@ -335,6 +721,48 @@ def _signature_hash(payload: Mapping[str, Any]) -> str:
     return canonical_sha256(canonical)
 
 
+def _artifact_contents(
+    staging: Path,
+    prediction: pd.DataFrame,
+    metrics: Mapping[str, Any],
+    schema: pd.DataFrame,
+) -> dict[str, dict[str, Any]]:
+    files = sorted(
+        path
+        for path in staging.rglob("*")
+        if path.is_file() and path.name != "artifact_signature.json"
+    )
+    relative = [path.relative_to(staging).as_posix() for path in files]
+    required = {"prediction.parquet", "metrics.json", "feature_schema.csv"}
+    model_files = [item for item in relative if item.startswith("model/")]
+    if not required.issubset(relative) or not model_files:
+        raise ValueError("staged V9 artifact content set is incomplete")
+    if any(item not in required and not item.startswith("model/") for item in relative):
+        raise ValueError("staged V9 artifact content set contains an unexpected file")
+    contents: dict[str, dict[str, Any]] = {}
+    for path, name in zip(files, relative, strict=True):
+        contents[name] = {
+            "sha256": file_sha256(path),
+            "size_bytes": path.stat().st_size,
+        }
+    contents["prediction.parquet"].update(
+        {
+            "row_count": len(prediction),
+            "columns": list(map(str, prediction.columns)),
+            "dtypes": prediction.dtypes.astype(str).tolist(),
+        }
+    )
+    contents["metrics.json"].update({"json_keys": sorted(map(str, metrics))})
+    contents["feature_schema.csv"].update(
+        {
+            "row_count": len(schema),
+            "columns": list(map(str, schema.columns)),
+            "dtypes": schema.dtypes.astype(str).tolist(),
+        }
+    )
+    return contents
+
+
 def _default_model_saver(model: Any, path: Path) -> None:
     booster = getattr(model, "booster_", None)
     if booster is None or not callable(getattr(booster, "save_model", None)):
@@ -355,20 +783,20 @@ def train_v9_fold(
     output_root: Path,
     *,
     root: Path = Path("."),
-    fit_model_fn: Callable[..., Any] = fit_weighted_model,
+    seed: int = 42,
+    fit_model_fn: Callable[..., Any] | None = None,
     fit_weights_fn: Callable[..., tuple[np.ndarray, np.ndarray, float]] = fit_fold_weights,
     model_saver_fn: Callable[[Any, Path], None] = _default_model_saver,
 ) -> FoldArtifact:
+    frozen_fold = resolve_frozen_fold(fold, target)
     gate = _load_training_gate(Path(root))
     frozen_candidate = _validate_candidate(candidate, gate)
-    if not isinstance(fold, FoldDefinition) or fold.target != target:
-        raise ValueError("training requires an explicit matching frozen fold")
-    partition = fold.fold_id.rsplit("-", 1)[-1]
+    partition = frozen_fold.fold_id.rsplit("-", 1)[-1]
     if partition not in FOLD_PARTITIONS:
         raise ValueError("fold ID must end in F1, F2, or F3")
     schema = _validate_bundle_schema(bundle, frozen_candidate, target, gate)
     destination = _artifact_dir(
-        output_root, frozen_candidate.run_id, fold.fold_id, target
+        output_root, frozen_candidate.run_id, frozen_fold.fold_id, target
     )
     if destination.exists():
         raise FileExistsError(f"V9 fold artifact already exists: {destination}")
@@ -378,17 +806,17 @@ def train_v9_fold(
         labels[FORECAST_TIME_COLUMN], errors="raise"
     )
     train_mask, valid_mask = fit_row_masks(
-        labels, fold, target, frozen_candidate
+        labels, frozen_fold, target, frozen_candidate
     )
     if not train_mask.any() or not valid_mask.any():
-        raise ValueError(f"{target}/{fold.fold_id} has an empty fit/valid partition")
+        raise ValueError(f"{target}/{frozen_fold.fold_id} has an empty fit/valid partition")
     x_train = bundle.x_train[target]
     selected_columns = [str(row["feature"]) for row in schema]
     x_fit = coerce_numeric_frame(x_train.loc[train_mask, selected_columns])
     x_valid = coerce_numeric_frame(x_train.loc[valid_mask, selected_columns])
     y_fit = pd.to_numeric(labels.loc[train_mask, target], errors="raise")
     y_valid = pd.to_numeric(labels.loc[valid_mask, target], errors="raise")
-    spec = v9_lgb_spec(frozen_candidate)
+    spec = v9_lgb_spec(frozen_candidate, seed=seed)
     fit_weights, valid_weights, normalization = fit_weights_fn(
         y_fit, y_valid, target, spec.policy
     )
@@ -402,7 +830,8 @@ def train_v9_fold(
         or not np.isclose(fit_weights.mean(), 1.0, atol=1e-12, rtol=1e-12)
     ):
         raise ValueError("fold weights must be finite and train-mean-normalized to 1")
-    model = fit_model_fn(
+    fit_callable = fit_v9_weighted_model if fit_model_fn is None else fit_model_fn
+    model = fit_callable(
         spec=spec,
         target=target,
         x_fit=x_fit,
@@ -417,8 +846,9 @@ def train_v9_fold(
     actual_objective = actual_model_objective(model, spec.family)
     if not objective_matches(spec.objective, actual_objective, spec.family):
         raise ValueError(
-            f"{target}/{fold.fold_id} objective mismatch: {actual_objective}"
+            f"{target}/{frozen_fold.fold_id} objective mismatch: {actual_objective}"
         )
+    verified_seed = _verified_model_seed(model, spec.seed)
     prediction_cf = np.asarray(model.predict(x_valid), dtype=float)
     if prediction_cf.shape != (len(x_valid),) or not np.isfinite(
         prediction_cf
@@ -430,7 +860,7 @@ def train_v9_fold(
     prediction_frame = pd.DataFrame(
         {
             "target": target,
-            "fold_id": fold.fold_id,
+            "fold_id": frozen_fold.fold_id,
             FORECAST_TIME_COLUMN: labels.loc[
                 valid_mask, FORECAST_TIME_COLUMN
             ].to_numpy(),
@@ -450,33 +880,35 @@ def train_v9_fold(
     signature: dict[str, Any] = {
         "candidate_id": frozen_candidate.candidate_id,
         "run_id": frozen_candidate.run_id,
-        "fold_id": fold.fold_id,
+        "fold_id": frozen_fold.fold_id,
         "target": target,
         "contract_sha256": gate.contract.config_sha256,
         "catalog_sha256": gate.catalog.config_sha256,
         "fold_schema": gate.contract.fold_schema,
         "fold_schema_fingerprint": fold_schema_fingerprint(),
+        "fold_definition": _fold_payload(frozen_fold),
         "source_manifest_sha256": gate.source_manifest["config_sha256"],
         "final_candidate_schema_sha256": gate.final_schema["config_sha256"],
         "code_hashes": _code_hashes(),
         "software_versions": software_versions(),
         "training_row_fingerprint": _fingerprint_rows(
-            labels, train_mask, target, fold.fold_id
+            labels, train_mask, target, frozen_fold.fold_id
         ),
         "validation_key_fingerprint": oof_key_fingerprint(validation_keys),
         "selected_columns": selected_columns,
         "objective": actual_objective,
         "seed": spec.seed,
+        "verified_model_seed": verified_seed,
         "clipping_policy": spec.clip_policy,
         "native_feature_hash": feature_schema_hash(selected_columns),
         "final_feature_schema_hash": target_schema["schema_hash"],
+        "candidate_spec": asdict(spec),
     }
-    signature["artifact_signature"] = _signature_hash(signature)
     metrics = {
         "version": "gbdt_v9_fold_metrics_v1",
         "candidate_id": frozen_candidate.candidate_id,
         "run_id": frozen_candidate.run_id,
-        "fold_id": fold.fold_id,
+        "fold_id": frozen_fold.fold_id,
         "target": target,
         "fit_rows": int(train_mask.sum()),
         "validation_rows": int(valid_mask.sum()),
@@ -506,6 +938,12 @@ def train_v9_fold(
         model_dir = staging / "model"
         model_dir.mkdir()
         model_saver_fn(model, model_dir / "model.txt")
+        signature["artifact_contents"] = _artifact_contents(
+            staging, prediction_frame, metrics, schema_frame
+        )
+        signature["artifact_signature"] = _signature_hash(signature)
+        if set(signature) != SIGNATURE_FIELDS:
+            raise ValueError("V9 artifact signature field set mismatch")
         (staging / "artifact_signature.json").write_text(
             json.dumps(signature, ensure_ascii=False, indent=2, allow_nan=False)
             + "\n",
@@ -533,7 +971,7 @@ def train_v9_fold(
     return FoldArtifact(
         candidate_id=frozen_candidate.candidate_id,
         run_id=frozen_candidate.run_id,
-        fold_id=fold.fold_id,
+        fold_id=frozen_fold.fold_id,
         target=target,
         artifact_dir=destination,
         prediction_path=destination / "prediction.parquet",
@@ -560,7 +998,9 @@ def train_v9_candidate(
     root: Path = Path("."),
     output_root: Path | None = None,
     bundle: FeatureBundle | None = None,
-    fit_model_fn: Callable[..., Any] = fit_weighted_model,
+    seed: int = 42,
+    surface_decision: Mapping[str, Any] | Path | None = None,
+    fit_model_fn: Callable[..., Any] | None = None,
     fit_weights_fn: Callable[..., tuple[np.ndarray, np.ndarray, float]] = fit_fold_weights,
     model_saver_fn: Callable[[Any, Path], None] = _default_model_saver,
 ) -> CandidateArtifact:
@@ -569,6 +1009,14 @@ def train_v9_candidate(
         raise PermissionError("final refit is forbidden before promotion authorization")
     gate = _load_training_gate(Path(root))
     candidate = _validate_candidate(candidate_id, gate)
+    if any(partition != "F1" for partition in partitions):
+        if surface_decision is None:
+            raise PermissionError(
+                "non-F1 training requires a frozen surface authorization"
+            )
+        validate_surface_authorization(
+            surface_decision, candidate.candidate_id, root=Path(root)
+        )
     if bundle is None:
         native = build_feature_bundle(Path(root) / "open")
         bundle = build_v9_bundle(native, candidate, {}, gate.source_manifest)
@@ -592,6 +1040,7 @@ def train_v9_candidate(
             bundle,
             artifact_root,
             root=root,
+            seed=seed,
             fit_model_fn=fit_model_fn,
             fit_weights_fn=fit_weights_fn,
             model_saver_fn=model_saver_fn,
@@ -617,6 +1066,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--output-root", type=Path, default=Path("reports/artifacts")
     )
     parser.add_argument("--final-refit", action="store_true")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--surface-control-from",
+        type=Path,
+        help="signed F1 surface decision required for F2/F3 training",
+    )
     args = parser.parse_args(argv)
     for candidate_id in args.candidates:
         artifact = train_v9_candidate(
@@ -625,6 +1080,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             final_refit=args.final_refit,
             root=args.root,
             output_root=args.output_root,
+            seed=args.seed,
+            surface_decision=args.surface_control_from,
         )
         print(
             json.dumps(
@@ -648,8 +1105,13 @@ __all__ = [
     "CandidateArtifact",
     "FoldArtifact",
     "V9LGBSpec",
+    "SIGNATURE_FIELDS",
     "fit_row_masks",
+    "fit_v9_weighted_model",
+    "make_v9_lgb_model",
+    "resolve_frozen_fold",
     "train_v9_candidate",
     "train_v9_fold",
+    "validate_surface_authorization",
     "v9_lgb_spec",
 ]

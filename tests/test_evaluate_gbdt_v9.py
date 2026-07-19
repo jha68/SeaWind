@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -13,6 +14,7 @@ from evaluate_gbdt_v9 import (
 )
 from gbdt_v9 import canonical_sha256, load_v9_contract
 from metrics_gbdt_v5 import summarize_official_metrics
+from validation_gbdt_v3 import fold_schema_fingerprint
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,15 +59,36 @@ def _replay_rows() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _replay_config() -> dict[str, object]:
+def _frozen_candidate(run_id: str) -> dict[str, object]:
+    return {
+        "run_id": run_id,
+        "family": "lightgbm",
+        "objective": "regression_l1",
+        "feature_family": "spatial_full_hardened",
+        "max_estimators": 1400,
+        "learning_rate": 0.035,
+        "policy": {"kind": "mixed", "alpha": 2.25, "beta": 0.25},
+        "reference_run_id": None,
+        "regularization_profile": "default",
+        "clip_policy": "capacity",
+    }
+
+
+def _replay_config(*, anchor: bool) -> dict[str, object]:
     return {
         "fold_schema_version": "rolling_3fold_v3_frozen",
-        "fold_schema_fingerprint": "fold-hash",
+        "fold_schema_fingerprint": fold_schema_fingerprint(),
         "feature_schema_hashes": {
-            "kpx_group_1": "native-hash",
-            "kpx_group_2": "native-hash-2",
-            "kpx_group_3": "native-hash-3",
+            "kpx_group_1": "1" * 64,
+            "kpx_group_2": "2" * 64,
+            "kpx_group_3": "3" * 64,
         },
+        "candidate": _frozen_candidate(
+            "lgb_spatial_l1_mixed_a225_b025_v3"
+            if anchor
+            else "v9_lgb_native_replay"
+        ),
+        "random_state" if anchor else "seed": 42,
     }
 
 
@@ -77,8 +100,8 @@ def test_replay_parity_labels_exact_and_compatibility_passes_separately() -> Non
     result = replay_parity(
         anchor,
         replay,
-        _replay_config(),
-        _replay_config(),
+        _replay_config(anchor=True),
+        _replay_config(anchor=False),
     )
 
     assert result["status"] == "PASS"
@@ -94,11 +117,15 @@ def test_replay_parity_labels_exact_and_compatibility_passes_separately() -> Non
 def test_replay_parity_reports_exact_deterministic_replay() -> None:
     anchor = _replay_rows()
     config = {
-        **_replay_config(),
+        **_replay_config(anchor=True),
+        "exact_replay_thresholds": {"prediction_atol_kwh": 1e-9},
+    }
+    replay_config = {
+        **_replay_config(anchor=False),
         "exact_replay_thresholds": {"prediction_atol_kwh": 1e-9},
     }
 
-    result = replay_parity(anchor, anchor.copy(), config, config)
+    result = replay_parity(anchor, anchor.copy(), config, replay_config)
 
     assert result["status"] == "PASS"
     assert result["classification"] == "EXACT_DETERMINISTIC_REPLAY"
@@ -110,8 +137,8 @@ def test_replay_parity_reports_exact_deterministic_replay() -> None:
 def test_replay_failure_closes_native_replay(failure: str) -> None:
     anchor = _replay_rows()
     replay = anchor.copy()
-    anchor_config = _replay_config()
-    replay_config = _replay_config()
+    anchor_config = _replay_config(anchor=True)
+    replay_config = _replay_config(anchor=False)
     if failure == "key":
         replay.loc[0, "forecast_kst_dtm"] += pd.Timedelta(hours=1)
     elif failure == "actual":
@@ -133,6 +160,33 @@ def test_replay_failure_closes_native_replay(failure: str) -> None:
     assert result["closure_state"] == "CLOSED_NATIVE_REPLAY_FAILED"
 
 
+@pytest.mark.parametrize(
+    "mutator",
+    [
+        lambda anchor, replay: anchor.pop("candidate"),
+        lambda anchor, replay: replay.update(fold_schema_fingerprint="wrong"),
+        lambda anchor, replay: replay.update(
+            feature_schema_hashes={"kpx_group_1": "1" * 64}
+        ),
+        lambda anchor, replay: replay["candidate"].update(
+            run_id="v9_lgb_official_only_control"
+        ),
+        lambda anchor, replay: replay.update(seed="7"),
+    ],
+)
+def test_replay_parity_rejects_absent_or_malformed_config_evidence(mutator) -> None:
+    anchor = _replay_config(anchor=True)
+    replay = _replay_config(anchor=False)
+    mutator(anchor, replay)
+
+    result = replay_parity(_replay_rows(), _replay_rows(), anchor, replay)
+
+    assert result["status"] == "FAIL"
+    assert "config" in result["failure_reason"] or "identity" in result[
+        "failure_reason"
+    ]
+
+
 def test_surface_selection_recomputes_pooled_rows_and_selects_c1_only_if_all_gates_pass() -> None:
     c0, c1 = _surface_rows(improved=True)
 
@@ -145,6 +199,32 @@ def test_surface_selection_recomputes_pooled_rows_and_selects_c1_only_if_all_gat
     assert decision["metrics"]["C1"] == summarize_official_metrics(c1)
     assert all(decision["gates"].values())
     assert decision["config_sha256"] == canonical_sha256(decision)
+
+
+def test_surface_volume_ratio_uses_only_exact_shared_official_rows() -> None:
+    c0, c1 = _surface_rows(improved=True)
+    nonofficial = c0.iloc[[0]].copy()
+    nonofficial["forecast_kst_dtm"] = pd.Timestamp("2023-08-01")
+    nonofficial["actual"] = 0.0
+    nonofficial["prediction"] = 0.0
+    c0 = pd.concat([c0, nonofficial], ignore_index=True)
+    c1_nonofficial = nonofficial.copy()
+    c1_nonofficial["prediction"] = c1_nonofficial["capacity"]
+    c1 = pd.concat([c1, c1_nonofficial], ignore_index=True)
+
+    decision = select_training_surface(c0, c1, CONTRACT)
+
+    assert decision["status"] == "SELECT_C1_TRAINING_SURFACE"
+    assert decision["prediction_volume_ratio"] == pytest.approx(1.0)
+
+
+def test_surface_selection_rejects_empty_official_cohort() -> None:
+    c0, c1 = _surface_rows(improved=True)
+    c0["actual"] = 0.0
+    c1["actual"] = 0.0
+
+    with pytest.raises(ValueError, match="official"):
+        select_training_surface(c0, c1, CONTRACT)
 
 
 def test_surface_selection_retains_c0_when_any_guard_fails() -> None:
@@ -203,3 +283,53 @@ def test_selected_surface_control_rejects_unsigned_or_closed_decisions(
     closed["config_sha256"] = canonical_sha256(closed)
     with pytest.raises(PermissionError, match="replay"):
         train_selected_surface_control(closed, ["F2"], ROOT, tmp_path)
+
+
+def _authorized_surface_decision() -> dict[str, object]:
+    c0, c1 = _surface_rows(improved=True)
+    decision = select_training_surface(c0, c1, CONTRACT)
+    decision["replay"] = replay_parity(
+        _replay_rows(),
+        _replay_rows(),
+        _replay_config(anchor=True),
+        _replay_config(anchor=False),
+    )
+    decision["config_sha256"] = canonical_sha256(decision)
+    return decision
+
+
+@pytest.mark.parametrize(
+    "mutator",
+    [
+        lambda decision: decision.update(
+            status="RETAIN_C0_TRAINING_SURFACE",
+            selected_candidate_id="C1",
+            selected_run_id="v9_lgb_official_only_control",
+        ),
+        lambda decision: decision.update(contract_sha256="0" * 64),
+        lambda decision: decision.update(selection_partition="F2"),
+        lambda decision: decision["surface_gate"].update(total_min=999.0),
+        lambda decision: decision["deltas"].update(official_total=-1.0),
+        lambda decision: decision["replay"].update(status="FAIL"),
+    ],
+)
+def test_surface_authorization_rejects_semantically_conflicting_decisions(
+    tmp_path: Path, mutator
+) -> None:
+    decision = _authorized_surface_decision()
+    mutator(decision)
+    decision["config_sha256"] = canonical_sha256(decision)
+
+    with patch("evaluate_gbdt_v9.train_v9_candidate") as trainer:
+        with pytest.raises((ValueError, PermissionError), match="surface|replay|contract"):
+            train_selected_surface_control(decision, ["F2"], ROOT, tmp_path)
+        trainer.assert_not_called()
+
+
+def test_surface_decision_writer_refuses_overwrite(tmp_path: Path) -> None:
+    import evaluate_gbdt_v9 as evaluator
+
+    path = tmp_path / "gbdt_v9_surface_decision.json"
+    path.write_text("existing\n", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="exists"):
+        evaluator._atomic_json(_authorized_surface_decision(), path)

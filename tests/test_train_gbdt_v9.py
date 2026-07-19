@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,7 @@ from features_gbdt_v2 import BaseFeatureFrames, FeatureBundle, TARGET_COLS
 from features_gbdt_v9 import build_v9_bundle, materialize_v9_candidate_target_schema
 from gbdt_v9 import load_v9_catalog, load_v9_contract
 from train_gbdt_weight_sweep_v3 import fit_fold_weights
-from validation_gbdt_v3 import FoldDefinition
+from validation_gbdt_v3 import FoldDefinition, rolling_fold_definitions
 from weights_gbdt_v3 import WeightPolicy
 
 from train_gbdt_v9 import (
@@ -33,12 +34,15 @@ FINAL_SCHEMA_PATH = ROOT / "configs/gbdt_v9_final_feature_schema.json"
 
 
 class _FakeBooster:
-    params = {"objective": "regression_l1"}
+    def __init__(self, seed: int = 42) -> None:
+        self.params = {"objective": "regression_l1", "random_state": seed}
 
 
 class _FakeModel:
-    booster_ = _FakeBooster()
     best_iteration_ = 7
+
+    def __init__(self, seed: int = 42) -> None:
+        self.booster_ = _FakeBooster(seed)
 
     def predict(self, frame: pd.DataFrame) -> np.ndarray:
         return np.full(len(frame), 0.25, dtype=float)
@@ -59,7 +63,9 @@ def _frame_from_schema(target: str, rows: int) -> pd.DataFrame:
 
 
 def _tiny_c0_bundle(candidate_id: str = "C0") -> FeatureBundle:
-    train_times = pd.date_range("2023-01-01", periods=4, freq="D")
+    train_times = pd.to_datetime(
+        ["2022-06-01", "2022-12-31", "2023-01-01", "2023-06-30"]
+    )
     test_times = pd.date_range("2025-01-01", periods=2, freq="D")
     labels = pd.DataFrame(
         {
@@ -102,13 +108,10 @@ def _tiny_c0_bundle(candidate_id: str = "C0") -> FeatureBundle:
 
 
 def _fold() -> FoldDefinition:
-    return FoldDefinition(
-        fold_id="G12-F1",
-        target="kpx_group_1",
-        train_start=pd.Timestamp("2023-01-01"),
-        train_end=pd.Timestamp("2023-01-03"),
-        valid_start=pd.Timestamp("2023-01-03"),
-        valid_end=pd.Timestamp("2023-01-05"),
+    return next(
+        fold
+        for fold in rolling_fold_definitions()
+        if fold.fold_id == "G12-F1" and fold.target == "kpx_group_1"
     )
 
 
@@ -145,6 +148,31 @@ def test_c1_changes_only_outer_fit_eligibility_and_keeps_full_validation() -> No
     assert c1_train.tolist() == [False, True, False, False]
     assert c0_valid.tolist() == [False, False, True, True]
     assert c1_valid.equals(c0_valid)
+
+
+def test_train_fold_rejects_forged_dates_for_a_real_fold_id_before_fit(
+    tmp_path: Path,
+) -> None:
+    forged = replace(_fold(), train_end=pd.Timestamp("2023-01-04"))
+    called = False
+
+    def fit_model(**_kwargs: Any) -> _FakeModel:
+        nonlocal called
+        called = True
+        return _FakeModel()
+
+    with pytest.raises(ValueError, match="frozen fold|definition"):
+        train_v9_fold(
+            _candidate("C0"),
+            "kpx_group_1",
+            forged,
+            _tiny_c0_bundle(),
+            tmp_path,
+            root=ROOT,
+            fit_model_fn=fit_model,
+    )
+    assert called is False
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_v3_fold_weights_are_fit_from_outer_training_labels_and_mean_one() -> None:
@@ -252,6 +280,7 @@ def test_train_fold_writes_exact_partition_artifacts_and_signature(
         "catalog_sha256",
         "fold_schema",
         "fold_schema_fingerprint",
+        "fold_definition",
         "source_manifest_sha256",
         "final_candidate_schema_sha256",
         "code_hashes",
@@ -264,6 +293,9 @@ def test_train_fold_writes_exact_partition_artifacts_and_signature(
         "clipping_policy",
         "native_feature_hash",
         "final_feature_schema_hash",
+        "verified_model_seed",
+        "candidate_spec",
+        "artifact_contents",
     }
     assert set(signature) == required
     assert signature["selected_columns"] == expected_columns
@@ -273,6 +305,112 @@ def test_train_fold_writes_exact_partition_artifacts_and_signature(
     assert signature["final_candidate_schema_sha256"] == (
         json.loads(FINAL_SCHEMA_PATH.read_text())["config_sha256"]
     )
+    assert set(signature["artifact_contents"]) == {
+        "prediction.parquet",
+        "metrics.json",
+        "feature_schema.csv",
+        "model/model.txt",
+    }
+    for evidence in signature["artifact_contents"].values():
+        assert isinstance(evidence["sha256"], str) and len(evidence["sha256"]) == 64
+        assert evidence["size_bytes"] > 0
+    prediction_evidence = signature["artifact_contents"]["prediction.parquet"]
+    assert prediction_evidence["row_count"] == 2
+    assert prediction_evidence["columns"] == list(prediction.columns)
+
+    import evaluate_gbdt_v9 as evaluator
+
+    expected_keys = prediction.loc[:, ["target", "fold_id", "forecast_kst_dtm"]]
+    loaded = evaluator.load_v9_fold_artifact(
+        tmp_path,
+        "C1",
+        "kpx_group_1",
+        "F1",
+        root=ROOT,
+        expected_keys=expected_keys,
+    )
+    pd.testing.assert_frame_equal(loaded.reset_index(drop=True), prediction)
+    wrong_keys = expected_keys.copy()
+    wrong_keys.loc[0, "forecast_kst_dtm"] += pd.Timedelta(hours=1)
+    with pytest.raises(ValueError, match="key|fingerprint"):
+        evaluator.load_v9_fold_artifact(
+            tmp_path,
+            "C1",
+            "kpx_group_1",
+            "F1",
+            root=ROOT,
+            expected_keys=wrong_keys,
+        )
+    signature_path = expected_dir / "artifact_signature.json"
+    original_signature = json.loads(signature_path.read_text(encoding="utf-8"))
+    unsigned = dict(original_signature)
+    unsigned["artifact_signature"] = "0" * 64
+    signature_path.write_text(json.dumps(unsigned), encoding="utf-8")
+    with pytest.raises(ValueError, match="signature hash"):
+        evaluator.load_v9_fold_artifact(
+            tmp_path,
+            "C1",
+            "kpx_group_1",
+            "F1",
+            root=ROOT,
+            expected_keys=expected_keys,
+        )
+    for field, value in (
+        ("contract_sha256", "0" * 64),
+        ("catalog_sha256", "0" * 64),
+        ("source_manifest_sha256", "0" * 64),
+        ("final_candidate_schema_sha256", "0" * 64),
+        ("fold_schema_fingerprint", "0" * 64),
+        ("fold_definition", {**original_signature["fold_definition"], "valid_end": "2099-01-01"}),
+        ("validation_key_fingerprint", "0" * 64),
+        ("objective", "regression"),
+        ("seed", 7),
+        ("clipping_policy", "capacity_101"),
+    ):
+        mutated = dict(original_signature)
+        mutated[field] = value
+        mutated["artifact_signature"] = evaluator._signature_hash(mutated)
+        signature_path.write_text(json.dumps(mutated), encoding="utf-8")
+        with pytest.raises(ValueError, match="contract|fingerprint|validation|signature"):
+            evaluator.load_v9_fold_artifact(
+                tmp_path,
+                "C1",
+                "kpx_group_1",
+                "F1",
+                root=ROOT,
+                expected_keys=expected_keys,
+            )
+    signature_path.write_text(json.dumps(original_signature), encoding="utf-8")
+    for relative in (
+        "prediction.parquet",
+        "metrics.json",
+        "feature_schema.csv",
+        "model/model.txt",
+    ):
+        path = expected_dir / relative
+        original = path.read_bytes()
+        path.write_bytes(original + b"tamper")
+        with pytest.raises(ValueError, match="content|hash|size"):
+            evaluator.load_v9_fold_artifact(
+                tmp_path,
+                "C1",
+                "kpx_group_1",
+                "F1",
+                root=ROOT,
+                expected_keys=expected_keys,
+            )
+        path.write_bytes(original)
+    extra = expected_dir / "model/extra.txt"
+    extra.write_text("unexpected", encoding="utf-8")
+    with pytest.raises(ValueError, match="artifact set|content manifest"):
+        evaluator.load_v9_fold_artifact(
+            tmp_path,
+            "C1",
+            "kpx_group_1",
+            "F1",
+            root=ROOT,
+            expected_keys=expected_keys,
+        )
 
 
 def _copy_gate_configs(destination: Path) -> None:
@@ -358,6 +496,73 @@ def test_candidate_entrypoint_requires_explicit_folds_and_never_final_refits() -
         train_v9_candidate("C0", ["F4"])
     with pytest.raises(PermissionError, match="promotion"):
         train_v9_candidate("C0", ["F1"], final_refit=True)
+
+
+@pytest.mark.parametrize("candidate_id", ["C0", "C1"])
+def test_non_f1_surface_training_requires_frozen_surface_authorization(
+    tmp_path: Path, candidate_id: str
+) -> None:
+    with pytest.raises(PermissionError, match="surface authorization"):
+        train_v9_candidate(
+            candidate_id,
+            ["F2"],
+            root=ROOT,
+            output_root=tmp_path,
+            bundle=_tiny_c0_bundle(candidate_id),
+        )
+
+
+def test_cli_direct_non_f1_training_requires_surface_control_path(
+    tmp_path: Path,
+) -> None:
+    import train_gbdt_v9 as trainer
+
+    with pytest.raises(PermissionError, match="surface authorization"):
+        trainer.main(
+            [
+                "--candidates",
+                "C1",
+                "--folds",
+                "F2",
+                "--root",
+                str(ROOT),
+                "--output-root",
+                str(tmp_path),
+            ]
+        )
+
+
+def test_v9_model_constructor_and_signature_use_the_verified_requested_seed(
+    tmp_path: Path,
+) -> None:
+    import train_gbdt_v9 as trainer
+
+    spec = v9_lgb_spec(_candidate("C0"), seed=7)
+    model = trainer.make_v9_lgb_model(
+        spec, "kpx_group_1", n_estimators=3, early_stopping=True
+    )
+    assert model.get_params()["random_state"] == 7
+
+    def fit_model(**kwargs: Any) -> _FakeModel:
+        assert kwargs["spec"].seed == 7
+        return _FakeModel(seed=7)
+
+    artifact = train_v9_fold(
+        _candidate("C0"),
+        "kpx_group_1",
+        _fold(),
+        _tiny_c0_bundle(),
+        tmp_path,
+        root=ROOT,
+        seed=7,
+        fit_model_fn=fit_model,
+        model_saver_fn=lambda _model, path: path.write_text(
+            "seeded model\n", encoding="utf-8"
+        ),
+    )
+    signature = json.loads(artifact.signature_path.read_text(encoding="utf-8"))
+    assert signature["seed"] == 7
+    assert signature["verified_model_seed"] == 7
 
 
 def test_candidate_artifact_is_a_frozen_fold_collection() -> None:

@@ -3,7 +3,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import tempfile
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -11,10 +13,27 @@ import numpy as np
 import pandas as pd
 
 from features_gbdt_v2 import CAPACITY_KWH, TARGET_COLS
+from features_gbdt_v9 import materialize_v9_candidate_target_schema
 from gbdt_v9 import V9Contract, canonical_sha256, load_v9_contract
 from metrics_gbdt_v5 import summarize_official_metrics
-from train_gbdt_v9 import CandidateArtifact, train_v9_candidate
-from validation_gbdt_v3 import fold_schema_fingerprint
+from train_gbdt_backbone_v3 import feature_schema_hash, file_sha256
+from train_gbdt_v9 import (
+    SIGNATURE_FIELDS,
+    CandidateArtifact,
+    _fold_payload,
+    _load_training_gate,
+    _signature_hash,
+    train_v9_candidate,
+    validate_surface_authorization,
+    v9_lgb_spec,
+)
+from validation_gbdt_v3 import (
+    FOLD_SCHEMA_VERSION,
+    assert_oof_keys,
+    fold_schema_fingerprint,
+    oof_key_fingerprint,
+    rolling_fold_definitions,
+)
 
 
 FORECAST_TIME_COLUMN = "forecast_kst_dtm"
@@ -30,6 +49,18 @@ REPLAY_LIMITS = {
     "p99_absolute_delta_capacity_max": 0.005,
     "max_absolute_delta_capacity_max": 0.02,
     "volume_abs_shift_max": 0.005,
+}
+_SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
+_CANDIDATE_CORE = {
+    "family": "lightgbm",
+    "objective": "regression_l1",
+    "feature_family": "spatial_full_hardened",
+    "max_estimators": 1400,
+    "learning_rate": 0.035,
+    "policy": {"kind": "mixed", "alpha": 2.25, "beta": 0.25},
+    "reference_run_id": None,
+    "regularization_profile": "default",
+    "clip_policy": "capacity",
 }
 
 
@@ -85,7 +116,7 @@ def _same_keys(left: pd.DataFrame, right: pd.DataFrame) -> bool:
 
 
 def _replay_failure(reason: str, **extra: Any) -> dict[str, Any]:
-    return {
+    payload = {
         "version": "gbdt_v9_replay_parity_v1",
         "status": "FAIL",
         "compatibility_status": "FAIL",
@@ -97,17 +128,64 @@ def _replay_failure(reason: str, **extra: Any) -> dict[str, Any]:
         "metrics": extra.get("metrics", {}),
         "gates": extra.get("gates", {}),
     }
+    payload["config_sha256"] = canonical_sha256(payload)
+    return payload
 
 
-def _fold_schema_contract(config: Mapping[str, Any]) -> tuple[Any, Any]:
-    return (
-        config.get("fold_schema_version", config.get("fold_schema")),
-        config.get("fold_schema_fingerprint"),
-    )
+def _config_feature_hashes(config: Mapping[str, Any]) -> Any:
+    if "feature_schema_hashes" in config:
+        return config["feature_schema_hashes"]
+    return config.get("native_feature_hashes")
 
 
-def _native_hash_contract(config: Mapping[str, Any]) -> Any:
-    return config.get("native_feature_hashes", config.get("feature_schema_hashes"))
+def _replay_config_failure(
+    anchor: Mapping[str, Any], replay: Mapping[str, Any]
+) -> str | None:
+    expected_fold = (FOLD_SCHEMA_VERSION, fold_schema_fingerprint())
+    for label, config in (("anchor", anchor), ("replay", replay)):
+        if (
+            config.get("fold_schema_version") != expected_fold[0]
+            or config.get("fold_schema_fingerprint") != expected_fold[1]
+        ):
+            return f"{label} config evidence has an invalid frozen fold schema identity"
+        hashes = _config_feature_hashes(config)
+        if (
+            not isinstance(hashes, Mapping)
+            or set(hashes) != set(TARGET_COLS)
+            or any(
+                not isinstance(value, str)
+                or _SHA256_PATTERN.fullmatch(value) is None
+                for value in hashes.values()
+            )
+        ):
+            return f"{label} config evidence has an invalid native feature hash map"
+        candidate = config.get("candidate")
+        if not isinstance(candidate, Mapping):
+            return f"{label} config evidence lacks a candidate spec"
+        core = {field: candidate.get(field) for field in _CANDIDATE_CORE}
+        if core != _CANDIDATE_CORE:
+            return f"{label} config candidate/spec parity failed"
+
+    anchor_candidate = anchor["candidate"]
+    replay_candidate = replay["candidate"]
+    if (
+        anchor_candidate.get("run_id") != "lgb_spatial_l1_mixed_a225_b025_v3"
+        or anchor.get("run_id", "lgb_spatial_l1_mixed_a225_b025_v3")
+        != "lgb_spatial_l1_mixed_a225_b025_v3"
+        or type(anchor.get("random_state")) is not int
+        or anchor.get("random_state") != 42
+    ):
+        return "anchor config identity or seed evidence is invalid"
+    if (
+        replay_candidate.get("run_id") != SURFACE_RUN_IDS["C0"]
+        or replay.get("run_id", SURFACE_RUN_IDS["C0"]) != SURFACE_RUN_IDS["C0"]
+        or type(replay.get("seed")) is not int
+        or replay.get("seed") != 42
+    ):
+        return "replay config identity or seed evidence is invalid"
+    if dict(_config_feature_hashes(anchor)) != dict(_config_feature_hashes(replay)):
+        return "anchor/replay config native feature hash parity failed"
+    return None
 
 
 def replay_parity(
@@ -125,6 +203,9 @@ def replay_parity(
         replay = _normalize_oof(replay_oof, "V9 replay", require_f1=False)
     except (TypeError, ValueError) as error:
         return _replay_failure(str(error))
+    config_failure = _replay_config_failure(anchor_config, replay_config)
+    if config_failure is not None:
+        return _replay_failure(config_failure)
     if not _same_keys(anchor, replay):
         return _replay_failure("replay canonical OOF key parity failed")
     if not np.array_equal(
@@ -132,11 +213,6 @@ def replay_parity(
         replay["actual"].to_numpy(dtype=float),
     ):
         return _replay_failure("replay exact actual parity failed")
-    if _fold_schema_contract(anchor_config) != _fold_schema_contract(replay_config):
-        return _replay_failure("replay fold schema parity failed")
-    if _native_hash_contract(anchor_config) != _native_hash_contract(replay_config):
-        return _replay_failure("replay native feature hash parity failed")
-
     anchor_prediction = anchor["prediction"].to_numpy(dtype=float)
     replay_prediction = replay["prediction"].to_numpy(dtype=float)
     delta_kwh = replay_prediction - anchor_prediction
@@ -224,7 +300,7 @@ def replay_parity(
     else:
         exact = bool(np.array_equal(anchor_prediction, replay_prediction))
         exact_payload = None
-    return {
+    result = {
         "version": "gbdt_v9_replay_parity_v1",
         "status": "PASS",
         "compatibility_status": "PASS",
@@ -239,6 +315,8 @@ def replay_parity(
         "gates": gates,
         "compatibility_limits": dict(REPLAY_LIMITS),
     }
+    result["config_sha256"] = canonical_sha256(result)
+    return result
 
 
 def _surface_pair(
@@ -263,10 +341,22 @@ def select_training_surface(
     if not isinstance(contract, V9Contract):
         raise TypeError("contract must be a loaded V9Contract")
     c0, c1 = _surface_pair(c0_f1, c1_f1)
+    official_mask = c0["actual"].ge(0.10 * c0["capacity"])
+    if not official_mask.any():
+        raise ValueError("surface decision has an empty shared official cohort")
+    official_c0 = c0.loc[official_mask].copy()
+    official_c1 = c1.loc[official_mask].copy()
     metrics = {
-        "C0": summarize_official_metrics(c0),
-        "C1": summarize_official_metrics(c1),
+        "C0": summarize_official_metrics(official_c0),
+        "C1": summarize_official_metrics(official_c1),
     }
+    if not all(
+        np.isfinite(float(value))
+        for result in metrics.values()
+        for key, value in result.items()
+        if key != "official_rows"
+    ):
+        raise ValueError("surface decision contains a non-finite official metric")
     deltas = {
         "official_total": float(
             metrics["C1"]["official_score"] - metrics["C0"]["official_score"]
@@ -281,18 +371,21 @@ def select_training_surface(
     }
     target_deltas: dict[str, float] = {}
     for target in TARGET_COLS:
-        left = c0.loc[c0["target"].eq(target)]
-        right = c1.loc[c1["target"].eq(target)]
+        left = official_c0.loc[official_c0["target"].eq(target)]
+        right = official_c1.loc[official_c1["target"].eq(target)]
         if left.empty or right.empty:
             raise ValueError(f"surface decision lacks F1 rows for {target}")
         target_deltas[target] = float(
             summarize_official_metrics(right)["official_score"]
             - summarize_official_metrics(left)["official_score"]
         )
-    control_volume = float(c0["prediction"].sum())
-    if control_volume == 0.0:
-        raise ValueError("C0 pooled prediction volume is zero")
-    volume_ratio = float(c1["prediction"].sum() / control_volume)
+    control_volume = float(official_c0["prediction"].sum())
+    candidate_volume = float(official_c1["prediction"].sum())
+    if not np.isfinite(control_volume) or control_volume <= 0.0:
+        raise ValueError("C0 shared official prediction volume is not positive and finite")
+    if not np.isfinite(candidate_volume):
+        raise ValueError("C1 shared official prediction volume is not finite")
+    volume_ratio = float(candidate_volume / control_volume)
     gate = contract.surface_gate
     gates = {
         "official_total": bool(deltas["official_total"] >= gate["total_min"]),
@@ -352,18 +445,17 @@ def train_selected_surface_control(
     output_root: Path,
 ) -> CandidateArtifact:
     decision = _decision_payload(surface_decision)
-    if decision.get("status") == "CLOSED_NATIVE_REPLAY_FAILED":
-        raise PermissionError("native replay failure seals later surface controls")
-    candidate_id = decision.get("selected_candidate_id")
-    run_id = decision.get("selected_run_id")
-    if candidate_id not in SURFACE_RUN_IDS or SURFACE_RUN_IDS[candidate_id] != run_id:
-        raise ValueError("surface decision does not select a frozen C0/C1 control")
+    candidate_id = str(decision.get("selected_candidate_id", ""))
+    validate_surface_authorization(
+        decision, candidate_id, root=Path(root)
+    )
     return train_v9_candidate(
-        str(candidate_id),
+        candidate_id,
         folds,
         final_refit=False,
         root=Path(root),
         output_root=Path(output_root),
+        surface_decision=decision,
     )
 
 
@@ -373,21 +465,45 @@ def _signature_hash(payload: Mapping[str, Any]) -> str:
     return canonical_sha256(unsigned)
 
 
-def _read_partition(
+def _expected_fold(target: str, partition: str):
+    if target not in TARGET_COLS or partition not in {"F1", "F2", "F3"}:
+        raise ValueError("artifact target/partition is not frozen")
+    matches = [
+        fold
+        for fold in rolling_fold_definitions()
+        if fold.target == target and fold.fold_id.endswith(f"-{partition}")
+    ]
+    if len(matches) != 1:
+        raise ValueError("artifact target/partition did not resolve to one frozen fold")
+    return matches[0]
+
+
+def _load_v9_fold_artifact_with_signature(
     artifact_root: Path,
     candidate_id: str,
     target: str,
     partition: str,
+    *,
+    root: Path,
+    expected_keys: pd.DataFrame,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
+    if not isinstance(expected_keys, pd.DataFrame):
+        raise TypeError("expected exact validation keys must be a DataFrame")
+    gate = _load_training_gate(Path(root))
+    candidate = gate.catalog.by_id(candidate_id)
+    if candidate_id not in SURFACE_RUN_IDS or candidate.run_id != SURFACE_RUN_IDS[candidate_id]:
+        raise ValueError("artifact candidate differs from the frozen C0/C1 catalog")
     run_id = SURFACE_RUN_IDS[candidate_id]
-    fold_id = f"G3-{partition}" if target == "kpx_group_3" else f"G12-{partition}"
+    fold = _expected_fold(target, partition)
+    fold_id = fold.fold_id
     directory = Path(artifact_root) / f"gbdt_v9_{run_id}" / fold_id / target
     signature_path = directory / "artifact_signature.json"
-    prediction_path = directory / "prediction.parquet"
     try:
         signature = json.loads(signature_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError(f"invalid V9 artifact signature: {signature_path}") from error
+    if not isinstance(signature, dict) or set(signature) != SIGNATURE_FIELDS:
+        raise ValueError("V9 artifact signature field set mismatch")
     if signature.get("artifact_signature") != _signature_hash(signature):
         raise ValueError(f"V9 artifact signature hash mismatch: {signature_path}")
     if (
@@ -397,32 +513,222 @@ def _read_partition(
         or signature.get("fold_id") != fold_id
     ):
         raise ValueError("V9 artifact signature partition mismatch")
-    return pd.read_parquet(prediction_path), signature
+    expected_spec = asdict(v9_lgb_spec(candidate, seed=signature.get("seed")))
+    expected_schema = materialize_v9_candidate_target_schema(
+        gate.final_schema, candidate_id, target
+    )
+    selected_columns = [str(row["feature"]) for row in expected_schema]
+    target_schema = next(
+        item
+        for item in gate.final_schema["candidates"]
+        if item["candidate_id"] == candidate_id
+    )["targets"][target]
+    if (
+        signature["contract_sha256"] != gate.contract.config_sha256
+        or signature["catalog_sha256"] != gate.catalog.config_sha256
+        or signature["source_manifest_sha256"]
+        != gate.source_manifest["config_sha256"]
+        or signature["final_candidate_schema_sha256"]
+        != gate.final_schema["config_sha256"]
+        or signature["fold_schema"] != gate.contract.fold_schema
+        or signature["fold_schema_fingerprint"] != fold_schema_fingerprint()
+        or signature["fold_definition"] != _fold_payload(fold)
+        or signature["selected_columns"] != selected_columns
+        or signature["native_feature_hash"] != feature_schema_hash(selected_columns)
+        or signature["final_feature_schema_hash"] != target_schema["schema_hash"]
+        or signature["objective"] != expected_spec["objective"]
+        or signature["clipping_policy"] != expected_spec["clip_policy"]
+        or signature["candidate_spec"] != expected_spec
+        or type(signature["seed"]) is not int
+        or signature["verified_model_seed"] != signature["seed"]
+    ):
+        raise ValueError("V9 artifact signature differs from the current frozen contract")
+    if any(
+        not isinstance(value, str) or _SHA256_PATTERN.fullmatch(value) is None
+        for value in (
+            signature["code_hashes"].values()
+            if isinstance(signature["code_hashes"], Mapping)
+            else ()
+        )
+    ):
+        raise ValueError("V9 artifact signature has malformed code hash evidence")
+    if not isinstance(signature["code_hashes"], Mapping) or not signature["code_hashes"]:
+        raise ValueError("V9 artifact signature lacks code hash evidence")
+
+    manifest = signature["artifact_contents"]
+    if not isinstance(manifest, Mapping):
+        raise ValueError("V9 artifact content manifest is malformed")
+    actual_files = {
+        path.relative_to(directory).as_posix()
+        for path in directory.rglob("*")
+        if path.is_file() and path.name != "artifact_signature.json"
+    }
+    required = {"prediction.parquet", "metrics.json", "feature_schema.csv"}
+    actual_directories = {
+        path.relative_to(directory).as_posix()
+        for path in directory.rglob("*")
+        if path.is_dir()
+    }
+    if (
+        set(manifest) != actual_files
+        or not required.issubset(actual_files)
+        or not any(path.startswith("model/") for path in actual_files)
+        or actual_directories != {"model"}
+        or any(path.is_symlink() for path in directory.rglob("*"))
+        or any(
+            path not in required and not path.startswith("model/")
+            for path in actual_files
+        )
+    ):
+        raise ValueError("V9 artifact set differs from its signed content manifest")
+    for relative, evidence in manifest.items():
+        path = directory / relative
+        metadata_fields = (
+            {"sha256", "size_bytes", "row_count", "columns", "dtypes"}
+            if relative in {"prediction.parquet", "feature_schema.csv"}
+            else {"sha256", "size_bytes", "json_keys"}
+            if relative == "metrics.json"
+            else {"sha256", "size_bytes"}
+        )
+        if (
+            not isinstance(evidence, Mapping)
+            or set(evidence) != metadata_fields
+            or not isinstance(evidence.get("sha256"), str)
+            or _SHA256_PATTERN.fullmatch(evidence["sha256"]) is None
+            or type(evidence.get("size_bytes")) is not int
+            or evidence["size_bytes"] <= 0
+            or path.stat().st_size != evidence["size_bytes"]
+            or file_sha256(path) != evidence["sha256"]
+        ):
+            raise ValueError(f"V9 artifact content hash or size mismatch: {relative}")
+
+    prediction = pd.read_parquet(directory / "prediction.parquet")
+    prediction_evidence = manifest["prediction.parquet"]
+    if (
+        prediction_evidence.get("row_count") != len(prediction)
+        or prediction_evidence.get("columns") != list(map(str, prediction.columns))
+        or prediction_evidence.get("dtypes") != prediction.dtypes.astype(str).tolist()
+    ):
+        raise ValueError("V9 prediction parquet rows/schema differ from signed evidence")
+    normalized = _normalize_oof(prediction, "V9 fold artifact", require_f1=False)
+    expected = expected_keys.loc[:, OOF_KEYS].copy()
+    assert_oof_keys(normalized, expected)
+    if (
+        not normalized["target"].eq(target).all()
+        or not normalized["fold_id"].eq(fold_id).all()
+        or signature["validation_key_fingerprint"] != oof_key_fingerprint(expected)
+        or signature["validation_key_fingerprint"]
+        != oof_key_fingerprint(normalized.loc[:, OOF_KEYS])
+    ):
+        raise ValueError("V9 artifact validation key fingerprint mismatch")
+
+    metrics = json.loads((directory / "metrics.json").read_text(encoding="utf-8"))
+    metrics_evidence = manifest["metrics.json"]
+    metric_identity = {
+        "version": "gbdt_v9_fold_metrics_v1",
+        "candidate_id": candidate_id,
+        "run_id": run_id,
+        "fold_id": fold_id,
+        "target": target,
+    }
+    expected_official_metrics = summarize_official_metrics(normalized)
+    if (
+        not isinstance(metrics, dict)
+        or metrics_evidence.get("json_keys") != sorted(map(str, metrics))
+        or any(metrics.get(key) != value for key, value in metric_identity.items())
+        or metrics.get("validation_rows") != len(prediction)
+        or type(metrics.get("fit_rows")) is not int
+        or metrics["fit_rows"] <= 0
+        or type(metrics.get("best_iteration")) is not int
+        or metrics["best_iteration"] <= 0
+        or not np.isfinite(float(metrics.get("train_weight_normalization_mean", np.nan)))
+        or any(metrics.get(key) != value for key, value in expected_official_metrics.items())
+    ):
+        raise ValueError("V9 metrics content differs from signed partition evidence")
+    schema_frame = pd.read_csv(directory / "feature_schema.csv")
+    schema_evidence = manifest["feature_schema.csv"]
+    expected_schema_frame = pd.DataFrame(expected_schema).loc[
+        :, ["position", "feature", "dtype", "source_lineage", "block_id"]
+    ]
+    expected_schema_frame["source_lineage"] = expected_schema_frame[
+        "source_lineage"
+    ].map(lambda values: json.dumps(values, ensure_ascii=False, separators=(",", ":")))
+    if (
+        schema_evidence.get("row_count") != len(schema_frame)
+        or schema_evidence.get("columns") != list(map(str, schema_frame.columns))
+        or schema_evidence.get("dtypes") != schema_frame.dtypes.astype(str).tolist()
+        or not schema_frame.equals(expected_schema_frame)
+    ):
+        raise ValueError("V9 feature schema content differs from frozen schema evidence")
+    return normalized, signature
+
+
+def load_v9_fold_artifact(
+    artifact_root: Path,
+    candidate_id: str,
+    target: str,
+    partition: str,
+    *,
+    root: Path,
+    expected_keys: pd.DataFrame,
+) -> pd.DataFrame:
+    frame, _ = _load_v9_fold_artifact_with_signature(
+        artifact_root,
+        candidate_id,
+        target,
+        partition,
+        root=root,
+        expected_keys=expected_keys,
+    )
+    return frame
 
 
 def _load_control_f1(
-    artifact_root: Path, candidate_id: str
+    artifact_root: Path,
+    candidate_id: str,
+    *,
+    root: Path,
+    expected_by_target: Mapping[str, pd.DataFrame],
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     parts: list[pd.DataFrame] = []
     hashes: dict[str, str] = {}
     signatures: list[dict[str, Any]] = []
     for target in TARGET_COLS:
-        frame, signature = _read_partition(
-            artifact_root, candidate_id, target, "F1"
+        if target not in expected_by_target:
+            raise ValueError(f"missing expected F1 validation keys for {target}")
+        frame, signature = _load_v9_fold_artifact_with_signature(
+            artifact_root,
+            candidate_id,
+            target,
+            "F1",
+            root=root,
+            expected_keys=expected_by_target[target],
         )
         parts.append(frame)
         hashes[target] = str(signature["native_feature_hash"])
         signatures.append(signature)
+    if len({item["fold_schema"] for item in signatures}) != 1 or len(
+        {item["fold_schema_fingerprint"] for item in signatures}
+    ) != 1 or len({item["seed"] for item in signatures}) != 1:
+        raise ValueError("V9 F1 artifact signatures contain inconsistent config evidence")
+    candidate_spec = dict(signatures[0]["candidate_spec"])
+    if any(item["candidate_spec"] != signatures[0]["candidate_spec"] for item in signatures):
+        raise ValueError("V9 F1 artifact signatures contain inconsistent candidate specs")
     return pd.concat(parts, ignore_index=True), {
-        "fold_schema_version": "rolling_3fold_v3_frozen",
-        "fold_schema_fingerprint": fold_schema_fingerprint(),
+        "fold_schema_version": signatures[0]["fold_schema"],
+        "fold_schema_fingerprint": signatures[0]["fold_schema_fingerprint"],
         "feature_schema_hashes": hashes,
+        "candidate": candidate_spec,
+        "run_id": signatures[0]["run_id"],
+        "seed": signatures[0]["seed"],
         "artifact_signatures": [item["artifact_signature"] for item in signatures],
     }
 
 
 def _atomic_json(payload: Mapping[str, Any], path: Path) -> None:
     path = Path(path)
+    if path.exists():
+        raise FileExistsError(f"decision artifact already exists: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     encoded = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     with tempfile.NamedTemporaryFile(
@@ -436,7 +742,12 @@ def _atomic_json(payload: Mapping[str, Any], path: Path) -> None:
         handle.write(encoded)
         temp = Path(handle.name)
     try:
-        os.replace(temp, path)
+        try:
+            os.link(temp, path)
+        except FileExistsError as error:
+            raise FileExistsError(
+                f"decision artifact appeared during write: {path}"
+            ) from error
     finally:
         if temp.exists():
             temp.unlink()
@@ -445,8 +756,6 @@ def _atomic_json(payload: Mapping[str, Any], path: Path) -> None:
 def _run_surface_stage(root: Path, artifact_root: Path, report_dir: Path) -> dict[str, Any]:
     root = Path(root)
     contract = load_v9_contract(root / "configs/gbdt_v9_contract.json")
-    c0, replay_config = _load_control_f1(artifact_root, "C0")
-    c1, _ = _load_control_f1(artifact_root, "C1")
     anchor_path = (
         root
         / "open"
@@ -455,6 +764,27 @@ def _run_surface_stage(root: Path, artifact_root: Path, report_dir: Path) -> dic
     )
     anchor = pd.read_csv(anchor_path, encoding="utf-8-sig")
     anchor = anchor.loc[anchor["fold_id"].astype(str).str.endswith("-F1")].copy()
+    anchor = _normalize_oof(anchor, "incumbent anchor", require_f1=True)
+    expected_by_target = {
+        target: anchor.loc[
+            anchor["target"].eq(target), list(OOF_KEYS)
+        ].copy()
+        for target in TARGET_COLS
+    }
+    if any(frame.empty for frame in expected_by_target.values()):
+        raise ValueError("incumbent anchor lacks exact F1 validation keys")
+    c0, replay_config = _load_control_f1(
+        artifact_root,
+        "C0",
+        root=root,
+        expected_by_target=expected_by_target,
+    )
+    c1, _ = _load_control_f1(
+        artifact_root,
+        "C1",
+        root=root,
+        expected_by_target=expected_by_target,
+    )
     anchor_config = json.loads(
         (
             root
@@ -516,6 +846,7 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "load_v9_fold_artifact",
     "replay_parity",
     "select_training_surface",
     "train_selected_surface_control",
