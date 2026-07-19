@@ -1,0 +1,19 @@
+warning: `VIRTUAL_ENV=/lsiopy` does not match the project environment path `.venv` and will be ignored; use `--active` to target the active environment instead
+gbdt_v6_lgb_external_control kpx_group_1 G12-F1: score=0.560451 mae=2600.8 iter=249
+gbdt_v6_lgb_external_control kpx_group_1 G12-F2: score=0.576799 mae=2468.2 iter=152
+gbdt_v6_lgb_external_control kpx_group_1 G12-F3: score=0.623991 mae=2300.4 iter=273
+gbdt_v6_lgb_external_control kpx_group_2 G12-F1: score=0.634895 mae=2538.8 iter=246
+gbdt_v6_lgb_external_control kpx_group_2 G12-F2: score=0.639067 mae=2426.1 iter=606
+gbdt_v6_lgb_external_control kpx_group_2 G12-F3: score=0.656507 mae=2277.3 iter=1220
+gbdt_v6_lgb_external_control kpx_group_3 G3-F1: score=0.541952 mae=2517.4 iter=142
+gbdt_v6_lgb_external_control kpx_group_3 G3-F2: score=0.556634 mae=2497.2 iter=273
+gbdt_v6_lgb_external_control kpx_group_3 G3-F3: score=0.598192 mae=1826.2 iter=155
+Traceback (most recent call last):
+  File "/config/workspace/SeaWind/train_gbdt_external_candidates_v6.py", line 375, in <module>
+    main()
+  File "/config/workspace/SeaWind/train_gbdt_external_candidates_v6.py", line 370, in main
+    result = run_phase1_control(root, root / args.output_root)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/config/workspace/SeaWind/train_gbdt_external_candidates_v6.py", line 355, in run_phase1_control
+    raise RuntimeError(
+RuntimeError: Phase 1 control parity failed: ['oof_prediction', 'submission_kpx_group_1', 'submission_kpx_group_2', 'submission_kpx_group_3']

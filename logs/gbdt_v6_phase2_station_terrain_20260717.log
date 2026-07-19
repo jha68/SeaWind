@@ -1,0 +1,20 @@
+warning: `VIRTUAL_ENV=/lsiopy` does not match the project environment path `.venv` and will be ignored; use `--active` to target the active environment instead
+gbdt_v6_lgb_station_d2 kpx_group_1 G12-F1: score=0.555603 mae=2647.4 iter=235
+gbdt_v6_lgb_station_d2 kpx_group_1 G12-F2: score=0.577213 mae=2473.5 iter=172
+gbdt_v6_lgb_station_d2 kpx_group_1 G12-F3: score=0.605778 mae=2331.5 iter=224
+gbdt_v6_lgb_station_d2 kpx_group_2 G12-F1: score=0.630399 mae=2555.8 iter=252
+gbdt_v6_lgb_station_d2 kpx_group_2 G12-F2: score=0.635674 mae=2466.1 iter=222
+gbdt_v6_lgb_station_d2 kpx_group_2 G12-F3: score=0.649760 mae=2340.2 iter=293
+gbdt_v6_lgb_station_d2 kpx_group_3 G3-F1: score=0.540945 mae=2540.7 iter=151
+gbdt_v6_lgb_station_d2 kpx_group_3 G3-F2: score=0.557589 mae=2525.5 iter=187
+gbdt_v6_lgb_station_d2 kpx_group_3 G3-F3: score=0.594685 mae=1844.8 iter=148
+gbdt_v6_lgb_terrain_direction kpx_group_1 G12-F1: score=0.564236 mae=2610.2 iter=227
+gbdt_v6_lgb_terrain_direction kpx_group_1 G12-F2: score=0.572497 mae=2466.6 iter=170
+gbdt_v6_lgb_terrain_direction kpx_group_1 G12-F3: score=0.623350 mae=2305.8 iter=252
+gbdt_v6_lgb_terrain_direction kpx_group_2 G12-F1: score=0.634651 mae=2556.0 iter=225
+gbdt_v6_lgb_terrain_direction kpx_group_2 G12-F2: score=0.636200 mae=2443.9 iter=322
+gbdt_v6_lgb_terrain_direction kpx_group_2 G12-F3: score=0.659571 mae=2291.2 iter=722
+gbdt_v6_lgb_terrain_direction kpx_group_3 G3-F1: score=0.544093 mae=2522.9 iter=138
+gbdt_v6_lgb_terrain_direction kpx_group_3 G3-F2: score=0.558836 mae=2521.6 iter=203
+gbdt_v6_lgb_terrain_direction kpx_group_3 G3-F3: score=0.597760 mae=1860.1 iter=129
+{"phase": "atomic", "batch": "station_terrain", "local_experiment_only": true, "submission_authorized": false, "runs": [{"candidate": "gbdt_v6_lgb_station_d2", "reused": false, "paths": {"model_dir": "/config/workspace/SeaWind/open/gbdt_v6_lgb_station_d2_models", "submit": "/config/workspace/SeaWind/open/gbdt_v6_lgb_station_d2_submit.csv", "oof": "/config/workspace/SeaWind/open/gbdt_v6_lgb_station_d2_models/oof_predictions.csv", "validation_predictions": "/config/workspace/SeaWind/open/gbdt_v6_lgb_station_d2_models/validation_predictions.csv", "fold_metrics": "/config/workspace/SeaWind/open/gbdt_v6_lgb_station_d2_models/fold_metrics.csv", "validation_metrics": "/config/workspace/SeaWind/open/gbdt_v6_lgb_station_d2_models/validation_metrics.csv", "config": "/config/workspace/SeaWind/open/gbdt_v6_lgb_station_d2_models/candidate_config.json"}}, {"candidate": "gbdt_v6_lgb_terrain_direction", "reused": false, "paths": {"model_dir": "/config/workspace/SeaWind/open/gbdt_v6_lgb_terrain_direction_models", "submit": "/config/workspace/SeaWind/open/gbdt_v6_lgb_terrain_direction_submit.csv", "oof": "/config/workspace/SeaWind/open/gbdt_v6_lgb_terrain_direction_models/oof_predictions.csv", "validation_predictions": "/config/workspace/SeaWind/open/gbdt_v6_lgb_terrain_direction_models/validation_predictions.csv", "fold_metrics": "/config/workspace/SeaWind/open/gbdt_v6_lgb_terrain_direction_models/fold_metrics.csv", "validation_metrics": "/config/workspace/SeaWind/open/gbdt_v6_lgb_terrain_direction_models/validation_metrics.csv", "config": "/config/workspace/SeaWind/open/gbdt_v6_lgb_terrain_direction_models/candidate_config.json"}}]}

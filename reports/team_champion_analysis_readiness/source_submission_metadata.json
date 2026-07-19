@@ -1,0 +1,39 @@
+{
+  "as_of": "2026-07-18",
+  "source": "user-provided teammate submission summary",
+  "metric_scope": "total score only; 1-nMAE and FiCR not supplied",
+  "submissions": [
+    {
+      "rank": 1,
+      "filename": "NEXT_SUBMIT_G1_invariant_midband_m0p01.csv",
+      "total_score": 0.635783984,
+      "model_summary": "Residual-density 65% + Raw flat TCN 12.5% + Full-raw coordinate Transformer 22.5%; G1 midband post-processing described as 0.01 CF; G2/G3 retained from prior best",
+      "data_summary": "Predictions trained from ldaps_train/test.csv, gfs_train/test.csv, train_labels.csv",
+      "artifact_status": "metadata_only"
+    },
+    {
+      "rank": 2,
+      "filename": "NEXT_SUBMIT_G1_static_three_expert_policy_reaudit.csv",
+      "total_score": 0.6355672827,
+      "model_summary": "Residual-density 65% + Raw flat TCN 12.5% + Full-raw coordinate blend 22.5%",
+      "data_summary": "Predictions trained from LDAPS, GFS, train labels, and info.xlsx grid coordinates; no SCADA or external data",
+      "artifact_status": "metadata_only"
+    },
+    {
+      "rank": 3,
+      "filename": "SUBMIT_PROBE_G1_residual_density_full_action.csv",
+      "total_score": 0.6345343042,
+      "model_summary": "Coordinate Spatial Transformer parent + Raw spatial TCN + LightGBM 17-class residual-density classifier + expected-utility action selector",
+      "data_summary": "LDAPS, GFS, train labels, component OOF/test predictions, time variables, and info.xlsx coordinates; no SCADA or external data",
+      "artifact_status": "metadata_only"
+    },
+    {
+      "rank": 4,
+      "filename": "NEXT_SUBMIT_coordinate_spatial_gridcoords_w0p30.csv",
+      "total_score": 0.6337835672,
+      "model_summary": "Coordinate-aware spatial attention + 24-hour Temporal Transformer + five quantiles + two-seed ensemble; parent blended into G1/G3 at 0.30, G2 unchanged",
+      "data_summary": "LDAPS, GFS, train labels, and info.xlsx grid coordinates; no SCADA or external data",
+      "artifact_status": "metadata_only"
+    }
+  ]
+}
