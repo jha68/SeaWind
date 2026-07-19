@@ -75,6 +75,139 @@ REPLAY_LIMITS = {
     "volume_abs_shift_max": 0.005,
 }
 _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
+_FORWARD_EVIDENCE_FIELDS = {
+    "version",
+    "surface_decision_sha256",
+    "control_candidate_id",
+    "control_run_id",
+    "f1_partitions",
+    "f1_f2_partitions",
+    "signed_artifacts",
+    "row_fingerprints",
+}
+_FORWARD_ARTIFACT_IDENTITY_FIELDS = {
+    "role",
+    "candidate_id",
+    "run_id",
+    "stage",
+    "target",
+    "fold_id",
+    "artifact_signature",
+    "validation_key_fingerprint",
+    "prediction_sha256",
+}
+_DIAGNOSTIC_FILE_SCHEMAS = {
+    "gbdt_v9_standalone_rows.csv": (
+        "target",
+        "fold_id",
+        FORECAST_TIME_COLUMN,
+        "actual",
+        "capacity",
+        "candidate_prediction",
+        "control_prediction",
+    ),
+    "gbdt_v9_standalone_metrics.csv": (
+        "stage",
+        "target",
+        "official_score_delta",
+        "official_ficr_delta",
+        "official_one_minus_nmae_delta",
+        "official_nmae_delta",
+        "prediction_volume_ratio",
+        "prediction_volume_abs_shift",
+        "official_eval_rows",
+    ),
+    "gbdt_v9_ficr_migration.csv": (
+        "target",
+        "before_unit_price",
+        "after_unit_price",
+        "error_direction",
+        "row_count",
+        "actual_mass",
+        "settlement_delta_numerator",
+    ),
+    "gbdt_v9_error_direction_cf.csv": (
+        "target",
+        "fold_id",
+        "error_direction",
+        "cf_bucket",
+        "row_count",
+        "actual_mass",
+        "mean_absolute_error_rate",
+    ),
+    "gbdt_v9_hard_cohorts.csv": (
+        "cohort",
+        "official_score_delta",
+        "official_ficr_delta",
+        "official_one_minus_nmae_delta",
+        "official_nmae_delta",
+        "prediction_volume_ratio",
+        "prediction_volume_abs_shift",
+        "official_eval_rows",
+    ),
+    "gbdt_v9_source_availability.csv": (
+        "candidate_id",
+        "target",
+        "fold_id",
+        "year_month",
+        "block_id",
+        "row_count",
+        "available_rate",
+    ),
+    "gbdt_v9_block_importance.csv": (
+        "candidate_id",
+        "target",
+        "fold_id",
+        "block_id",
+        "feature_count",
+        "gain",
+        "split",
+    ),
+}
+_DIAGNOSTIC_MANIFEST_FIELDS = {
+    "version",
+    "candidate_id",
+    "candidate_run_id",
+    "control_candidate_id",
+    "control_run_id",
+    "stages",
+    "candidate_artifact_signatures",
+    "control_artifact_signatures",
+    "bundle_schema_hashes",
+    "bundle_external_value_hashes",
+    "forward_selection_hashes",
+    "files",
+    "config_sha256",
+}
+_DIAGNOSTIC_TEXT_COLUMNS = {
+    "gbdt_v9_standalone_rows.csv": {
+        "target",
+        "fold_id",
+        FORECAST_TIME_COLUMN,
+    },
+    "gbdt_v9_standalone_metrics.csv": {"stage", "target"},
+    "gbdt_v9_ficr_migration.csv": {"target", "error_direction"},
+    "gbdt_v9_error_direction_cf.csv": {
+        "target",
+        "fold_id",
+        "error_direction",
+        "cf_bucket",
+    },
+    "gbdt_v9_hard_cohorts.csv": {"cohort"},
+    "gbdt_v9_source_availability.csv": {
+        "candidate_id",
+        "target",
+        "fold_id",
+        "year_month",
+        "block_id",
+    },
+    "gbdt_v9_block_importance.csv": {
+        "candidate_id",
+        "target",
+        "fold_id",
+        "block_id",
+    },
+}
 _CANDIDATE_CORE = {
     "family": "lightgbm",
     "objective": "regression_l1",
@@ -686,6 +819,327 @@ def _selection_from_payload(payload: Mapping[str, Any]) -> Selection:
     )
 
 
+def _forward_expected_keys(
+    labels: pd.DataFrame, target: str, stage: str
+) -> pd.DataFrame:
+    fold = _expected_fold(target, stage)
+    _, valid_mask = fold_masks(labels, fold)
+    return pd.DataFrame(
+        {
+            "target": target,
+            "fold_id": fold.fold_id,
+            FORECAST_TIME_COLUMN: labels.loc[
+                valid_mask, FORECAST_TIME_COLUMN
+            ].to_numpy(),
+        }
+    )
+
+
+def _forward_artifact_identity(
+    signature: Mapping[str, Any], role: str, stage: str
+) -> dict[str, str]:
+    prediction_evidence = signature.get("artifact_contents", {}).get(
+        "prediction.parquet"
+    )
+    if (
+        role not in {"candidate", "control"}
+        or not isinstance(prediction_evidence, Mapping)
+    ):
+        raise ValueError("forward signed artifact evidence is malformed")
+    identity = {
+        "role": role,
+        "candidate_id": str(signature.get("candidate_id", "")),
+        "run_id": str(signature.get("run_id", "")),
+        "stage": stage,
+        "target": str(signature.get("target", "")),
+        "fold_id": str(signature.get("fold_id", "")),
+        "artifact_signature": str(signature.get("artifact_signature", "")),
+        "validation_key_fingerprint": str(
+            signature.get("validation_key_fingerprint", "")
+        ),
+        "prediction_sha256": str(prediction_evidence.get("sha256", "")),
+    }
+    if (
+        set(identity) != _FORWARD_ARTIFACT_IDENTITY_FIELDS
+        or any(
+            _SHA256_PATTERN.fullmatch(identity[key]) is None
+            for key in (
+                "artifact_signature",
+                "validation_key_fingerprint",
+                "prediction_sha256",
+            )
+        )
+    ):
+        raise ValueError("forward signed artifact identity is malformed")
+    return identity
+
+
+def _build_forward_evidence_from_artifacts(
+    artifact_root: Path,
+    surface_decision: Mapping[str, Any] | Path,
+    *,
+    root: Path,
+) -> dict[str, Any]:
+    """Load the only admissible forward evidence through the Task 4 reader."""
+
+    gate = _load_training_gate(Path(root))
+    decision = _decision_payload(surface_decision)
+    control_candidate_id = str(decision.get("selected_candidate_id", ""))
+    control_run_id = str(decision.get("selected_run_id", ""))
+    if (
+        control_candidate_id not in SURFACE_RUN_IDS
+        or control_run_id != SURFACE_RUN_IDS[control_candidate_id]
+    ):
+        raise ValueError("forward evidence surface decision is not frozen")
+    labels = _current_training_labels(Path(root))
+    artifact_identities: list[dict[str, str]] = []
+
+    def load_partition(
+        candidate_id: str, role: str, stage: str, target: str
+    ) -> pd.DataFrame:
+        frame, signature = _load_v9_fold_artifact_with_signature(
+            Path(artifact_root),
+            candidate_id,
+            target,
+            stage,
+            root=Path(root),
+            expected_keys=_forward_expected_keys(labels, target, stage),
+            surface_decision=decision,
+        )
+        artifact_identities.append(
+            _forward_artifact_identity(signature, role, stage)
+        )
+        return frame
+
+    controls: dict[str, pd.DataFrame] = {}
+    controls["F1"] = pd.concat(
+        [
+            load_partition(control_candidate_id, "control", "F1", target)
+            for target in TARGET_COLS
+        ],
+        ignore_index=True,
+    )
+    f1_partitions: dict[str, dict[str, Any]] = {}
+    for candidate_id in ("C2", "C3", "C4", "C5"):
+        candidate = gate.catalog.by_id(candidate_id)
+        rows = pd.concat(
+            [
+                load_partition(candidate_id, "candidate", "F1", target)
+                for target in TARGET_COLS
+            ],
+            ignore_index=True,
+        )
+        f1_partitions[candidate_id] = {
+            "candidate_id": candidate_id,
+            "run_id": candidate.run_id,
+            "feature_count": _frozen_candidate_feature_count(candidate_id),
+            "candidate_rows": {"F1": rows},
+            "control_rows": {"F1": controls["F1"]},
+        }
+    f2_selection = select_f2_candidate(
+        f1_partitions, gate.catalog, gate.contract
+    )
+    selected_id = f2_selection.selected_candidate_id
+    selected = gate.catalog.by_id(selected_id)
+    controls["F2"] = pd.concat(
+        [
+            load_partition(control_candidate_id, "control", "F2", target)
+            for target in TARGET_COLS
+        ],
+        ignore_index=True,
+    )
+    selected_f2 = pd.concat(
+        [
+            load_partition(selected_id, "candidate", "F2", target)
+            for target in TARGET_COLS
+        ],
+        ignore_index=True,
+    )
+    f1_f2_partitions = {
+        selected_id: {
+            "candidate_id": selected_id,
+            "run_id": selected.run_id,
+            "feature_count": _frozen_candidate_feature_count(selected_id),
+            "candidate_rows": {
+                "F1": f1_partitions[selected_id]["candidate_rows"]["F1"],
+                "F2": selected_f2,
+            },
+            "control_rows": {"F1": controls["F1"], "F2": controls["F2"]},
+        }
+    }
+    row_fingerprints = dict(
+        _selection_evidence_hashes(f1_partitions, ("F1",))
+    )
+    row_fingerprints.update(
+        dict(_selection_evidence_hashes(f1_f2_partitions, ("F1", "F2")))
+    )
+    return {
+        "version": "gbdt_v9_forward_evidence_v1",
+        "surface_decision_sha256": decision["config_sha256"],
+        "control_candidate_id": control_candidate_id,
+        "control_run_id": control_run_id,
+        "f1_partitions": f1_partitions,
+        "f1_f2_partitions": f1_f2_partitions,
+        "signed_artifacts": tuple(artifact_identities),
+        "row_fingerprints": row_fingerprints,
+    }
+
+
+def _recompute_forward_evidence(
+    evidence: Mapping[str, Any], catalog: V9Catalog, contract: V9Contract
+) -> tuple[Selection, Selection, StageAccess, dict[str, Any]]:
+    if not isinstance(evidence, Mapping) or set(evidence) != _FORWARD_EVIDENCE_FIELDS:
+        raise ValueError("forward evidence field set is invalid")
+    if (
+        evidence.get("version") != "gbdt_v9_forward_evidence_v1"
+        or _SHA256_PATTERN.fullmatch(str(evidence.get("surface_decision_sha256", "")))
+        is None
+    ):
+        raise ValueError("forward evidence identity is invalid")
+    control_candidate_id = str(evidence.get("control_candidate_id", ""))
+    control_run_id = str(evidence.get("control_run_id", ""))
+    if (
+        control_candidate_id not in SURFACE_RUN_IDS
+        or control_run_id != SURFACE_RUN_IDS[control_candidate_id]
+    ):
+        raise ValueError("forward evidence control lineage is invalid")
+    f1_partitions = evidence.get("f1_partitions")
+    f1_f2_partitions = evidence.get("f1_f2_partitions")
+    if not isinstance(f1_partitions, Mapping) or not isinstance(
+        f1_f2_partitions, Mapping
+    ):
+        raise ValueError("forward evidence partitions are invalid")
+    f2_selection = select_f2_candidate(f1_partitions, catalog, contract)
+    access = _expected_stage_access(catalog, f2_selection.selected_run_id)
+    f3_selection = select_f3_candidate(
+        f1_f2_partitions,
+        catalog,
+        contract,
+        f2_selection,
+        access,
+    )
+    expected_row_fingerprints = dict(
+        _selection_evidence_hashes(f1_partitions, ("F1",))
+    )
+    expected_row_fingerprints.update(
+        dict(_selection_evidence_hashes(f1_f2_partitions, ("F1", "F2")))
+    )
+    observed_row_fingerprints = evidence.get("row_fingerprints")
+    if (
+        not isinstance(observed_row_fingerprints, Mapping)
+        or dict(observed_row_fingerprints) != expected_row_fingerprints
+        or any(
+            _SHA256_PATTERN.fullmatch(str(value)) is None
+            for value in observed_row_fingerprints.values()
+        )
+    ):
+        raise ValueError("forward evidence row fingerprints do not reconcile")
+    signed_artifacts = evidence.get("signed_artifacts")
+    if not isinstance(signed_artifacts, (tuple, list)):
+        raise ValueError("forward signed artifact evidence is invalid")
+    identities: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for raw in signed_artifacts:
+        if not isinstance(raw, Mapping) or set(raw) != _FORWARD_ARTIFACT_IDENTITY_FIELDS:
+            raise ValueError("forward signed artifact field set is invalid")
+        identity = {str(key): str(value) for key, value in raw.items()}
+        logical_key = (
+            identity["role"],
+            identity["candidate_id"],
+            identity["stage"],
+            identity["target"],
+        )
+        if (
+            logical_key in seen
+            or identity["role"] not in {"candidate", "control"}
+            or identity["stage"] not in {"F1", "F2"}
+            or identity["target"] not in TARGET_COLS
+            or identity["fold_id"]
+            != (
+                f"G3-{identity['stage']}"
+                if identity["target"] == "kpx_group_3"
+                else f"G12-{identity['stage']}"
+            )
+            or any(
+                _SHA256_PATTERN.fullmatch(identity[key]) is None
+                for key in (
+                    "artifact_signature",
+                    "validation_key_fingerprint",
+                    "prediction_sha256",
+                )
+            )
+        ):
+            raise ValueError("forward signed artifact identity is invalid")
+        seen.add(logical_key)
+        identities.append(identity)
+    expected_keys = {
+        ("candidate", candidate_id, "F1", target)
+        for candidate_id in ("C2", "C3", "C4", "C5")
+        for target in TARGET_COLS
+    } | {
+        ("candidate", f2_selection.selected_candidate_id, "F2", target)
+        for target in TARGET_COLS
+    } | {
+        ("control", control_candidate_id, stage, target)
+        for stage in ("F1", "F2")
+        for target in TARGET_COLS
+    }
+    if seen != expected_keys:
+        raise ValueError("forward signed artifact set is incomplete")
+    for identity in identities:
+        expected_run_id = (
+            control_run_id
+            if identity["role"] == "control"
+            else catalog.by_id(identity["candidate_id"]).run_id
+        )
+        if identity["run_id"] != expected_run_id:
+            raise ValueError("forward signed artifact run lineage is invalid")
+    summary = {
+        "version": "gbdt_v9_forward_evidence_summary_v1",
+        "surface_decision_sha256": evidence["surface_decision_sha256"],
+        "control_candidate_id": control_candidate_id,
+        "control_run_id": control_run_id,
+        "signed_artifacts": sorted(
+            identities,
+            key=lambda item: (
+                item["role"],
+                item["candidate_id"],
+                item["stage"],
+                item["target"],
+            ),
+        ),
+        "row_fingerprints": dict(sorted(expected_row_fingerprints.items())),
+    }
+    summary["config_sha256"] = canonical_sha256(summary)
+    return f2_selection, f3_selection, access, summary
+
+
+def _verify_supplied_forward_state(
+    f2_selection: Selection,
+    f3_selection: Selection,
+    stage_access: StageAccess,
+    contract: V9Contract,
+    catalog: V9Catalog,
+    *,
+    root: Path,
+    artifact_root: Path,
+    surface_decision: Mapping[str, Any] | Path,
+) -> dict[str, Any]:
+    evidence = _build_forward_evidence_from_artifacts(
+        Path(artifact_root), surface_decision, root=Path(root)
+    )
+    recomputed_f2, recomputed_f3, recomputed_access, summary = (
+        _recompute_forward_evidence(evidence, catalog, contract)
+    )
+    if (
+        f2_selection != recomputed_f2
+        or f3_selection != recomputed_f3
+        or stage_access != recomputed_access
+    ):
+        raise ValueError("supplied forward state differs from recomputed signed evidence")
+    return summary
+
+
 def write_forward_selection(
     f2_selection: Selection,
     f3_selection: Selection,
@@ -694,8 +1148,27 @@ def write_forward_selection(
     catalog: V9Catalog,
     output_path: Path,
     *,
+    root: Path,
+    artifact_root: Path,
+    surface_decision: Mapping[str, Any] | Path,
     final_schema_path: Path = FINAL_SCHEMA_PATH,
 ) -> dict[str, Any]:
+    current_gate = _load_training_gate(Path(root))
+    if (
+        contract.config_sha256 != current_gate.contract.config_sha256
+        or catalog.config_sha256 != current_gate.catalog.config_sha256
+    ):
+        raise ValueError("forward writer contract/catalog differ from current frozen state")
+    evidence_summary = _verify_supplied_forward_state(
+        f2_selection,
+        f3_selection,
+        stage_access,
+        contract,
+        catalog,
+        root=Path(root),
+        artifact_root=Path(artifact_root),
+        surface_decision=surface_decision,
+    )
     _validate_forward_chain(f2_selection, f3_selection, stage_access, catalog)
     final_schema = _read_json(Path(final_schema_path), "final candidate schema")
     for target in TARGET_COLS:
@@ -703,7 +1176,7 @@ def write_forward_selection(
             final_schema, f3_selection.selected_candidate_id, target
         )
     payload: dict[str, Any] = {
-        "version": "gbdt_v9_forward_selection_v1",
+        "version": "gbdt_v9_forward_selection_v2",
         "f2_selection": _selection_payload(f2_selection),
         "f3_selection": _selection_payload(f3_selection),
         "stage_access": {
@@ -714,6 +1187,7 @@ def write_forward_selection(
         "contract_sha256": contract.config_sha256,
         "catalog_sha256": catalog.config_sha256,
         "final_candidate_schema_sha256": final_schema["config_sha256"],
+        "signed_forward_evidence": evidence_summary,
     }
     payload["config_sha256"] = canonical_sha256(payload)
     _atomic_json(payload, Path(output_path))
@@ -724,6 +1198,8 @@ def load_forward_selection(
     path: Path,
     *,
     root: Path = Path("."),
+    artifact_root: Path,
+    surface_decision: Mapping[str, Any] | Path,
 ) -> tuple[Selection, Selection, StageAccess, dict[str, Any]]:
     payload = _read_json(Path(path), "V9 forward selection")
     required = {
@@ -734,11 +1210,12 @@ def load_forward_selection(
         "contract_sha256",
         "catalog_sha256",
         "final_candidate_schema_sha256",
+        "signed_forward_evidence",
         "config_sha256",
     }
     if (
         set(payload) != required
-        or payload.get("version") != "gbdt_v9_forward_selection_v1"
+        or payload.get("version") != "gbdt_v9_forward_selection_v2"
         or payload.get("config_sha256") != canonical_sha256(payload)
     ):
         raise ValueError("V9 forward selection artifact integrity failed")
@@ -774,6 +1251,18 @@ def load_forward_selection(
         ],
     )
     _validate_forward_chain(f2_selection, f3_selection, stage_access, catalog)
+    evidence_summary = _verify_supplied_forward_state(
+        f2_selection,
+        f3_selection,
+        stage_access,
+        contract,
+        catalog,
+        root=Path(root),
+        artifact_root=Path(artifact_root),
+        surface_decision=surface_decision,
+    )
+    if payload["signed_forward_evidence"] != evidence_summary:
+        raise ValueError("persisted forward evidence differs from current signed artifacts")
     for target in TARGET_COLS:
         materialize_v9_candidate_target_schema(
             final_schema, f3_selection.selected_candidate_id, target
@@ -1352,9 +1841,20 @@ def write_standalone_diagnostics(
         f3_selection.selected_run_id,
     )
     gate = _load_training_gate(Path(root))
-    _validate_forward_chain(
-        f2_selection, f3_selection, stage_access, gate.catalog
+    artifact_roots = {fold.artifact_dir.parents[2] for fold in candidate_artifact.folds}
+    if len(artifact_roots) != 1:
+        raise ValueError("diagnostic candidate has multiple artifact roots")
+    _verify_supplied_forward_state(
+        f2_selection,
+        f3_selection,
+        stage_access,
+        gate.contract,
+        gate.catalog,
+        root=Path(root),
+        artifact_root=next(iter(artifact_roots)),
+        surface_decision=surface_decision,
     )
+    _validate_forward_chain(f2_selection, f3_selection, stage_access, gate.catalog)
     decision_identity = (
         dict(surface_decision)
         if isinstance(surface_decision, Mapping)
@@ -1416,9 +1916,12 @@ def write_standalone_diagnostics(
     diagnostics = standalone_diagnostics(control_rows, candidate_rows)
     diagnostics["source_availability"] = availability
     metrics = _diagnostic_metric_rows(control_rows, candidate_rows)
-    rows = candidate_rows.copy()
+    rows = candidate_rows.loc[
+        :, [*OOF_KEYS, "actual", "capacity", "prediction"]
+    ].copy()
     rows.rename(columns={"prediction": "candidate_prediction"}, inplace=True)
     rows["control_prediction"] = control_rows["prediction"].to_numpy(dtype=float)
+    rows = rows.loc[:, _DIAGNOSTIC_FILE_SCHEMAS["gbdt_v9_standalone_rows.csv"]]
     frames = {
         "gbdt_v9_standalone_rows.csv": rows,
         "gbdt_v9_standalone_metrics.csv": metrics,
@@ -1491,34 +1994,126 @@ def write_standalone_diagnostics(
 
 def load_standalone_diagnostics(path: Path) -> dict[str, Any]:
     directory = Path(path)
-    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    try:
+        manifest = json.loads(
+            (directory / "manifest.json").read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("invalid standalone diagnostics manifest") from error
     if (
         not isinstance(manifest, dict)
+        or set(manifest) != _DIAGNOSTIC_MANIFEST_FIELDS
+        or manifest.get("version") != "gbdt_v9_standalone_diagnostics_v1"
         or manifest.get("config_sha256") != canonical_sha256(manifest)
     ):
-        raise ValueError("standalone diagnostics manifest hash mismatch")
+        raise ValueError("standalone diagnostics manifest contract mismatch")
+    scalar_strings = (
+        "candidate_id",
+        "candidate_run_id",
+        "control_candidate_id",
+        "control_run_id",
+    )
+    if any(
+        not isinstance(manifest.get(key), str) or not manifest[key]
+        for key in scalar_strings
+    ) or manifest.get("stages") != ["F2", "F3"]:
+        raise ValueError("standalone diagnostics manifest identity is invalid")
+    for key in ("candidate_artifact_signatures", "control_artifact_signatures"):
+        values = manifest.get(key)
+        if (
+            not isinstance(values, list)
+            or len(values) != 6
+            or len(set(values)) != 6
+            or any(
+                not isinstance(value, str)
+                or _SHA256_PATTERN.fullmatch(value) is None
+                for value in values
+            )
+        ):
+            raise ValueError("standalone diagnostics artifact signatures are invalid")
+    schema_hashes = manifest.get("bundle_schema_hashes")
+    if (
+        not isinstance(schema_hashes, Mapping)
+        or set(schema_hashes) != set(TARGET_COLS)
+        or any(
+            not isinstance(value, str)
+            or _SHA256_PATTERN.fullmatch(value) is None
+            for value in schema_hashes.values()
+        )
+    ):
+        raise ValueError("standalone diagnostics bundle schema evidence is invalid")
+    value_hashes = manifest.get("bundle_external_value_hashes")
+    expected_value_keys = {
+        f"{('G3' if target == 'kpx_group_3' else 'G12')}-{stage}/{target}"
+        for stage in ("F2", "F3")
+        for target in TARGET_COLS
+    }
+    if (
+        not isinstance(value_hashes, Mapping)
+        or set(value_hashes) != expected_value_keys
+        or any(
+            not isinstance(value, str)
+            or _SHA256_PATTERN.fullmatch(value) is None
+            for value in value_hashes.values()
+        )
+    ):
+        raise ValueError("standalone diagnostics bundle value evidence is invalid")
+    forward_hashes = manifest.get("forward_selection_hashes")
+    if (
+        not isinstance(forward_hashes, Mapping)
+        or set(forward_hashes) != {"F2", "F3", "StageAccess"}
+        or any(
+            not isinstance(value, str)
+            or _SHA256_PATTERN.fullmatch(value) is None
+            for value in forward_hashes.values()
+        )
+    ):
+        raise ValueError("standalone diagnostics forward evidence is invalid")
     files = manifest.get("files")
-    if not isinstance(files, Mapping) or not files:
-        raise ValueError("standalone diagnostics file manifest is empty")
+    if not isinstance(files, Mapping) or set(files) != set(_DIAGNOSTIC_FILE_SCHEMAS):
+        raise ValueError("standalone diagnostics requires the exact seven files")
     actual_files = {item.name for item in directory.iterdir() if item.is_file()}
-    if actual_files != {"manifest.json", *map(str, files)}:
-        raise ValueError("standalone diagnostics contains undeclared files")
+    if actual_files != {"manifest.json", *_DIAGNOSTIC_FILE_SCHEMAS}:
+        raise ValueError("standalone diagnostics has missing, extra, or undeclared files")
     for name, evidence in files.items():
         file_path = directory / str(name)
         if (
             not file_path.is_file()
             or not isinstance(evidence, Mapping)
+            or set(evidence) != {"sha256", "size_bytes", "row_count", "columns"}
+            or not isinstance(evidence.get("sha256"), str)
+            or _SHA256_PATTERN.fullmatch(evidence["sha256"]) is None
             or evidence.get("sha256") != file_sha256(file_path)
+            or type(evidence.get("size_bytes")) is not int
+            or evidence["size_bytes"] <= 0
             or evidence.get("size_bytes") != file_path.stat().st_size
+            or type(evidence.get("row_count")) is not int
+            or evidence["row_count"] <= 0
+            or evidence.get("columns") != list(_DIAGNOSTIC_FILE_SCHEMAS[name])
         ):
             raise ValueError("standalone diagnostics content identity mismatch")
-        frame = pd.read_csv(file_path)
+        try:
+            frame = pd.read_csv(file_path)
+        except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
+            raise ValueError("invalid standalone diagnostics CSV") from error
         if (
             evidence.get("row_count") != len(frame)
-            or evidence.get("columns") != list(map(str, frame.columns))
+            or list(map(str, frame.columns)) != list(_DIAGNOSTIC_FILE_SCHEMAS[name])
         ):
             raise ValueError("standalone diagnostics persisted schema mismatch")
-        numeric = frame.select_dtypes(include=[np.number])
+        numeric_columns = [
+            column
+            for column in _DIAGNOSTIC_FILE_SCHEMAS[name]
+            if column not in _DIAGNOSTIC_TEXT_COLUMNS[name]
+        ]
+        try:
+            numeric = frame.loc[:, numeric_columns].apply(
+                pd.to_numeric, errors="raise"
+            )
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                "standalone diagnostics persisted numeric schema is invalid"
+            ) from error
         if not np.isfinite(numeric.to_numpy(dtype=float)).all():
             raise ValueError("standalone diagnostics persisted numeric values are non-finite")
     return manifest
@@ -2283,44 +2878,22 @@ def _run_surface_stage(root: Path, artifact_root: Path, report_dir: Path) -> dic
 
 
 def _run_forward_cli(
-    input_path: Path,
+    surface_decision_path: Path,
     *,
     root: Path,
+    artifact_root: Path,
     report_dir: Path,
 ) -> dict[str, Any]:
-    payload = _read_json(Path(input_path), "forward selection CLI input")
-    required = {
-        "version",
-        "f2_selection",
-        "f3_selection",
-        "stage_access",
-        "config_sha256",
-    }
-    if (
-        set(payload) != required
-        or payload.get("version") != "gbdt_v9_forward_cli_input_v1"
-        or payload.get("config_sha256") != canonical_sha256(payload)
-    ):
-        raise ValueError("forward selection CLI input integrity failed")
+    surface_decision = _decision_payload(surface_decision_path)
     contract = load_v9_contract(Path(root) / "configs/gbdt_v9_contract.json")
     catalog = load_v9_catalog(
         Path(root) / "configs/gbdt_v9_candidate_catalog.json", contract
     )
-    f2_selection = _selection_from_payload(payload["f2_selection"])
-    f3_selection = _selection_from_payload(payload["f3_selection"])
-    access_payload = payload["stage_access"]
-    if not isinstance(access_payload, Mapping) or set(access_payload) != {
-        "catalog_run_ids",
-        "f1_selected_run_id",
-        "pooled_f1_f2_selected_run_id",
-    }:
-        raise ValueError("forward CLI StageAccess payload is invalid")
-    stage_access = StageAccess(
-        catalog_run_ids=tuple(access_payload["catalog_run_ids"]),
-        f1_selected_run_id=access_payload["f1_selected_run_id"],
-        pooled_f1_f2_selected_run_id=access_payload[
-            "pooled_f1_f2_selected_run_id"
-        ],
+    evidence = _build_forward_evidence_from_artifacts(
+        Path(artifact_root), surface_decision, root=Path(root)
+    )
+    f2_selection, f3_selection, stage_access, _ = _recompute_forward_evidence(
+        evidence, catalog, contract
     )
     return write_forward_selection(
         f2_selection,
@@ -2329,6 +2902,9 @@ def _run_forward_cli(
         contract,
         catalog,
         Path(report_dir) / "gbdt_v9_forward_selection.json",
+        root=Path(root),
+        artifact_root=Path(artifact_root),
+        surface_decision=surface_decision,
         final_schema_path=Path(root) / "configs/gbdt_v9_final_feature_schema.json",
     )
 
@@ -2371,7 +2947,10 @@ def _run_diagnostics_cli(
     report_dir: Path,
 ) -> dict[str, Any]:
     f2_selection, f3_selection, stage_access, _ = load_forward_selection(
-        forward_selection_path, root=Path(root)
+        forward_selection_path,
+        root=Path(root),
+        artifact_root=Path(artifact_root),
+        surface_decision=surface_decision_path,
     )
     surface_decision = _decision_payload(surface_decision_path)
     control_candidate_id = str(surface_decision.get("selected_candidate_id", ""))
@@ -2426,7 +3005,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--report-dir", type=Path, default=Path("reports/analysis_runs")
     )
-    parser.add_argument("--forward-input", type=Path)
     parser.add_argument("--forward-selection", type=Path)
     parser.add_argument("--surface-control-from", type=Path)
     args = parser.parse_args(argv)
@@ -2435,10 +3013,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.root, args.artifact_root, args.report_dir
         )
     elif args.stage == "forward-selection":
-        if args.forward_input is None:
-            parser.error("forward-selection requires --forward-input")
+        if args.surface_control_from is None:
+            parser.error("forward-selection requires --surface-control-from")
         decision = _run_forward_cli(
-            args.forward_input, root=args.root, report_dir=args.report_dir
+            args.surface_control_from,
+            root=args.root,
+            artifact_root=args.artifact_root,
+            report_dir=args.report_dir,
         )
     else:
         if args.forward_selection is None or args.surface_control_from is None:

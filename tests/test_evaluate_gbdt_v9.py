@@ -555,6 +555,109 @@ def _forward_chain(selected: str = "C2"):
     return f2, f3, access
 
 
+def _forward_evidence(selected: str = "C2") -> dict[str, object]:
+    predictions = {"C2": 8_200.0, "C3": 8_250.0, "C4": 8_390.0, "C5": 8_300.0}
+    if selected != "C4":
+        predictions[selected] = 8_390.0
+        predictions["C4"] = 8_250.0
+    f1_partitions = {
+        candidate_id: _selection_entry(
+            candidate_id, ("F1",), prediction=predictions[candidate_id]
+        )
+        for candidate_id in ("C2", "C3", "C4", "C5")
+    }
+    f2 = select_f2_candidate(f1_partitions, CATALOG, CONTRACT)
+    f1_f2_partitions = {
+        f2.selected_candidate_id: _selection_entry(
+            f2.selected_candidate_id, ("F1", "F2"), prediction=8_390.0
+        )
+    }
+    row_fingerprints = dict(f2.evidence_hashes)
+    selected_f3 = select_f3_candidate(
+        f1_f2_partitions, CATALOG, CONTRACT, f2
+    )
+    row_fingerprints.update(
+        {
+            key: value
+            for key, value in selected_f3.evidence_hashes
+            if key != "prior_f2_selection"
+        }
+    )
+    signed_artifacts = []
+    for candidate_id in ("C2", "C3", "C4", "C5"):
+        for target in TARGETS:
+            signed_artifacts.append(
+                {
+                    "role": "candidate",
+                    "candidate_id": candidate_id,
+                    "run_id": CATALOG.by_id(candidate_id).run_id,
+                    "stage": "F1",
+                    "target": target,
+                    "fold_id": "G3-F1" if target == "kpx_group_3" else "G12-F1",
+                    "artifact_signature": canonical_sha256(
+                        {"candidate_id": candidate_id, "stage": "F1", "target": target}
+                    ),
+                    "validation_key_fingerprint": canonical_sha256(
+                        {"stage": "F1", "target": target}
+                    ),
+                    "prediction_sha256": canonical_sha256(
+                        {"prediction": candidate_id, "stage": "F1", "target": target}
+                    ),
+                }
+            )
+    for stage in ("F1", "F2"):
+        for target in TARGETS:
+            signed_artifacts.append(
+                {
+                    "role": "control",
+                    "candidate_id": "C0",
+                    "run_id": "v9_lgb_native_replay",
+                    "stage": stage,
+                    "target": target,
+                    "fold_id": f"G3-{stage}" if target == "kpx_group_3" else f"G12-{stage}",
+                    "artifact_signature": canonical_sha256(
+                        {"candidate_id": "C0", "stage": stage, "target": target}
+                    ),
+                    "validation_key_fingerprint": canonical_sha256(
+                        {"stage": stage, "target": target}
+                    ),
+                    "prediction_sha256": canonical_sha256(
+                        {"prediction": "C0", "stage": stage, "target": target}
+                    ),
+                }
+            )
+    for target in TARGETS:
+        signed_artifacts.append(
+            {
+                "role": "candidate",
+                "candidate_id": f2.selected_candidate_id,
+                "run_id": f2.selected_run_id,
+                "stage": "F2",
+                "target": target,
+                "fold_id": "G3-F2" if target == "kpx_group_3" else "G12-F2",
+                "artifact_signature": canonical_sha256(
+                    {"candidate_id": f2.selected_candidate_id, "stage": "F2", "target": target}
+                ),
+                "validation_key_fingerprint": canonical_sha256(
+                    {"stage": "F2", "target": target}
+                ),
+                "prediction_sha256": canonical_sha256(
+                    {"prediction": f2.selected_candidate_id, "stage": "F2", "target": target}
+                ),
+            }
+        )
+    return {
+        "version": "gbdt_v9_forward_evidence_v1",
+        "surface_decision_sha256": "a" * 64,
+        "control_candidate_id": "C0",
+        "control_run_id": "v9_lgb_native_replay",
+        "f1_partitions": f1_partitions,
+        "f1_f2_partitions": f1_f2_partitions,
+        "signed_artifacts": tuple(signed_artifacts),
+        "row_fingerprints": row_fingerprints,
+    }
+
+
 def test_signed_standalone_diagnostics_persist_real_artifact_bundle_evidence(
     tmp_path: Path,
 ) -> None:
@@ -575,6 +678,9 @@ def test_signed_standalone_diagnostics_persist_real_artifact_bundle_evidence(
         )
 
     with patch(
+        "evaluate_gbdt_v9._build_forward_evidence_from_artifacts",
+        return_value=_forward_evidence("C2"),
+    ), patch(
         "evaluate_gbdt_v9._load_strict_candidate_rows",
         side_effect=[
             __import__("evaluate_gbdt_v9")._load_signed_candidate_rows(candidate),
@@ -681,6 +787,9 @@ def test_diagnostics_reject_nonfinite_importance(tmp_path: Path) -> None:
         )
 
     with patch(
+        "evaluate_gbdt_v9._build_forward_evidence_from_artifacts",
+        return_value=_forward_evidence("C2"),
+    ), patch(
         "evaluate_gbdt_v9._load_strict_candidate_rows",
         side_effect=[
             __import__("evaluate_gbdt_v9")._load_signed_candidate_rows(candidate),
@@ -709,10 +818,27 @@ def test_forward_selection_writer_loader_roundtrip_and_tamper(tmp_path: Path) ->
     f2, f3, access = _forward_chain("C2")
     path = tmp_path / "gbdt_v9_forward_selection.json"
 
-    payload = write_forward_selection(f2, f3, access, CONTRACT, CATALOG, path)
-    loaded_f2, loaded_f3, loaded_access, loaded_payload = load_forward_selection(
-        path, root=ROOT
-    )
+    with patch(
+        "evaluate_gbdt_v9._build_forward_evidence_from_artifacts",
+        return_value=_forward_evidence("C2"),
+    ):
+        payload = write_forward_selection(
+            f2,
+            f3,
+            access,
+            CONTRACT,
+            CATALOG,
+            path,
+            root=ROOT,
+            artifact_root=tmp_path / "artifacts",
+            surface_decision={"config_sha256": "a" * 64},
+        )
+        loaded_f2, loaded_f3, loaded_access, loaded_payload = load_forward_selection(
+            path,
+            root=ROOT,
+            artifact_root=tmp_path / "artifacts",
+            surface_decision={"config_sha256": "a" * 64},
+        )
 
     assert (loaded_f2, loaded_f3, loaded_access) == (f2, f3, access)
     assert loaded_payload == payload
@@ -720,7 +846,115 @@ def test_forward_selection_writer_loader_roundtrip_and_tamper(tmp_path: Path) ->
     tampered["f3_selection"]["selected_candidate_id"] = "C5"
     path.write_text(json.dumps(tampered))
     with pytest.raises(ValueError, match="integrity"):
-        load_forward_selection(path, root=ROOT)
+        load_forward_selection(
+            path,
+            root=ROOT,
+            artifact_root=tmp_path / "artifacts",
+            surface_decision={"config_sha256": "a" * 64},
+        )
+
+
+def test_forward_writer_recomputes_and_rejects_forged_c5_ranking(
+    tmp_path: Path,
+) -> None:
+    forged_f2, forged_f3, forged_access = _forward_chain("C5")
+    path = tmp_path / "gbdt_v9_forward_selection.json"
+    with patch(
+        "evaluate_gbdt_v9._build_forward_evidence_from_artifacts",
+        return_value=_forward_evidence("C2"),
+        create=True,
+    ):
+        with pytest.raises(ValueError, match="recomputed|evidence"):
+            write_forward_selection(
+                forged_f2,
+                forged_f3,
+                forged_access,
+                CONTRACT,
+                CATALOG,
+                path,
+                root=ROOT,
+                artifact_root=tmp_path / "artifacts",
+                surface_decision={"config_sha256": "a" * 64},
+            )
+    assert not path.exists()
+
+
+def test_forward_loader_recomputes_and_rejects_rehashed_forged_c5_ranking(
+    tmp_path: Path,
+) -> None:
+    f2, f3, access = _forward_chain("C2")
+    path = tmp_path / "gbdt_v9_forward_selection.json"
+    with patch(
+        "evaluate_gbdt_v9._build_forward_evidence_from_artifacts",
+        return_value=_forward_evidence("C2"),
+    ):
+        write_forward_selection(
+            f2,
+            f3,
+            access,
+            CONTRACT,
+            CATALOG,
+            path,
+            root=ROOT,
+            artifact_root=tmp_path / "artifacts",
+            surface_decision={"config_sha256": "a" * 64},
+        )
+    forged_f2, forged_f3, forged_access = _forward_chain("C5")
+    evaluator = __import__("evaluate_gbdt_v9")
+    payload = json.loads(path.read_text())
+    payload["f2_selection"] = evaluator._selection_payload(forged_f2)
+    payload["f3_selection"] = evaluator._selection_payload(forged_f3)
+    payload["stage_access"] = {
+        "catalog_run_ids": list(forged_access.catalog_run_ids),
+        "f1_selected_run_id": forged_access.f1_selected_run_id,
+        "pooled_f1_f2_selected_run_id": forged_access.pooled_f1_f2_selected_run_id,
+    }
+    payload["config_sha256"] = canonical_sha256(payload)
+    path.write_text(json.dumps(payload))
+
+    with patch(
+        "evaluate_gbdt_v9._build_forward_evidence_from_artifacts",
+        return_value=_forward_evidence("C2"),
+    ):
+        with pytest.raises(ValueError, match="recomputed|evidence"):
+            load_forward_selection(
+                path,
+                root=ROOT,
+                artifact_root=tmp_path / "artifacts",
+                surface_decision={"config_sha256": "a" * 64},
+            )
+
+
+def test_diagnostics_recomputes_and_rejects_forged_c5_before_row_io(
+    tmp_path: Path,
+) -> None:
+    forged_f2, forged_f3, forged_access = _forward_chain("C5")
+    candidate = _signed_fake_candidate(
+        tmp_path / "artifacts", "C5", "v9_lgb_full_interaction", 8_390.0
+    )
+    control = _signed_fake_candidate(
+        tmp_path / "artifacts", "C0", "v9_lgb_native_replay", 8_000.0
+    )
+    with patch(
+        "evaluate_gbdt_v9._build_forward_evidence_from_artifacts",
+        return_value=_forward_evidence("C2"),
+    ), patch("evaluate_gbdt_v9._load_strict_candidate_rows") as reader:
+        with pytest.raises(ValueError, match="recomputed|evidence"):
+            write_standalone_diagnostics(
+                candidate,
+                control,
+                _diagnostic_c2_bundle(),
+                tmp_path / "reports",
+                f2_selection=forged_f2,
+                f3_selection=forged_f3,
+                stage_access=forged_access,
+                surface_decision={
+                    "selected_candidate_id": "C0",
+                    "selected_run_id": "v9_lgb_native_replay",
+                },
+                root=ROOT,
+            )
+        reader.assert_not_called()
 
 
 def test_forward_selection_loader_rejects_rehashed_incomplete_evidence(
@@ -728,7 +962,21 @@ def test_forward_selection_loader_rejects_rehashed_incomplete_evidence(
 ) -> None:
     f2, f3, access = _forward_chain("C2")
     path = tmp_path / "gbdt_v9_forward_selection.json"
-    write_forward_selection(f2, f3, access, CONTRACT, CATALOG, path)
+    with patch(
+        "evaluate_gbdt_v9._build_forward_evidence_from_artifacts",
+        return_value=_forward_evidence("C2"),
+    ):
+        write_forward_selection(
+            f2,
+            f3,
+            access,
+            CONTRACT,
+            CATALOG,
+            path,
+            root=ROOT,
+            artifact_root=tmp_path / "artifacts",
+            surface_decision={"config_sha256": "a" * 64},
+        )
 
     tampered = json.loads(path.read_text())
     tampered["f2_selection"]["evidence_hashes"] = []
@@ -741,8 +989,42 @@ def test_forward_selection_loader_rejects_rehashed_incomplete_evidence(
     tampered["config_sha256"] = canonical_sha256(tampered)
     path.write_text(json.dumps(tampered))
 
-    with pytest.raises(ValueError, match="evidence"):
-        load_forward_selection(path, root=ROOT)
+    with patch(
+        "evaluate_gbdt_v9._build_forward_evidence_from_artifacts",
+        return_value=_forward_evidence("C2"),
+    ):
+        with pytest.raises(ValueError, match="evidence"):
+            load_forward_selection(
+                path,
+                root=ROOT,
+                artifact_root=tmp_path / "artifacts",
+                surface_decision={"config_sha256": "a" * 64},
+            )
+
+
+def test_diagnostics_loader_rejects_rehashed_arbitrary_one_file_manifest(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "diagnostics"
+    directory.mkdir()
+    only = directory / "only.csv"
+    pd.DataFrame({"value": [1.0]}).to_csv(only, index=False)
+    manifest = {
+        "version": "arbitrary_rehashed_manifest",
+        "files": {
+            "only.csv": {
+                "sha256": file_sha256(only),
+                "size_bytes": only.stat().st_size,
+                "row_count": 1,
+                "columns": ["value"],
+            }
+        },
+    }
+    manifest["config_sha256"] = canonical_sha256(manifest)
+    (directory / "manifest.json").write_text(json.dumps(manifest))
+
+    with pytest.raises(ValueError, match="manifest|contract|version"):
+        load_standalone_diagnostics(directory)
 
 
 def test_diagnostics_reject_rehashed_partial_signature_under_strict_reader(
@@ -756,22 +1038,26 @@ def test_diagnostics_reject_rehashed_partial_signature_under_strict_reader(
     )
     f2, f3, access = _forward_chain("C2")
 
-    with pytest.raises(ValueError, match="frozen contract|signature|evidence"):
-        write_standalone_diagnostics(
-            candidate,
-            control,
-            _diagnostic_c2_bundle(),
-            tmp_path / "reports",
-            f2_selection=f2,
-            f3_selection=f3,
-            stage_access=access,
-            surface_decision={
-                "selected_candidate_id": "C0",
-                "selected_run_id": "v9_lgb_native_replay",
-            },
-            root=ROOT,
-            importance_loader=lambda _path: pd.DataFrame(),
-        )
+    with patch(
+        "evaluate_gbdt_v9._build_forward_evidence_from_artifacts",
+        return_value=_forward_evidence("C2"),
+    ):
+        with pytest.raises(ValueError, match="frozen contract|signature|evidence"):
+            write_standalone_diagnostics(
+                candidate,
+                control,
+                _diagnostic_c2_bundle(),
+                tmp_path / "reports",
+                f2_selection=f2,
+                f3_selection=f3,
+                stage_access=access,
+                surface_decision={
+                    "selected_candidate_id": "C0",
+                    "selected_run_id": "v9_lgb_native_replay",
+                },
+                root=ROOT,
+                importance_loader=lambda _path: pd.DataFrame(),
+            )
 
 
 def test_cli_exposes_forward_and_diagnostics_actions_fail_closed(
@@ -794,8 +1080,8 @@ def test_cli_exposes_forward_and_diagnostics_actions_fail_closed(
                     "forward-selection",
                     "--root",
                     str(ROOT),
-                    "--forward-input",
-                    str(forward),
+                    "--surface-control-from",
+                    str(surface),
                     "--report-dir",
                     str(tmp_path),
                 ]

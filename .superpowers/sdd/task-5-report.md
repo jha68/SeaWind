@@ -282,3 +282,56 @@ git diff --check:         PASS
 
 No real forecast fitting, final refit, test prediction, or submission artifact
 was performed in this review-fix loop.
+
+## V9 Task 5 final signed-evidence recomputation
+
+The persistence boundary no longer trusts serialized `Selection`, ranking, or
+caller-authored hash strings. The writer, loader, diagnostics path, and public
+CLI now reconstruct forward evidence from the Task 4 strict signed-artifact
+reader:
+
+- exact C2-C5 F1 candidate partitions against the matched frozen surface
+  control;
+- exact pooled F1+F2 partitions for only the F1-selected lineage;
+- current contract, catalog, final schema, code/software, fold, training-row,
+  validation-key, and artifact-content evidence;
+- signed artifact identities, prediction content hashes, validation-key
+  fingerprints, and canonical row-value fingerprints.
+
+F2 and F3 selections plus `StageAccess` are recomputed at write and load. The
+supplied and persisted values must equal that recomputation exactly. The CLI no
+longer accepts a serialized ranking input; it requires the artifact root and
+frozen surface decision.
+
+Standalone diagnostics loading now requires the exact v1 manifest field/type
+contract, exact seven declared CSV filenames, exact per-file schemas and
+content evidence, no missing/extra files, and finite values in every expected
+numeric column.
+
+Critical RED evidence:
+
+```text
+forged C5 writer: TypeError / strict evidence path absent
+arbitrary rehashed one-file manifest: DID NOT RAISE
+2 failed in 5.24s
+```
+
+Critical GREEN evidence:
+
+```text
+writer + loader + diagnostics forged-lineage blockers,
+plus arbitrary one-file manifest blocker: 4 passed in 17.55s
+```
+
+Fresh final verification:
+
+```text
+evaluate module:          54 passed in 43.15s
+train + evaluate focused: 77 passed in 100.74s
+Task 1-5 inherited:       182 passed in 128.06s
+py_compile:               PASS
+git diff --check:         PASS
+```
+
+No Task 6 work, real forecast fitting, final refit, test prediction, or
+submission artifact was produced.
