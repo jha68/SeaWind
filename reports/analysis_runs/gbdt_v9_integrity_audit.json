@@ -1,0 +1,24 @@
+{
+  "allowed_feature_count": 121,
+  "artifact_sha256": {
+    "configs/gbdt_v9_feature_manifest.json": "b26465cecd5457de966af8e34d5e0737e4a0ee7ad639a5f76978e436e2569c24",
+    "reports/analysis_runs/gbdt_v9_feature_inventory.csv": "185f8c6e8f2b63c3da35189207aca2b1003fb1dba7b814450c6f18406ce75cef",
+    "reports/analysis_runs/gbdt_v9_source_inventory.csv": "82ded5fab05ea6992d527fa531a95cd5365f2efc3a3c4def908fd91e86fec836"
+  },
+  "config_sha256": "2e90d9a77d5cb0c7df3b62c5fa1a03282c232c1da8682f43c0bbe987ea7d1ed5",
+  "manifest_config_sha256": "8e6fa5ae8b83e101b381b41029e981442266c23a0203683fd50bfbec3c4101f9",
+  "read_policy": {
+    "external_contract_paths_only": true,
+    "prediction_values_read": false,
+    "sample_timestamp_column_only": true,
+    "score_values_read": false,
+    "target_values_read": false
+  },
+  "rejected_feature_count": 74,
+  "sample_timestamp_source": "open/sample_submission.csv",
+  "source_contract": "configs/gbdt_v6_external_data_contract.json",
+  "source_rows": 24,
+  "status": "PASS",
+  "teacher_blind": true,
+  "version": "gbdt_v9_integrity_audit_v1"
+}
