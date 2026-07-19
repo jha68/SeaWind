@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import ast
 import inspect
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -24,6 +26,7 @@ from gbdt_v9 import canonical_sha256
 
 
 TARGETS = ("kpx_group_1", "kpx_group_2", "kpx_group_3")
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize(
@@ -144,11 +147,16 @@ def _write_source_fixture(root: Path, *, open_meteo: bool = False) -> dict[str, 
                 "2024-12-31 13:00:00+09:00",
                 "2024-12-31 13:00:00+09:00",
             ],
+            "selection_state": ["primary_issue", "primary_issue"],
             "kma_wind_z": [3.0, 4.0],
             "kma_wind_a": [1.0, 2.0],
             "kma_min_selected_lead_hours": [19.0, 20.0],
             "kma_interpolation_interval_hours": [3.0, 3.0],
             "kma_grid_resolution_degrees": [0.1, 0.1],
+            "foo_oof_prediction": [999.0, 999.0],
+            "historical_actual_generation": [999.0, 999.0],
+            "residual_adjustment": [999.0, 999.0],
+            "kpx_group_1_scaled": [999.0, 999.0],
             forbidden_name: ["https://example.invalid/a", "https://example.invalid/b"],
             "actual": [999.0, 999.0],
         }
@@ -198,6 +206,28 @@ def _write_source_fixture(root: Path, *, open_meteo: bool = False) -> dict[str, 
             }
         },
     }
+
+
+def _write_phase0_configs(root: Path, contract: dict[str, object]) -> None:
+    _write_json(root / "configs" / "gbdt_v6_external_data_contract.json", contract)
+    for name in (
+        "gbdt_v9_contract.json",
+        "gbdt_v9_candidate_catalog.json",
+        "gbdt_v9_mos_contract.json",
+    ):
+        _write_json(
+            root / "configs" / name,
+            json.loads((ROOT / "configs" / name).read_text(encoding="utf-8")),
+        )
+
+
+def _phase0_output_paths(root: Path) -> list[Path]:
+    return [
+        root / "configs" / "gbdt_v9_feature_manifest.json",
+        root / "reports" / "analysis_runs" / "gbdt_v9_source_inventory.csv",
+        root / "reports" / "analysis_runs" / "gbdt_v9_feature_inventory.csv",
+        root / "reports" / "analysis_runs" / "gbdt_v9_integrity_audit.json",
+    ]
 
 
 def _catalog(*blocks: str) -> SimpleNamespace:
@@ -290,6 +320,42 @@ def test_forbidden_metadata_never_enters_the_candidate_manifest(tmp_path: Path) 
     assert "actual" not in serialized
 
 
+def test_forbidden_lineage_substrings_and_native_entries_fail_closed(
+    tmp_path: Path,
+) -> None:
+    contract = {
+        **_minimal_contract(),
+        "external_root": "external",
+        "native_columns": [
+            {
+                "feature": feature,
+                "dtype": "float64",
+                "target_scope": list(TARGETS),
+                "source_lineage": ["native"],
+                "is_quality_flag": False,
+            }
+            for feature in (
+                "safe_native_wind",
+                "foo_oof_prediction",
+                "historical_actual_generation",
+                "target_generation_proxy",
+                "residual_adjustment",
+                "kpx_group_2_smoothed",
+            )
+        ],
+        "blocks": {},
+    }
+    inventory = pd.DataFrame(
+        columns=["source_id", "target", "model_scope_state"]
+    )
+
+    manifest = build_feature_manifest(tmp_path, inventory, contract, _catalog())
+
+    assert [entry["feature"] for entry in manifest["features"]] == [
+        "safe_native_wind"
+    ]
+
+
 def test_manifest_orders_native_then_catalog_blocks_then_lexical_features(
     tmp_path: Path,
 ) -> None:
@@ -361,29 +427,234 @@ def test_manifest_orders_native_then_catalog_blocks_then_lexical_features(
 
 
 def test_audit_module_has_no_train_label_oof_or_metric_read_path() -> None:
-    source = inspect.getsource(source_audit).lower()
+    source = inspect.getsource(source_audit)
+    tree = ast.parse(source)
+    forbidden_paths = ("train.csv", "oof", "metric", "features_gbdt", "train_gbdt")
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr not in {"read_csv", "read_parquet", "read_pickle"}:
+            continue
+        literal_arguments = [
+            arg.value.lower()
+            for arg in node.args
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+        ]
+        assert not any(
+            forbidden in argument
+            for forbidden in forbidden_paths
+            for argument in literal_arguments
+        )
 
-    assert "train.csv" not in source
-    assert "oof" not in source
-    assert "metric" not in source
-    assert "features_gbdt" not in source
-    assert "train_gbdt" not in source
+
+def test_phase0_rejects_valid_target_mismatch_through_real_path(
+    tmp_path: Path,
+) -> None:
+    contract = _write_source_fixture(tmp_path)
+    _write_phase0_configs(tmp_path, contract)
+    path = tmp_path / "external" / "kma.csv"
+    frame = pd.read_csv(path)
+    frame.loc[0, "valid_kst_dtm"] = "2025-01-01 03:00:00+09:00"
+    frame.to_csv(path, index=False)
+
+    with pytest.raises(ValueError, match="valid.*target"):
+        run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
+
+
+def test_phase0_rejects_later_issue_substitution_through_real_path(
+    tmp_path: Path,
+) -> None:
+    contract = _write_source_fixture(tmp_path)
+    _write_phase0_configs(tmp_path, contract)
+    path = tmp_path / "external" / "kma.csv"
+    frame = pd.read_csv(path)
+    frame["selection_state"] = ["primary_issue", "later_issue_fallback"]
+    frame.to_csv(path, index=False)
+
+    with pytest.raises(ValueError, match="later.issue.fallback"):
+        run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
+
+
+def test_phase0_rejects_zero_filled_unavailable_source_rows(
+    tmp_path: Path,
+) -> None:
+    contract = _write_source_fixture(tmp_path)
+    _write_phase0_configs(tmp_path, contract)
+    path = tmp_path / "external" / "kma.csv"
+    frame = pd.read_csv(path)
+    frame["source_status"] = ["unavailable", "available"]
+    frame.loc[0, ["kma_wind_a", "kma_wind_z"]] = 0.0
+    frame.to_csv(path, index=False)
+
+    with pytest.raises(ValueError, match="unavailable.*NaN"):
+        run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
+
+
+@pytest.mark.parametrize("failure", ["nonfinite", "nonnumeric", "absent"])
+def test_phase0_requires_direct_float64_coverage_evidence(
+    tmp_path: Path, failure: str
+) -> None:
+    contract = _write_source_fixture(tmp_path)
+    _write_phase0_configs(tmp_path, contract)
+    path = tmp_path / "external" / "kma.csv"
+    frame = pd.read_csv(path)
+    if failure == "nonfinite":
+        frame.loc[0, "kma_wind_a"] = np.inf
+    elif failure == "nonnumeric":
+        frame["kma_wind_a"] = frame["kma_wind_a"].astype(object)
+        frame.loc[0, "kma_wind_a"] = "not-numeric"
+    else:
+        frame = frame.drop(columns=["kma_wind_a", "kma_wind_z"])
+    frame.to_csv(path, index=False)
+
+    with pytest.raises(ValueError, match="feature coverage|float64|nonfinite"):
+        run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
+
+
+def test_phase0_preserves_nan_for_unavailable_rows(tmp_path: Path) -> None:
+    contract = _write_source_fixture(tmp_path)
+    _write_phase0_configs(tmp_path, contract)
+    path = tmp_path / "external" / "kma.csv"
+    frame = pd.read_csv(path)
+    frame["source_status"] = ["unavailable", "available"]
+    frame.loc[0, ["kma_wind_a", "kma_wind_z"]] = np.nan
+    frame.to_csv(path, index=False)
+
+    result = run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
+    inventory = pd.read_csv(
+        tmp_path / "reports" / "analysis_runs" / "gbdt_v9_source_inventory.csv"
+    )
+
+    assert result["status"] == "PASS"
+    assert set(inventory["eligible_rows"]) == {1}
+    assert set(inventory["missing_rows"]) == {1}
+
+
+def test_phase0_enforces_frozen_per_target_caps_before_hashing(
+    tmp_path: Path,
+) -> None:
+    contract = _write_source_fixture(tmp_path)
+    _write_phase0_configs(tmp_path, contract)
+    path = tmp_path / "external" / "kma.csv"
+    frame = pd.read_csv(path)
+    over_cap = pd.DataFrame(
+        {
+            f"kma_cap_feature_{index:03d}": [float(index), float(index + 1)]
+            for index in range(97)
+        }
+    )
+    pd.concat([frame, over_cap], axis=1).to_csv(path, index=False)
+
+    with pytest.raises(ValueError, match="kma_compact.*cap.*96"):
+        run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
+
+
+def test_phase0_declares_source_allowlist_and_deferred_final_schema_state(
+    tmp_path: Path,
+) -> None:
+    contract = _write_source_fixture(tmp_path)
+    _write_phase0_configs(tmp_path, contract)
+
+    run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
+    manifest = json.loads(
+        (tmp_path / "configs" / "gbdt_v9_feature_manifest.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    assert manifest["manifest_kind"] == "SOURCE_ALLOWLIST_MANIFEST"
+    assert manifest["final_candidate_schema"] == {
+        "state": "REQUIRED_BEFORE_CANDIDATE_METRICS",
+        "separate_self_hash_required": True,
+        "phase0_manifest_mutation_allowed": False,
+    }
+    assert manifest["frozen_caps"] == {
+        "kma_compact": 96,
+        "gefs": 48,
+        "ecmwf_det": 36,
+        "interaction": 64,
+        "mos": 6,
+    }
+    assert manifest["deferred_blocks"] == {
+        "interaction": {"state": "NOT_MATERIALIZED", "maximum_columns": 64},
+        "mos": {
+            "state": "NOT_MATERIALIZED",
+            "exact_columns": 6,
+            "contract_columns": [
+                "mos_kpx_group_1_wind_speed_pred",
+                "mos_kpx_group_1_wind_speed_missing",
+                "mos_kpx_group_2_wind_speed_pred",
+                "mos_kpx_group_2_wind_speed_missing",
+                "mos_kpx_group_3_wind_speed_pred",
+                "mos_kpx_group_3_wind_speed_missing",
+            ],
+        },
+    }
+
+
+def test_phase0_caches_one_header_snapshot_for_inventory_and_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contract = _write_source_fixture(tmp_path)
+    _write_phase0_configs(tmp_path, contract)
+    original_read_csv = pd.read_csv
+    header_reads = 0
+
+    def counted_read_csv(path: object, *args: object, **kwargs: object) -> pd.DataFrame:
+        nonlocal header_reads
+        if str(path).endswith("kma.csv") and kwargs.get("nrows") == 0:
+            header_reads += 1
+        return original_read_csv(path, *args, **kwargs)
+
+    monkeypatch.setattr(source_audit.pd, "read_csv", counted_read_csv)
+    run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
+
+    assert header_reads == 1
+
+
+@pytest.mark.parametrize("fail_at", [2, 3])
+def test_phase0_publish_rolls_back_every_output_on_replace_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_at: int
+) -> None:
+    contract = _write_source_fixture(tmp_path)
+    _write_phase0_configs(tmp_path, contract)
+    outputs = _phase0_output_paths(tmp_path)
+    old_contents = {
+        path: f"old-generation-{index}".encode()
+        for index, path in enumerate(outputs)
+    }
+    for path, content in old_contents.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    original_replace = Path.replace
+    replace_count = 0
+
+    def failing_replace(path: Path, target: Path) -> Path:
+        nonlocal replace_count
+        replace_count += 1
+        if replace_count == fail_at:
+            raise OSError("injected publish failure")
+        return original_replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", failing_replace)
+
+    with pytest.raises(OSError, match="injected publish failure"):
+        run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
+
+    assert {path: path.read_bytes() for path in outputs} == old_contents
+    assert not list(tmp_path.rglob("*.tmp"))
+    assert not list(tmp_path.rglob("*.bak"))
 
 
 def test_phase0_writes_self_hashed_manifest_and_three_reports_atomically(
     tmp_path: Path,
 ) -> None:
     contract = _write_source_fixture(tmp_path)
-    _write_json(tmp_path / "configs" / "gbdt_v6_external_data_contract.json", contract)
+    _write_phase0_configs(tmp_path, contract)
     result = run_phase0(tmp_path, tmp_path / "reports" / "analysis_runs")
 
     assert result["status"] == "PASS"
-    expected = [
-        tmp_path / "configs" / "gbdt_v9_feature_manifest.json",
-        tmp_path / "reports" / "analysis_runs" / "gbdt_v9_integrity_audit.json",
-        tmp_path / "reports" / "analysis_runs" / "gbdt_v9_source_inventory.csv",
-        tmp_path / "reports" / "analysis_runs" / "gbdt_v9_feature_inventory.csv",
-    ]
+    expected = _phase0_output_paths(tmp_path)
     assert all(path.is_file() for path in expected)
     assert not list(tmp_path.rglob("*.tmp"))
     manifest = json.loads(expected[0].read_text(encoding="utf-8"))

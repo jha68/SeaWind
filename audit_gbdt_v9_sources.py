@@ -5,9 +5,9 @@ import hashlib
 import io
 import json
 import re
+import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -15,9 +15,12 @@ import pandas as pd
 
 from gbdt_v9 import (
     V9Catalog,
+    V9Contract,
+    V9MOSContract,
     canonical_sha256,
     load_v9_catalog,
     load_v9_contract,
+    load_v9_mos_contract,
 )
 
 
@@ -200,6 +203,14 @@ def audit_issue_availability(
     )
     chronological = result["issue_kst_dtm"].le(result["availability_kst_dtm"])
     valid_target = result["valid_kst_dtm"].eq(result[target_column])
+    if (
+        result["issue_kst_dtm"].notna()
+        & result["availability_kst_dtm"].notna()
+        & ~chronological
+    ).any():
+        raise ValueError(f"{source_id} issue occurs after availability")
+    if (~valid_target).any():
+        raise ValueError(f"{source_id} valid time does not match target time")
     result["operational_cutoff_kst_dtm"] = cutoffs
     result["cutoff_margin_seconds"] = (
         cutoffs - result["availability_kst_dtm"]
@@ -228,6 +239,24 @@ def _reject_open_meteo(value: object, label: str) -> None:
 def _external_root(root: Path, contract: Mapping[str, object]) -> Path:
     configured = Path(str(contract["external_root"]))
     return configured if configured.is_absolute() else root / configured
+
+
+def _capture_header_snapshot(
+    root: Path, contract: Mapping[str, object]
+) -> dict[str, tuple[str, ...]]:
+    external_root = _external_root(root, contract)
+    blocks = contract.get("blocks")
+    if not isinstance(blocks, Mapping):
+        raise ValueError("external source contract lacks blocks")
+    snapshot: dict[str, tuple[str, ...]] = {}
+    for source_id, spec in blocks.items():
+        if not isinstance(spec, Mapping):
+            raise ValueError(f"invalid source specification: {source_id}")
+        path = external_root / str(spec["wide"])
+        if not path.is_file():
+            raise ValueError(f"{source_id} wide path is missing: {path}")
+        snapshot[str(source_id)] = tuple(pd.read_csv(path, nrows=0).columns)
+    return snapshot
 
 
 def _load_v6_source_states(root: Path) -> dict[str, dict[str, object]]:
@@ -373,6 +402,28 @@ def _find_columns(columns: Sequence[str], kind: str) -> list[str]:
         ]
     if kind == "status":
         return [name for name in names if name.lower().endswith("source_status")]
+    if kind == "valid":
+        return [
+            name
+            for name in names
+            if name.lower() in {"valid_kst_dtm", "valid_time"}
+            or name.lower().endswith("_valid_kst_dtm")
+            or name.lower().endswith("_valid_time")
+        ]
+    if kind == "operational_day":
+        return [
+            name
+            for name in names
+            if name.lower() == "operational_day"
+            or name.lower().endswith("_operational_day")
+        ]
+    if kind == "selection":
+        return [
+            name
+            for name in names
+            if name.lower() == "selection_state"
+            or "later_issue_fallback" in name.lower()
+        ]
     raise ValueError(f"unsupported column kind: {kind}")
 
 
@@ -386,14 +437,36 @@ def _rowwise_latest_timestamp(frame: pd.DataFrame, columns: Sequence[str]) -> pd
     return converted.max(axis=1)
 
 
+def _source_feature_columns(
+    columns: Sequence[str], source_id: str, contract: Mapping[str, object]
+) -> list[str]:
+    block_id = _SOURCE_TO_BLOCK.get(source_id)
+    if block_id is None:
+        return []
+    return [
+        str(column)
+        for column in columns
+        if not _forbidden_reason(str(column), contract, block_id)
+    ]
+
+
+def _unavailable_status_mask(frame: pd.DataFrame, columns: Sequence[str]) -> pd.Series:
+    unavailable = pd.Series(False, index=frame.index)
+    for column in columns:
+        unavailable |= values_as_lower(frame[column]).str.contains(
+            r"unavailable|missing|failed", regex=True
+        )
+    return unavailable
+
+
 def _source_profile(
     path: Path,
     source_id: str,
     spec: Mapping[str, object],
     contract: Mapping[str, object],
+    header: Sequence[str],
 ) -> dict[str, object]:
     target_column = str(contract.get("forecast_time_column", "forecast_kst_dtm"))
-    header = pd.read_csv(path, nrows=0).columns.tolist()
     if target_column not in header:
         if bool(spec.get("static", False)):
             row_count = sum(len(chunk) for chunk in pd.read_csv(path, chunksize=100_000))
@@ -410,9 +483,24 @@ def _source_profile(
     issue_columns = _find_columns(header, "issue")
     availability_columns = _find_columns(header, "availability")
     status_columns = _find_columns(header, "status")
+    valid_columns = _find_columns(header, "valid")
+    operational_day_columns = _find_columns(header, "operational_day")
+    selection_columns = _find_columns(header, "selection")
+    feature_columns = _source_feature_columns(header, source_id, contract)
+    if source_id in _SOURCE_TO_BLOCK and not feature_columns:
+        raise ValueError(f"{source_id} has no direct model feature coverage evidence")
     usecols = list(
         dict.fromkeys(
-            [target_column, *issue_columns, *availability_columns, *status_columns]
+            [
+                target_column,
+                *issue_columns,
+                *availability_columns,
+                *status_columns,
+                *valid_columns,
+                *operational_day_columns,
+                *selection_columns,
+                *feature_columns,
+            ]
         )
     )
     frame = pd.read_csv(path, usecols=usecols)
@@ -427,16 +515,66 @@ def _source_profile(
     available = _rowwise_latest_timestamp(frame, availability_columns)
     if not availability_columns:
         available = issues.copy()
-    cutoffs = targets.map(operational_cutoff)
-    eligible = available.notna() & available.lt(cutoffs)
-    if issues.notna().any():
-        eligible &= issues.le(available)
-    for column in status_columns:
-        eligible &= ~values_as_lower(frame[column]).isin(
-            {"missing", "unavailable", "not_available", "failed"}
+    if not issue_columns:
+        issues = available.copy()
+    valid = (
+        _rowwise_latest_timestamp(frame, valid_columns)
+        if valid_columns
+        else targets.copy()
+    )
+    if operational_day_columns:
+        operational_days = frame[operational_day_columns[0]].copy()
+    else:
+        operational_days = targets.map(
+            lambda value: (
+                value.normalize() - pd.Timedelta(days=1)
+                if value.hour == 0
+                else value.normalize()
+            ).date().isoformat()
         )
+    point_in_time = pd.DataFrame(
+        {
+            target_column: targets,
+            "operational_day": operational_days,
+            "issue_kst_dtm": issues,
+            "valid_kst_dtm": valid,
+            "availability_kst_dtm": available,
+        }
+    )
+    for column in selection_columns:
+        point_in_time[column] = frame[column]
+    audited = audit_issue_availability(point_in_time, source_id, contract)
+    cutoff_violation = audited["availability_kst_dtm"].notna() & audited[
+        "cutoff_margin_seconds"
+    ].le(0)
+    if cutoff_violation.any():
+        raise ValueError(f"{source_id} availability is not strictly before cutoff")
 
-    margin = (cutoffs - available).dt.total_seconds()
+    unavailable = _unavailable_status_mask(frame, status_columns)
+    coverage = pd.Series(True, index=frame.index)
+    if feature_columns:
+        numeric = pd.DataFrame(index=frame.index)
+        for column in feature_columns:
+            try:
+                numeric[column] = pd.to_numeric(frame[column], errors="raise").astype(
+                    "float64"
+                )
+            except (TypeError, ValueError) as error:
+                raise ValueError(
+                    f"{source_id} feature coverage column {column} is not float64"
+                ) from error
+        nonmissing = numeric.notna()
+        nonfinite = numeric.notna() & ~np.isfinite(numeric)
+        if nonfinite.any().any():
+            raise ValueError(f"{source_id} has nonfinite model feature coverage")
+        if (unavailable & nonmissing.any(axis=1)).any():
+            raise ValueError(
+                f"{source_id} unavailable source values must remain NaN"
+            )
+        coverage = nonmissing.any(axis=1)
+
+    eligible = audited["eligible"] & ~unavailable & coverage
+    margin = audited["cutoff_margin_seconds"]
     finite_margin = margin[margin.notna()]
     return {
         "row_count": int(len(frame)),
@@ -471,7 +609,10 @@ def _validate_expected_range(
 
 
 def build_source_inventory(
-    root: Path, contract: Mapping[str, object]
+    root: Path,
+    contract: Mapping[str, object],
+    *,
+    _headers: Mapping[str, Sequence[str]] | None = None,
 ) -> pd.DataFrame:
     """Reconcile source paths and point-in-time evidence without target values."""
 
@@ -482,6 +623,7 @@ def build_source_inventory(
     sample = pd.read_csv(sample_path, usecols=["forecast_kst_dtm"])
     if _timestamp_series(sample["forecast_kst_dtm"]).duplicated().any():
         raise ValueError("sample target timestamps are not unique")
+    headers = dict(_headers or _capture_header_snapshot(root, contract))
     v6_states = _load_v6_source_states(root)
     rows: list[dict[str, object]] = []
 
@@ -500,7 +642,13 @@ def build_source_inventory(
         if not wide_path.is_file():
             raise ValueError(f"{source_id} wide path is missing: {wide_path}")
         _validate_evidence_files(external_root, str(source_id), spec)
-        profile = _source_profile(wide_path, str(source_id), spec, contract)
+        profile = _source_profile(
+            wide_path,
+            str(source_id),
+            spec,
+            contract,
+            headers[str(source_id)],
+        )
         if not bool(spec.get("static", False)):
             _validate_expected_range(str(source_id), profile, spec)
 
@@ -573,11 +721,22 @@ def _forbidden_reason(
     feature: str, contract: Mapping[str, object], block_id: str
 ) -> str:
     lowered = feature.lower()
+    normalized = re.sub(r"[^a-z0-9]+", "_", lowered).strip("_")
+    tokens = set(normalized.split("_"))
     target_column = str(contract.get("forecast_time_column", "forecast_kst_dtm"))
+    if _OPEN_METEO.search(feature):
+        return "FORBIDDEN_OPEN_METEO_SOURCE"
     if feature == target_column:
         return "JOIN_KEY_METADATA"
-    forbidden = {str(value).lower() for value in contract.get("forbidden_model_columns", [])}
-    if lowered in forbidden:
+    forbidden = {
+        re.sub(r"[^a-z0-9]+", "_", str(value).lower()).strip("_")
+        for value in contract.get("forbidden_model_columns", [])
+    }
+    if (
+        tokens.intersection({"actual", "oof", "prediction", "predictions", "residual", "target"})
+        or any(value and value in normalized for value in forbidden)
+        or re.search(r"(?:^|_)kpx_group_[123](?:_|$)", normalized)
+    ):
         return "LABEL_OR_PREDICTION_FIELD"
     if _TIME_TOKEN.search(lowered):
         return "RAW_TIME_METADATA"
@@ -590,8 +749,10 @@ def _forbidden_reason(
             "collection_window",
             "grid_resolution",
             "interpolation_interval",
+            "later_issue_fallback",
             "lead_hours",
             "operational_day",
+            "selection_state",
             "source_status",
         )
     ):
@@ -631,32 +792,34 @@ def _feature_inventory_entries(
     inventory: pd.DataFrame,
     contract: Mapping[str, object],
     catalog: object,
+    *,
+    _headers: Mapping[str, Sequence[str]] | None = None,
 ) -> list[dict[str, object]]:
     native: list[dict[str, object]] = []
     for raw in contract.get("native_columns", []):
         if not isinstance(raw, Mapping):
             raise ValueError("native column entries must be objects")
+        feature = str(raw["feature"])
         native.append(
             _feature_entry(
-                feature=str(raw["feature"]),
+                feature=feature,
                 dtype=str(raw["dtype"]),
                 block_id="native",
                 target_scope=tuple(raw.get("target_scope", TARGETS)),
                 source_lineage=tuple(raw.get("source_lineage", ("native",))),
                 is_quality_flag=bool(raw.get("is_quality_flag", False)),
-                forbidden_reason="",
+                forbidden_reason=_forbidden_reason(feature, contract, "native"),
             )
         )
 
-    external_root = _external_root(Path(root), contract)
     blocks = contract["blocks"]
+    headers = dict(_headers or _capture_header_snapshot(Path(root), contract))
     entries: list[dict[str, object]] = list(native)
     for block_id in _catalog_block_order(catalog):
         source_id = _BLOCK_TO_SOURCE.get(block_id)
         if source_id is None or source_id not in blocks:
             continue
-        path = external_root / str(blocks[source_id]["wide"])
-        columns = pd.read_csv(path, nrows=0).columns.tolist()
+        columns = list(headers[source_id])
         _reject_open_meteo(columns, f"{source_id} wide header")
         scoped = inventory.loc[inventory["source_id"].eq(source_id)]
         eligible_targets = tuple(
@@ -691,52 +854,118 @@ def _feature_inventory_entries(
     return entries
 
 
+def _enforce_frozen_manifest_contracts(
+    allowed: Sequence[Mapping[str, object]],
+    catalog: object,
+    v9_contract: V9Contract,
+    mos_contract: V9MOSContract,
+) -> dict[str, object]:
+    caps = {key: int(value) for key, value in v9_contract.feature_caps.items()}
+    if caps.get("interaction") != 64:
+        raise ValueError("interaction frozen cap must equal 64")
+    if caps.get("mos") != 6 or len(mos_contract.columns) != 6:
+        raise ValueError("MOS frozen contract must contain exactly 6 columns")
+    catalog_blocks = set(_catalog_block_order(catalog))
+    if not {"interaction", "mos"}.issubset(catalog_blocks):
+        raise ValueError("catalog must predeclare interaction and MOS blocks")
+    for block_id in ("kma_compact", "gefs", "ecmwf_det"):
+        cap = caps[block_id]
+        for target in TARGETS:
+            count = sum(
+                1
+                for entry in allowed
+                if entry["block_id"] == block_id
+                and target in entry["target_scope"]
+            )
+            if count > cap:
+                raise ValueError(
+                    f"{block_id} feature cap {cap} exceeded for {target}: {count}"
+                )
+    return {
+        "frozen_caps": caps,
+        "deferred_blocks": {
+            "interaction": {
+                "state": "NOT_MATERIALIZED",
+                "maximum_columns": caps["interaction"],
+            },
+            "mos": {
+                "state": "NOT_MATERIALIZED",
+                "exact_columns": caps["mos"],
+                "contract_columns": list(mos_contract.columns),
+            },
+        },
+    }
+
+
 def build_feature_manifest(
     root: Path,
     inventory: pd.DataFrame,
     contract: Mapping[str, object],
     catalog: object,
+    *,
+    _headers: Mapping[str, Sequence[str]] | None = None,
+    _entries: Sequence[Mapping[str, object]] | None = None,
+    _v9_contract: V9Contract | None = None,
+    _mos_contract: V9MOSContract | None = None,
 ) -> dict[str, object]:
     """Build a deterministic ordered manifest using external headers only."""
 
     _reject_open_meteo(contract, "external source contract")
-    entries = _feature_inventory_entries(root, inventory, contract, catalog)
+    entries = list(
+        _entries
+        or _feature_inventory_entries(
+            root, inventory, contract, catalog, _headers=_headers
+        )
+    )
     allowed = [entry for entry in entries if not entry["forbidden_reason"]]
     for entry in allowed:
         if tuple(entry) != FEATURE_ENTRY_COLUMNS:
             raise AssertionError("feature entry schema drift")
     payload: dict[str, object] = {
         "version": "gbdt_v9_feature_manifest_v1",
+        "manifest_kind": "SOURCE_ALLOWLIST_MANIFEST",
         "source_contract_version": str(contract.get("version", "unknown")),
         "catalog_version": str(getattr(catalog, "version", "unknown")),
         "ordering": "native_then_catalog_block_then_lexical_feature",
+        "final_candidate_schema": {
+            "state": "REQUIRED_BEFORE_CANDIDATE_METRICS",
+            "separate_self_hash_required": True,
+            "phase0_manifest_mutation_allowed": False,
+        },
         "features": allowed,
     }
+    if _v9_contract is None and _mos_contract is None:
+        v9_path = Path(root) / "configs" / "gbdt_v9_contract.json"
+        mos_path = Path(root) / "configs" / "gbdt_v9_mos_contract.json"
+        if v9_path.is_file() != mos_path.is_file():
+            raise ValueError("V9 and MOS contracts must both be present")
+        if v9_path.is_file():
+            _v9_contract = load_v9_contract(v9_path)
+            _mos_contract = load_v9_mos_contract(mos_path)
+    if _v9_contract is not None and _mos_contract is not None:
+        payload.update(
+            _enforce_frozen_manifest_contracts(
+                allowed, catalog, _v9_contract, _mos_contract
+            )
+        )
     payload["config_sha256"] = canonical_sha256(payload)
     return payload
 
 
-def _default_catalog(contract: Mapping[str, object]) -> SimpleNamespace:
-    blocks = tuple(
-        block
-        for block in ("kma_compact", "gefs", "ecmwf_det")
-        if _BLOCK_TO_SOURCE[block] in contract.get("blocks", {})
-    )
-    return SimpleNamespace(
-        version="gbdt_v9_candidate_catalog_v1",
-        candidates=(SimpleNamespace(blocks=blocks),),
-    )
-
-
-def _load_catalog(root: Path, contract: Mapping[str, object]) -> object:
+def _load_v9_context(
+    root: Path, contract: Mapping[str, object]
+) -> tuple[V9Contract, V9Catalog, V9MOSContract]:
     catalog_path = root / "configs" / "gbdt_v9_candidate_catalog.json"
     v9_path = root / "configs" / "gbdt_v9_contract.json"
-    if not catalog_path.is_file() and not v9_path.is_file():
-        return _default_catalog(contract)
-    if not catalog_path.is_file() or not v9_path.is_file():
-        raise ValueError("V9 contract and candidate catalog must both be present")
+    mos_path = root / "configs" / "gbdt_v9_mos_contract.json"
+    if not catalog_path.is_file() or not v9_path.is_file() or not mos_path.is_file():
+        raise ValueError(
+            "V9 contract, candidate catalog, and MOS contract must all be present"
+        )
     v9_contract = load_v9_contract(v9_path)
-    return load_v9_catalog(catalog_path, v9_contract)
+    catalog = load_v9_catalog(catalog_path, v9_contract)
+    mos_contract = load_v9_mos_contract(mos_path)
+    return v9_contract, catalog, mos_contract
 
 
 def _json_bytes(payload: Mapping[str, object]) -> bytes:
@@ -757,17 +986,38 @@ def _sha256_bytes(content: bytes) -> str:
 
 def _atomic_write_group(files: Mapping[Path, bytes]) -> None:
     staged: list[tuple[Path, Path]] = []
+    backups: dict[Path, Path | None] = {}
+    snapshots_complete = False
     try:
         for path, content in files.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary = path.with_name(f".{path.name}.tmp")
             temporary.write_bytes(content)
             staged.append((temporary, path))
+        for _, path in staged:
+            if path.exists():
+                backup = path.with_name(f".{path.name}.bak")
+                shutil.copy2(path, backup)
+                backups[path] = backup
+            else:
+                backups[path] = None
+        snapshots_complete = True
         for temporary, path in staged:
             temporary.replace(path)
+    except Exception:
+        if snapshots_complete:
+            for path, backup in backups.items():
+                if backup is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    backup.replace(path)
+        raise
     finally:
         for temporary, _ in staged:
             temporary.unlink(missing_ok=True)
+        for backup in backups.values():
+            if backup is not None:
+                backup.unlink(missing_ok=True)
 
 
 def _feature_inventory_frame(entries: Sequence[Mapping[str, object]]) -> pd.DataFrame:
@@ -794,10 +1044,22 @@ def run_phase0(
         output_dir = root / output_dir
     contract_path = root / "configs" / "gbdt_v6_external_data_contract.json"
     contract = _read_json(contract_path)
-    catalog = _load_catalog(root, contract)
-    source_inventory = build_source_inventory(root, contract)
-    manifest = build_feature_manifest(root, source_inventory, contract, catalog)
-    entries = _feature_inventory_entries(root, source_inventory, contract, catalog)
+    v9_contract, catalog, mos_contract = _load_v9_context(root, contract)
+    headers = _capture_header_snapshot(root, contract)
+    source_inventory = build_source_inventory(root, contract, _headers=headers)
+    entries = _feature_inventory_entries(
+        root, source_inventory, contract, catalog, _headers=headers
+    )
+    manifest = build_feature_manifest(
+        root,
+        source_inventory,
+        contract,
+        catalog,
+        _headers=headers,
+        _entries=entries,
+        _v9_contract=v9_contract,
+        _mos_contract=mos_contract,
+    )
     feature_inventory = _feature_inventory_frame(entries)
 
     config_path = write_config or root / "configs" / "gbdt_v9_feature_manifest.json"

@@ -14,7 +14,7 @@ kma_cheoram_north_wind_component,float64,kma_compact,kpx_group_1|kpx_group_2|kpx
 kma_cheoram_selected_issue_hour,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,False,RAW_TIME_METADATA
 kma_cheoram_selected_issue_kst_dtm,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,False,RAW_TIME_METADATA
 kma_cheoram_selected_variable_count,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,True,
-kma_cheoram_target_kst_date,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,False,RAW_TIME_METADATA
+kma_cheoram_target_kst_date,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,False,LABEL_OR_PREDICTION_FIELD
 kma_cheoram_wind_dir_cos,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,False,
 kma_cheoram_wind_dir_sin,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,False,
 kma_cheoram_wind_direction,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,False,
@@ -51,7 +51,7 @@ kma_precip_prob,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe
 kma_selected_issue_hour,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,False,RAW_TIME_METADATA
 kma_selected_issue_kst_dtm,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,False,RAW_TIME_METADATA
 kma_selected_variable_count,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,True,
-kma_target_kst_date,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,False,RAW_TIME_METADATA
+kma_target_kst_date,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,False,LABEL_OR_PREDICTION_FIELD
 kma_temp_1h,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,False,
 kma_wind_dir_cos,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,False,
 kma_wind_dir_filled_cos,float64,kma_compact,kpx_group_1|kpx_group_2|kpx_group_3,kma_safe,False,UNFROZEN_SOURCE_SUBSTITUTION

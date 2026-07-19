@@ -1,12 +1,12 @@
 {
   "allowed_feature_count": 121,
   "artifact_sha256": {
-    "configs/gbdt_v9_feature_manifest.json": "b26465cecd5457de966af8e34d5e0737e4a0ee7ad639a5f76978e436e2569c24",
-    "reports/analysis_runs/gbdt_v9_feature_inventory.csv": "185f8c6e8f2b63c3da35189207aca2b1003fb1dba7b814450c6f18406ce75cef",
+    "configs/gbdt_v9_feature_manifest.json": "133d93c083d7ccd81808ee2f95f575dacf490b25ee98e1538e09792c07939fe2",
+    "reports/analysis_runs/gbdt_v9_feature_inventory.csv": "610e7237548c0efc3d2b2f637c2ea8eb3e7e5098ebdebae0c702821d07fca408",
     "reports/analysis_runs/gbdt_v9_source_inventory.csv": "82ded5fab05ea6992d527fa531a95cd5365f2efc3a3c4def908fd91e86fec836"
   },
-  "config_sha256": "2e90d9a77d5cb0c7df3b62c5fa1a03282c232c1da8682f43c0bbe987ea7d1ed5",
-  "manifest_config_sha256": "8e6fa5ae8b83e101b381b41029e981442266c23a0203683fd50bfbec3c4101f9",
+  "config_sha256": "e0f21641f5fc02d19978cd63d9126d2cd4989e5c9d12736614bf431f03f7e8b8",
+  "manifest_config_sha256": "75764f15ec3ddb83a8626560c1ea30d1107777b200ddec5879e7f6f4a9f83381",
   "read_policy": {
     "external_contract_paths_only": true,
     "prediction_values_read": false,

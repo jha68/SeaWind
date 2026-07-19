@@ -1,6 +1,24 @@
 {
   "catalog_version": "gbdt_v9_candidate_catalog_v1",
-  "config_sha256": "8e6fa5ae8b83e101b381b41029e981442266c23a0203683fd50bfbec3c4101f9",
+  "config_sha256": "75764f15ec3ddb83a8626560c1ea30d1107777b200ddec5879e7f6f4a9f83381",
+  "deferred_blocks": {
+    "interaction": {
+      "maximum_columns": 64,
+      "state": "NOT_MATERIALIZED"
+    },
+    "mos": {
+      "contract_columns": [
+        "mos_kpx_group_1_wind_speed_pred",
+        "mos_kpx_group_1_wind_speed_missing",
+        "mos_kpx_group_2_wind_speed_pred",
+        "mos_kpx_group_2_wind_speed_missing",
+        "mos_kpx_group_3_wind_speed_pred",
+        "mos_kpx_group_3_wind_speed_missing"
+      ],
+      "exact_columns": 6,
+      "state": "NOT_MATERIALIZED"
+    }
+  },
   "features": [
     {
       "block_id": "kma_compact",
@@ -1656,6 +1674,19 @@
       ]
     }
   ],
+  "final_candidate_schema": {
+    "phase0_manifest_mutation_allowed": false,
+    "separate_self_hash_required": true,
+    "state": "REQUIRED_BEFORE_CANDIDATE_METRICS"
+  },
+  "frozen_caps": {
+    "ecmwf_det": 36,
+    "gefs": 48,
+    "interaction": 64,
+    "kma_compact": 96,
+    "mos": 6
+  },
+  "manifest_kind": "SOURCE_ALLOWLIST_MANIFEST",
   "ordering": "native_then_catalog_block_then_lexical_feature",
   "source_contract_version": "gbdt_v6_external_data_contract_v1",
   "version": "gbdt_v9_feature_manifest_v1"
