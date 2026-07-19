@@ -12,6 +12,15 @@ from typing import Any, Mapping
 _TARGETS = ("kpx_group_1", "kpx_group_2", "kpx_group_3")
 _STAGES = ("F1", "F2", "F3")
 _RUN_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]*")
+_FROZEN_CATALOG_RUN_IDS = (
+    "v9_lgb_native_replay",
+    "v9_lgb_official_only_control",
+    "v9_lgb_kma_compact",
+    "v9_lgb_kma_gefs",
+    "v9_lgb_full_source",
+    "v9_lgb_full_interaction",
+    "v9_lgb_full_mos",
+)
 
 _EXPECTED_CONTRACT: dict[str, Any] = {
     "version": "gbdt_v9_contract_v1",
@@ -74,6 +83,114 @@ _EXPECTED_CONTRACT: dict[str, Any] = {
     ],
 }
 
+_EXPECTED_MOS_CONTRACT: dict[str, Any] = {
+    "version": "gbdt_v9_mos_contract_v1",
+    "columns": [
+        "mos_kpx_group_1_wind_speed_pred",
+        "mos_kpx_group_1_wind_speed_missing",
+        "mos_kpx_group_2_wind_speed_pred",
+        "mos_kpx_group_2_wind_speed_missing",
+        "mos_kpx_group_3_wind_speed_pred",
+        "mos_kpx_group_3_wind_speed_missing",
+    ],
+    "feature_sources": ["gfs", "ldaps", "kma_compact"],
+    "target_label": "historical_scada_wind_speed",
+    "train_prediction_mode": "inner_prequential_oof",
+    "validation_fit_scope": "outer_training_role_only",
+    "test_prediction_mode": "full_historical_refit",
+    "missing_prediction_policy": "nan_with_missing_flag",
+    "max_auxiliary_prepromotion_fits": 12,
+    "final_refits_after_promotion": 3,
+    "opening_gate": {
+        "pooled_f1_f2_total_min": 0.0005,
+        "ficr_min": 0.0,
+        "worst_target_min": -0.0005,
+        "source_availability_required": True,
+        "chronology_audit_required": True,
+    },
+    "model_parameters": {
+        "family": "lightgbm",
+        "objective": "regression_l1",
+        "n_estimators": 200,
+        "learning_rate": 0.03,
+        "num_leaves": 15,
+        "max_depth": 4,
+        "min_child_samples": 96,
+        "reg_alpha": 0.1,
+        "reg_lambda": 4.0,
+        "random_state": 42,
+        "deterministic": True,
+        "force_col_wise": True,
+    },
+}
+
+_EXPECTED_PORTFOLIO_CONTRACT: dict[str, Any] = {
+    "version": "gbdt_v9_portfolio_contract_v1",
+    "anchor_run_id": "gbdt_weighted_ensemble_v3",
+    "anchor_oof_path": (
+        "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv"
+    ),
+    "anchor_test_path": "open/gbdt_weighted_ensemble_v3_submit.csv",
+    "incumbent_lgb_run_id": "lgb_spatial_l1_mixed_a225_b025_v3",
+    "components": {
+        "cat_group3_target_composed_v3": {
+            "family": "catboost",
+            "oof_path": (
+                "open/cat_group3_target_composed_v3_models/oof_predictions.csv"
+            ),
+            "test_path": "open/cat_group3_target_composed_v3_submit.csv",
+        },
+        "xgb_group3_target_composed_v3": {
+            "family": "xgboost",
+            "oof_path": (
+                "open/xgb_group3_target_composed_v3_models/oof_predictions.csv"
+            ),
+            "test_path": "open/xgb_group3_target_composed_v3_submit.csv",
+        },
+        "lgb_group3_target_composed_v3": {
+            "family": "lightgbm",
+            "oof_path": (
+                "open/lgb_group3_target_composed_v3_models/oof_predictions.csv"
+            ),
+            "test_path": "open/lgb_group3_target_composed_v3_submit.csv",
+        },
+        "lgb_spatial_l1_mixed_a225_b025_v3": {
+            "family": "lightgbm",
+            "oof_path": (
+                "open/lgb_spatial_l1_mixed_a225_b025_v3_models/"
+                "oof_predictions.csv"
+            ),
+            "test_path": "open/lgb_spatial_l1_mixed_a225_b025_v3_submit.csv",
+        },
+    },
+    "target_weights": {
+        "kpx_group_1": {
+            "cat_group3_target_composed_v3": 0.7,
+            "xgb_group3_target_composed_v3": 0.1,
+            "lgb_group3_target_composed_v3": 0.0,
+            "lgb_spatial_l1_mixed_a225_b025_v3": 0.2,
+        },
+        "kpx_group_2": {
+            "cat_group3_target_composed_v3": 0.25,
+            "xgb_group3_target_composed_v3": 0.25,
+            "lgb_group3_target_composed_v3": 0.0,
+            "lgb_spatial_l1_mixed_a225_b025_v3": 0.5,
+        },
+        "kpx_group_3": {
+            "cat_group3_target_composed_v3": 0.6,
+            "xgb_group3_target_composed_v3": 0.35,
+            "lgb_group3_target_composed_v3": 0.0,
+            "lgb_spatial_l1_mixed_a225_b025_v3": 0.05,
+        },
+    },
+    "lgb_slot_weights": {
+        "kpx_group_1": 0.2,
+        "kpx_group_2": 0.5,
+        "kpx_group_3": 0.05,
+    },
+    "renormalization_allowed": False,
+}
+
 _CANDIDATE_KEYS = frozenset(
     {
         "candidate_id",
@@ -104,6 +221,37 @@ class V9Contract:
     feature_caps: Mapping[str, int]
     budgets: Mapping[str, int]
     closure_states: tuple[str, ...]
+    config_sha256: str
+
+
+@dataclass(frozen=True)
+class V9MOSContract:
+    version: str
+    columns: tuple[str, ...]
+    feature_sources: tuple[str, ...]
+    target_label: str
+    train_prediction_mode: str
+    validation_fit_scope: str
+    test_prediction_mode: str
+    missing_prediction_policy: str
+    max_auxiliary_prepromotion_fits: int
+    final_refits_after_promotion: int
+    opening_gate: Mapping[str, Any]
+    model_parameters: Mapping[str, Any]
+    config_sha256: str
+
+
+@dataclass(frozen=True)
+class V9PortfolioContract:
+    version: str
+    anchor_run_id: str
+    anchor_oof_path: str
+    anchor_test_path: str
+    incumbent_lgb_run_id: str
+    components: Mapping[str, Mapping[str, str]]
+    target_weights: Mapping[str, Mapping[str, float]]
+    lgb_slot_weights: Mapping[str, float]
+    renormalization_allowed: bool
     config_sha256: str
 
 
@@ -150,6 +298,8 @@ class StageAccess:
             _require_catalog_run_id(run_id)
         if len(run_ids) != len(set(run_ids)):
             raise ValueError("catalog run IDs must be unique")
+        if run_ids != _FROZEN_CATALOG_RUN_IDS:
+            raise ValueError("catalog run IDs must equal the exact frozen V9 catalog")
         object.__setattr__(self, "catalog_run_ids", run_ids)
         for label, selected in (
             ("F1 selection", self.f1_selected_run_id),
@@ -160,6 +310,11 @@ class StageAccess:
             _require_catalog_run_id(selected)
             if selected not in run_ids:
                 raise ValueError(f"{label} must be a frozen catalog run ID")
+        if (
+            self.pooled_f1_f2_selected_run_id is not None
+            and self.pooled_f1_f2_selected_run_id != self.f1_selected_run_id
+        ):
+            raise ValueError("F3 selection must equal the F2 candidate")
 
 
 def canonical_sha256(payload: Mapping[str, Any]) -> str:
@@ -239,6 +394,28 @@ def _validate_self_hash(payload: Mapping[str, Any], *, label: str) -> None:
         raise ValueError(f"{label} canonical SHA-256 mismatch")
 
 
+def _load_exact_frozen_config(
+    path: Path,
+    *,
+    expected: Mapping[str, Any],
+    label: str,
+) -> dict[str, Any]:
+    payload = _load_json_object(path, label=label)
+    _require_exact_keys(
+        payload,
+        set(expected) | {"config_sha256"},
+        label=label,
+    )
+    unhashed = {
+        key: value for key, value in payload.items() if key != "config_sha256"
+    }
+    _validate_types(unhashed, expected, label=label)
+    _validate_self_hash(payload, label=label)
+    if unhashed != expected:
+        raise ValueError(f"{label} does not match frozen V9 values")
+    return payload
+
+
 def load_v9_contract(path: Path) -> V9Contract:
     payload = _load_json_object(path, label="V9 contract")
     _require_exact_keys(
@@ -273,6 +450,51 @@ def load_v9_contract(path: Path) -> V9Contract:
         feature_caps=_deep_freeze(payload["feature_caps"]),
         budgets=_deep_freeze(payload["budgets"]),
         closure_states=tuple(payload["closure_states"]),
+        config_sha256=payload["config_sha256"],
+    )
+
+
+def load_v9_mos_contract(path: Path) -> V9MOSContract:
+    payload = _load_exact_frozen_config(
+        path,
+        expected=_EXPECTED_MOS_CONTRACT,
+        label="V9 MOS contract",
+    )
+    return V9MOSContract(
+        version=payload["version"],
+        columns=tuple(payload["columns"]),
+        feature_sources=tuple(payload["feature_sources"]),
+        target_label=payload["target_label"],
+        train_prediction_mode=payload["train_prediction_mode"],
+        validation_fit_scope=payload["validation_fit_scope"],
+        test_prediction_mode=payload["test_prediction_mode"],
+        missing_prediction_policy=payload["missing_prediction_policy"],
+        max_auxiliary_prepromotion_fits=payload[
+            "max_auxiliary_prepromotion_fits"
+        ],
+        final_refits_after_promotion=payload["final_refits_after_promotion"],
+        opening_gate=_deep_freeze(payload["opening_gate"]),
+        model_parameters=_deep_freeze(payload["model_parameters"]),
+        config_sha256=payload["config_sha256"],
+    )
+
+
+def load_v9_portfolio_contract(path: Path) -> V9PortfolioContract:
+    payload = _load_exact_frozen_config(
+        path,
+        expected=_EXPECTED_PORTFOLIO_CONTRACT,
+        label="V9 portfolio contract",
+    )
+    return V9PortfolioContract(
+        version=payload["version"],
+        anchor_run_id=payload["anchor_run_id"],
+        anchor_oof_path=payload["anchor_oof_path"],
+        anchor_test_path=payload["anchor_test_path"],
+        incumbent_lgb_run_id=payload["incumbent_lgb_run_id"],
+        components=_deep_freeze(payload["components"]),
+        target_weights=_deep_freeze(payload["target_weights"]),
+        lgb_slot_weights=_deep_freeze(payload["lgb_slot_weights"]),
+        renormalization_allowed=payload["renormalization_allowed"],
         config_sha256=payload["config_sha256"],
     )
 
@@ -500,9 +722,13 @@ __all__ = [
     "V9Candidate",
     "V9Catalog",
     "V9Contract",
+    "V9MOSContract",
+    "V9PortfolioContract",
     "allowed_metric_partitions",
     "assert_stage_access",
     "canonical_sha256",
     "load_v9_catalog",
     "load_v9_contract",
+    "load_v9_mos_contract",
+    "load_v9_portfolio_contract",
 ]

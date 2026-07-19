@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from gbdt_v9 import (
     canonical_sha256,
     load_v9_catalog,
     load_v9_contract,
+    load_v9_mos_contract,
+    load_v9_portfolio_contract,
 )
 
 
@@ -243,6 +246,64 @@ def test_mos_contract_freezes_exact_six_columns() -> None:
         "chronology_audit_required": True,
     }
 
+    contract = load_v9_mos_contract(MOS_PATH)
+    assert contract.columns == tuple(payload["columns"])
+    assert contract.train_prediction_mode == "inner_prequential_oof"
+    assert contract.model_parameters["learning_rate"] == 0.03
+    with pytest.raises(TypeError):
+        contract.opening_gate["ficr_min"] = -1.0
+
+
+@pytest.mark.parametrize(
+    ("field_group", "mutate"),
+    [
+        (
+            "chronology",
+            lambda payload: payload.__setitem__(
+                "train_prediction_mode", "ordinary_in_sample"
+            ),
+        ),
+        (
+            "model",
+            lambda payload: payload["model_parameters"].__setitem__(
+                "learning_rate", 0.04
+            ),
+        ),
+        (
+            "gate",
+            lambda payload: payload["opening_gate"].__setitem__(
+                "pooled_f1_f2_total_min", 0.0004
+            ),
+        ),
+    ],
+)
+def test_mos_loader_rejects_rehashed_frozen_field_changes(
+    tmp_path: Path,
+    field_group: str,
+    mutate: Callable[[dict[str, object]], None],
+) -> None:
+    payload = _payload(MOS_PATH)
+    mutate(payload)
+    payload["config_sha256"] = canonical_sha256(payload)
+    path = tmp_path / f"mutated-{field_group}.json"
+    _write_payload(path, payload)
+
+    with pytest.raises(ValueError, match="does not match frozen V9 values"):
+        load_v9_mos_contract(path)
+
+
+def test_mos_loader_rejects_unknown_nested_key_even_when_rehashed(
+    tmp_path: Path,
+) -> None:
+    payload = _payload(MOS_PATH)
+    payload["model_parameters"]["num_leaf"] = 15
+    payload["config_sha256"] = canonical_sha256(payload)
+    path = tmp_path / "unknown-mos-key.json"
+    _write_payload(path, payload)
+
+    with pytest.raises(ValueError, match="model_parameters.*unknown keys"):
+        load_v9_mos_contract(path)
+
 
 def test_portfolio_contract_freezes_v3_lgb_slot_weights() -> None:
     payload = _payload(PORTFOLIO_PATH)
@@ -258,13 +319,117 @@ def test_portfolio_contract_freezes_v3_lgb_slot_weights() -> None:
         "kpx_group_3": 0.05,
     }
     assert payload["renormalization_allowed"] is False
+    assert payload["components"] == {
+        "cat_group3_target_composed_v3": {
+            "family": "catboost",
+            "oof_path": "open/cat_group3_target_composed_v3_models/oof_predictions.csv",
+            "test_path": "open/cat_group3_target_composed_v3_submit.csv",
+        },
+        "xgb_group3_target_composed_v3": {
+            "family": "xgboost",
+            "oof_path": "open/xgb_group3_target_composed_v3_models/oof_predictions.csv",
+            "test_path": "open/xgb_group3_target_composed_v3_submit.csv",
+        },
+        "lgb_group3_target_composed_v3": {
+            "family": "lightgbm",
+            "oof_path": "open/lgb_group3_target_composed_v3_models/oof_predictions.csv",
+            "test_path": "open/lgb_group3_target_composed_v3_submit.csv",
+        },
+        "lgb_spatial_l1_mixed_a225_b025_v3": {
+            "family": "lightgbm",
+            "oof_path": (
+                "open/lgb_spatial_l1_mixed_a225_b025_v3_models/"
+                "oof_predictions.csv"
+            ),
+            "test_path": "open/lgb_spatial_l1_mixed_a225_b025_v3_submit.csv",
+        },
+    }
+    assert payload["target_weights"] == {
+        "kpx_group_1": {
+            "cat_group3_target_composed_v3": 0.7,
+            "xgb_group3_target_composed_v3": 0.1,
+            "lgb_group3_target_composed_v3": 0.0,
+            "lgb_spatial_l1_mixed_a225_b025_v3": 0.2,
+        },
+        "kpx_group_2": {
+            "cat_group3_target_composed_v3": 0.25,
+            "xgb_group3_target_composed_v3": 0.25,
+            "lgb_group3_target_composed_v3": 0.0,
+            "lgb_spatial_l1_mixed_a225_b025_v3": 0.5,
+        },
+        "kpx_group_3": {
+            "cat_group3_target_composed_v3": 0.6,
+            "xgb_group3_target_composed_v3": 0.35,
+            "lgb_group3_target_composed_v3": 0.0,
+            "lgb_spatial_l1_mixed_a225_b025_v3": 0.05,
+        },
+    }
+
+    contract = load_v9_portfolio_contract(PORTFOLIO_PATH)
+    assert contract.components == payload["components"]
+    assert contract.target_weights == payload["target_weights"]
+    with pytest.raises(TypeError):
+        contract.target_weights["kpx_group_1"][
+            "cat_group3_target_composed_v3"
+        ] = 0.0
+
+
+@pytest.mark.parametrize(
+    ("field_group", "mutate"),
+    [
+        (
+            "anchor-path",
+            lambda payload: payload.__setitem__(
+                "anchor_oof_path", "reports/alternate.csv"
+            ),
+        ),
+        (
+            "component-path",
+            lambda payload: payload["components"][
+                "cat_group3_target_composed_v3"
+            ].__setitem__("oof_path", "open/alternate.csv"),
+        ),
+        (
+            "weight",
+            lambda payload: payload["target_weights"][
+                "kpx_group_1"
+            ].__setitem__("cat_group3_target_composed_v3", 0.6),
+        ),
+    ],
+)
+def test_portfolio_loader_rejects_rehashed_frozen_field_changes(
+    tmp_path: Path,
+    field_group: str,
+    mutate: Callable[[dict[str, object]], None],
+) -> None:
+    payload = _payload(PORTFOLIO_PATH)
+    mutate(payload)
+    payload["config_sha256"] = canonical_sha256(payload)
+    path = tmp_path / f"mutated-{field_group}.json"
+    _write_payload(path, payload)
+
+    with pytest.raises(ValueError, match="does not match frozen V9 values"):
+        load_v9_portfolio_contract(path)
+
+
+def test_portfolio_loader_rejects_unknown_component_key_even_when_rehashed(
+    tmp_path: Path,
+) -> None:
+    payload = _payload(PORTFOLIO_PATH)
+    payload["components"]["cat_group3_target_composed_v3"]["checksum"] = "x"
+    payload["config_sha256"] = canonical_sha256(payload)
+    path = tmp_path / "unknown-portfolio-key.json"
+    _write_payload(path, payload)
+
+    with pytest.raises(ValueError, match="components.*unknown keys"):
+        load_v9_portfolio_contract(path)
 
 
 def _stage_access() -> StageAccess:
     return StageAccess(
         catalog_run_ids=RUN_IDS,
         f1_selected_run_id="v9_lgb_full_source",
-        pooled_f1_f2_selected_run_id="v9_lgb_full_interaction",
+        pooled_f1_f2_selected_run_id="v9_lgb_full_source",
     )
 
 
@@ -278,17 +443,36 @@ def test_stage_access_exposes_only_forward_selected_metric_partitions() -> None:
         {("v9_lgb_full_source", "F2")}
     )
     assert allowed_metric_partitions("F3", selection) == frozenset(
-        {("v9_lgb_full_interaction", "F3")}
+        {("v9_lgb_full_source", "F3")}
     )
 
 
 def test_f3_access_is_denied_for_every_unselected_candidate() -> None:
     allowed = allowed_metric_partitions("F3", _stage_access())
 
-    assert_stage_access("v9_lgb_full_interaction", "F3", allowed)
-    for run_id in set(RUN_IDS) - {"v9_lgb_full_interaction"}:
+    assert_stage_access("v9_lgb_full_source", "F3", allowed)
+    for run_id in set(RUN_IDS) - {"v9_lgb_full_source"}:
         with pytest.raises(PermissionError, match="metric partition is sealed"):
             assert_stage_access(run_id, "F3", allowed)
+
+
+def test_stage_access_rejects_f3_lineage_that_did_not_receive_f2_access() -> None:
+    with pytest.raises(ValueError, match="F3 selection must equal the F2 candidate"):
+        StageAccess(
+            catalog_run_ids=RUN_IDS,
+            f1_selected_run_id="v9_lgb_full_source",
+            pooled_f1_f2_selected_run_id="v9_lgb_full_interaction",
+        )
+
+
+def test_stage_access_rejects_invented_path_free_catalog_id() -> None:
+    with pytest.raises(ValueError, match="exact frozen V9 catalog"):
+        StageAccess(catalog_run_ids=RUN_IDS + ("v9_lgb_invented",))
+
+
+def test_stage_access_rejects_catalog_order_mismatch() -> None:
+    with pytest.raises(ValueError, match="exact frozen V9 catalog"):
+        StageAccess(catalog_run_ids=tuple(reversed(RUN_IDS)))
 
 
 def test_stage_access_fails_closed_for_missing_selection_and_paths() -> None:
