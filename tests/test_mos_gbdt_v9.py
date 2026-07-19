@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import hashlib
 from dataclasses import replace
 from pathlib import Path
 
@@ -8,23 +10,27 @@ import pandas as pd
 import pytest
 
 import mos_gbdt_v9 as mos
+import train_gbdt_v9 as trainer
 from features_gbdt_v2 import BaseFeatureFrames, FeatureBundle, TARGET_COLS
 from features_gbdt_v7 import feature_schema_hash
-from gbdt_v9 import load_v9_mos_contract
+from gbdt_v9 import canonical_sha256, load_v9_mos_contract
 from mos_gbdt_v9 import (
     MOS_COLUMNS,
     augment_with_mos,
     availability_ablated_feature_columns,
     build_mos_training_rows,
     fit_prequential_mos,
+    load_mos_artifact,
     predict_outer_mos,
+    write_mos_artifact,
 )
 from train_gbdt_v9 import (
+    classify_mos_availability_ablation_evidence,
     evaluate_mos_availability_ablation,
     mos_branch_open,
     validate_mos_f3_match,
 )
-from validation_gbdt_v3 import FoldDefinition
+from validation_gbdt_v3 import FoldDefinition, rolling_fold_definitions
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,31 +40,75 @@ MOS_CONTRACT = load_v9_mos_contract(
 FORECAST_TIME_COLUMN = "forecast_kst_dtm"
 
 
-def _fold() -> FoldDefinition:
-    return FoldDefinition(
-        fold_id="G12-F3",
-        target="kpx_group_1",
-        train_start=pd.Timestamp("2023-01-01 00:00:00"),
-        train_end=pd.Timestamp("2023-01-01 12:00:00"),
-        valid_start=pd.Timestamp("2023-01-01 12:00:00"),
-        valid_end=pd.Timestamp("2023-01-01 16:00:00"),
+def _fold(target: str = "kpx_group_1") -> FoldDefinition:
+    return next(
+        fold
+        for fold in rolling_fold_definitions()
+        if fold.target == target and fold.fold_id.endswith("-F3")
     )
 
 
-def _features(periods: int = 16, *, start: str = "2023-01-01") -> pd.DataFrame:
+def _features(
+    periods: int = 12,
+    *,
+    start: str = "2023-01-01",
+    target: str = "kpx_group_1",
+) -> pd.DataFrame:
     values = np.arange(periods, dtype=float)
-    return pd.DataFrame(
+    frame = pd.DataFrame(
         {
             FORECAST_TIME_COLUMN: pd.date_range(start, periods=periods, freq="h"),
-            "gfs_ws100_mean": 4.0 + values,
-            "ldaps_ws100_mean": 5.0 + values,
-            "kma_compact_ws10_mean": 3.0 + values,
-            "gfs_external_available_flag": np.ones(periods, dtype=float),
+            "gfs_air_density_proxy_mean": 4.0 + values,
+            "ldaps_air_density_proxy_mean": 5.0 + values,
+            "kma_cheoram_component_wind_speed": 3.0 + values,
+            "kma_cheoram_selected_variable_count": np.ones(
+                periods, dtype=float
+            ),
         }
     )
+    source_manifest = json.loads(
+        (ROOT / "configs/gbdt_v9_feature_manifest.json").read_text()
+    )
+    final_schema = json.loads(
+        (ROOT / "configs/gbdt_v9_final_feature_schema.json").read_text()
+    )
+    source_audit = json.loads(
+        (ROOT / "reports/analysis_runs/gbdt_v9_integrity_audit.json").read_text()
+    )
+    source_contract = json.loads(
+        (ROOT / "configs/gbdt_v6_external_data_contract.json").read_text()
+    )
+    v9_contract = json.loads((ROOT / "configs/gbdt_v9_contract.json").read_text())
+    parent_schema = next(
+        item for item in final_schema["candidates"] if item["candidate_id"] == "C4"
+    )["targets"][target]
+    value_sha256 = hashlib.sha256(
+        pd.util.hash_pandas_object(frame, index=True).to_numpy().tobytes()
+    ).hexdigest()
+    frame.attrs["mos_source_binding"] = {
+        "parent_candidate_id": "C4",
+        "target": target,
+        "source_manifest_sha256": source_manifest["config_sha256"],
+        "final_schema_sha256": final_schema["config_sha256"],
+        "source_audit_sha256": source_audit["config_sha256"],
+        "source_contract_sha256": canonical_sha256(source_contract),
+        "v9_contract_sha256": v9_contract["config_sha256"],
+        "operational_cutoff": source_contract["operational_cutoff"],
+        "cutoff": v9_contract["cutoff"],
+        "parent_schema_sha256": parent_schema["schema_hash"],
+        "feature_values_sha256": value_sha256,
+        "feature_lineage": {
+            "gfs_air_density_proxy_mean": ["gfs"],
+            "ldaps_air_density_proxy_mean": ["ldaps"],
+            "kma_cheoram_component_wind_speed": ["kma_safe"],
+            "kma_cheoram_selected_variable_count": ["kma_safe"],
+        },
+        "quality_flags": ["kma_cheoram_selected_variable_count"],
+    }
+    return frame
 
 
-def _labels(periods: int = 16, *, start: str = "2023-01-01") -> pd.DataFrame:
+def _labels(periods: int = 12, *, start: str = "2023-01-01") -> pd.DataFrame:
     values = np.arange(periods, dtype=float)
     return pd.DataFrame(
         {
@@ -108,13 +158,9 @@ def fake_models(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _fit_artifact(target: str):
-    outer_fold = replace(
-        _fold(),
-        target=target,
-        fold_id="G3-F3" if target == "kpx_group_3" else "G12-F3",
-    )
+    outer_fold = _fold(target)
     rows = build_mos_training_rows(
-        _features(), _labels(), outer_fold, MOS_CONTRACT
+        _features(target=target), _labels(), outer_fold, MOS_CONTRACT
     )
     return fit_prequential_mos(rows, target, MOS_CONTRACT)
 
@@ -140,10 +186,10 @@ def test_build_mos_rows_uses_only_outer_training_history_and_safe_sources() -> N
     assert timestamps.lt(_fold().valid_start).all()
     assert rows.attrs["outer_fold"]["fold_id"] == "G12-F3"
     assert rows.attrs["mos_feature_columns"] == (
-        "gfs_ws100_mean",
-        "ldaps_ws100_mean",
-        "kma_compact_ws10_mean",
-        "gfs_external_available_flag",
+        "gfs_air_density_proxy_mean",
+        "ldaps_air_density_proxy_mean",
+        "kma_cheoram_component_wind_speed",
+        "kma_cheoram_selected_variable_count",
     )
     assert rows.attrs["target_label_columns"] == (MOS_CONTRACT.target_label,)
     assert MOS_CONTRACT.target_label in rows
@@ -154,10 +200,46 @@ def test_build_mos_rows_normalizes_integer_source_features_to_float() -> None:
     features = _features()
     for column in features.columns.drop(FORECAST_TIME_COLUMN):
         features[column] = features[column].astype(int)
+    features.attrs["mos_source_binding"]["feature_values_sha256"] = hashlib.sha256(
+        pd.util.hash_pandas_object(features, index=True).to_numpy().tobytes()
+    ).hexdigest()
 
     rows = build_mos_training_rows(features, _labels(), _fold(), MOS_CONTRACT)
 
     assert rows.loc[:, rows.attrs["mos_feature_columns"]].dtypes.eq("float64").all()
+
+
+def test_mos_rows_reject_shifted_fold_even_when_fold_id_is_frozen() -> None:
+    shifted = replace(
+        _fold(),
+        train_start=_fold().train_start + pd.Timedelta(hours=1),
+    )
+    with pytest.raises(ValueError, match="frozen fold|definition"):
+        build_mos_training_rows(_features(), _labels(), shifted, MOS_CONTRACT)
+
+
+def test_mos_rows_reject_unbound_or_provider_metadata_source_columns() -> None:
+    unbound = _features()
+    unbound.attrs.clear()
+    with pytest.raises(ValueError, match="manifest|lineage|binding"):
+        build_mos_training_rows(unbound, _labels(), _fold(), MOS_CONTRACT)
+
+    provider_metadata = _features()
+    provider_metadata["gfs_provider_path"] = 1.0
+    provider_metadata.attrs["mos_source_binding"]["feature_lineage"][
+        "gfs_provider_path"
+    ] = ["gfs"]
+    with pytest.raises(ValueError, match="manifest|metadata|lineage"):
+        build_mos_training_rows(
+            provider_metadata, _labels(), _fold(), MOS_CONTRACT
+        )
+
+    forged_cutoff = _features()
+    forged_cutoff.attrs["mos_source_binding"]["operational_cutoff"] = "D+0 23:59 KST"
+    with pytest.raises(ValueError, match="manifest|audit|cutoff|binding"):
+        build_mos_training_rows(
+            forged_cutoff, _labels(), _fold(), MOS_CONTRACT
+        )
 
 
 @pytest.mark.parametrize(
@@ -228,7 +310,7 @@ def test_outer_predictions_use_history_refit_and_missing_rows_stay_nan(
     fake_models: None,
 ) -> None:
     artifact = _fit_artifact("kpx_group_1")
-    outer = _features(3, start="2023-01-01 12:00:00")
+    outer = _features(3, start="2024-01-01 00:00:00")
     outer.loc[1, list(artifact.feature_columns)] = np.nan
 
     predicted = predict_outer_mos(artifact, outer)
@@ -249,8 +331,14 @@ def test_outer_predictions_use_history_refit_and_missing_rows_stay_nan(
 
 
 def _bundle_for_augmentation() -> FeatureBundle:
-    train_base = _features()
-    test_base = _features(3, start="2024-01-01")
+    train_base = pd.concat(
+        [
+            _features(),
+            _features(4, start="2024-07-01 00:00:00"),
+        ],
+        ignore_index=True,
+    )
+    test_base = _features(3, start="2025-01-01")
     base = BaseFeatureFrames(
         train_df=train_base.loc[:, [FORECAST_TIME_COLUMN]].copy(),
         test_df=test_base.loc[:, [FORECAST_TIME_COLUMN]].copy(),
@@ -360,6 +448,51 @@ def test_augment_rejects_wrong_target_fold_role_or_duplicate_bundle_keys(
         augment_with_mos(duplicated, artifacts, MOS_CONTRACT)
 
 
+def test_mutating_returned_prediction_frame_cannot_change_artifact(
+    fake_models: None,
+) -> None:
+    parent = _bundle_for_augmentation()
+    artifacts = {target: _fit_artifact(target) for target in TARGET_COLS}
+    exposed = artifacts["kpx_group_1"].train_predictions
+    exposed.loc[3, MOS_COLUMNS[0]] = 9_999.0
+
+    augmented = augment_with_mos(parent, artifacts, MOS_CONTRACT)
+
+    assert augmented.x_train["kpx_group_1"].loc[3, MOS_COLUMNS[0]] == 100.0
+
+
+def test_persistent_fit_ledger_counts_repeated_or_discarded_fits(
+    tmp_path: Path, fake_models: None
+) -> None:
+    rows = build_mos_training_rows(_features(), _labels(), _fold(), MOS_CONTRACT)
+    rows.attrs["mos_fit_ledger_path"] = str(tmp_path / "mos_fit_ledger.json")
+    for _ in range(3):
+        fit_prequential_mos(rows, "kpx_group_1", MOS_CONTRACT)
+    with pytest.raises(PermissionError, match="12|budget"):
+        fit_prequential_mos(rows, "kpx_group_1", MOS_CONTRACT)
+
+    ledger = json.loads((tmp_path / "mos_fit_ledger.json").read_text())
+    assert ledger["reserved_fits"] == 12
+    assert ledger["attempts"] == 4
+
+
+def test_persisted_mos_artifact_roundtrip_rejects_model_tampering(
+    tmp_path: Path,
+) -> None:
+    artifact = _fit_artifact("kpx_group_1")
+    directory = tmp_path / "mos"
+    write_mos_artifact(artifact, directory)
+
+    loaded = load_mos_artifact(directory)
+
+    assert loaded.artifact_sha256 == artifact.artifact_sha256
+    assert loaded.train_predictions.equals(artifact.train_predictions)
+    with (directory / "model.txt").open("a", encoding="utf-8") as handle:
+        handle.write("\n# tampered\n")
+    with pytest.raises(ValueError, match="model.*hash|integrity"):
+        load_mos_artifact(directory)
+
+
 def _branch_evidence() -> tuple[dict[str, object], dict[str, object]]:
     parent = {
         "selected_candidate_id": "C4",
@@ -419,39 +552,54 @@ def _f3_rows(candidate_id: str, prediction: float) -> pd.DataFrame:
     rows: list[dict[str, object]] = []
     for index, target in enumerate(TARGET_COLS):
         fold_prefix = "G3" if target == "kpx_group_3" else "G12"
-        rows.append(
-            {
-                "candidate_id": candidate_id,
-                "target": target,
-                "fold_id": f"{fold_prefix}-F3",
-                FORECAST_TIME_COLUMN: pd.Timestamp("2024-08-01")
-                + pd.Timedelta(hours=index),
-                "actual": 10_000.0,
-                "prediction": prediction,
-            }
-        )
-    return pd.DataFrame(rows)
+        for offset in range(2):
+            rows.append(
+                {
+                    "candidate_id": candidate_id,
+                    "target": target,
+                    "fold_id": f"{fold_prefix}-F3",
+                    FORECAST_TIME_COLUMN: pd.Timestamp("2024-08-01")
+                    + pd.Timedelta(hours=2 * index + offset),
+                    "actual": 10_000.0,
+                    "prediction": prediction,
+                }
+            )
+    frame = pd.DataFrame(rows)
+    frame.attrs["canonical_parent_keys"] = frame.loc[
+        :, ["target", "fold_id", FORECAST_TIME_COLUMN]
+    ].copy()
+    frame.attrs["signed_artifact_signatures"] = ["a" * 64] * 3
+    return frame
 
 
 def test_c6_f3_comparison_accepts_only_exact_matched_parent_partition() -> None:
     parent = _f3_rows("C4", 8_500.0)
     c6 = _f3_rows("C6", 9_500.0)
-    assert validate_mos_f3_match(c6, parent, "C4") is True
+    assert trainer._validate_mos_f3_rows_match(c6, parent, "C4") is True
 
     wrong_parent = parent.assign(candidate_id="C5")
     with pytest.raises(ValueError, match="matched parent"):
-        validate_mos_f3_match(c6, wrong_parent, "C4")
+        trainer._validate_mos_f3_rows_match(c6, wrong_parent, "C4")
     wrong_key = parent.copy()
     wrong_key.loc[0, FORECAST_TIME_COLUMN] += pd.Timedelta(hours=1)
     with pytest.raises(ValueError, match="key"):
-        validate_mos_f3_match(c6, wrong_key, "C4")
+        trainer._validate_mos_f3_rows_match(c6, wrong_key, "C4")
 
     outside_capacity = c6.copy()
     outside_capacity.loc[
         outside_capacity["target"].eq("kpx_group_3"), "prediction"
     ] = 21_001.0
     with pytest.raises(ValueError, match="capacity|clip"):
-        validate_mos_f3_match(outside_capacity, parent, "C4")
+        trainer._validate_mos_f3_rows_match(outside_capacity, parent, "C4")
+
+    c6_subset = c6.groupby("target", sort=False).head(1).copy()
+    parent_subset = parent.groupby("target", sort=False).head(1).copy()
+    parent_subset.attrs = parent.attrs
+    with pytest.raises(ValueError, match="complete|canonical|signed"):
+        trainer._validate_mos_f3_rows_match(c6_subset, parent_subset, "C4")
+
+    with pytest.raises(PermissionError, match="canonical|signed|authorization"):
+        validate_mos_f3_match(c6, parent, "C4")  # type: ignore[arg-type]
 
 
 def test_availability_ablation_removes_only_allowed_quality_columns() -> None:
@@ -470,14 +618,57 @@ def test_availability_ablation_marks_score_or_gate_collapse_ineligible() -> None
     parent = _f3_rows("C4", 8_500.0)
     primary = _f3_rows("C6", 9_500.0)
 
-    stable = evaluate_mos_availability_ablation(parent, primary, primary.copy())
+    stable = classify_mos_availability_ablation_evidence(
+        parent, primary, primary.copy()
+    )
     assert stable["status"] == "PASS_STABLE"
     assert stable["promotion_eligible"] is True
 
     collapsed_rows = _f3_rows("C6", 0.0)
-    collapsed = evaluate_mos_availability_ablation(
+    collapsed = classify_mos_availability_ablation_evidence(
         parent, primary, collapsed_rows
     )
     assert collapsed["status"] == "PERIOD_IDENTITY_DEPENDENT"
     assert collapsed["promotion_eligible"] is False
     assert collapsed["gates"]["volume"] is False
+
+
+def test_availability_ablation_api_rejects_caller_supplied_predictions() -> None:
+    parent = _f3_rows("C4", 8_500.0)
+    supplied = _f3_rows("C6", 9_500.0)
+    with pytest.raises(TypeError, match="FeatureBundle|keyword|argument"):
+        evaluate_mos_availability_ablation(parent, supplied, supplied)  # type: ignore[call-arg]
+
+
+def test_mos_cli_dispatches_the_signed_c6_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    called: dict[str, object] = {}
+
+    def fake_pipeline(**kwargs: object) -> dict[str, object]:
+        called.update(kwargs)
+        return {
+            "candidate_id": "C6",
+            "authorization_sha256": "a" * 64,
+            "config_sha256": "b" * 64,
+        }
+
+    monkeypatch.setattr(mos, "run_c6_pipeline", fake_pipeline)
+    assert mos.main(
+        [
+            "--forward-selection",
+            str(tmp_path / "selection.json"),
+            "--surface-control-from",
+            str(tmp_path / "surface.json"),
+            "--root",
+            str(ROOT),
+            "--artifact-root",
+            str(tmp_path / "artifacts"),
+            "--output-root",
+            str(tmp_path / "mos"),
+        ]
+    ) == 0
+
+    assert called["forward_selection"] == tmp_path / "selection.json"
+    assert called["surface_decision"] == tmp_path / "surface.json"
+    assert json.loads(capsys.readouterr().out)["candidate_id"] == "C6"

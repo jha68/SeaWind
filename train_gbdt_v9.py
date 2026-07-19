@@ -24,6 +24,8 @@ from features_gbdt_v9 import (
     build_v9_bundle,
     materialize_v9_candidate_target_schema,
 )
+from features_gbdt_v7 import feature_schema_hash as lineage_schema_hash
+from mos_gbdt_v9 import MOS_COLUMNS
 from gbdt_v9 import (
     V9Candidate,
     V9Catalog,
@@ -32,6 +34,7 @@ from gbdt_v9 import (
     canonical_sha256,
     load_v9_catalog,
     load_v9_contract,
+    load_v9_mos_contract,
 )
 from metrics_gbdt_v5 import summarize_official_metrics
 from train_gbdt_backbone_v3 import (
@@ -72,7 +75,7 @@ TASK5_CANDIDATES = {
     "C4": "v9_lgb_full_source",
     "C5": "v9_lgb_full_interaction",
 }
-DIRECT_CANDIDATES = {**TASK4_CANDIDATES, **TASK5_CANDIDATES}
+DIRECT_CANDIDATES = {**TASK4_CANDIDATES, **TASK5_CANDIDATES, "C6": "v9_lgb_full_mos"}
 FOLD_PARTITIONS = ("F1", "F2", "F3")
 SURFACE_RUN_IDS = TASK4_CANDIDATES
 V9_REPLAY_LIMITS = {
@@ -141,6 +144,24 @@ class CandidateArtifact:
 
 
 @dataclass(frozen=True)
+class C6Authorization:
+    selection_path: str
+    root: str
+    artifact_root: str
+    surface_decision_path: str
+    selected_parent_id: str
+    evidence_json: str
+    authorization_sha256: str
+
+    @property
+    def evidence(self) -> dict[str, Any]:
+        payload = json.loads(self.evidence_json)
+        if type(payload) is not dict:
+            raise ValueError("C6 authorization evidence must be a JSON object")
+        return payload
+
+
+@dataclass(frozen=True)
 class _TrainingGate:
     contract: V9Contract
     catalog: V9Catalog
@@ -196,7 +217,7 @@ def _direct_candidate_identity(
     else:
         identity = "", ""
     if DIRECT_CANDIDATES.get(identity[0]) != identity[1]:
-        raise ValueError("V9 direct training supports only frozen C0-C5 candidates")
+        raise ValueError("V9 direct training supports only frozen C0-C6 candidates")
     return identity
 
 
@@ -243,6 +264,7 @@ def _v9_direct_lgb_spec(
             "C3": "GBDT V9 compact KMA and GEFS fusion",
             "C4": "GBDT V9 full target-scoped source fusion",
             "C5": "GBDT V9 full multi-source interaction fusion",
+            "C6": "GBDT V9 conditional MOS extension",
         }[candidate_id],
         family="lightgbm",
         objective="regression_l1",
@@ -442,7 +464,7 @@ def _validate_candidate(
     candidate_id, run_id = _direct_candidate_identity(candidate)
     frozen = gate.catalog.by_id(candidate_id)
     if frozen.run_id != run_id or DIRECT_CANDIDATES.get(candidate_id) != run_id:
-        raise ValueError("C0-C5 candidate differs from the frozen catalog")
+        raise ValueError("C0-C6 candidate differs from the frozen catalog")
     return frozen
 
 
@@ -514,6 +536,156 @@ def mos_branch_open(
     )
 
 
+def _current_c6_source_audit(root: Path, manifest_sha256: str) -> dict[str, Any]:
+    audit = _read_json(
+        Path(root) / "reports/analysis_runs/gbdt_v9_integrity_audit.json",
+        "V9 source integrity audit",
+    )
+    if (
+        audit.get("config_sha256") != canonical_sha256(audit)
+        or audit.get("status") != "PASS"
+        or audit.get("teacher_blind") is not True
+        or audit.get("manifest_config_sha256") != manifest_sha256
+    ):
+        raise PermissionError("C6 source availability audit is not current PASS evidence")
+    return audit
+
+
+def _build_c6_authorization_evidence(
+    selection_path: Path,
+    *,
+    root: Path,
+    artifact_root: Path,
+    surface_decision_path: Path,
+) -> dict[str, Any]:
+    # Lazy import avoids a module cycle: the evaluator imports this trainer's
+    # strict artifact definitions.
+    import evaluate_gbdt_v9 as evaluator
+
+    gate = _load_training_gate(root)
+    mos_contract = load_v9_mos_contract(root / "configs/gbdt_v9_mos_contract.json")
+    _f2, f3, _access, selection_payload = evaluator.load_forward_selection(
+        Path(selection_path),
+        root=root,
+        artifact_root=artifact_root,
+        surface_decision=surface_decision_path,
+    )
+    parent_id = str(f3.selected_candidate_id)
+    if parent_id not in {"C4", "C5"}:
+        raise PermissionError("C6 requires a signed forward-selected C4/C5 parent")
+    signed = evaluator._build_forward_evidence_from_artifacts(
+        artifact_root, surface_decision_path, root=root
+    )
+    partition = signed.get("f1_f2_partitions", {}).get(parent_id)
+    if not isinstance(partition, Mapping):
+        raise ValueError("signed forward evidence lacks selected parent F1+F2 rows")
+    candidate_rows = pd.concat(
+        [partition["candidate_rows"][stage] for stage in ("F1", "F2")],
+        ignore_index=True,
+    )
+    control_rows = pd.concat(
+        [partition["control_rows"][stage] for stage in ("F1", "F2")],
+        ignore_index=True,
+    )
+    pooled = evaluator.pooled_official_delta(control_rows, candidate_rows)
+    target_deltas = {
+        target: float(
+            evaluator.pooled_official_delta(
+                control_rows.loc[control_rows["target"].eq(target)],
+                candidate_rows.loc[candidate_rows["target"].eq(target)],
+            )["official_score_delta"]
+        )
+        for target in TARGET_COLS
+    }
+    opening = {
+        "selected_candidate_id": parent_id,
+        "selection_partition": "POOLED_F1_F2",
+        "official_total_delta": float(pooled["official_score_delta"]),
+        "ficr_delta": float(pooled["official_ficr_delta"]),
+        "target_deltas": target_deltas,
+    }
+    source_audit = _current_c6_source_audit(
+        root, str(gate.source_manifest["config_sha256"])
+    )
+    audits = {"source_availability": "PASS", "chronology_audit": "PASS"}
+    if not mos_branch_open(opening, audits, mos_contract):
+        raise PermissionError("C6 signed opening gate is closed")
+    surface_payload = _surface_payload(surface_decision_path)
+    evidence = {
+        "version": "gbdt_v9_c6_authorization_v1",
+        "selected_parent_id": parent_id,
+        "selected_parent_run_id": gate.catalog.by_id(parent_id).run_id,
+        "selection_sha256": selection_payload["config_sha256"],
+        "surface_decision_sha256": surface_payload["config_sha256"],
+        "contract_sha256": gate.contract.config_sha256,
+        "catalog_sha256": gate.catalog.config_sha256,
+        "mos_contract_sha256": mos_contract.config_sha256,
+        "source_manifest_sha256": gate.source_manifest["config_sha256"],
+        "source_audit_sha256": source_audit["config_sha256"],
+        "final_candidate_schema_sha256": gate.final_schema["config_sha256"],
+        "opening_gate": opening,
+        "audits": audits,
+        "signed_artifacts": [dict(item) for item in signed["signed_artifacts"]],
+        "row_fingerprints": dict(signed["row_fingerprints"]),
+    }
+    evidence["config_sha256"] = canonical_sha256(evidence)
+    return evidence
+
+
+def authorize_c6(
+    selection_path: Path,
+    *,
+    root: Path,
+    artifact_root: Path,
+    surface_decision: Path,
+) -> C6Authorization:
+    paths = [selection_path, root, artifact_root, surface_decision]
+    if any(not isinstance(path, Path) for path in paths):
+        raise TypeError("C6 authorization requires explicit filesystem evidence paths")
+    evidence = _build_c6_authorization_evidence(
+        selection_path,
+        root=root.resolve(),
+        artifact_root=artifact_root.resolve(),
+        surface_decision_path=surface_decision.resolve(),
+    )
+    evidence_json = json.dumps(
+        evidence, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    return C6Authorization(
+        selection_path=str(selection_path.resolve()),
+        root=str(root.resolve()),
+        artifact_root=str(artifact_root.resolve()),
+        surface_decision_path=str(surface_decision.resolve()),
+        selected_parent_id=str(evidence["selected_parent_id"]),
+        evidence_json=evidence_json,
+        authorization_sha256=str(evidence["config_sha256"]),
+    )
+
+
+def verify_c6_authorization(authorization: C6Authorization) -> C6Authorization:
+    if not isinstance(authorization, C6Authorization):
+        raise PermissionError("C6 requires a current signed authorization")
+    supplied = authorization.evidence
+    if (
+        supplied.get("config_sha256") != canonical_sha256(supplied)
+        or supplied.get("config_sha256") != authorization.authorization_sha256
+        or supplied.get("selected_parent_id") != authorization.selected_parent_id
+    ):
+        raise PermissionError("C6 authorization content hash is invalid")
+    rebuilt = _build_c6_authorization_evidence(
+        Path(authorization.selection_path),
+        root=Path(authorization.root),
+        artifact_root=Path(authorization.artifact_root),
+        surface_decision_path=Path(authorization.surface_decision_path),
+    )
+    rebuilt_json = json.dumps(
+        rebuilt, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    if rebuilt_json != authorization.evidence_json:
+        raise PermissionError("C6 authorization differs from current signed evidence")
+    return authorization
+
+
 def _normalize_mos_f3_rows(frame: pd.DataFrame, role: str) -> pd.DataFrame:
     required = {
         "candidate_id",
@@ -561,11 +733,25 @@ def _normalize_mos_f3_rows(frame: pd.DataFrame, role: str) -> pd.DataFrame:
     return normalized
 
 
-def validate_mos_f3_match(
+def _validate_mos_f3_rows_match(
     c6_f3: pd.DataFrame, parent_f3: pd.DataFrame, selected_parent_id: str
 ) -> bool:
     if selected_parent_id not in {"C4", "C5"}:
         raise ValueError("C6 F3 requires a selected C4/C5 matched parent")
+    canonical_keys = parent_f3.attrs.get("canonical_parent_keys")
+    signatures = parent_f3.attrs.get("signed_artifact_signatures")
+    if (
+        not isinstance(canonical_keys, pd.DataFrame)
+        or not isinstance(signatures, (list, tuple))
+        or len(signatures) != len(TARGET_COLS)
+        or any(
+            not isinstance(signature, str)
+            or len(signature) != 64
+            or any(character not in "0123456789abcdef" for character in signature)
+            for signature in signatures
+        )
+    ):
+        raise ValueError("matched parent lacks complete canonical signed F3 evidence")
     candidate = _normalize_mos_f3_rows(c6_f3, "C6")
     parent = _normalize_mos_f3_rows(parent_f3, "matched parent")
     if set(candidate["candidate_id"]) != {"C6"} or set(parent["candidate_id"]) != {
@@ -573,6 +759,14 @@ def validate_mos_f3_match(
     }:
         raise ValueError("C6 F3 comparison differs from the matched parent lineage")
     keys = ["target", "fold_id", FORECAST_TIME_COLUMN]
+    canonical = canonical_keys.loc[:, keys].copy(deep=True)
+    canonical[FORECAST_TIME_COLUMN] = pd.to_datetime(
+        canonical[FORECAST_TIME_COLUMN], errors="raise"
+    )
+    canonical.sort_values(keys, kind="stable", inplace=True)
+    canonical.reset_index(drop=True, inplace=True)
+    if canonical.duplicated(keys).any() or not parent.loc[:, keys].equals(canonical):
+        raise ValueError("matched parent F3 is not the complete canonical signed partition")
     if not candidate.loc[:, keys].equals(parent.loc[:, keys]):
         raise ValueError("C6 and matched parent F3 canonical keys differ")
     if not np.array_equal(
@@ -581,6 +775,51 @@ def validate_mos_f3_match(
     ):
         raise ValueError("C6 and matched parent F3 actual values differ")
     return True
+
+
+def _load_signed_parent_f3(
+    authorization: C6Authorization,
+) -> pd.DataFrame:
+    verified = verify_c6_authorization(authorization)
+    import evaluate_gbdt_v9 as evaluator
+
+    root = Path(verified.root)
+    artifact_root = Path(verified.artifact_root)
+    surface_decision = Path(verified.surface_decision_path)
+    labels = evaluator._current_training_labels(root)
+    parts: list[pd.DataFrame] = []
+    signatures: list[str] = []
+    for target in TARGET_COLS:
+        frame, signature = evaluator._load_v9_fold_artifact_with_signature(
+            artifact_root,
+            verified.selected_parent_id,
+            target,
+            "F3",
+            root=root,
+            expected_keys=evaluator._forward_expected_keys(labels, target, "F3"),
+            surface_decision=surface_decision,
+        )
+        parts.append(frame.assign(candidate_id=verified.selected_parent_id))
+        signatures.append(str(signature["artifact_signature"]))
+    parent = pd.concat(parts, ignore_index=True)
+    parent.attrs["canonical_parent_keys"] = parent.loc[
+        :, ["target", "fold_id", FORECAST_TIME_COLUMN]
+    ].copy(deep=True)
+    parent.attrs["signed_artifact_signatures"] = signatures
+    return parent
+
+
+def validate_mos_f3_match(
+    c6_f3: pd.DataFrame,
+    authorization: C6Authorization,
+    selected_parent_id: str,
+) -> bool:
+    if not isinstance(authorization, C6Authorization):
+        raise PermissionError("C6 F3 match requires current canonical signed parent evidence")
+    if selected_parent_id != authorization.selected_parent_id:
+        raise ValueError("C6 F3 selected parent differs from its authorization")
+    parent = _load_signed_parent_f3(authorization)
+    return _validate_mos_f3_rows_match(c6_f3, parent, selected_parent_id)
 
 
 def _mos_metric_delta(reference: pd.DataFrame, candidate: pd.DataFrame) -> dict[str, float]:
@@ -609,7 +848,7 @@ def _mos_metric_delta(reference: pd.DataFrame, candidate: pd.DataFrame) -> dict[
     }
 
 
-def evaluate_mos_availability_ablation(
+def classify_mos_availability_ablation_evidence(
     parent_f3: pd.DataFrame,
     primary_f3: pd.DataFrame,
     ablated_f3: pd.DataFrame,
@@ -621,8 +860,8 @@ def evaluate_mos_availability_ablation(
     if len(parent_ids) != 1:
         raise ValueError("availability ablation lacks one matched parent")
     selected_parent = next(iter(parent_ids))
-    validate_mos_f3_match(primary_f3, parent_f3, selected_parent)
-    validate_mos_f3_match(ablated_f3, parent_f3, selected_parent)
+    _validate_mos_f3_rows_match(primary_f3, parent_f3, selected_parent)
+    _validate_mos_f3_rows_match(ablated_f3, parent_f3, selected_parent)
     parent = _normalize_mos_f3_rows(parent_f3, "matched parent")
     primary = _normalize_mos_f3_rows(primary_f3, "C6 primary")
     ablated = _normalize_mos_f3_rows(ablated_f3, "C6 availability ablation")
@@ -661,6 +900,193 @@ def evaluate_mos_availability_ablation(
         "ablated_vs_primary": stability,
         "target_stability": target_stability,
     }
+
+
+def _fit_persisted_c6_ablation_variant(
+    variant: str,
+    bundle: FeatureBundle,
+    authorization: C6Authorization,
+    *,
+    root: Path,
+    output_root: Path,
+    removed_columns: frozenset[str],
+    seed: int,
+    fit_model_fn: Callable[..., Any] | None,
+    fit_weights_fn: Callable[..., tuple[np.ndarray, np.ndarray, float]],
+    model_saver_fn: Callable[[Any, Path], None],
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    if variant not in {"primary", "availability_ablated"}:
+        raise ValueError("unknown C6 ablation variant")
+    gate = _load_training_gate(root)
+    candidate = gate.catalog.by_id("C6")
+    if variant == "primary":
+        for target in TARGET_COLS:
+            _validate_bundle_schema(bundle, candidate, target, gate)
+    destination = Path(output_root) / f"gbdt_v9_c6_{variant}"
+    if destination.exists():
+        raise FileExistsError(f"C6 ablation variant already exists: {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(
+        tempfile.mkdtemp(prefix=f".gbdt_v9_c6_{variant}.", suffix=".tmp", dir=destination.parent)
+    )
+    rows: list[pd.DataFrame] = []
+    selected_by_target: dict[str, list[str]] = {}
+    model_hashes: dict[str, str] = {}
+    surface = _surface_payload(Path(authorization.surface_decision_path))
+    surface_id = str(surface.get("selected_candidate_id", ""))
+    validate_surface_authorization(surface, surface_id, root=root)
+    surface_candidate = gate.catalog.by_id(surface_id)
+    try:
+        model_dir = staging / "model"
+        model_dir.mkdir(parents=True)
+        labels = bundle.base.train_df.loc[:, [FORECAST_TIME_COLUMN, *TARGET_COLS]].copy()
+        labels[FORECAST_TIME_COLUMN] = pd.to_datetime(
+            labels[FORECAST_TIME_COLUMN], errors="raise"
+        )
+        for target in TARGET_COLS:
+            fold = next(
+                item
+                for item in rolling_fold_definitions()
+                if item.target == target and item.fold_id.endswith("-F3")
+            )
+            train_mask, valid_mask = fit_row_masks(
+                labels, fold, target, surface_candidate
+            )
+            columns = [
+                column
+                for column in bundle.feature_columns[target]
+                if column not in removed_columns
+            ]
+            if not columns or (variant == "availability_ablated" and not removed_columns):
+                raise ValueError("availability ablation did not remove signed quality flags")
+            selected_by_target[target] = columns
+            x_fit = coerce_numeric_frame(bundle.x_train[target].loc[train_mask, columns])
+            x_valid = coerce_numeric_frame(bundle.x_train[target].loc[valid_mask, columns])
+            y_fit = pd.to_numeric(labels.loc[train_mask, target], errors="raise")
+            y_valid = pd.to_numeric(labels.loc[valid_mask, target], errors="raise")
+            spec = _v9_direct_lgb_spec(candidate, seed=seed)
+            fit_weights, valid_weights, _ = fit_weights_fn(
+                y_fit, y_valid, target, spec.policy
+            )
+            fit_callable = fit_v9_weighted_model if fit_model_fn is None else fit_model_fn
+            model = fit_callable(
+                spec=spec,
+                target=target,
+                x_fit=x_fit,
+                y_fit=y_fit / CAPACITY_KWH[target],
+                x_valid=x_valid,
+                y_valid=y_valid / CAPACITY_KWH[target],
+                n_estimators=spec.max_estimators,
+                early_stopping=True,
+                sample_weight_fit=np.asarray(fit_weights, dtype=float),
+                sample_weight_valid=np.asarray(valid_weights, dtype=float),
+            )
+            prediction_cf = np.asarray(model.predict(x_valid), dtype=float)
+            if prediction_cf.shape != (int(valid_mask.sum()),) or not np.isfinite(prediction_cf).all():
+                raise ValueError("C6 ablation model produced invalid predictions")
+            model_path = model_dir / f"{target}.txt"
+            model_saver_fn(model, model_path)
+            model_hashes[target] = file_sha256(model_path)
+            rows.append(
+                pd.DataFrame(
+                    {
+                        "candidate_id": "C6",
+                        "target": target,
+                        "fold_id": fold.fold_id,
+                        FORECAST_TIME_COLUMN: labels.loc[valid_mask, FORECAST_TIME_COLUMN].to_numpy(),
+                        "actual": y_valid.to_numpy(dtype=float),
+                        "prediction": clip_kwh(
+                            prediction_cf * CAPACITY_KWH[target], target, spec.clip_policy
+                        ),
+                    }
+                )
+            )
+        predictions = pd.concat(rows, ignore_index=True)
+        predictions.to_parquet(staging / "prediction.parquet", index=False)
+        signature = {
+            "version": "gbdt_v9_c6_ablation_variant_v1",
+            "variant": variant,
+            "authorization_sha256": authorization.authorization_sha256,
+            "selected_parent_id": authorization.selected_parent_id,
+            "contract_sha256": gate.contract.config_sha256,
+            "catalog_sha256": gate.catalog.config_sha256,
+            "final_candidate_schema_sha256": gate.final_schema["config_sha256"],
+            "removed_columns": sorted(removed_columns),
+            "selected_columns": selected_by_target,
+            "prediction_sha256": file_sha256(staging / "prediction.parquet"),
+            "model_sha256": model_hashes,
+        }
+        signature["config_sha256"] = canonical_sha256(signature)
+        (staging / "signature.json").write_text(
+            json.dumps(signature, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(staging, destination)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return predictions, signature
+
+
+def evaluate_mos_availability_ablation(
+    c6_bundle: FeatureBundle,
+    *,
+    c6_authorization: C6Authorization,
+    root: Path,
+    output_root: Path,
+    seed: int = 42,
+    fit_model_fn: Callable[..., Any] | None = None,
+    fit_weights_fn: Callable[..., tuple[np.ndarray, np.ndarray, float]] = fit_fold_weights,
+    model_saver_fn: Callable[[Any, Path], None] | None = None,
+) -> dict[str, Any]:
+    """Train, persist, and evaluate the matched primary/quality-flag C6 pair."""
+
+    authorization = verify_c6_authorization(c6_authorization)
+    parent_f3 = _load_signed_parent_f3(authorization)
+    saver = _default_model_saver if model_saver_fn is None else model_saver_fn
+    if not isinstance(c6_bundle, FeatureBundle):
+        raise TypeError("C6 availability ablation requires a materialized FeatureBundle")
+    mos_audit = c6_bundle.audit.get("v9_mos") if isinstance(c6_bundle.audit, Mapping) else None
+    quality_flags = (
+        frozenset(map(str, mos_audit.get("source_quality_flags", ())))
+        if isinstance(mos_audit, Mapping)
+        else frozenset()
+    )
+    if not quality_flags or any(
+        flag not in c6_bundle.feature_columns[target]
+        for flag in quality_flags
+        for target in TARGET_COLS
+    ):
+        raise ValueError("C6 bundle lacks exact signed availability quality flags")
+    primary, primary_signature = _fit_persisted_c6_ablation_variant(
+        "primary", c6_bundle, authorization, root=root, output_root=output_root,
+        removed_columns=frozenset(), seed=seed, fit_model_fn=fit_model_fn,
+        fit_weights_fn=fit_weights_fn, model_saver_fn=saver,
+    )
+    ablated, ablated_signature = _fit_persisted_c6_ablation_variant(
+        "availability_ablated", c6_bundle, authorization, root=root,
+        output_root=output_root, removed_columns=quality_flags, seed=seed,
+        fit_model_fn=fit_model_fn, fit_weights_fn=fit_weights_fn,
+        model_saver_fn=saver,
+    )
+    result = classify_mos_availability_ablation_evidence(
+        parent_f3, primary, ablated, _load_training_gate(root).contract
+    )
+    result.update(
+        {
+            "authorization_sha256": authorization.authorization_sha256,
+            "removed_columns": sorted(quality_flags),
+            "primary_signature_sha256": primary_signature["config_sha256"],
+            "ablated_signature_sha256": ablated_signature["config_sha256"],
+        }
+    )
+    result["config_sha256"] = canonical_sha256(result)
+    output_path = Path(output_root) / "gbdt_v9_c6_availability_ablation.json"
+    output_path.write_text(
+        json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return result
 
 
 def _current_training_labels(root: Path) -> pd.DataFrame:
@@ -1140,9 +1566,40 @@ def _validate_bundle_schema(
         raise TypeError("bundle must be a FeatureBundle")
     if target not in TARGET_COLS:
         raise ValueError(f"unknown target: {target}")
-    schema = materialize_v9_candidate_target_schema(
-        gate.final_schema, candidate.candidate_id, target
-    )
+    if candidate.candidate_id == "C6":
+        mos_audit = bundle.audit.get("v9_mos") if isinstance(bundle.audit, Mapping) else None
+        if not isinstance(mos_audit, Mapping):
+            raise ValueError("C6 bundle lacks MOS authorization/materialization audit")
+        parent_id = str(mos_audit.get("parent_candidate_id", ""))
+        if parent_id not in {"C4", "C5"}:
+            raise ValueError("C6 bundle lacks its exact selected parent schema")
+        parent_schema = materialize_v9_candidate_target_schema(
+            gate.final_schema, parent_id, target
+        )
+        mos_contract = load_v9_mos_contract(
+            Path(__file__).resolve().parent / "configs/gbdt_v9_mos_contract.json"
+        )
+        schema = [dict(row) for row in parent_schema]
+        schema.extend(
+            {
+                "position": len(schema) + offset,
+                "feature": column,
+                "dtype": "float64",
+                "source_lineage": list(mos_contract.feature_sources),
+                "block_id": "mos",
+            }
+            for offset, column in enumerate(MOS_COLUMNS)
+        )
+        if (
+            mos_audit.get("contract_sha256") != mos_contract.config_sha256
+            or mos_audit.get("columns") != list(MOS_COLUMNS)
+            or mos_audit.get("authorization_sha256") in {None, ""}
+        ):
+            raise ValueError("C6 bundle MOS contract/authorization audit mismatch")
+    else:
+        schema = materialize_v9_candidate_target_schema(
+            gate.final_schema, candidate.candidate_id, target
+        )
     columns = [str(row["feature"]) for row in schema]
     train = bundle.x_train.get(target)
     test = bundle.x_test.get(target)
@@ -1183,10 +1640,16 @@ def _validate_bundle_schema(
             raise ValueError(f"bundle source lineage differs for {column}")
         if membership.get(column) != row["block_id"]:
             raise ValueError(f"bundle block membership differs for {column}")
-    target_schema = next(
-        item for item in gate.final_schema["candidates"] if item["candidate_id"] == candidate.candidate_id
-    )["targets"][target]
-    if audit.get("schema_hashes", {}).get(target) != target_schema["schema_hash"]:
+    expected_schema_hash = (
+        lineage_schema_hash(train, lineage)
+        if candidate.candidate_id == "C6"
+        else next(
+            item
+            for item in gate.final_schema["candidates"]
+            if item["candidate_id"] == candidate.candidate_id
+        )["targets"][target]["schema_hash"]
+    )
+    if audit.get("schema_hashes", {}).get(target) != expected_schema_hash:
         raise ValueError("bundle final feature schema hash mismatch")
     return schema
 
@@ -1218,6 +1681,7 @@ def _code_hashes() -> dict[str, str]:
         Path(__file__),
         Path(__file__).with_name("gbdt_v9.py"),
         Path(__file__).with_name("features_gbdt_v9.py"),
+        Path(__file__).with_name("mos_gbdt_v9.py"),
         Path(__file__).with_name("train_gbdt_weight_sweep_v3.py"),
         Path(__file__).with_name("validation_gbdt_v3.py"),
     )
@@ -1302,6 +1766,7 @@ def train_v9_fold(
     root: Path = Path("."),
     seed: int = 42,
     surface_decision: Mapping[str, Any] | Path | None = None,
+    c6_authorization: C6Authorization | None = None,
     fit_model_fn: Callable[..., Any] | None = None,
     fit_weights_fn: Callable[..., tuple[np.ndarray, np.ndarray, float]] = fit_fold_weights,
     model_saver_fn: Callable[[Any, Path], None] = _default_model_saver,
@@ -1312,8 +1777,28 @@ def train_v9_fold(
     partition = frozen_fold.fold_id.rsplit("-", 1)[-1]
     if partition not in FOLD_PARTITIONS:
         raise ValueError("fold ID must end in F1, F2, or F3")
+    verified_c6: C6Authorization | None = None
+    if frozen_candidate.candidate_id == "C6":
+        if partition != "F3":
+            raise ValueError("C6 is restricted to the exact F3 partition")
+        verified_c6 = verify_c6_authorization(c6_authorization)  # type: ignore[arg-type]
+        mos_audit = bundle.audit.get("v9_mos") if isinstance(bundle.audit, Mapping) else None
+        if (
+            not isinstance(mos_audit, Mapping)
+            or mos_audit.get("parent_candidate_id") != verified_c6.selected_parent_id
+            or mos_audit.get("authorization_sha256")
+            != verified_c6.authorization_sha256
+        ):
+            raise PermissionError("C6 bundle is not bound to the current signed authorization")
     surface_candidate = frozen_candidate
-    if frozen_candidate.candidate_id in TASK5_CANDIDATES or partition != "F1":
+    if verified_c6 is not None:
+        surface_payload = _surface_payload(Path(verified_c6.surface_decision_path))
+        selected_surface_id = str(surface_payload.get("selected_candidate_id", ""))
+        validate_surface_authorization(
+            surface_payload, selected_surface_id, root=Path(root)
+        )
+        surface_candidate = gate.catalog.by_id(selected_surface_id)
+    elif frozen_candidate.candidate_id in TASK5_CANDIDATES or partition != "F1":
         if surface_decision is None:
             raise PermissionError(
                 "source/future fold training requires a frozen surface authorization"
@@ -1405,11 +1890,21 @@ def train_v9_fold(
     validation_keys = prediction_frame.loc[
         :, ["target", "fold_id", FORECAST_TIME_COLUMN]
     ]
-    target_schema = next(
-        item
-        for item in gate.final_schema["candidates"]
-        if item["candidate_id"] == frozen_candidate.candidate_id
-    )["targets"][target]
+    if frozen_candidate.candidate_id == "C6":
+        final_feature_schema_hash = lineage_schema_hash(
+            bundle.x_train[target], bundle.audit["v9"]["lineage"][target]
+        )
+    else:
+        target_schema = next(
+            item
+            for item in gate.final_schema["candidates"]
+            if item["candidate_id"] == frozen_candidate.candidate_id
+        )["targets"][target]
+        final_feature_schema_hash = target_schema["schema_hash"]
+    candidate_spec = asdict(spec)
+    if verified_c6 is not None:
+        candidate_spec["c6_authorization_sha256"] = verified_c6.authorization_sha256
+        candidate_spec["selected_parent_id"] = verified_c6.selected_parent_id
     signature: dict[str, Any] = {
         "candidate_id": frozen_candidate.candidate_id,
         "run_id": frozen_candidate.run_id,
@@ -1434,8 +1929,8 @@ def train_v9_fold(
         "verified_model_seed": verified_seed,
         "clipping_policy": spec.clip_policy,
         "native_feature_hash": feature_schema_hash(selected_columns),
-        "final_feature_schema_hash": target_schema["schema_hash"],
-        "candidate_spec": asdict(spec),
+        "final_feature_schema_hash": final_feature_schema_hash,
+        "candidate_spec": candidate_spec,
     }
     metrics = {
         "version": "gbdt_v9_fold_metrics_v1",
@@ -1535,6 +2030,7 @@ def train_v9_candidate(
     bundle: FeatureBundle | None = None,
     seed: int = 42,
     surface_decision: Mapping[str, Any] | Path | None = None,
+    c6_authorization: C6Authorization | None = None,
     fit_model_fn: Callable[..., Any] | None = None,
     fit_weights_fn: Callable[..., tuple[np.ndarray, np.ndarray, float]] = fit_fold_weights,
     model_saver_fn: Callable[[Any, Path], None] = _default_model_saver,
@@ -1543,10 +2039,15 @@ def train_v9_candidate(
     if final_refit:
         raise PermissionError("final refit is forbidden before promotion authorization")
     gate = _load_training_gate(Path(root))
+    verified_c6: C6Authorization | None = None
+    if candidate_id == "C6":
+        if partitions != ("F3",):
+            raise ValueError("C6 training is restricted to exactly F3")
+        verified_c6 = verify_c6_authorization(c6_authorization)  # type: ignore[arg-type]
     candidate = _validate_candidate(candidate_id, gate)
-    if candidate.candidate_id in TASK5_CANDIDATES or any(
+    if candidate.candidate_id != "C6" and (candidate.candidate_id in TASK5_CANDIDATES or any(
         partition != "F1" for partition in partitions
-    ):
+    )):
         if surface_decision is None:
             raise PermissionError(
                 "source/future training requires a frozen surface authorization"
@@ -1590,6 +2091,7 @@ def train_v9_candidate(
             root=root,
             seed=seed,
             surface_decision=surface_decision,
+            c6_authorization=verified_c6,
             fit_model_fn=fit_model_fn,
             fit_weights_fn=fit_weights_fn,
             model_saver_fn=model_saver_fn,
@@ -1698,10 +2200,13 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "C6Authorization",
     "CandidateArtifact",
     "FoldArtifact",
     "V9LGBSpec",
     "SIGNATURE_FIELDS",
+    "authorize_c6",
+    "classify_mos_availability_ablation_evidence",
     "fit_row_masks",
     "evaluate_mos_availability_ablation",
     "fit_v9_weighted_model",
@@ -1713,5 +2218,6 @@ __all__ = [
     "train_v9_stage",
     "validate_surface_authorization",
     "validate_mos_f3_match",
+    "verify_c6_authorization",
     "v9_lgb_spec",
 ]

@@ -13,12 +13,15 @@ import pytest
 
 from features_gbdt_v2 import BaseFeatureFrames, FeatureBundle, TARGET_COLS
 from features_gbdt_v9 import build_v9_bundle, materialize_v9_candidate_target_schema
-from gbdt_v9 import load_v9_catalog, load_v9_contract
+from features_gbdt_v7 import feature_schema_hash as lineage_schema_hash
+from gbdt_v9 import load_v9_catalog, load_v9_contract, load_v9_mos_contract
+from mos_gbdt_v9 import MOS_COLUMNS
 from train_gbdt_weight_sweep_v3 import fit_fold_weights
 from validation_gbdt_v3 import FoldDefinition, rolling_fold_definitions
 from weights_gbdt_v3 import WeightPolicy
 
 from train_gbdt_v9 import (
+    C6Authorization,
     CandidateArtifact,
     fit_row_masks,
     train_v9_candidate,
@@ -655,6 +658,216 @@ def test_candidate_entrypoint_requires_explicit_folds_and_never_final_refits() -
         train_v9_candidate("C0", ["F4"])
     with pytest.raises(PermissionError, match="promotion"):
         train_v9_candidate("C0", ["F1"], final_refit=True)
+
+
+def test_c6_entrypoint_is_f3_only_and_requires_current_signed_authorization(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(PermissionError, match="signed|authorization|C6"):
+        train_v9_candidate(
+            "C6", ["F3"], root=ROOT, output_root=tmp_path, bundle=_tiny_c0_bundle()
+        )
+    with pytest.raises(ValueError, match="F3"):
+        train_v9_candidate(
+            "C6", ["F2"], root=ROOT, output_root=tmp_path, bundle=_tiny_c0_bundle()
+        )
+
+
+def test_c6_entrypoint_dispatches_exact_three_f3_targets_after_verification(
+    tmp_path: Path,
+) -> None:
+    import train_gbdt_v9 as trainer
+
+    authorization = C6Authorization(
+        selection_path="selection.json",
+        root=str(ROOT),
+        artifact_root="artifacts",
+        surface_decision_path="surface.json",
+        selected_parent_id="C4",
+        evidence_json="{}",
+        authorization_sha256="a" * 64,
+    )
+    c6 = trainer._load_training_gate(ROOT).catalog.by_id("C6")
+    calls: list[tuple[str, str]] = []
+
+    def fake_fold(candidate: object, target: str, fold: FoldDefinition, *_args: object, **_kwargs: object) -> trainer.FoldArtifact:
+        assert candidate == c6
+        calls.append((target, fold.fold_id))
+        directory = tmp_path / target
+        return trainer.FoldArtifact("C6", "v9_lgb_full_mos", fold.fold_id, target, directory, directory / "prediction.parquet", directory / "artifact_signature.json")
+
+    with patch.object(trainer, "verify_c6_authorization", return_value=authorization), patch.object(
+        trainer, "train_v9_fold", side_effect=fake_fold
+    ):
+        result = train_v9_candidate(
+            "C6",
+            ["F3"],
+            root=ROOT,
+            output_root=tmp_path,
+            bundle=_tiny_c0_bundle(),
+            c6_authorization=authorization,
+        )
+
+    assert result.candidate_id == "C6"
+    assert calls == [
+        ("kpx_group_1", "G12-F3"),
+        ("kpx_group_2", "G12-F3"),
+        ("kpx_group_3", "G3-F3"),
+    ]
+
+
+def test_c6_dynamic_schema_is_exact_selected_parent_plus_six_mos_columns() -> None:
+    import train_gbdt_v9 as trainer
+
+    gate = trainer._load_training_gate(ROOT)
+    mos_contract = load_v9_mos_contract(ROOT / "configs/gbdt_v9_mos_contract.json")
+    train_matrices: dict[str, pd.DataFrame] = {}
+    test_matrices: dict[str, pd.DataFrame] = {}
+    lineages: dict[str, dict[str, list[str]]] = {}
+    memberships: dict[str, dict[str, str]] = {}
+    for target in TARGET_COLS:
+        parent_schema = materialize_v9_candidate_target_schema(
+            FINAL_SCHEMA_PATH, "C4", target
+        )
+        data = {
+            str(row["feature"]): np.zeros(2, dtype=str(row["dtype"]))
+            for row in parent_schema
+        }
+        data.update({column: np.zeros(2, dtype="float64") for column in MOS_COLUMNS})
+        train_matrices[target] = pd.DataFrame(data)
+        test_matrices[target] = pd.DataFrame(data).iloc[:1].copy()
+        lineages[target] = {
+            **{str(row["feature"]): list(row["source_lineage"]) for row in parent_schema},
+            **{column: list(mos_contract.feature_sources) for column in MOS_COLUMNS},
+        }
+        memberships[target] = {
+            **{str(row["feature"]): str(row["block_id"]) for row in parent_schema},
+            **{column: "mos" for column in MOS_COLUMNS},
+        }
+    bundle = FeatureBundle(
+        base=BaseFeatureFrames(
+            train_df=pd.DataFrame({
+                "forecast_kst_dtm": pd.to_datetime(["2023-01-01", "2024-01-01"]),
+                **{target: [1.0, 2.0] for target in TARGET_COLS},
+            }),
+            test_df=pd.DataFrame({"forecast_kst_dtm": [pd.Timestamp("2025-01-01")]}),
+            train_spatial={}, test_spatial={}, spatial_metadata=pd.DataFrame(),
+        ),
+        x_train=train_matrices,
+        x_test=test_matrices,
+        feature_columns={target: list(frame.columns) for target, frame in train_matrices.items()},
+        audit={
+            "v9": {
+                "candidate_id": "C6", "run_id": "v9_lgb_full_mos",
+                "source_manifest_sha256": gate.source_manifest["config_sha256"],
+                "lineage": lineages, "block_membership": memberships,
+                "schema_hashes": {
+                    target: lineage_schema_hash(train_matrices[target], lineages[target])
+                    for target in TARGET_COLS
+                },
+            },
+            "v9_mos": {
+                "parent_candidate_id": "C4",
+                "contract_sha256": mos_contract.config_sha256,
+                "columns": list(MOS_COLUMNS),
+                "authorization_sha256": "a" * 64,
+            },
+        },
+    )
+
+    schema = trainer._validate_bundle_schema(
+        bundle, gate.catalog.by_id("C6"), "kpx_group_1", gate
+    )
+
+    assert [row["feature"] for row in schema[-6:]] == list(MOS_COLUMNS)
+    assert all(row["block_id"] == "mos" for row in schema[-6:])
+
+
+def test_availability_ablation_internally_trains_and_persists_both_variants(
+    tmp_path: Path,
+) -> None:
+    import train_gbdt_v9 as trainer
+
+    times = pd.to_datetime(
+        ["2023-06-01", "2023-12-01", "2024-03-01", "2024-08-01"]
+    )
+    labels = pd.DataFrame(
+        {
+            "forecast_kst_dtm": times,
+            **{target: [5_000.0] * len(times) for target in TARGET_COLS},
+        }
+    )
+    columns = ["gfs_wind", "kma_selected_variable_count"]
+    matrices = {
+        target: pd.DataFrame({columns[0]: np.ones(4), columns[1]: np.ones(4)})
+        for target in TARGET_COLS
+    }
+    bundle = FeatureBundle(
+        base=BaseFeatureFrames(
+            train_df=labels,
+            test_df=pd.DataFrame({"forecast_kst_dtm": [pd.Timestamp("2025-01-01")]}),
+            train_spatial={},
+            test_spatial={},
+            spatial_metadata=pd.DataFrame(),
+        ),
+        x_train=matrices,
+        x_test={target: frame.iloc[:1].copy() for target, frame in matrices.items()},
+        feature_columns={target: list(columns) for target in TARGET_COLS},
+        audit={"v9_mos": {"source_quality_flags": [columns[1]]}},
+    )
+    parent_rows: list[dict[str, object]] = []
+    for target in TARGET_COLS:
+        fold = next(
+            item for item in rolling_fold_definitions()
+            if item.target == target and item.fold_id.endswith("-F3")
+        )
+        mask = times.to_series(index=labels.index).ge(fold.valid_start) & times.to_series(index=labels.index).lt(fold.valid_end)
+        for timestamp in times[mask]:
+            parent_rows.append(
+                {
+                    "candidate_id": "C4",
+                    "target": target,
+                    "fold_id": fold.fold_id,
+                    "forecast_kst_dtm": timestamp,
+                    "actual": 5_000.0,
+                    "prediction": 0.25 * trainer.CAPACITY_KWH[target],
+                }
+            )
+    parent = pd.DataFrame(parent_rows)
+    parent.attrs["canonical_parent_keys"] = parent.loc[:, ["target", "fold_id", "forecast_kst_dtm"]].copy()
+    parent.attrs["signed_artifact_signatures"] = ["a" * 64] * 3
+    authorization = C6Authorization(
+        "selection.json", str(ROOT), "artifacts", "surface.json", "C4", "{}", "a" * 64
+    )
+    fit_calls = 0
+
+    def fit_model(**_kwargs: object) -> _FakeModel:
+        nonlocal fit_calls
+        fit_calls += 1
+        return _FakeModel()
+
+    with patch.object(trainer, "verify_c6_authorization", return_value=authorization), patch.object(
+        trainer, "_validate_bundle_schema", return_value=[]
+    ), patch.object(
+        trainer, "_load_signed_parent_f3", return_value=parent
+    ), patch.object(
+        trainer, "_surface_payload", return_value={"selected_candidate_id": "C0"}
+    ), patch.object(
+        trainer, "validate_surface_authorization", return_value={}
+    ):
+        result = trainer.evaluate_mos_availability_ablation(
+            bundle,
+            c6_authorization=authorization,
+            root=ROOT,
+            output_root=tmp_path,
+            fit_model_fn=fit_model,
+            model_saver_fn=lambda _model, path: path.write_text("model\n", encoding="utf-8"),
+        )
+
+    assert fit_calls == 6
+    assert result["removed_columns"] == [columns[1]]
+    assert (tmp_path / "gbdt_v9_c6_primary/signature.json").is_file()
+    assert (tmp_path / "gbdt_v9_c6_availability_ablated/signature.json").is_file()
 
 
 @pytest.mark.parametrize("candidate_id", ["C0", "C1"])
