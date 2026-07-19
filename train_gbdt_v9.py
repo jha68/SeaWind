@@ -909,19 +909,17 @@ def _fit_persisted_c6_ablation_variant(
     *,
     root: Path,
     output_root: Path,
-    removed_columns: frozenset[str],
+    removed_columns: Mapping[str, frozenset[str]],
+    actual_c6_identity_sha256: str,
     seed: int,
     fit_model_fn: Callable[..., Any] | None,
     fit_weights_fn: Callable[..., tuple[np.ndarray, np.ndarray, float]],
     model_saver_fn: Callable[[Any, Path], None],
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    if variant not in {"primary", "availability_ablated"}:
+    if variant != "availability_ablated":
         raise ValueError("unknown C6 ablation variant")
     gate = _load_training_gate(root)
     candidate = gate.catalog.by_id("C6")
-    if variant == "primary":
-        for target in TARGET_COLS:
-            _validate_bundle_schema(bundle, candidate, target, gate)
     destination = Path(output_root) / f"gbdt_v9_c6_{variant}"
     if destination.exists():
         raise FileExistsError(f"C6 ablation variant already exists: {destination}")
@@ -955,9 +953,9 @@ def _fit_persisted_c6_ablation_variant(
             columns = [
                 column
                 for column in bundle.feature_columns[target]
-                if column not in removed_columns
+                if column not in removed_columns[target]
             ]
-            if not columns or (variant == "availability_ablated" and not removed_columns):
+            if not columns or not removed_columns[target]:
                 raise ValueError("availability ablation did not remove signed quality flags")
             selected_by_target[target] = columns
             x_fit = coerce_numeric_frame(bundle.x_train[target].loc[train_mask, columns])
@@ -1008,10 +1006,13 @@ def _fit_persisted_c6_ablation_variant(
             "variant": variant,
             "authorization_sha256": authorization.authorization_sha256,
             "selected_parent_id": authorization.selected_parent_id,
+            "actual_c6_identity_sha256": actual_c6_identity_sha256,
             "contract_sha256": gate.contract.config_sha256,
             "catalog_sha256": gate.catalog.config_sha256,
             "final_candidate_schema_sha256": gate.final_schema["config_sha256"],
-            "removed_columns": sorted(removed_columns),
+            "removed_columns": {
+                target: sorted(removed_columns[target]) for target in TARGET_COLS
+            },
             "selected_columns": selected_by_target,
             "prediction_sha256": file_sha256(staging / "prediction.parquet"),
             "model_sha256": model_hashes,
@@ -1028,9 +1029,218 @@ def _fit_persisted_c6_ablation_variant(
     return predictions, signature
 
 
+def _signed_c6_quality_flags(
+    bundle: FeatureBundle,
+    authorization: C6Authorization,
+    *,
+    root: Path,
+) -> dict[str, frozenset[str]]:
+    gate = _load_training_gate(root)
+    if authorization.selected_parent_id not in {"C4", "C5"}:
+        raise ValueError("C6 quality-flag derivation requires its signed C4/C5 parent")
+    manifest_entries = gate.source_manifest.get("features")
+    if type(manifest_entries) is not list:
+        raise ValueError("signed source manifest lacks feature entries")
+    result: dict[str, frozenset[str]] = {}
+    for target in TARGET_COLS:
+        parent_schema = materialize_v9_candidate_target_schema(
+            gate.final_schema, authorization.selected_parent_id, target
+        )
+        parent_columns = {str(row["feature"]) for row in parent_schema}
+        flags = frozenset(
+            str(entry["feature"])
+            for entry in manifest_entries
+            if type(entry) is dict
+            and entry.get("is_quality_flag") is True
+            and entry.get("forbidden_reason") in {"", None}
+            and target in entry.get("target_scope", [])
+            and str(entry.get("feature", "")) in parent_columns
+        )
+        if not flags or not flags.issubset(bundle.feature_columns.get(target, ())):
+            raise ValueError(
+                f"C6 bundle lacks complete signed quality-flag schema for {target}"
+            )
+        result[target] = flags
+    return result
+
+
+def _load_actual_c6_f3(
+    artifact: CandidateArtifact,
+    bundle: FeatureBundle,
+    authorization: C6Authorization,
+    *,
+    root: Path,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    if (
+        not isinstance(artifact, CandidateArtifact)
+        or artifact.candidate_id != "C6"
+        or artifact.run_id != MOS_CANDIDATE["C6"]
+        or artifact.final_refit
+        or len(artifact.folds) != len(TARGET_COLS)
+    ):
+        raise ValueError("availability ablation requires the exact actual C6 F3 artifact")
+    gate = _load_training_gate(root)
+    candidate = gate.catalog.by_id("C6")
+    expected_by_target = {
+        target: next(
+            fold
+            for fold in rolling_fold_definitions()
+            if fold.target == target and fold.fold_id.endswith("-F3")
+        )
+        for target in TARGET_COLS
+    }
+    by_target = {fold.target: fold for fold in artifact.folds}
+    if set(by_target) != set(TARGET_COLS):
+        raise ValueError("actual C6 artifact lacks one F3 fold per target")
+    current_labels = _current_training_labels(root)
+    surface = _surface_payload(Path(authorization.surface_decision_path))
+    surface_id = str(surface.get("selected_candidate_id", ""))
+    validate_surface_authorization(surface, surface_id, root=root)
+    surface_candidate = gate.catalog.by_id(surface_id)
+    parts: list[pd.DataFrame] = []
+    identities: dict[str, Any] = {}
+    for target in TARGET_COLS:
+        fold_artifact = by_target[target]
+        fold = expected_by_target[target]
+        expected_directory = _artifact_dir(
+            Path(authorization.artifact_root), candidate.run_id, fold.fold_id, target
+        ).resolve()
+        if (
+            fold_artifact.candidate_id != "C6"
+            or fold_artifact.run_id != candidate.run_id
+            or fold_artifact.fold_id != fold.fold_id
+            or fold_artifact.artifact_dir.resolve() != expected_directory
+            or fold_artifact.prediction_path.resolve()
+            != (expected_directory / "prediction.parquet").resolve()
+            or fold_artifact.signature_path.resolve()
+            != (expected_directory / "artifact_signature.json").resolve()
+        ):
+            raise ValueError("actual C6 artifact path/partition identity mismatch")
+        signature = _read_json(
+            fold_artifact.signature_path, "actual C6 artifact signature"
+        )
+        schema = _validate_bundle_schema(bundle, candidate, target, gate)
+        selected_columns = [str(row["feature"]) for row in schema]
+        expected_spec = asdict(_v9_direct_lgb_spec(candidate, seed=42))
+        expected_spec.update(
+            {
+                "c6_authorization_sha256": authorization.authorization_sha256,
+                "selected_parent_id": authorization.selected_parent_id,
+            }
+        )
+        lineage = bundle.audit["v9"]["lineage"][target]
+        train_mask, _ = fit_row_masks(
+            current_labels, fold, target, surface_candidate
+        )
+        if (
+            set(signature) != SIGNATURE_FIELDS
+            or signature.get("artifact_signature") != _signature_hash(signature)
+            or signature.get("candidate_id") != "C6"
+            or signature.get("run_id") != candidate.run_id
+            or signature.get("target") != target
+            or signature.get("fold_id") != fold.fold_id
+            or signature.get("fold_definition") != _fold_payload(fold)
+            or signature.get("contract_sha256") != gate.contract.config_sha256
+            or signature.get("catalog_sha256") != gate.catalog.config_sha256
+            or signature.get("source_manifest_sha256")
+            != gate.source_manifest["config_sha256"]
+            or signature.get("final_candidate_schema_sha256")
+            != gate.final_schema["config_sha256"]
+            or signature.get("fold_schema") != gate.contract.fold_schema
+            or signature.get("fold_schema_fingerprint") != fold_schema_fingerprint()
+            or signature.get("code_hashes") != _code_hashes()
+            or signature.get("software_versions") != software_versions()
+            or signature.get("selected_columns") != selected_columns
+            or signature.get("native_feature_hash")
+            != feature_schema_hash(selected_columns)
+            or signature.get("final_feature_schema_hash")
+            != lineage_schema_hash(bundle.x_train[target], lineage)
+            or signature.get("candidate_spec") != expected_spec
+            or signature.get("training_row_fingerprint")
+            != _fingerprint_rows(current_labels, train_mask, target, fold.fold_id)
+            or signature.get("objective") != "regression_l1"
+            or signature.get("seed") != 42
+            or signature.get("verified_model_seed") != 42
+            or signature.get("clipping_policy") != "capacity"
+        ):
+            raise ValueError("actual C6 signature differs from current signed run evidence")
+        manifest = signature.get("artifact_contents")
+        if not isinstance(manifest, Mapping):
+            raise ValueError("actual C6 content manifest is invalid")
+        actual_files = {
+            path.relative_to(expected_directory).as_posix()
+            for path in expected_directory.rglob("*")
+            if path.is_file()
+            and path.name != "artifact_signature.json"
+        }
+        if set(manifest) != actual_files:
+            raise ValueError("actual C6 artifact files differ from signed contents")
+        for relative, evidence in manifest.items():
+            path = expected_directory / relative
+            if (
+                not isinstance(evidence, Mapping)
+                or evidence.get("sha256") != file_sha256(path)
+                or evidence.get("size_bytes") != path.stat().st_size
+            ):
+                raise ValueError("actual C6 artifact content hash mismatch")
+        prediction = pd.read_parquet(fold_artifact.prediction_path).assign(
+            candidate_id="C6"
+        )
+        normalized = _normalize_mos_f3_rows(prediction, "actual C6")
+        current_fold = current_labels.loc[
+            current_labels[FORECAST_TIME_COLUMN].ge(fold.valid_start)
+            & current_labels[FORECAST_TIME_COLUMN].lt(fold.valid_end),
+            [FORECAST_TIME_COLUMN, target],
+        ].copy()
+        current_fold.sort_values(FORECAST_TIME_COLUMN, kind="stable", inplace=True)
+        current_fold.reset_index(drop=True, inplace=True)
+        expected_keys = pd.DataFrame(
+            {
+                "target": target,
+                "fold_id": fold.fold_id,
+                FORECAST_TIME_COLUMN: current_fold[FORECAST_TIME_COLUMN].to_numpy(),
+            }
+        ).sort_values(["target", "fold_id", FORECAST_TIME_COLUMN], kind="stable")
+        expected_keys.reset_index(drop=True, inplace=True)
+        if (
+            not normalized.loc[
+                :, ["target", "fold_id", FORECAST_TIME_COLUMN]
+            ].equals(expected_keys)
+            or not np.array_equal(
+                normalized["actual"].to_numpy(dtype=float),
+                current_fold[target].to_numpy(dtype=float),
+            )
+            or signature.get("validation_key_fingerprint")
+            != oof_key_fingerprint(expected_keys)
+        ):
+            raise ValueError("actual C6 F3 keys/actuals differ from current labels")
+        parts.append(normalized.drop(columns="capacity"))
+        identities[target] = {
+            "artifact_signature": signature["artifact_signature"],
+            "validation_key_fingerprint": signature["validation_key_fingerprint"],
+            "prediction_sha256": manifest["prediction.parquet"]["sha256"],
+            "model_sha256": {
+                relative: evidence["sha256"]
+                for relative, evidence in manifest.items()
+                if relative.startswith("model/")
+            },
+        }
+    identity = {
+        "version": "gbdt_v9_actual_c6_f3_identity_v1",
+        "authorization_sha256": authorization.authorization_sha256,
+        "selected_parent_id": authorization.selected_parent_id,
+        "candidate_id": "C6",
+        "run_id": candidate.run_id,
+        "artifacts": identities,
+    }
+    identity["config_sha256"] = canonical_sha256(identity)
+    return pd.concat(parts, ignore_index=True), identity
+
+
 def evaluate_mos_availability_ablation(
     c6_bundle: FeatureBundle,
     *,
+    c6_artifact: CandidateArtifact,
     c6_authorization: C6Authorization,
     root: Path,
     output_root: Path,
@@ -1046,37 +1256,36 @@ def evaluate_mos_availability_ablation(
     saver = _default_model_saver if model_saver_fn is None else model_saver_fn
     if not isinstance(c6_bundle, FeatureBundle):
         raise TypeError("C6 availability ablation requires a materialized FeatureBundle")
-    mos_audit = c6_bundle.audit.get("v9_mos") if isinstance(c6_bundle.audit, Mapping) else None
-    quality_flags = (
-        frozenset(map(str, mos_audit.get("source_quality_flags", ())))
-        if isinstance(mos_audit, Mapping)
-        else frozenset()
+    gate = _load_training_gate(root)
+    candidate = gate.catalog.by_id("C6")
+    for target in TARGET_COLS:
+        _validate_bundle_schema(c6_bundle, candidate, target, gate)
+    quality_flags = _signed_c6_quality_flags(
+        c6_bundle, authorization, root=root
     )
-    if not quality_flags or any(
-        flag not in c6_bundle.feature_columns[target]
-        for flag in quality_flags
-        for target in TARGET_COLS
-    ):
-        raise ValueError("C6 bundle lacks exact signed availability quality flags")
-    primary, primary_signature = _fit_persisted_c6_ablation_variant(
-        "primary", c6_bundle, authorization, root=root, output_root=output_root,
-        removed_columns=frozenset(), seed=seed, fit_model_fn=fit_model_fn,
-        fit_weights_fn=fit_weights_fn, model_saver_fn=saver,
+    primary, primary_identity = _load_actual_c6_f3(
+        c6_artifact, c6_bundle, authorization, root=root
     )
     ablated, ablated_signature = _fit_persisted_c6_ablation_variant(
         "availability_ablated", c6_bundle, authorization, root=root,
-        output_root=output_root, removed_columns=quality_flags, seed=seed,
+        output_root=output_root, removed_columns=quality_flags,
+        actual_c6_identity_sha256=primary_identity["config_sha256"], seed=seed,
         fit_model_fn=fit_model_fn, fit_weights_fn=fit_weights_fn,
         model_saver_fn=saver,
     )
     result = classify_mos_availability_ablation_evidence(
-        parent_f3, primary, ablated, _load_training_gate(root).contract
+        parent_f3, primary, ablated, gate.contract
     )
     result.update(
         {
             "authorization_sha256": authorization.authorization_sha256,
-            "removed_columns": sorted(quality_flags),
-            "primary_signature_sha256": primary_signature["config_sha256"],
+            "removed_columns": sorted(
+                {column for flags in quality_flags.values() for column in flags}
+            ),
+            "removed_columns_by_target": {
+                target: sorted(quality_flags[target]) for target in TARGET_COLS
+            },
+            "primary_signature_sha256": primary_identity["config_sha256"],
             "ablated_signature_sha256": ablated_signature["config_sha256"],
         }
     )

@@ -265,9 +265,7 @@ def _validate_source_binding(
         values[FORECAST_TIME_COLUMN] = pd.to_datetime(
             values[FORECAST_TIME_COLUMN], errors="raise"
         )
-        value_sha256 = hashlib.sha256(
-            pd.util.hash_pandas_object(values, index=True).to_numpy().tobytes()
-        ).hexdigest()
+        value_sha256 = _feature_value_sha256(values, columns)
         if binding.get("feature_values_sha256") != value_sha256:
             raise ValueError("MOS feature values differ from their Task 3 parent binding")
     else:
@@ -292,6 +290,19 @@ def _validate_source_binding(
         "quality_flags": expected_quality,
     }
     return normalized, canonical_sha256(normalized)
+
+
+def _feature_value_sha256(
+    frame: pd.DataFrame,
+    columns: Sequence[str],
+) -> str:
+    values = frame.loc[:, [FORECAST_TIME_COLUMN, *columns]].copy(deep=True)
+    values[FORECAST_TIME_COLUMN] = pd.to_datetime(
+        values[FORECAST_TIME_COLUMN], errors="raise"
+    )
+    return hashlib.sha256(
+        pd.util.hash_pandas_object(values, index=True).to_numpy().tobytes()
+    ).hexdigest()
 
 
 def _mos_pair(target: str) -> tuple[str, str]:
@@ -406,6 +417,9 @@ def build_mos_training_rows(
         "contract_sha256": contract.config_sha256,
         "source_binding": source_binding,
         "source_binding_sha256": source_binding_sha256,
+        "training_feature_values_sha256": _feature_value_sha256(
+            training, feature_columns
+        ),
     }
     return training
 
@@ -450,8 +464,25 @@ def _reserve_fit_budget(
     target: str,
     fold: FoldDefinition,
     contract: V9MOSContract,
+    c6_authorization: Any | None,
 ) -> tuple[str | None, str | None]:
-    raw_path = train_rows.attrs.get("mos_fit_ledger_path")
+    authorization_sha256: str | None = None
+    selected_parent_id: str | None = None
+    if c6_authorization is not None:
+        from train_gbdt_v9 import verify_c6_authorization
+
+        verified = verify_c6_authorization(c6_authorization)
+        authorization_sha256 = str(verified.authorization_sha256)
+        selected_parent_id = str(verified.selected_parent_id)
+        path = (
+            Path(verified.root).resolve()
+            / "reports/artifacts/gbdt_v9_c6_mos_state"
+            / authorization_sha256
+            / "fit_ledger.json"
+        )
+        raw_path: str | None = str(path)
+    else:
+        raw_path = None
     if raw_path is None:
         return None, None
     path = Path(str(raw_path)).resolve()
@@ -466,6 +497,8 @@ def _reserve_fit_budget(
                 "version": "gbdt_v9_mos_fit_ledger_v1",
                 "contract_sha256": contract.config_sha256,
                 "max_fits": contract.max_auxiliary_prepromotion_fits,
+                "authorization_sha256": authorization_sha256,
+                "selected_parent_id": selected_parent_id,
                 "reserved_fits": 0,
                 "attempts": 0,
                 "reservations": [],
@@ -475,6 +508,8 @@ def _reserve_fit_budget(
             or ledger.get("version") != "gbdt_v9_mos_fit_ledger_v1"
             or ledger.get("contract_sha256") != contract.config_sha256
             or ledger.get("max_fits") != contract.max_auxiliary_prepromotion_fits
+            or ledger.get("authorization_sha256") != authorization_sha256
+            or ledger.get("selected_parent_id") != selected_parent_id
             or type(ledger.get("reserved_fits")) is not int
             or type(ledger.get("attempts")) is not int
             or type(ledger.get("reservations")) is not list
@@ -482,6 +517,13 @@ def _reserve_fit_budget(
         ):
             raise ValueError("MOS persistent fit budget ledger is invalid")
         ledger["attempts"] += 1
+        if authorization_sha256 is not None and target in {
+            item.get("target")
+            for item in ledger["reservations"]
+            if type(item) is dict
+        }:
+            _atomic_write_json(path, ledger)
+            raise PermissionError(f"MOS target fit replay is forbidden: {target}")
         if ledger["reserved_fits"] + 4 > contract.max_auxiliary_prepromotion_fits:
             _atomic_write_json(path, ledger)
             raise PermissionError("MOS auxiliary fit budget of 12 is exhausted")
@@ -491,6 +533,8 @@ def _reserve_fit_budget(
             "fold": _fold_payload(fold),
             "fit_count": 4,
             "source_binding_sha256": train_rows.attrs.get("source_binding_sha256"),
+            "authorization_sha256": authorization_sha256,
+            "selected_parent_id": selected_parent_id,
         }
         reservation_id = canonical_sha256(reservation)
         reservation["reservation_id"] = reservation_id
@@ -705,6 +749,8 @@ def fit_prequential_mos(
     train_rows: pd.DataFrame,
     target: str,
     contract: V9MOSContract,
+    *,
+    c6_authorization: Any | None = None,
 ) -> MOSArtifact:
     """Fit three expanding inner models and one outer-history refit."""
 
@@ -736,6 +782,10 @@ def fit_prequential_mos(
     )
     if source_binding_sha256 != train_rows.attrs.get("source_binding_sha256"):
         raise ValueError("MOS training rows source binding hash mismatch")
+    if _feature_value_sha256(
+        train_rows, feature_columns
+    ) != train_rows.attrs.get("training_feature_values_sha256"):
+        raise ValueError("MOS training feature value fingerprint changed after binding")
 
     rows = train_rows.copy(deep=True)
     rows[FORECAST_TIME_COLUMN] = _normalized_timestamps(
@@ -759,7 +809,7 @@ def fit_prequential_mos(
         raise ValueError("MOS history is too short for three nonempty inner splits")
 
     ledger_path, reservation_id = _reserve_fit_budget(
-        train_rows, target, outer_fold, contract
+        train_rows, target, outer_fold, contract, c6_authorization
     )
 
     pred_column, missing_column = _mos_pair(target)
@@ -1042,18 +1092,41 @@ def _artifact_input(
     )
 
 
-def _aligned_train_pair(bundle: FeatureBundle, artifact: MOSArtifact) -> pd.DataFrame:
-    inputs = _artifact_input(bundle, artifact, "train")
+def _f3_fold_for_target(target: str) -> FoldDefinition:
+    matches = [
+        fold
+        for fold in rolling_fold_definitions()
+        if fold.target == target and fold.fold_id.endswith("-F3")
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"target lacks one frozen F3 fold: {target}")
+    return matches[0]
+
+
+def _missing_mos_pair(index: pd.Index, artifact: MOSArtifact) -> pd.DataFrame:
     pred_column, missing_column = _mos_pair(artifact.target)
-    pair = pd.DataFrame(
+    return pd.DataFrame(
         {
             pred_column: np.nan,
-            missing_column: np.ones(len(inputs), dtype=float),
+            missing_column: np.ones(len(index), dtype=float),
         },
-        index=inputs.index,
+        index=index,
     )
+
+
+def _aligned_train_pair(
+    bundle: FeatureBundle,
+    artifact: MOSArtifact,
+    consumer_target: str,
+) -> pd.DataFrame:
+    inputs = _artifact_input(bundle, artifact, "train")
+    pred_column, missing_column = _mos_pair(artifact.target)
+    pair = _missing_mos_pair(inputs.index, artifact)
+    consumer_fold = _f3_fold_for_target(consumer_target)
     timestamps = _normalized_timestamps(inputs[FORECAST_TIME_COLUMN], "bundle train keys")
-    outer_mask = timestamps.ge(artifact.outer_fold.valid_start)
+    outer_mask = timestamps.ge(artifact.outer_fold.valid_start) & (
+        artifact.outer_fold.train_end <= consumer_fold.train_end
+    )
     if outer_mask.any():
         outer = predict_outer_mos(artifact, inputs.loc[outer_mask])
         pair.loc[outer_mask, [pred_column, missing_column]] = outer.loc[
@@ -1063,16 +1136,24 @@ def _aligned_train_pair(bundle: FeatureBundle, artifact: MOSArtifact) -> pd.Data
     _assert_unique_keys(safe, "MOS train predictions")
     safe = safe.set_index(FORECAST_TIME_COLUMN)
     keyed = pd.Index(timestamps)
-    matched = keyed.isin(safe.index)
+    matched = keyed.isin(safe.index) & timestamps.lt(consumer_fold.valid_start)
     pair.loc[matched, [pred_column, missing_column]] = safe.loc[
         keyed[matched], [pred_column, missing_column]
     ].to_numpy()
     return pair.astype(float)
 
 
-def _aligned_test_pair(bundle: FeatureBundle, artifact: MOSArtifact) -> pd.DataFrame:
-    predicted = predict_outer_mos(artifact, _artifact_input(bundle, artifact, "test"))
+def _aligned_test_pair(
+    bundle: FeatureBundle,
+    artifact: MOSArtifact,
+    consumer_target: str,
+) -> pd.DataFrame:
+    inputs = _artifact_input(bundle, artifact, "test")
     pred_column, missing_column = _mos_pair(artifact.target)
+    consumer_fold = _f3_fold_for_target(consumer_target)
+    if artifact.outer_fold.train_end > consumer_fold.train_end:
+        return _missing_mos_pair(inputs.index, artifact)
+    predicted = predict_outer_mos(artifact, inputs)
     return predicted.loc[:, [pred_column, missing_column]].astype(float)
 
 
@@ -1127,7 +1208,15 @@ def augment_with_mos(
         ledger_paths = {artifact.ledger_path for artifact in artifacts.values()}
         if None in ledger_paths or len(ledger_paths) != 1:
             raise PermissionError("authorized C6 requires one shared persistent fit ledger")
-        ledger = json.loads(Path(next(iter(ledger_paths))).read_text(encoding="utf-8"))
+        canonical_ledger = (
+            Path(verified.root).resolve()
+            / "reports/artifacts/gbdt_v9_c6_mos_state"
+            / verified.authorization_sha256
+            / "fit_ledger.json"
+        ).resolve()
+        if Path(str(next(iter(ledger_paths)))).resolve() != canonical_ledger:
+            raise PermissionError("authorized C6 fit ledger path is not canonical")
+        ledger = json.loads(canonical_ledger.read_text(encoding="utf-8"))
         artifact_reservations = {
             artifact.ledger_reservation_id for artifact in artifacts.values()
         }
@@ -1139,19 +1228,41 @@ def augment_with_mos(
         if (
             ledger.get("reserved_fits") != contract.max_auxiliary_prepromotion_fits
             or ledger.get("attempts") != len(TARGET_COLS)
+            or ledger.get("authorization_sha256") != verified.authorization_sha256
+            or ledger.get("selected_parent_id") != verified.selected_parent_id
+            or {
+                item.get("target")
+                for item in ledger.get("reservations", [])
+                if type(item) is dict
+            }
+            != set(TARGET_COLS)
             or None in artifact_reservations
             or artifact_reservations != ledger_reservations
         ):
             raise PermissionError("authorized C6 persistent fit budget evidence is incomplete")
 
-    train_pairs = [_aligned_train_pair(bundle, artifacts[target]) for target in TARGET_COLS]
-    test_pairs = [_aligned_test_pair(bundle, artifacts[target]) for target in TARGET_COLS]
-    mos_train = pd.concat(train_pairs, axis=1).loc[:, list(MOS_COLUMNS)]
-    mos_test = pd.concat(test_pairs, axis=1).loc[:, list(MOS_COLUMNS)]
-    if list(mos_train.columns) != list(contract.columns) or list(
-        mos_test.columns
-    ) != list(contract.columns):
-        raise ValueError("materialized MOS columns differ from the exact contract")
+    mos_train: dict[str, pd.DataFrame] = {}
+    mos_test: dict[str, pd.DataFrame] = {}
+    for consumer_target in TARGET_COLS:
+        mos_train[consumer_target] = pd.concat(
+            [
+                _aligned_train_pair(bundle, artifacts[source_target], consumer_target)
+                for source_target in TARGET_COLS
+            ],
+            axis=1,
+        ).loc[:, list(MOS_COLUMNS)]
+        mos_test[consumer_target] = pd.concat(
+            [
+                _aligned_test_pair(bundle, artifacts[source_target], consumer_target)
+                for source_target in TARGET_COLS
+            ],
+            axis=1,
+        ).loc[:, list(MOS_COLUMNS)]
+        if (
+            list(mos_train[consumer_target].columns) != list(contract.columns)
+            or list(mos_test[consumer_target].columns) != list(contract.columns)
+        ):
+            raise ValueError("materialized MOS columns differ from the exact contract")
 
     working = FeatureBundle(
         base=_copy_base(bundle.base),
@@ -1173,10 +1284,10 @@ def augment_with_mos(
         if set(MOS_COLUMNS).intersection(working.x_train[target].columns):
             raise ValueError("parent bundle already contains MOS columns")
         working.x_train[target] = pd.concat(
-            [working.x_train[target], mos_train.copy(deep=True)], axis=1
+            [working.x_train[target], mos_train[target].copy(deep=True)], axis=1
         )
         working.x_test[target] = pd.concat(
-            [working.x_test[target], mos_test.copy(deep=True)], axis=1
+            [working.x_test[target], mos_test[target].copy(deep=True)], axis=1
         )
         working.feature_columns[target] = list(working.x_train[target].columns)
     materialization = working.audit.setdefault("v9", {})
@@ -1387,7 +1498,6 @@ def run_c6_pipeline(
     )
     scada = _load_scada_hourly_wind(root / "open/train")
     mos_contract = load_v9_mos_contract(root / "configs/gbdt_v9_mos_contract.json")
-    ledger_path = output_root / "mos_fit_ledger.json"
     fitted: dict[str, MOSArtifact] = {}
     for target in TARGET_COLS:
         fold = next(
@@ -1405,8 +1515,12 @@ def run_c6_pipeline(
             fold,
             mos_contract,
         )
-        rows.attrs["mos_fit_ledger_path"] = str(ledger_path)
-        artifact = fit_prequential_mos(rows, target, mos_contract)
+        artifact = fit_prequential_mos(
+            rows,
+            target,
+            mos_contract,
+            c6_authorization=authorization,
+        )
         directory = output_root / "mos_artifacts" / fold.fold_id / target
         write_mos_artifact(artifact, directory)
         fitted[target] = load_mos_artifact(directory)
@@ -1427,6 +1541,7 @@ def run_c6_pipeline(
     )
     ablation = trainer.evaluate_mos_availability_ablation(
         augmented,
+        c6_artifact=c6,
         c6_authorization=authorization,
         root=root,
         output_root=output_root,
@@ -1439,7 +1554,7 @@ def run_c6_pipeline(
         "fold_artifacts": len(c6.folds),
         "authorization_sha256": authorization.authorization_sha256,
         "selected_parent_id": authorization.selected_parent_id,
-        "fit_ledger": str(ledger_path),
+        "fit_ledger": str(next(iter(fitted.values())).ledger_path),
         "availability_ablation_sha256": ablation["config_sha256"],
     }
     result["config_sha256"] = canonical_sha256(result)

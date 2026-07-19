@@ -25,6 +25,7 @@ from mos_gbdt_v9 import (
     write_mos_artifact,
 )
 from train_gbdt_v9 import (
+    C6Authorization,
     classify_mos_availability_ablation_evidence,
     evaluate_mos_availability_ablation,
     mos_branch_open,
@@ -461,19 +462,113 @@ def test_mutating_returned_prediction_frame_cannot_change_artifact(
     assert augmented.x_train["kpx_group_1"].loc[3, MOS_COLUMNS[0]] == 100.0
 
 
-def test_persistent_fit_ledger_counts_repeated_or_discarded_fits(
-    tmp_path: Path, fake_models: None
+def test_each_consumer_uses_its_own_frozen_fold_for_all_mos_columns(
+    fake_models: None,
+) -> None:
+    parent = _bundle_for_augmentation()
+    artifacts = {target: _fit_artifact(target) for target in TARGET_COLS}
+
+    augmented = augment_with_mos(parent, artifacts, MOS_CONTRACT)
+
+    group_3_pred, group_3_missing = MOS_COLUMNS[4:6]
+    # 2024-07-01 is G12 validation, but the G3 auxiliary model was allowed to
+    # train through that instant. It therefore cannot populate a G12 consumer.
+    assert pd.isna(augmented.x_train["kpx_group_1"].loc[12, group_3_pred])
+    assert augmented.x_train["kpx_group_1"].loc[12, group_3_missing] == 1.0
+    # The same timestamp is the G3 validation boundary, where that artifact is
+    # valid for its own consuming target.
+    assert augmented.x_train["kpx_group_3"].loc[12, group_3_pred] == 1200.0
+
+
+def test_fit_rejects_source_feature_mutation_after_rows_are_bound(
+    fake_models: None,
 ) -> None:
     rows = build_mos_training_rows(_features(), _labels(), _fold(), MOS_CONTRACT)
-    rows.attrs["mos_fit_ledger_path"] = str(tmp_path / "mos_fit_ledger.json")
-    for _ in range(3):
-        fit_prequential_mos(rows, "kpx_group_1", MOS_CONTRACT)
-    with pytest.raises(PermissionError, match="12|budget"):
+    rows.loc[0, rows.attrs["mos_feature_columns"][0]] += 99.0
+
+    with pytest.raises(ValueError, match="value|fingerprint|binding"):
         fit_prequential_mos(rows, "kpx_group_1", MOS_CONTRACT)
 
-    ledger = json.loads((tmp_path / "mos_fit_ledger.json").read_text())
+
+def test_persistent_fit_ledger_counts_repeated_or_discarded_fits(
+    tmp_path: Path, fake_models: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    authorization = C6Authorization(
+        "selection.json", str(tmp_path), "artifacts", "surface.json",
+        "C4", "{}", "b" * 64,
+    )
+    monkeypatch.setattr(
+        trainer, "verify_c6_authorization", lambda supplied: authorization
+    )
+    for target in TARGET_COLS:
+        rows = build_mos_training_rows(
+            _features(target=target), _labels(), _fold(target), MOS_CONTRACT
+        )
+        fit_prequential_mos(
+            rows, target, MOS_CONTRACT, c6_authorization=authorization
+        )
+    replay = build_mos_training_rows(
+        _features(), _labels(), _fold(), MOS_CONTRACT
+    )
+    with pytest.raises(PermissionError, match="replay|12|budget"):
+        fit_prequential_mos(
+            replay, "kpx_group_1", MOS_CONTRACT,
+            c6_authorization=authorization,
+        )
+
+    ledger_path = (
+        tmp_path / "reports/artifacts/gbdt_v9_c6_mos_state"
+        / authorization.authorization_sha256 / "fit_ledger.json"
+    )
+    ledger = json.loads(ledger_path.read_text())
     assert ledger["reserved_fits"] == 12
     assert ledger["attempts"] == 4
+
+
+def test_signed_fit_ledger_ignores_caller_paths_and_rejects_target_replay(
+    tmp_path: Path, fake_models: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    authorization = C6Authorization(
+        "selection.json",
+        str(tmp_path),
+        "artifacts",
+        "surface.json",
+        "C4",
+        "{}",
+        "a" * 64,
+    )
+    monkeypatch.setattr(
+        trainer, "verify_c6_authorization", lambda supplied: authorization
+    )
+    rows = build_mos_training_rows(_features(), _labels(), _fold(), MOS_CONTRACT)
+    rows.attrs["mos_fit_ledger_path"] = str(tmp_path / "caller-one.json")
+
+    artifact = fit_prequential_mos(
+        rows,
+        "kpx_group_1",
+        MOS_CONTRACT,
+        c6_authorization=authorization,
+    )
+
+    expected = (
+        tmp_path
+        / "reports/artifacts/gbdt_v9_c6_mos_state"
+        / authorization.authorization_sha256
+        / "fit_ledger.json"
+    ).resolve()
+    assert Path(str(artifact.ledger_path)) == expected
+    assert not (tmp_path / "caller-one.json").exists()
+
+    replay = build_mos_training_rows(_features(), _labels(), _fold(), MOS_CONTRACT)
+    replay.attrs["mos_fit_ledger_path"] = str(tmp_path / "caller-two.json")
+    with pytest.raises(PermissionError, match="replay|reserved|budget"):
+        fit_prequential_mos(
+            replay,
+            "kpx_group_1",
+            MOS_CONTRACT,
+            c6_authorization=authorization,
+        )
+    assert not (tmp_path / "caller-two.json").exists()
 
 
 def test_persisted_mos_artifact_roundtrip_rejects_model_tampering(

@@ -783,7 +783,7 @@ def test_c6_dynamic_schema_is_exact_selected_parent_plus_six_mos_columns() -> No
     assert all(row["block_id"] == "mos" for row in schema[-6:])
 
 
-def test_availability_ablation_internally_trains_and_persists_both_variants(
+def test_availability_ablation_uses_actual_c6_and_manifest_complete_flags(
     tmp_path: Path,
 ) -> None:
     import train_gbdt_v9 as trainer
@@ -797,9 +797,17 @@ def test_availability_ablation_internally_trains_and_persists_both_variants(
             **{target: [5_000.0] * len(times) for target in TARGET_COLS},
         }
     )
-    columns = ["gfs_wind", "kma_selected_variable_count"]
+    quality_columns = [
+        "kma_cheoram_selected_variable_count",
+        "kma_east_wind_component_was_missing",
+        "kma_north_wind_component_was_missing",
+        "kma_selected_variable_count",
+        "kma_wind_direction_was_missing",
+        "kma_wind_speed_was_missing",
+    ]
+    columns = ["gfs_wind", *quality_columns]
     matrices = {
-        target: pd.DataFrame({columns[0]: np.ones(4), columns[1]: np.ones(4)})
+        target: pd.DataFrame({column: np.ones(4) for column in columns})
         for target in TARGET_COLS
     }
     bundle = FeatureBundle(
@@ -813,7 +821,7 @@ def test_availability_ablation_internally_trains_and_persists_both_variants(
         x_train=matrices,
         x_test={target: frame.iloc[:1].copy() for target, frame in matrices.items()},
         feature_columns={target: list(columns) for target in TARGET_COLS},
-        audit={"v9_mos": {"source_quality_flags": [columns[1]]}},
+        audit={"v9_mos": {"source_quality_flags": ["gfs_wind"]}},
     )
     parent_rows: list[dict[str, object]] = []
     for target in TARGET_COLS:
@@ -839,6 +847,9 @@ def test_availability_ablation_internally_trains_and_persists_both_variants(
     authorization = C6Authorization(
         "selection.json", str(ROOT), "artifacts", "surface.json", "C4", "{}", "a" * 64
     )
+    actual_c6 = CandidateArtifact("C6", "v9_lgb_full_mos", ())
+    actual_primary = parent.assign(candidate_id="C6")
+    actual_identity = {"config_sha256": "c" * 64}
     fit_calls = 0
 
     def fit_model(**_kwargs: object) -> _FakeModel:
@@ -851,12 +862,17 @@ def test_availability_ablation_internally_trains_and_persists_both_variants(
     ), patch.object(
         trainer, "_load_signed_parent_f3", return_value=parent
     ), patch.object(
+        trainer,
+        "_load_actual_c6_f3",
+        return_value=(actual_primary, actual_identity),
+    ), patch.object(
         trainer, "_surface_payload", return_value={"selected_candidate_id": "C0"}
     ), patch.object(
         trainer, "validate_surface_authorization", return_value={}
     ):
         result = trainer.evaluate_mos_availability_ablation(
             bundle,
+            c6_artifact=actual_c6,
             c6_authorization=authorization,
             root=ROOT,
             output_root=tmp_path,
@@ -864,10 +880,14 @@ def test_availability_ablation_internally_trains_and_persists_both_variants(
             model_saver_fn=lambda _model, path: path.write_text("model\n", encoding="utf-8"),
         )
 
-    assert fit_calls == 6
-    assert result["removed_columns"] == [columns[1]]
-    assert (tmp_path / "gbdt_v9_c6_primary/signature.json").is_file()
-    assert (tmp_path / "gbdt_v9_c6_availability_ablated/signature.json").is_file()
+    assert fit_calls == 3
+    assert result["removed_columns"] == quality_columns
+    assert result["primary_signature_sha256"] == "c" * 64
+    assert not (tmp_path / "gbdt_v9_c6_primary").exists()
+    ablated_signature = json.loads(
+        (tmp_path / "gbdt_v9_c6_availability_ablated/signature.json").read_text()
+    )
+    assert ablated_signature["actual_c6_identity_sha256"] == "c" * 64
 
 
 @pytest.mark.parametrize("candidate_id", ["C0", "C1"])
