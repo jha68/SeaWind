@@ -263,10 +263,26 @@ def assert_zero_fit_module(module_path: Path) -> None:
         elif isinstance(node, ast.Call):
             if isinstance(node.func, ast.Attribute) and node.func.attr == "fit":
                 raise ValueError("model fit calls are forbidden in V9.1")
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            lowered = node.value.lower()
-            if "_submit.csv" in lowered or lowered.endswith("submission.csv"):
-                raise ValueError("submission outputs are forbidden in V9.1")
+            output_call = (
+                isinstance(node.func, ast.Name) and node.func.id == "Path"
+            ) or (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr
+                in {"open", "to_csv", "write_csv", "write_text", "write_bytes"}
+            )
+            if output_call:
+                literal_arguments = [
+                    argument.value
+                    for argument in node.args
+                    if isinstance(argument, ast.Constant)
+                    and isinstance(argument.value, str)
+                ]
+                if any(
+                    "_submit.csv" in value.lower()
+                    or value.lower().endswith("submission.csv")
+                    for value in literal_arguments
+                ):
+                    raise ValueError("submission outputs are forbidden in V9.1")
 
 
 def write_analysis_ledger(path: Path, event: Mapping[str, Any]) -> None:

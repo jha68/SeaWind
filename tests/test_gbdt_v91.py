@@ -140,6 +140,10 @@ def test_analysis_ledger_rejects_fit_event(tmp_path: Path) -> None:
     assert not path.exists()
 
 
+def test_zero_fit_guard_accepts_its_own_guard_module() -> None:
+    assert_zero_fit_module(ROOT / "gbdt_v91.py")
+
+
 def test_status_values_are_exact() -> None:
     assert {status.value for status in V91Status} == {
         "PASS",
