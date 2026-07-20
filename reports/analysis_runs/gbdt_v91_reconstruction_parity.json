@@ -1,0 +1,36 @@
+{
+  "version": "gbdt_v91_reconstruction_parity_v1",
+  "p0_reconstruction_parity": {
+    "state": "PASS",
+    "row_count": 48265,
+    "prediction_hash": "a30d6d71b324cd7a785037a1a52f8b74a8ad946be34b95b65ab506a34d6dee65",
+    "max_abs_prediction_delta": 0.0,
+    "metric_abs_delta": 0.0,
+    "clipping_count": 143
+  },
+  "prequential_reconstruction_parity": {
+    "state": "PASS",
+    "row_count": 48265,
+    "prediction_hash": "17cc34e306e278f0b4e9bd3b05f29fa58e9764733b935785a05fba6c332b0577",
+    "max_abs_prediction_delta": 0.0,
+    "metric_abs_delta": 0.0,
+    "clipping_count": 116
+  },
+  "component_reconciliation": {
+    "max_abs_prediction_delta": 3.637978807091713e-12,
+    "mean_abs_prediction_delta": 1.7908793599299874e-13,
+    "upstream_reconciliation_tolerance": 1e-09,
+    "state": "PASS"
+  },
+  "chronology": {
+    "C5": [
+      "F1",
+      "F2",
+      "F3"
+    ],
+    "C6": [
+      "F3"
+    ],
+    "g2_2023_12_source": "C5"
+  }
+}
