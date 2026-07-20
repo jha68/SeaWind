@@ -14,3 +14,12 @@ open/*_models/
 
 # Submission candidates stay local; leaderboard CSVs are not source artifacts.
 *_submit.csv
+
+# BARAM GPU local state and secrets
+gpu_results/
+id_container
+*.pem
+*.key
+.env
+.env.*
+!/scripts/gpu/baram.env.example
