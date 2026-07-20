@@ -940,10 +940,10 @@ def test_v9_closeout_sets_complete_lifecycle_and_terminal_state(
     for token in (
         "GBDT V9 Feature-Level Multi-NWP Fusion",
         "Lifecycle status",
-        "Training surface decision",
-        "Standalone LightGBM metrics",
-        "Fixed-slot portfolio metrics",
-        "FiCR migration",
+        "C1 vs C0 target score delta",
+        "C5 standalone score delta",
+        "C6 fixed-slot portfolio delta",
+        "C6 hard-cohort guard delta",
         "Budget evidence",
         "Actual execution lower bounds",
         "Terminal state",
@@ -2229,3 +2229,103 @@ def test_v9_readme_and_dashboard_docs_link_frozen_sources() -> None:
         "--merge-results",
     ):
         assert token in usage
+
+
+def test_v9_dashboard_renderer_uses_real_svg_charts() -> None:
+    source = (ROOT / "report_results.py").read_text(encoding="utf-8")
+    renderer = source.split("function renderGbdtV9Lifecycle(run) {{", 1)[1].split(
+        "function renderG3VersionA(run) {{", 1
+    )[0]
+
+    for element_id in (
+        "analysisRegimeDistributionChart",
+        "analysisGenerationByRegimeChart",
+        "analysisCorrelationChart",
+        "analysisPowerCurveChart",
+    ):
+        assert f"renderBarChart(document.getElementById('{element_id}')" in renderer
+        assert (
+            f"document.getElementById('{element_id}').innerHTML = recordTable"
+            not in renderer
+        )
+    assert "C1 vs C0 target score delta" in renderer
+    assert "C5 standalone score delta" in renderer
+    assert "C6 fixed-slot portfolio delta" in renderer
+    assert "C6 hard-cohort guard delta" in renderer
+
+
+def test_v9_dashboard_report_summarizes_decision_evidence() -> None:
+    report = report_results._v9_dashboard_report_markdown(
+        surface={
+            "status": "RETAIN_C0_TRAINING_SURFACE",
+            "deltas": {
+                "official_total": 0.001220192,
+                "ficr": 0.001901622,
+                "one_minus_nmae": 0.000538762,
+            },
+            "target_deltas": {
+                "kpx_group_1": 0.008343931,
+                "kpx_group_2": -0.000730230,
+                "kpx_group_3": -0.005588554,
+            },
+        },
+        standalone=[
+            {
+                "stage": "F2",
+                "target": "ALL",
+                "official_score_delta": 0.006433759,
+                "official_ficr_delta": 0.010077408,
+            },
+            {
+                "stage": "F3",
+                "target": "ALL",
+                "official_score_delta": -0.001773720,
+                "official_ficr_delta": -0.003524713,
+            },
+        ],
+        portfolio=[
+            {
+                "scope": "POOLED",
+                "name": "F2+F3",
+                "official_score_delta": 0.002853574,
+                "official_ficr_delta": 0.005017231,
+                "passed": True,
+            },
+            {
+                "scope": "HARD_COHORT",
+                "name": "g2_2023_12",
+                "official_score_delta": -0.003060650,
+                "official_ficr_delta": -0.007186825,
+                "passed": False,
+            },
+        ],
+        migration=[
+            {
+                "stage": "F2",
+                "settlement_delta_numerator": 1200.0,
+                "actual_mass": 400.0,
+            },
+            {
+                "stage": "F3",
+                "settlement_delta_numerator": -300.0,
+                "actual_mass": 100.0,
+            },
+        ],
+        budget_status="FAIL_EXECUTION_BUDGET_OVERRUN",
+        terminal_state="CLOSED_NO_ENSEMBLE_GAIN",
+    )
+
+    for token in (
+        "# GBDT V9 상세 결과 리포트",
+        "## 1. 실험 목적",
+        "## 2. 단계별 결과",
+        "+0.006434",
+        "-0.001774",
+        "+0.002854",
+        "+0.005017",
+        "g2_2023_12",
+        "-0.003061",
+        "CLOSED_NO_ENSEMBLE_GAIN",
+        "FAIL_EXECUTION_BUDGET_OVERRUN",
+    ):
+        assert token in report

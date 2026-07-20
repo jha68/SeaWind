@@ -1809,6 +1809,140 @@ def _v9_validate_closeout_manifest(
     )
 
 
+def _v9_report_delta(value: Any) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "N/A"
+    if not math.isfinite(number):
+        return "N/A"
+    return f"{number:+.6f}"
+
+
+def _v9_dashboard_report_markdown(
+    *,
+    surface: dict[str, Any],
+    standalone: list[dict[str, Any]],
+    portfolio: list[dict[str, Any]],
+    migration: list[dict[str, Any]],
+    budget_status: str,
+    terminal_state: str,
+) -> str:
+    """Create a compact analytical report from already-validated V9 summaries."""
+
+    surface_deltas = surface.get("deltas")
+    if not isinstance(surface_deltas, dict):
+        surface_deltas = {}
+    target_deltas = surface.get("target_deltas")
+    if not isinstance(target_deltas, dict):
+        target_deltas = {}
+
+    lines = [
+        "# GBDT V9 상세 결과 리포트",
+        "",
+        "## 1. 실험 목적",
+        "",
+        "- 기존 GFS+LDAPS LightGBM에 cutoff-safe 외부 NWP를 feature-level로 결합했을 때의 독립적인 OOF 개선을 검증했습니다.",
+        "- C0 native replay를 기준으로 C1 학습 표면, C5 full interaction, C6 MOS fixed-slot portfolio를 순차 검증했습니다.",
+        "- 아래 값은 서명·해시 검증을 통과한 canonical summary에서 대시보드가 파생한 표시용 결과입니다.",
+        "",
+        "## 2. 단계별 결과",
+        "",
+        "| 단계 | 범위 | Total Δ | FiCR Δ | 판정 |",
+        "|---|---|---:|---:|---|",
+        "| C1 vs C0 | F1 전체 | "
+        f"{_v9_report_delta(surface_deltas.get('official_total'))} | "
+        f"{_v9_report_delta(surface_deltas.get('ficr'))} | "
+        f"{surface.get('status', 'not run')} |",
+    ]
+    for row in standalone:
+        if str(row.get("target")) != "ALL":
+            continue
+        lines.append(
+            f"| C5 vs C0 | {row.get('stage', 'N/A')} | "
+            f"{_v9_report_delta(row.get('official_score_delta'))} | "
+            f"{_v9_report_delta(row.get('official_ficr_delta'))} | standalone |"
+        )
+    for row in portfolio:
+        if str(row.get("scope")) not in {"FOLD", "POOLED"}:
+            continue
+        lines.append(
+            f"| C6 fixed-slot | {row.get('name', 'N/A')} | "
+            f"{_v9_report_delta(row.get('official_score_delta'))} | "
+            f"{_v9_report_delta(row.get('official_ficr_delta'))} | "
+            f"{'PASS' if str(row.get('passed')).lower() == 'true' else 'FAIL'} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 3. 그룹·hard-cohort 진단",
+            "",
+            "| 범위 | Total Δ | FiCR Δ | Guard |",
+            "|---|---:|---:|---|",
+        ]
+    )
+    for target, value in target_deltas.items():
+        lines.append(f"| C1 {target} | {_v9_report_delta(value)} | N/A | surface |")
+    for row in portfolio:
+        if str(row.get("scope")) not in {"TARGET", "HARD_COHORT"}:
+            continue
+        lines.append(
+            f"| {row.get('name', 'N/A')} | "
+            f"{_v9_report_delta(row.get('official_score_delta'))} | "
+            f"{_v9_report_delta(row.get('official_ficr_delta'))} | "
+            f"{'PASS' if str(row.get('passed')).lower() == 'true' else 'FAIL'} |"
+        )
+
+    migration_by_stage: dict[str, dict[str, float]] = {}
+    for row in migration:
+        stage = str(row.get("stage", "N/A"))
+        bucket = migration_by_stage.setdefault(
+            stage, {"gain": 0.0, "harm": 0.0, "mass": 0.0}
+        )
+        try:
+            settlement = float(row.get("settlement_delta_numerator", 0.0))
+            actual_mass = float(row.get("actual_mass", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(settlement):
+            if settlement >= 0:
+                bucket["gain"] += settlement
+            else:
+                bucket["harm"] += settlement
+        if math.isfinite(actual_mass):
+            bucket["mass"] += actual_mass
+
+    lines.extend(
+        [
+            "",
+            "## 4. FiCR migration 요약",
+            "",
+            "| Stage | 개선 settlement numerator | 악화 settlement numerator | Net |",
+            "|---|---:|---:|---:|",
+        ]
+    )
+    for stage, values in sorted(migration_by_stage.items()):
+        lines.append(
+            f"| {stage} | {_v9_report_delta(values['gain'])} | "
+            f"{_v9_report_delta(values['harm'])} | "
+            f"{_v9_report_delta(values['gain'] + values['harm'])} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 5. 최종 판단",
+            "",
+            f"- Terminal state: `{terminal_state}`",
+            f"- Budget audit: `{budget_status}`",
+            "- C6 fixed-slot portfolio는 pooled 기준 개선됐지만 hard-cohort guard와 실행 예산 감사 조건을 모두 만족하지 못했습니다.",
+            "- 따라서 final refit과 제출 파일 생성은 열지 않았으며, V9 외부 NWP 효과는 후속 lineage의 근거로만 보존합니다.",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
 def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
     """Build the V9 lifecycle exclusively from bounded tracked summaries."""
 
@@ -2218,17 +2352,35 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
         "selected_candidate_id": None,
         "selected_run_id": None,
     }
+    candidate_access = _v9_candidate_access(
+        surface, forward, budget, portfolio_summary, candidates
+    )
+    visible_standalone = _visible_v9_rows(
+        standalone, candidate_access, closeout_complete=closeout_complete
+    )
+    visible_portfolio = _visible_v9_rows(
+        portfolio, candidate_access, closeout_complete=closeout_complete
+    )
+    visible_migration = _visible_v9_rows(
+        migration, candidate_access, closeout_complete=closeout_complete
+    )
     report_payload = (
         {
             "report_path": str(paths["closeout"]),
             "report_ko_path": str(paths["closeout"]),
-            "report_markdown_ko": closeout,
+            "report_markdown_ko": _v9_dashboard_report_markdown(
+                surface=surface_payload,
+                standalone=visible_standalone,
+                portfolio=visible_portfolio,
+                migration=visible_migration,
+                budget_status=(
+                    budget.get("status", "not run") if budget else "not run"
+                ),
+                terminal_state=terminal_state,
+            ),
         }
         if closeout
         else {}
-    )
-    candidate_access = _v9_candidate_access(
-        surface, forward, budget, portfolio_summary, candidates
     )
     return {
         "run_id": "gbdt_v9_fusion_lifecycle",
@@ -2246,15 +2398,9 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
         "integrity_audit": integrity or {"status": "not run"},
         "forward_selection": forward or {"status": "not run"},
         "confirmation": confirmation or {"status": "not run"},
-        "standalone_metrics": _visible_v9_rows(
-            standalone, candidate_access, closeout_complete=closeout_complete
-        ),
-        "portfolio_metrics": _visible_v9_rows(
-            portfolio, candidate_access, closeout_complete=closeout_complete
-        ),
-        "ficr_migration": _visible_v9_rows(
-            migration, candidate_access, closeout_complete=closeout_complete
-        ),
+        "standalone_metrics": visible_standalone,
+        "portfolio_metrics": visible_portfolio,
+        "ficr_migration": visible_migration,
         "candidate_access": candidate_access,
         "run_fit_counts": counts,
         "budget_status": budget.get("status", "not run") if budget else "not run",
@@ -5720,21 +5866,44 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       const lowerBoundRows = ['generation_outer_fits', 'mos_auxiliary_prepromotion_fits']
         .filter(name => executionBounds[name])
         .map(name => ({{name, ...executionBounds[name]}}));
+      const surfaceChartRows = Object.entries(surface.target_deltas || {{}})
+        .map(([name, value]) => ({{name, value: Number(value)}}));
+      const standaloneChartRows = (run.standalone_metrics || [])
+        .filter(row => String(row.target) === 'ALL')
+        .map(row => ({{
+          name: `${{row.stage}} ALL`,
+          value: Number(row.official_score_delta)
+        }}));
+      const portfolioChartRows = (run.portfolio_metrics || [])
+        .filter(row => ['FOLD', 'POOLED', 'TARGET'].includes(String(row.scope)))
+        .map(row => ({{
+          name: `${{row.scope}} · ${{row.name}}`,
+          value: Number(row.official_score_delta)
+        }}));
+      const hardCohortChartRows = (run.portfolio_metrics || [])
+        .filter(row => String(row.scope) === 'HARD_COHORT')
+        .map(row => ({{
+          name: String(row.name),
+          value: Number(row.official_score_delta)
+        }}));
+      const deltaColor = row => Number(row.value) >= 0 ? '#0f766e' : '#b91c1c';
+      const deltaLabel = value => `${{value >= 0 ? '+' : ''}}${{Number(value).toFixed(6)}}`;
       setAnalysisSectionText({{
-        analysisChart1Title: 'Training surface decision',
-        analysisChart1Tip: 'F1 native replay and C0/C1 surface decision from the tracked V9 summary JSON.',
-        analysisChart2Title: 'Standalone LightGBM metrics',
-        analysisChart2Tip: 'Tracked pooled and target-level V9 standalone summaries. Unselected F3 rows stay sealed before closeout.',
-        analysisChart3Title: 'Fixed-slot portfolio metrics',
-        analysisChart3Tip: 'Tracked fixed V3 LightGBM-slot replacement summaries; no local row-level Parquet is loaded.',
-        analysisChart4Title: 'FiCR migration',
-        analysisChart4Tip: 'Tracked before/after settlement-class migration counts and actual mass.',
+        analysisChart1Title: 'C1 vs C0 target score delta',
+        analysisChart1Tip: 'F1 official-only surface의 target별 total score 변화입니다. G3 하락 때문에 C0 native surface를 유지했습니다.',
+        analysisChart2Title: 'C5 standalone score delta',
+        analysisChart2Tip: 'Full-interaction LightGBM의 F2, F3, pooled 전체 official score 변화입니다.',
+        analysisChart3Title: 'C6 fixed-slot portfolio delta',
+        analysisChart3Tip: 'V3 LightGBM slot을 C6 full-MOS로 교체했을 때 fold, pooled, target별 변화입니다.',
+        analysisChart4Title: 'C6 hard-cohort guard delta',
+        analysisChart4Tip: '사전 동결된 hard cohort별 official score 변화입니다. 음수 bar는 promotion guard 악화를 뜻합니다.',
         analysisTable1Title: 'Candidate access stage',
         analysisTable1Tip: 'F1 is discovery, F2 is first validation, and only the frozen pooled F1+F2 selection may open F3.',
         analysisTable2Title: 'Budget evidence',
         analysisTable2Tip: 'Retained reproducibility is separate from audited actual-execution lower bounds; frozen maxima are 8 / 72 / 12.'
       }});
-      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisChart4Legend').innerHTML =
+        '<span style="color:#0f766e">■ 개선</span> · <span style="color:#b91c1c">■ 악화</span>';
       document.getElementById('analysisNotice').innerHTML =
         `<strong>GBDT V9 Feature-Level Multi-NWP Fusion</strong> — ` +
         `Lifecycle status: <strong>${{esc(status)}}</strong>. ` +
@@ -5745,25 +5914,21 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         ['Training surface', surface.status || 'not run', surface.selected_run_id || 'not run'],
         ['Standalone rows', (run.standalone_metrics || []).length || 'not run', 'tracked summary rows'],
         ['Portfolio rows', (run.portfolio_metrics || []).length || 'not run', 'tracked summary rows'],
-        ['Terminal state', terminal, 'closeout Markdown only'],
+        ['Terminal state', terminal, 'signed closeout + derived report'],
         ['Freshness', freshness.latest_source_updated_at_utc || 'not run', `${{freshness.available_source_count || 0}}/${{freshness.expected_source_count || 0}} sources`]
       ].map(card => `<div class="card"><div class="label">${{esc(card[0])}}</div><div class="value">${{esc(card[1])}}</div><div class="sub">${{esc(card[2])}}</div></div>`).join('');
-      document.getElementById('analysisRegimeDistributionChart').innerHTML = recordTable(
-        [surface],
-        ['status', 'selected_candidate_id', 'selected_run_id', 'selection_partition', 'metric_combination']
-      );
-      document.getElementById('analysisGenerationByRegimeChart').innerHTML = recordTable(
-        run.standalone_metrics || [],
-        ['stage', 'target', 'candidate_run_id', 'official_score_delta', 'official_ficr_delta', 'prediction_volume_ratio']
-      );
-      document.getElementById('analysisCorrelationChart').innerHTML = recordTable(
-        run.portfolio_metrics || [],
-        ['scope', 'name', 'selected_candidate_run_id', 'official_score_delta', 'official_ficr_delta', 'passed']
-      );
-      document.getElementById('analysisPowerCurveChart').innerHTML = recordTable(
-        run.ficr_migration || [],
-        ['target', 'before_unit_price', 'after_unit_price', 'error_direction', 'row_count', 'actual_mass', 'settlement_delta_numerator']
-      );
+      renderBarChart(document.getElementById('analysisRegimeDistributionChart'),
+        surfaceChartRows, row => row.name, row => row.value, deltaColor, deltaLabel,
+        'C1 vs C0 target score delta');
+      renderBarChart(document.getElementById('analysisGenerationByRegimeChart'),
+        standaloneChartRows, row => row.name, row => row.value, deltaColor, deltaLabel,
+        'C5 standalone score delta');
+      renderBarChart(document.getElementById('analysisCorrelationChart'),
+        portfolioChartRows, row => row.name, row => row.value, deltaColor, deltaLabel,
+        'C6 fixed-slot portfolio delta');
+      renderBarChart(document.getElementById('analysisPowerCurveChart'),
+        hardCohortChartRows, row => row.name, row => row.value, deltaColor, deltaLabel,
+        'C6 hard-cohort guard delta');
       document.getElementById('analysisGroupRelationSummary').innerHTML = recordTable(
         run.candidate_access || [],
         ['run_id', 'f1_access', 'f2_access', 'f3_access', 'visible_through']
