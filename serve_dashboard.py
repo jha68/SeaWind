@@ -5,7 +5,44 @@ import os
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
-from report_results import MANIFEST_PATH, build_dashboard, save_official_score
+from report_results import (
+    DASHBOARD_PATH,
+    MANIFEST_PATH,
+    build_dashboard,
+    build_dashboard_html,
+    official_for_run,
+    save_official_score,
+)
+
+
+def load_dashboard_manifest() -> dict:
+    """Read the prebuilt deploy artifact without mutating it on a GET request."""
+
+    if not MANIFEST_PATH.exists():
+        build_dashboard()
+    with MANIFEST_PATH.open(encoding="utf-8") as f:
+        payload = json.load(f)
+    if not isinstance(payload, dict) or not isinstance(payload.get("runs"), list):
+        raise ValueError(f"{MANIFEST_PATH} must contain a dashboard runs list.")
+    return payload
+
+
+def refresh_dashboard_official_scores() -> dict:
+    """Update prediction scores while preserving prebuilt analysis payloads."""
+
+    payload = load_dashboard_manifest()
+    for run in payload["runs"]:
+        if run.get("run_type") != "prediction":
+            continue
+        run["official"] = official_for_run(
+            run.get("run_id", ""), run.get("official")
+        )
+    MANIFEST_PATH.write_text(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+        encoding="utf-8",
+    )
+    DASHBOARD_PATH.write_text(build_dashboard_html(payload), encoding="utf-8")
+    return payload
 
 
 class DashboardHandler(SimpleHTTPRequestHandler):
@@ -27,9 +64,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.redirect_to_dashboard()
             return
         if self.path == "/api/results":
-            build_dashboard()
-            with MANIFEST_PATH.open(encoding="utf-8") as f:
-                self.send_json(json.load(f))
+            self.send_json(load_dashboard_manifest())
             return
         super().do_GET()
 
@@ -59,9 +94,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 source="dashboard",
                 rebuild=False,
             )
-            build_dashboard()
-            with MANIFEST_PATH.open(encoding="utf-8") as f:
-                self.send_json(json.load(f))
+            self.send_json(refresh_dashboard_official_scores())
         except Exception as exc:
             self.send_json({"error": str(exc)}, status=400)
 
