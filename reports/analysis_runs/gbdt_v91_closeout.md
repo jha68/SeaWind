@@ -29,6 +29,20 @@ C5는 F1/F2/F3에 존재하지만 C6는 F3에만 존재합니다. 따라서 G2 2
 | P2 | +0.001447 | +0.002358 | +0.004102 | -0.002943 |
 | P3 | +0.001455 | +0.002260 | +0.003961 | -0.002733 |
 
+## G1 fold-safe MOS audit
+
+G1에 동일한 C6 MOS 6개 컬럼을 fold-safe하게 추가한 진단입니다. F1은 G3 history가 없어 G3 MOS를 결측 처리했고, F2는 G3 F1 history를 사용했습니다.
+
+| Target×fold | Total Δ | 1-nMAE Δ | FiCR Δ |
+|---|---:|---:|---:|
+| kpx_group_1:F1 | +0.002366 | -0.000049 | +0.004781 |
+| kpx_group_1:F2 | +0.000115 | -0.000262 | +0.000492 |
+| kpx_group_1:F3 | +0.007801 | +0.000794 | +0.014809 |
+
+- Diagnostic state: `G1_MOS_TRANSFER_CANDIDATE`
+- Positive folds: `3/3` (F1, F2, F3)
+- Selection eligible: `false`; 기존 P0–P3 선택과 P1 결론은 변경하지 않음
+
 P1만 모든 frozen guard를 통과했습니다. P2/P3는 전체 pooled 이득은 더 컸지만 G2 2023-12 FiCR 및 hard-cohort guard를 통과하지 못했습니다.
 
 ## G2 2023-12 FiCR migration

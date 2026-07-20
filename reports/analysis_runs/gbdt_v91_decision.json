@@ -113,5 +113,26 @@
       ]
     },
     "v92_transfer_recommendation": "TRANSFER_BY_INDEPENDENT_INTERACTION_MOS_REPAIR_AXES_EXPLORATORY"
+  },
+  "g1_mos_fold_audit": {
+    "state": "G1_MOS_TRANSFER_CANDIDATE",
+    "selection_eligible": false,
+    "evidence_type": "DIAGNOSTIC_POST_V91",
+    "fold_positive_rule": {
+      "official_score_delta_strict_min": 0.0,
+      "official_ficr_delta_strict_min": 0.0
+    },
+    "positive_fold_count": 3,
+    "positive_folds": [
+      "F1",
+      "F2",
+      "F3"
+    ],
+    "evaluated_folds": [
+      "F1",
+      "F2",
+      "F3"
+    ],
+    "contrast": "G1_MOS_MINUS_C5_FOLD_AUDIT"
   }
 }
