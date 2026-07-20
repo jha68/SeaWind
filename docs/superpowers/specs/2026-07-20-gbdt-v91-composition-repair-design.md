@@ -249,48 +249,27 @@ Candidate ranking is pooled Total, FiCR, smaller maximum correction, then policy
 
 ## 11. Evidence interpretation and V9.2 routing
 
-V9.1 writes one of the following recommendations without training anything.
+V9.1 does not collapse distinct causal questions into one route. It freezes three independent exploratory decision axes without training anything.
 
-- `TRANSFER_C5_WITHOUT_MOS`: C5 safe, C6-C5 MOS harmful.
-- `TRANSFER_C6_TARGET_SCOPED_G1_G3`: G1/G3 external safe, G2 repair/exclusion required.
-- `TRANSFER_C6_WITH_G2_SHRINK`: P2 survives.
-- `TRANSFER_C6_WITH_G2_CAP`: P3 survives.
-- `DO_NOT_TRANSFER_CURRENT_PACKAGE`: no deterministic repair survives.
+1. `interaction_transfer_state`: C5-minus-V3 target×fold evidence identifies targets where the external interaction transfers stably.
+2. `mos_transfer_state`: C6-minus-C5 is evaluated on F3 only, globally and per target. `g2_2023_12` is chronology-not-applicable because C6 does not exist in F1/F2.
+3. `g2_repair_state`: P1~P3 are screened using the fixed policy guard. A policy that preserves a G2 correction must also pass the inherited G2 2023-12 guard.
 
-Routing thresholds are frozen before execution:
+MOS thresholds are frozen before execution:
 
 ```text
-C5_SAFE requires all:
-    F2 Total >= 0
-    F3 Total >= 0
-    pooled F2+F3 Total >= +0.0003
-    pooled FiCR >= 0
-    worst target >= -0.0005
-    worst hard cohort >= -0.0010
-
-MOS_MATERIALLY_HARMFUL is true when any:
+MOS_GLOBALLY_HARMFUL is true when any:
     F3 C6-minus-C5 Total <= -0.0003
     F3 C6-minus-C5 FiCR <= -0.0006
-    G2 2023-12 C6-minus-C5 Total <= -0.0005
-    G2 2023-12 C6-minus-C5 FiCR <= -0.0010
+
+MOS_TARGET_SCOPE_REGRESSION is true when any target has:
+    F3 C6-minus-C5 Total <= -0.0005
+    F3 C6-minus-C5 FiCR <= -0.0010
 ```
 
-The routing hierarchy intentionally favors a safe policy that preserves some G2 external signal over P1, because the output guides V9.2 feature transfer rather than selecting a submission:
+The output stores stable/unstable interaction targets, MOS safe/regressed targets, P1~P3 survivors and failed guards, the selected primary repair candidate, and a structured transfer recommendation. It remains exploratory: no combination of these axes can authorize a final refit or submission.
 
-```text
-if C5_SAFE and MOS_MATERIALLY_HARMFUL:
-    TRANSFER_C5_WITHOUT_MOS
-elif P2 survives and (P3 fails or P2 ranks above P3):
-    TRANSFER_C6_WITH_G2_SHRINK
-elif P3 survives:
-    TRANSFER_C6_WITH_G2_CAP
-elif P1 survives:
-    TRANSFER_C6_TARGET_SCOPED_G1_G3
-else:
-    DO_NOT_TRANSFER_CURRENT_PACKAGE
-```
-
-If both P2 and P3 survive, ranking chooses one recommendation but retains both metrics. P1 is the fallback only when both G2-preserving repairs fail, even if P1 has a higher descriptive score. Learned gate, G1 official-only surface and KMA-free retraining remain separate future branches.
+G3 MOS-off sensitivity S1 may be calculated only after the P0~P3 catalog is complete. It is stored separately with `selection_eligible=false` and `state=EXPLORATORY_NEXT_LINEAGE`; it cannot alter primary ranking or retrospective screen thresholds. Learned gate, G1 official-only surface, target-scoped MOS transfer and KMA-free retraining remain separate future branches.
 
 ## 12. Three-axis status
 
@@ -315,6 +294,7 @@ Terminal lifecycle state is `ANALYSIS_COMPLETE_EXPLORATORY_ONLY` when artifacts 
 | MOS fit | 0 |
 | Learned detector fit | 0 |
 | Deterministic composition policies | 4 including P0 |
+| Diagnostic sensitivities | 1, selection-ineligible |
 
 V9.1 modules must not import LightGBM, CatBoost or XGBoost. Any invocation of a model `.fit()` path or creation of a new model artifact sets `operational_state=FAIL_UNAUTHORIZED_FIT`.
 

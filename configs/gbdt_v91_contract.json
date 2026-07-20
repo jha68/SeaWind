@@ -38,7 +38,8 @@
     "generation_fits": 0,
     "mos_fits": 0,
     "detector_fits": 0,
-    "deterministic_policies": 4
+    "deterministic_policies": 4,
+    "diagnostic_sensitivities": 1
   },
   "condition_slice_reporting": {
     "minimum_rows": 30,
@@ -68,13 +69,21 @@
       "worst_target_min": -0.0005,
       "worst_hard_cohort_min": -0.001
     },
-    "mos_materially_harmful": {
+    "mos_globally_harmful": {
       "combination": "ANY",
       "f3_total_max": -0.0003,
-      "f3_ficr_max": -0.0006,
-      "g2_2023_12_total_max": -0.0005,
-      "g2_2023_12_ficr_max": -0.001
+      "f3_ficr_max": -0.0006
+    },
+    "mos_target_scope_regression": {
+      "combination": "ANY",
+      "worst_target_f3_total_max": -0.0005,
+      "worst_target_f3_ficr_max": -0.001
+    },
+    "chronology_not_applicable": {
+      "C6_MINUS_C5": [
+        "g2_2023_12"
+      ]
     }
   },
-  "config_sha256": "594cc77ce0fa768a6392b278d45205c3c151faa9d3267a7d355feace6f7ee7ab"
+  "config_sha256": "188f946e4eedcbf7a09793efaf30240aa296ef3a2af7ce0dcaf3a6ea3d8b716e"
 }

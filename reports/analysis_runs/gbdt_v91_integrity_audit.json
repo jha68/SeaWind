@@ -105,7 +105,7 @@
       "sha256": "8a1c3f65ac33d0d730a732fe85348fc3376f03ac8d110f3c24021fae7266268b"
     }
   },
-  "contract_sha256": "594cc77ce0fa768a6392b278d45205c3c151faa9d3267a7d355feace6f7ee7ab",
+  "contract_sha256": "188f946e4eedcbf7a09793efaf30240aa296ef3a2af7ce0dcaf3a6ea3d8b716e",
   "coverage": {
     "c5_partitions": [
       "F1",

@@ -10,7 +10,7 @@ from types import MappingProxyType
 from typing import Any, Mapping
 
 
-_CONTRACT_SHA256 = "594cc77ce0fa768a6392b278d45205c3c151faa9d3267a7d355feace6f7ee7ab"
+_CONTRACT_SHA256 = "188f946e4eedcbf7a09793efaf30240aa296ef3a2af7ce0dcaf3a6ea3d8b716e"
 _CATALOG_SHA256 = "5f9179612331e3806a656d814c11826709a86ce1c34b58eb7b8ab74ad5338511"
 _MANIFEST_SHA256 = "afb0a339de3e0412519651a06d27d514c7cb61d46d8740ed306409b110a9e5c4"
 _TARGETS = ("kpx_group_1", "kpx_group_2", "kpx_group_3")
@@ -147,6 +147,7 @@ def load_v91_contract(path: Path) -> V91Contract:
         "mos_fits": 0,
         "detector_fits": 0,
         "deterministic_policies": 4,
+        "diagnostic_sensitivities": 1,
     }:
         raise ValueError("V9.1 budgets are not zero-fit")
     return V91Contract(

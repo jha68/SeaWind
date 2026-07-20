@@ -1,0 +1,117 @@
+{
+  "version": "gbdt_v91_decision_v2",
+  "lifecycle_state": "ANALYSIS_COMPLETE_EXPLORATORY_ONLY",
+  "predictive_state": "EXPLORATORY_REPAIR_FOUND",
+  "operational_state": "PASS_ZERO_FIT_BUDGET",
+  "provenance_state": "HOLD_KMA_PROVENANCE",
+  "contract_sha256": "188f946e4eedcbf7a09793efaf30240aa296ef3a2af7ce0dcaf3a6ea3d8b716e",
+  "primary_catalog": [
+    "P0",
+    "P1",
+    "P2",
+    "P3"
+  ],
+  "diagnostic_sensitivity": {
+    "candidate_id": "S1_G3_MOS_OFF",
+    "state": "EXPLORATORY_NEXT_LINEAGE",
+    "selection_eligible": false
+  },
+  "screen": {
+    "screen_state": "EXPLORATORY_ONLY",
+    "selected_primary_candidate": "P1",
+    "candidates": {
+      "P1": {
+        "state": "EXPLORATORY_REPAIR_SURVIVOR",
+        "failed_guards": [],
+        "checks": {
+          "f2_total": true,
+          "f3_total": true,
+          "pooled_total": true,
+          "pooled_ficr": true,
+          "pooled_one_minus_nmae": true,
+          "worst_target": true,
+          "worst_hard_cohort": true,
+          "g2_2023_12_total": true,
+          "g2_2023_12_ficr": true,
+          "volume": true
+        },
+        "pooled_total_delta": 0.0018754476291319433,
+        "pooled_ficr_delta": 0.0032900440200974157,
+        "max_abs_portfolio_correction_rate": 0.03758567483446381
+      },
+      "P2": {
+        "state": "EXPLORATORY_REPAIR_REJECTED",
+        "failed_guards": [
+          "g2_2023_12_ficr",
+          "g2_2023_12_total",
+          "worst_hard_cohort"
+        ],
+        "checks": {
+          "f2_total": true,
+          "f3_total": true,
+          "pooled_total": true,
+          "pooled_ficr": true,
+          "pooled_one_minus_nmae": true,
+          "worst_target": true,
+          "worst_hard_cohort": false,
+          "g2_2023_12_total": false,
+          "g2_2023_12_ficr": false,
+          "volume": true
+        },
+        "pooled_total_delta": 0.002358497353196154,
+        "pooled_ficr_delta": 0.004102007245240402,
+        "max_abs_portfolio_correction_rate": 0.03758567483446381
+      },
+      "P3": {
+        "state": "EXPLORATORY_REPAIR_REJECTED",
+        "failed_guards": [
+          "g2_2023_12_ficr",
+          "g2_2023_12_total",
+          "worst_hard_cohort"
+        ],
+        "checks": {
+          "f2_total": true,
+          "f3_total": true,
+          "pooled_total": true,
+          "pooled_ficr": true,
+          "pooled_one_minus_nmae": true,
+          "worst_target": true,
+          "worst_hard_cohort": false,
+          "g2_2023_12_total": false,
+          "g2_2023_12_ficr": false,
+          "volume": true
+        },
+        "pooled_total_delta": 0.002259691228748917,
+        "pooled_ficr_delta": 0.003961075505592604,
+        "max_abs_portfolio_correction_rate": 0.03758567483446381
+      }
+    }
+  },
+  "decision_axes": {
+    "interaction_transfer_state": "TARGET_FOLD_HETEROGENEOUS",
+    "interaction_stable_targets": [
+      "kpx_group_3"
+    ],
+    "interaction_unstable_targets": [
+      "kpx_group_1",
+      "kpx_group_2"
+    ],
+    "mos_transfer_state": "F3_GLOBAL_PASS_TARGET_SCOPED",
+    "mos_safe_targets": [
+      "kpx_group_1",
+      "kpx_group_2"
+    ],
+    "mos_regressed_targets": [
+      "kpx_group_3"
+    ],
+    "g2_repair_state": "G2_EXTERNAL_EXCLUDED",
+    "selected_primary_candidate": "P1",
+    "g2_2023_12_attribution": "C5_INTERACTION_NOT_C6_MOS",
+    "chronology_not_applicable": {
+      "C6_MINUS_C5": [
+        "g2_2023_12"
+      ]
+    },
+    "v92_transfer_recommendation": "TRANSFER_BY_INDEPENDENT_INTERACTION_MOS_REPAIR_AXES_EXPLORATORY"
+  }
+}

@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from analyze_gbdt_v91 import (
+    _metric_scopes,
     _naive_local_timestamp,
     assert_reconstruction_parity,
     build_condition_slices,
@@ -103,6 +104,16 @@ def test_incremental_mos_contrast_contains_f3_only() -> None:
         "C5_MINUS_V3",
         "C6_MINUS_C5",
         "PREQUENTIAL_MINUS_V3",
+    }
+
+
+def test_attribution_contains_target_by_fold_scope() -> None:
+    metrics = _metric_scopes(build_named_contrasts(_fixture_rows()))
+    target_fold = metrics.loc[metrics["scope_type"].eq("target_fold")]
+    assert set(target_fold["scope_value"]) == {
+        "kpx_group_1:F1",
+        "kpx_group_1:F2",
+        "kpx_group_1:F3",
     }
 
 

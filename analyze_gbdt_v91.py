@@ -560,6 +560,15 @@ def _metric_scopes(contrast_rows: pd.DataFrame) -> pd.DataFrame:
             scopes.append(("pooled_confirmatory", "F2_F3", pooled))
         for target, part in rows.groupby("target", sort=True):
             scopes.append(("target", str(target), part))
+        for (target, stage), part in rows.groupby(
+            ["target", "stage_id"], sort=True
+        ):
+            scopes.append(("target_fold", f"{target}:{stage}", part))
+        confirmatory = rows.loc[rows["stage_id"].isin(["F2", "F3"])]
+        for target, part in confirmatory.groupby("target", sort=True):
+            scopes.append(
+                ("target_pooled_confirmatory", f"{target}:F2_F3", part)
+            )
         for (target, month), part in rows.groupby(["target", "year_month"], sort=True):
             scopes.append(("target_month", f"{target}:{month}", part))
         for cohort, (target, month) in hard_cohorts.items():

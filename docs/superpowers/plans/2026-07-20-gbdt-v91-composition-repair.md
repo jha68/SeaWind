@@ -4,7 +4,7 @@
 
 **Goal:** 저장된 V3/C5/C6 OOF prediction만으로 external interaction, MOS, portfolio 효과를 분리하고 G2 FiCR regression을 줄이는 네 개의 고정 composition policy를 평가한다.
 
-**Architecture:** Content-addressed artifact resolver가 V9 signed evidence와 raw OOF identity를 먼저 검증한다. 분석기는 C5 all-fold portfolio, C6-vs-C5 F3 increment, actual V9 prequential policy를 별도 contrast로 계산하고 FiCR migration과 inference-safe condition slice를 생성한다. Composer는 P0~P3만 deterministic하게 계산하며 결과는 exploratory V9.2 routing evidence로 closeout한다.
+**Architecture:** Content-addressed artifact resolver가 V9 signed evidence와 raw OOF identity를 먼저 검증한다. 분석기는 C5 all-fold portfolio, C6-vs-C5 F3 increment, actual V9 prequential policy를 별도 contrast로 계산하고 FiCR migration과 inference-safe condition slice를 생성한다. Composer는 P0~P3을 primary catalog로 고정하고, G3 MOS-off는 selection-ineligible sensitivity S1으로만 계산한다. Closeout은 interaction 전이, MOS 전이, G2 repair의 세 판단 축을 독립적으로 기록한다.
 
 **Tech Stack:** Python 3.12, pandas, NumPy, PyArrow, pytest, existing V9 portfolio/metric functions, self-contained HTML dashboard
 
@@ -16,11 +16,12 @@
 - V9 portfolio contract hash는 `e817136912bea39f87bede4922013fe8f91b63a5128707b1ee791fd2843c4a71`다.
 - C5 diagnostic manifest hash는 `d0f5fd4cfbc70988b7063cccccb7433fb66eae28151457493c848f74847793db`다.
 - C6 lineage hash는 `cfbb553ab255e0909da4d638434d9568867f8bb920ea233d1b19f956b863bfbc`다.
+- V9.1 contract hash는 `188f946e4eedcbf7a09793efaf30240aa296ef3a2af7ce0dcaf3a6ea3d8b716e`다.
 - Portfolio row artifact SHA256는 `8a1c3f65ac33d0d730a732fe85348fc3376f03ac8d110f3c24021fae7266268b`, row count는 48,265다.
 - 48,265행은 official filter 전 `rolling_3fold_v3_canonical_oof` 전체 validation population이며 unique key는 `(fold_id, target, forecast_kst_dtm)`다.
 - C5 effect는 F1/F2/F3, C6-minus-C5 MOS effect는 F3에서만 계산한다. F1/F2의 C6 metric 생성은 무결성 실패다.
 - Actual V9 external policy는 F1/F2 C5, F3 C6다.
-- P0~P3 외 policy, cap 2%, additional lambda, month hard-code, learned gate는 금지한다.
+- P0~P3 외 primary policy, cap 2%, additional lambda, month hard-code, learned gate는 금지한다. S1은 G3 F3 MOS-off의 post-hoc sensitivity이며 primary screen과 candidate ranking에 참여할 수 없다.
 - P3는 G2 LGB-component delta를 ±1%C로 제한하며 G2 LGB slot 0.50 적용 후 effective portfolio cap은 ±0.5%C다.
 - P0와 actual V9 prequential reconstruction parity가 모두 PASS하기 전 attribution과 P1~P3 계산을 금지한다.
 - 공식 지표는 matched canonical rows를 합친 뒤 다시 계산한다. Fold score 평균은 selection에 사용하지 않는다.
@@ -65,6 +66,7 @@
 - `reports/analysis_runs/gbdt_v91_ficr_migration.csv`
 - `reports/analysis_runs/gbdt_v91_condition_slices.csv`
 - `reports/analysis_runs/gbdt_v91_composition_metrics.csv`
+- `reports/analysis_runs/gbdt_v91_sensitivity_metrics.csv`
 - `reports/analysis_runs/gbdt_v91_decision.json`
 - `reports/analysis_runs/gbdt_v91_closeout.md`
 - `reports/analysis_runs/gbdt_v91_closeout_manifest.json`
@@ -117,7 +119,8 @@ Also test exact source hashes, C6 partitions exactly `{F3}`, C5 partitions exact
 - `row_universe.name=rolling_3fold_v3_canonical_oof`, filter-before count 48,265 and exact unique key;
 - `condition_slice_reporting.minimum_rows=30`, `minimum_actual_mass_fraction=0.005`, and `eligible_for_routing=false`;
 - the complete `c5_safe` routing gate;
-- the four `mos_materially_harmful` thresholds with `combination=ANY`;
+- `mos_globally_harmful`과 `mos_target_scope_regression`의 F3-only thresholds 및 `combination=ANY`;
+- `chronology_not_applicable.C6_MINUS_C5=[g2_2023_12]`;
 - P3's LGB-component and effective portfolio cap fields.
 
 - [ ] **Step 2: Run focused tests and confirm RED**
@@ -382,6 +385,7 @@ git commit -m "feat: attribute V9 interaction and MOS effects"
 - Create: `compose_gbdt_v91.py`
 - Create: `tests/test_compose_gbdt_v91.py`
 - Generate: `reports/analysis_runs/gbdt_v91_composition_metrics.csv`
+- Generate: `reports/analysis_runs/gbdt_v91_sensitivity_metrics.csv`
 - Generate: `reports/analysis_runs/gbdt_v91_decision.json`
 
 **Interfaces:**
@@ -422,7 +426,9 @@ Also assert P1 leaves every G2 prediction exactly equal to P0, P2 applies exactl
 
 - [ ] **Step 3: Implement deterministic P0-P3 composition**
 
-Apply each policy to the identical 48,265 canonical rows. Write metrics for F1, F2, F3, pooled F2+F3, target, year-month and hard cohort. Every result row must include `candidate_id`, `fold_id`, `target`, `external_lgb_source`, and `policy_lineage`; `external_lgb_source` is C5 on F1/F2 and C6 on F3. Recalculate the official metric from pooled rows. Include prediction volume, clipping count, maximum correction and G2 2023-12 migration summaries.
+Apply each policy to the identical 48,265 canonical rows. Write metrics for F1, F2, F3, pooled F2+F3, target, target×fold, target pooled confirmatory, year-month and hard cohort. Every result row must include `candidate_id`, `fold_id`, `target`, `external_lgb_source`, and `policy_lineage`; `external_lgb_source` is C5 on F1/F2 and C6 on F3. Recalculate the official metric from pooled rows. Include prediction volume, clipping count, maximum correction and G2 2023-12 migration summaries.
+
+After the primary catalog is fully evaluated, compute S1 with G1/G2 equal to the prequential external policy and G3 F3 reverted from C6 to C5. Store it in the separate sensitivity CSV with `selection_eligible=false` and `state=EXPLORATORY_NEXT_LINEAGE`. S1 cannot change P0~P3 screening or the selected primary candidate.
 
 The exploratory screen uses the already frozen thresholds and may emit only:
 
@@ -433,26 +439,17 @@ The exploratory screen uses the already frozen thresholds and may emit only:
 
 It must not emit `PROMOTED`, create a test prediction or create `_submit.csv`.
 
-- [ ] **Step 4: Implement deterministic V9.2 routing**
+- [ ] **Step 4: Implement three-axis deterministic V9.2 routing**
 
-Use the frozen `routing_gate` without looking outside the fixed outputs. `C5_SAFE` requires F2 Total ≥0, F3 Total ≥0, pooled F2+F3 Total ≥+0.0003, pooled FiCR ≥0, worst target ≥-0.0005, and worst hard cohort ≥-0.0010. `MOS_MATERIALLY_HARMFUL` uses `ANY` across F3 Total ≤-0.0003, F3 FiCR ≤-0.0006, G2 2023-12 Total ≤-0.0005, and G2 2023-12 FiCR ≤-0.0010.
+Use the frozen gates without inventing a cross-period contrast. In particular C6-minus-C5 is F3-only, so `g2_2023_12` is explicitly not applicable to that contrast.
 
-Implement the exact hierarchy:
+Freeze three independent outputs:
 
-```python
-if c5_safe and mos_materially_harmful:
-    recommendation = "TRANSFER_C5_WITHOUT_MOS"
-elif p2.survives and (not p3.survives or rank([p2, p3]).winner == "P2"):
-    recommendation = "TRANSFER_C6_WITH_G2_SHRINK"
-elif p3.survives:
-    recommendation = "TRANSFER_C6_WITH_G2_CAP"
-elif p1.survives:
-    recommendation = "TRANSFER_C6_TARGET_SCOPED_G1_G3"
-else:
-    recommendation = "DO_NOT_TRANSFER_CURRENT_PACKAGE"
-```
+1. `interaction_transfer_state`: use C5 target×fold direction and pooled evidence to identify stable and unstable targets.
+2. `mos_transfer_state`: use C6-minus-C5 F3 global and target results; apply the `ANY` global-harm and target-regression guards.
+3. `g2_repair_state`: screen P1~P3 with the frozen primary screen. P2/P3 failing the G2 2023-12 guard cannot preserve G2 external correction; P1 may survive by excluding it.
 
-When P2 and P3 both survive, rank by pooled F2+F3 Total, FiCR, smaller maximum correction, then candidate ID. P2/P3 intentionally take priority over P1 because routing seeks a safe V9.2 package that preserves some G2 external signal; P1 is the fallback if both G2-preserving repairs fail. Test the `P2 pass/P3 fail`, `P2 fail/P3 pass`, both-pass and P1-only branches. Store rejected candidates and every failed guard.
+The final recommendation is a structured exploratory transfer statement, not a single model promotion. Store the selected primary candidate, every rejected candidate and failed guard, the chronology-not-applicable map, stable/unstable interaction targets, and MOS safe/regressed targets.
 
 - [ ] **Step 5: Run composition and inspect exact candidate count**
 
@@ -461,13 +458,15 @@ When P2 and P3 both survive, rank by pooled F2+F3 Total, FiCR, smaller maximum c
   --contract configs/gbdt_v91_contract.json \
   --catalog configs/gbdt_v91_candidate_catalog.json \
   --audit reports/analysis_runs/gbdt_v91_integrity_audit.json \
+  --attribution reports/analysis_runs/gbdt_v91_attribution_metrics.csv \
   --row-diagnostics reports/artifacts/gbdt_v91_composition_repair/row_diagnostics.parquet \
   --metrics-output reports/analysis_runs/gbdt_v91_composition_metrics.csv \
-  --decision-output reports/analysis_runs/gbdt_v91_decision.json
+  --decision-output reports/analysis_runs/gbdt_v91_decision.json \
+  --sensitivity-output reports/analysis_runs/gbdt_v91_sensitivity_metrics.csv
 .venv/bin/pytest tests/test_compose_gbdt_v91.py -q
 ```
 
-Expected: four candidate IDs exactly; source lineage is explicit on every row; no model fit; no test prediction; no submission file. Report labels must use `prequential external policy`; `C6 all-fold result` and `C6 F2 result` are forbidden.
+Expected: four primary candidate IDs exactly; S1 exists only in the separate sensitivity artifact and is selection-ineligible. Source lineage is explicit on every row; no model fit; no test prediction; no submission file. Report labels must use `prequential external policy`; `C6 all-fold result` and `C6 F2 result` are forbidden.
 
 - [ ] **Step 6: Commit composition evidence**
 
@@ -513,7 +512,7 @@ Test:
 - every CSV/JSON/MD cited by the report exists and matches its manifest SHA;
 - the manifest excludes its own hash and the `.sha256` sidecar equals the computed manifest-file hash;
 - dashboard source is the physical Markdown/CSV evidence, not hard-coded result prose;
-- charts expose named C5/V3, C6/C5 F3, P0-P3, FiCR migration and G2 correction-magnitude series;
+- charts expose named C5/V3, C6/C5 F3, P0-P3, target×fold, FiCR migration, G2 correction-magnitude and S1 sensitivity series;
 - V9.1 loader does not require or expose a submission path;
 - README and dashboard docs link the run ID `gbdt_v91_composition_repair`.
 
@@ -531,8 +530,8 @@ The report must lead with:
 2. the C5-all-fold / C6-F3-only chronology warning;
 3. attribution result: C5 interaction, incremental F3 MOS and actual prequential policy;
 4. G2 2023-12 actual-weighted FiCR loss/recovery migration;
-5. P0-P3 results and failed guards;
-6. the V9.2 transfer recommendation;
+5. P0-P3 results, failed guards and selection-ineligible S1 sensitivity;
+6. the three independent V9.2 decision axes and transfer recommendation;
 7. the exploratory-only and KMA-provenance limitations.
 
 The manifest contains input/output SHA256, row/key hashes, candidate catalog hash, config hash, fit counters and the three status axes. It must not contain its own SHA. Write the manifest file's hash to `gbdt_v91_closeout_manifest.sha256`; the Markdown report cites the manifest path and run ID, not that hash. Raw row diagnostics remain local and are referenced by hash without being added to Git.
@@ -542,10 +541,11 @@ The manifest contains input/output SHA256, row/key hashes, candidate catalog has
 Add the V9.1 run card and charts to `report_results.py` using the generated CSV/JSON and Markdown report. At minimum show:
 
 - a three-contrast score/FiCR delta chart;
-- P0-P3 pooled and per-fold deltas;
+- P0-P3 pooled, per-fold and target×fold deltas;
 - G2 2023-12 harmful versus recovered FiCR mass;
 - correction magnitude versus FiCR migration loss;
 - the three-axis status and V9.2 recommendation.
+- S1 G3 MOS-off sensitivity with an explicit `selection-ineligible` label.
 
 No numeric result should be embedded only in HTML source. If an artifact is absent, show `artifact unavailable` instead of silently substituting hard-coded values.
 
@@ -604,12 +604,12 @@ git commit -m "docs: publish V9.1 composition repair evidence"
 | Phase 0 | Freeze config/catalog and audit V9 identities | 0 | 0 | 2 |
 | Phase 1 | Reconstruct C5/C6 attribution | 0 | 0 | 1 |
 | Phase 2 | FiCR migration and G2 condition diagnosis | 0 | 0 | included in Phase 1 analyzer |
-| Phase 3 | Compose and screen P0-P3 | 0 | 0 | 1 |
+| Phase 3 | Compose and screen P0-P3; compute S1 diagnostic sensitivity | 0 | 0 | 1 |
 | Phase 4 | Closeout, report and dashboard | 0 | 0 | 1 |
 | **Total** |  | **0** | **0** | **5 scripts** |
 
-`Deterministic executions` are artifact audit/analysis/rendering commands, not forecast runs. P0-P3 are four prediction compositions over the same stored OOF rows and incur no training fit.
+`Deterministic executions` are artifact audit/analysis/rendering commands, not forecast runs. P0-P3 and S1 are prediction compositions over the same stored OOF rows and incur no training fit; only P0-P3 are selection eligible.
 
 ## Execution Decision Boundary
 
-After Phase 4, do not automatically start V9.2. Use `gbdt_v91_decision.json` to freeze exactly one transfer route. If no deterministic policy survives, record `DO_NOT_TRANSFER_CURRENT_PACKAGE`; learned gating, G1 official-only retraining and KMA-free ablation require new designs and new user authorization.
+After Phase 4, do not automatically start V9.2. Use `gbdt_v91_decision.json` to freeze the three independent decision axes and one primary repair candidate without treating the result as promotion evidence. Learned gating, G1 official-only retraining, G3 MOS-scoped transfer and KMA-free ablation require new designs and new user authorization.

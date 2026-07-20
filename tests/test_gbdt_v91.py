@@ -44,6 +44,7 @@ def test_contract_freezes_zero_fit_row_universe_and_routing() -> None:
         "mos_fits": 0,
         "detector_fits": 0,
         "deterministic_policies": 4,
+        "diagnostic_sensitivities": 1,
     }
     assert contract.row_universe["expected_row_count"] == 48_265
     assert contract.row_universe["official_filter_applied"] is False
@@ -58,7 +59,20 @@ def test_contract_freezes_zero_fit_row_universe_and_routing() -> None:
         "small_slice_state": "DESCRIPTIVE_LOW_SUPPORT",
         "eligible_for_routing": False,
     }
-    assert contract.routing_gate["mos_materially_harmful"]["combination"] == "ANY"
+    assert contract.routing_gate["mos_globally_harmful"] == {
+        "combination": "ANY",
+        "f3_total_max": -0.0003,
+        "f3_ficr_max": -0.0006,
+    }
+    assert contract.routing_gate["mos_target_scope_regression"] == {
+        "combination": "ANY",
+        "worst_target_f3_total_max": -0.0005,
+        "worst_target_f3_ficr_max": -0.001,
+    }
+    assert "mos_materially_harmful" not in contract.routing_gate
+    assert contract.routing_gate["chronology_not_applicable"] == {
+        "C6_MINUS_C5": ("g2_2023_12",)
+    }
     assert contract.source_partitions == {
         "C5": ("F1", "F2", "F3"),
         "C6": ("F3",),
