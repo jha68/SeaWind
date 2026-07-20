@@ -78,6 +78,19 @@ V9.1은 다음 identity를 exact match해야 한다.
 
 Artifact resolver may locate local artifacts under the current checkout or `.worktrees/gbdt-v7-sdd`, but content identity rather than physical path grants access. Missing or mismatched artifacts produce `BLOCKED_MISSING_OR_MISMATCHED_V9_ARTIFACT`; they never trigger retraining.
 
+The 48,265 rows are the complete `rolling_3fold_v3_canonical_oof` validation population before the official-row filter. The unique key is `(fold_id, target, forecast_kst_dtm)`. The audit derives official rows using `actual >= 0.10 * capacity` and records `all_row_count`, `official_row_count`, `nonofficial_row_count`, and `official_key_hash`.
+
+Resolver search is restricted by the logical role's allowed relative-path patterns. Its multi-match policy is:
+
+```text
+0 matches                         -> BLOCKED_MISSING
+1 expected-hash match             -> accept
+2+ copies with the expected hash  -> prefer canonical checkout path and record all copies
+2+ role candidates with conflicts -> BLOCKED_AMBIGUOUS_ARTIFACT
+```
+
+Every manifest role therefore stores `expected_sha256`, `expected_basename`, and `allowed_relative_patterns`; a repository-wide unrestricted recursive match is forbidden.
+
 ## 5. Portfolio reconstruction contract
 
 Every portfolio prediction uses the frozen V9/V3 formula.
@@ -93,6 +106,18 @@ w_lgb(G3) = 0.05
 ```
 
 CatBoost, XGBoost and all other components remain byte-for-byte fixed. Weight renormalization is forbidden. Final prediction is clipped to `[0, capacity]` using the same contract as V9. Lambda and cap are applied to the LGB component delta before portfolio weight and final clipping.
+
+Before any attribution or P1-P3 calculation, two reconstruction parity gates must pass:
+
+```text
+P0_RECONSTRUCTION_PARITY:
+    reconstructed P0 == stored V3 portfolio rows
+
+PREQUENTIAL_RECONSTRUCTION_PARITY:
+    reconstructed [F1/F2=C5, F3=C6] == stored V9 candidate rows
+```
+
+Each gate requires canonical-key equality, prediction hash equality, `max_abs_prediction_delta <= 1e-12`, official-metric equality within `1e-12`, and equal clipping counts. The frozen anchor and prequential row hashes are expected output identities as well as input evidence. Failure sets `BLOCKED_RECONSTRUCTION_PARITY` and prevents all downstream composition.
 
 ## 6. Attribution outputs
 
@@ -123,6 +148,8 @@ normalized error <= 0.06 -> 4
 normalized error <= 0.08 -> 3
 normalized error > 0.08  -> 0
 ```
+
+V9.1 reuses the public `metrics_gbdt_v5.ficr_class`, `metrics_gbdt_v5.official_mask`, and `metrics_gbdt_v5.summarize_official_metrics` functions as the canonical implementation. A local adapter may normalize column names or dispatch `official_mask` by target but may not reimplement settlement boundaries. Parity tests cover exact 6%, the next floating value above 6%, exact 8%, the next floating value above 8%, and exact 10%-capacity official eligibility.
 
 For every before/after class pair in `{4, 3, 0} × {4, 3, 0}`, calculate:
 
@@ -162,6 +189,8 @@ predicted CF:
 
 The primary chart is `abs correction/capacity` versus actual-weighted FiCR migration loss.
 
+Condition slices require at least 30 rows and at least 0.5% of the parent slice's actual official mass. Smaller slices are labeled `DESCRIPTIVE_LOW_SUPPORT`. All condition slices are descriptive V9.2 hypothesis evidence and are ineligible for P0-P3 screening or routing decisions.
+
 ## 9. Fixed composition catalog
 
 Define `P_ext_policy` as C5 on F1/F2 and C6 on F3. Four policies are frozen before their metrics are read.
@@ -171,7 +200,7 @@ Define `P_ext_policy` as C5 on F1/F2 and C6 on F3. Four policies are frozen befo
 | P0 | incumbent | incumbent | incumbent |
 | P1 | external policy | incumbent | external policy |
 | P2 | external policy | 25% external delta | external policy |
-| P3 | external policy | external delta capped at ±1% capacity | external policy |
+| P3 | external policy | LGB-component delta capped at ±1% capacity | external policy |
 
 Exact formulas for G2 are:
 
@@ -184,6 +213,18 @@ P3_lgb_g2 = P_incumbent_lgb + clip(
     +0.01 * capacity,
 )
 ```
+
+Because the frozen G2 LGB slot weight is 0.50, P3's effective final portfolio correction is at most ±0.5% of capacity before final boundary clipping. The catalog and report must use the explicit fields:
+
+```json
+{
+  "g2_policy": "cap_lgb_component_delta",
+  "g2_lgb_delta_cap_capacity": 0.01,
+  "effective_portfolio_delta_cap_capacity": 0.005
+}
+```
+
+The phrase `G2 1% portfolio cap` is forbidden. V9.1 intentionally does not add a ±2% LGB-component cap that would create an effective ±1% portfolio cap.
 
 No 2% cap, extra lambda, target-specific month rule, learned gate or policy discovered after reading P1-P3 metrics may enter V9.1.
 
@@ -216,7 +257,40 @@ V9.1 writes one of the following recommendations without training anything.
 - `TRANSFER_C6_WITH_G2_CAP`: P3 survives.
 - `DO_NOT_TRANSFER_CURRENT_PACKAGE`: no deterministic repair survives.
 
-If both P2 and P3 survive, ranking chooses one recommendation but retains both metrics. Learned gate, G1 official-only surface and KMA-free retraining remain separate future branches.
+Routing thresholds are frozen before execution:
+
+```text
+C5_SAFE requires all:
+    F2 Total >= 0
+    F3 Total >= 0
+    pooled F2+F3 Total >= +0.0003
+    pooled FiCR >= 0
+    worst target >= -0.0005
+    worst hard cohort >= -0.0010
+
+MOS_MATERIALLY_HARMFUL is true when any:
+    F3 C6-minus-C5 Total <= -0.0003
+    F3 C6-minus-C5 FiCR <= -0.0006
+    G2 2023-12 C6-minus-C5 Total <= -0.0005
+    G2 2023-12 C6-minus-C5 FiCR <= -0.0010
+```
+
+The routing hierarchy intentionally favors a safe policy that preserves some G2 external signal over P1, because the output guides V9.2 feature transfer rather than selecting a submission:
+
+```text
+if C5_SAFE and MOS_MATERIALLY_HARMFUL:
+    TRANSFER_C5_WITHOUT_MOS
+elif P2 survives and (P3 fails or P2 ranks above P3):
+    TRANSFER_C6_WITH_G2_SHRINK
+elif P3 survives:
+    TRANSFER_C6_WITH_G2_CAP
+elif P1 survives:
+    TRANSFER_C6_TARGET_SCOPED_G1_G3
+else:
+    DO_NOT_TRANSFER_CURRENT_PACKAGE
+```
+
+If both P2 and P3 survive, ranking chooses one recommendation but retains both metrics. P1 is the fallback only when both G2-preserving repairs fail, even if P1 has a higher descriptive score. Learned gate, G1 official-only surface and KMA-free retraining remain separate future branches.
 
 ## 12. Three-axis status
 
@@ -224,7 +298,7 @@ V9.1 never compresses predictive, operational and provenance evidence into one a
 
 ```json
 {
-  "predictive_state": "EXPLORATORY_REPAIR_FOUND | NO_REPAIR_FOUND | BLOCKED_MISSING_ARTIFACT",
+  "predictive_state": "EXPLORATORY_REPAIR_FOUND | NO_REPAIR_FOUND | BLOCKED_MISSING_ARTIFACT | BLOCKED_RECONSTRUCTION_PARITY",
   "operational_state": "PASS_ZERO_FIT_BUDGET | FAIL_UNAUTHORIZED_FIT",
   "provenance_state": "HOLD_KMA_PROVENANCE"
 }
@@ -264,6 +338,11 @@ V9.1 modules must not import LightGBM, CatBoost or XGBoost. Any invocation of a 
 - `reports/analysis_runs/gbdt_v91_decision.json`
 - `reports/analysis_runs/gbdt_v91_closeout.md`
 - `reports/analysis_runs/gbdt_v91_closeout_manifest.json`
+- `reports/analysis_runs/gbdt_v91_closeout_manifest.sha256`
 - `reports/gbdt_v91_composition_repair_report_ko.md`
 
 Dashboard run ID is `gbdt_v91_composition_repair`.
+
+Every result row includes `candidate_id`, `fold_id`, `target`, `external_lgb_source`, and `policy_lineage`. `external_lgb_source` is C5 for F1/F2 and C6 for F3. Reports may say `P2 prequential external policy`; `P2 C6 all-fold result` and `C6 F2 result` are forbidden.
+
+The closeout manifest contains hashes for every input and output except itself. Its own SHA256 is written to the sidecar `gbdt_v91_closeout_manifest.sha256`; the report cites the manifest path and run ID, not the manifest hash, to avoid a self-reference cycle.

@@ -17,9 +17,12 @@
 - C5 diagnostic manifest hash는 `d0f5fd4cfbc70988b7063cccccb7433fb66eae28151457493c848f74847793db`다.
 - C6 lineage hash는 `cfbb553ab255e0909da4d638434d9568867f8bb920ea233d1b19f956b863bfbc`다.
 - Portfolio row artifact SHA256는 `8a1c3f65ac33d0d730a732fe85348fc3376f03ac8d110f3c24021fae7266268b`, row count는 48,265다.
+- 48,265행은 official filter 전 `rolling_3fold_v3_canonical_oof` 전체 validation population이며 unique key는 `(fold_id, target, forecast_kst_dtm)`다.
 - C5 effect는 F1/F2/F3, C6-minus-C5 MOS effect는 F3에서만 계산한다. F1/F2의 C6 metric 생성은 무결성 실패다.
 - Actual V9 external policy는 F1/F2 C5, F3 C6다.
 - P0~P3 외 policy, cap 2%, additional lambda, month hard-code, learned gate는 금지한다.
+- P3는 G2 LGB-component delta를 ±1%C로 제한하며 G2 LGB slot 0.50 적용 후 effective portfolio cap은 ±0.5%C다.
+- P0와 actual V9 prequential reconstruction parity가 모두 PASS하기 전 attribution과 P1~P3 계산을 금지한다.
 - 공식 지표는 matched canonical rows를 합친 뒤 다시 계산한다. Fold score 평균은 selection에 사용하지 않는다.
 - 모든 prediction은 portfolio reconstruction 후 `[0, capacity]`로 clip한다.
 - V9.1 결과는 exploratory이며 final refit, test prediction, submission을 승인할 수 없다.
@@ -65,6 +68,7 @@
 - `reports/analysis_runs/gbdt_v91_decision.json`
 - `reports/analysis_runs/gbdt_v91_closeout.md`
 - `reports/analysis_runs/gbdt_v91_closeout_manifest.json`
+- `reports/analysis_runs/gbdt_v91_closeout_manifest.sha256`
 - `reports/artifacts/gbdt_v91_composition_repair/row_diagnostics.parquet`
 
 ---
@@ -97,7 +101,9 @@ def test_candidate_catalog_contains_only_p0_to_p3() -> None:
     assert [candidate.candidate_id for candidate in catalog] == ["P0", "P1", "P2", "P3"]
     assert catalog[1].g2_policy == "incumbent"
     assert catalog[2].g2_lambda == 0.25
-    assert catalog[3].g2_cap_capacity == 0.01
+    assert catalog[3].g2_policy == "cap_lgb_component_delta"
+    assert catalog[3].g2_lgb_delta_cap_capacity == 0.01
+    assert catalog[3].effective_portfolio_delta_cap_capacity == 0.005
 
 
 @pytest.mark.parametrize("forbidden", ["lightgbm", "catboost", "xgboost", ".fit("])
@@ -106,7 +112,13 @@ def test_v91_modules_forbid_training_tokens(forbidden: str) -> None:
         assert forbidden not in path.read_text(encoding="utf-8").lower()
 ```
 
-Also test exact source hashes, C6 partitions exactly `{F3}`, C5 partitions exactly `{F1,F2,F3}`, no test/submission path, all fit budgets zero, status enums exact, and unknown config keys rejected.
+Also test exact source hashes, C6 partitions exactly `{F3}`, C5 partitions exactly `{F1,F2,F3}`, no test/submission path, all fit budgets zero, status enums exact, and unknown config keys rejected. Freeze and test:
+
+- `row_universe.name=rolling_3fold_v3_canonical_oof`, filter-before count 48,265 and exact unique key;
+- `condition_slice_reporting.minimum_rows=30`, `minimum_actual_mass_fraction=0.005`, and `eligible_for_routing=false`;
+- the complete `c5_safe` routing gate;
+- the four `mos_materially_harmful` thresholds with `combination=ANY`;
+- P3's LGB-component and effective portfolio cap fields.
 
 - [ ] **Step 2: Run focused tests and confirm RED**
 
@@ -122,10 +134,17 @@ The catalog stores exact formulas:
 
 ```json
 [
-  {"candidate_id": "P0", "g1": "incumbent", "g2": "incumbent", "g3": "incumbent"},
-  {"candidate_id": "P1", "g1": "external_policy", "g2": "incumbent", "g3": "external_policy"},
-  {"candidate_id": "P2", "g1": "external_policy", "g2": "shrink_0.25", "g3": "external_policy"},
-  {"candidate_id": "P3", "g1": "external_policy", "g2": "cap_0.01_capacity", "g3": "external_policy"}
+  {"candidate_id": "P0", "g1_policy": "incumbent", "g2_policy": "incumbent", "g3_policy": "incumbent"},
+  {"candidate_id": "P1", "g1_policy": "external_policy", "g2_policy": "incumbent", "g3_policy": "external_policy"},
+  {"candidate_id": "P2", "g1_policy": "external_policy", "g2_policy": "shrink_lgb_component", "g2_lambda": 0.25, "g3_policy": "external_policy"},
+  {
+    "candidate_id": "P3",
+    "g1_policy": "external_policy",
+    "g2_policy": "cap_lgb_component_delta",
+    "g2_lgb_delta_cap_capacity": 0.01,
+    "effective_portfolio_delta_cap_capacity": 0.005,
+    "g3_policy": "external_policy"
+  }
 ]
 ```
 
@@ -176,7 +195,14 @@ def test_resolver_rejects_same_filename_with_wrong_content(tmp_path: Path) -> No
         resolve_content_addressed_artifact(PORTFOLIO_IDENTITY, [tmp_path])
 ```
 
-Also test wrong row count, duplicate `(target, fold_id, forecast_kst_dtm)`, missing canonical key, unexpected target/fold, symlink escape, NaN prediction, portfolio row count other than 48,265, contract/lineage hash mismatch and missing artifact. Missing artifacts must return `BLOCKED_MISSING_OR_MISMATCHED_V9_ARTIFACT`; they must not start a fit.
+Also test wrong row count, duplicate `(target, fold_id, forecast_kst_dtm)`, missing canonical key, unexpected target/fold, symlink escape, NaN prediction, portfolio row count other than 48,265, contract/lineage hash mismatch and missing artifact. Add multi-match tests:
+
+- zero match → `BLOCKED_MISSING`;
+- one expected-hash match → use it;
+- multiple expected-hash copies → choose the canonical checkout path and record all copies;
+- conflicting hashes within one logical role's allowed patterns → `BLOCKED_AMBIGUOUS_ARTIFACT`.
+
+Missing or ambiguous artifacts must never start a fit.
 
 - [ ] **Step 2: Run focused tests and confirm RED**
 
@@ -188,7 +214,7 @@ Expected: missing audit module failures.
 
 - [ ] **Step 3: Implement content-addressed resolution and signed audit**
 
-Search only the checkout root and `.worktrees/gbdt-v7-sdd`. A physical path is accepted only after content hash, schema, row-key and partition validation. Record the resolved path for auditability, but never use the path as identity. Verify:
+Search only the checkout root and `.worktrees/gbdt-v7-sdd`, restricted by each logical role's `expected_basename` and `allowed_relative_patterns`. A physical path is accepted only after content hash, schema, row-key and partition validation. Record all matches and the canonical selected path, but never use the path as identity. Verify:
 
 - portfolio rows SHA and count;
 - canonical anchor and prequential row hashes;
@@ -197,6 +223,7 @@ Search only the checkout root and `.worktrees/gbdt-v7-sdd`. A physical path is a
 - C5 prediction coverage on F1/F2/F3 for G1/G2/G3;
 - C6 prediction coverage on F3 for G1/G2/G3 and absence of claimed C6 F1/F2 evidence;
 - finite actual, capacity and prediction fields; positive capacity; official-row derivation parity;
+- all-row count, official/nonofficial row counts and official-key hash;
 - no test or submission artifact is read.
 
 Write a canonical JSON report including every resolved SHA, row count, partition set, key hash and terminal audit state.
@@ -237,9 +264,10 @@ git commit -m "feat: audit frozen V9.1 evidence"
 
 **Interfaces:**
 
-- `ficr_unit_price(actual: ArrayLike, prediction: ArrayLike, capacity: ArrayLike) -> NDArray`.
-- `official_metrics(rows: DataFrame, prediction_col: str) -> Mapping[str, float]`.
+- `canonical_ficr_classes(actual: ArrayLike, prediction: ArrayLike, capacity: ArrayLike) -> NDArray` — thin wrapper over `metrics_gbdt_v5.ficr_class`.
+- `official_metrics(rows: DataFrame, prediction_col: str) -> Mapping[str, float]` — thin adapter over `metrics_gbdt_v5.summarize_official_metrics`.
 - `reconstruct_lgb_slot_portfolio(rows: DataFrame, candidate_lgb_col: str) -> Series`.
+- `assert_reconstruction_parity(reconstructed: DataFrame, expected: DataFrame, expected_prediction_hash: str) -> Mapping[str, Any]`.
 - `build_named_contrasts(rows: DataFrame) -> DataFrame`.
 - `ficr_migration(before: DataFrame, after: DataFrame, contrast: str) -> DataFrame`.
 - `build_condition_slices(rows: DataFrame, history_rows: DataFrame) -> DataFrame`.
@@ -251,9 +279,9 @@ Use tiny hand-computed fixtures for exact settlement classes and portfolio formu
 ```python
 def test_ficr_migration_reconciles_direct_delta() -> None:
     migration = ficr_migration(BEFORE_FIXTURE, AFTER_FIXTURE, "fixture")
-    direct = official_metrics(AFTER_FIXTURE, "prediction")["ficr"] - official_metrics(
-        BEFORE_FIXTURE, "prediction"
-    )["ficr"]
+    direct = official_metrics(AFTER_FIXTURE, "prediction")[
+        "official_ficr"
+    ] - official_metrics(BEFORE_FIXTURE, "prediction")["official_ficr"]
     assert abs(migration["ficr_delta_contribution"].sum() - direct) <= 1e-12
 
 
@@ -263,7 +291,33 @@ def test_incremental_mos_contrast_contains_f3_only() -> None:
     assert set(mos.fold_id) == {"F3"}
 ```
 
-Also test all nine `{4,3,0} × {4,3,0}` migration cells, official threshold equality at 6% and 8%, final clipping, exact LGB weights G1=.20/G2=.50/G3=.05, lambda/cap order, pooled-row metric versus arithmetic fold mean, over/under correction directions, and F2 slice thresholds fitted from F1 only / F3 from F1+F2 only.
+Also test all nine `{4,3,0} × {4,3,0}` migration cells, final clipping, exact LGB weights G1=.20/G2=.50/G3=.05, lambda/cap order, pooled-row metric versus arithmetic fold mean, over/under correction directions, and F2 slice thresholds fitted from F1 only / F3 from F1+F2 only.
+
+Import the canonical metric implementation rather than duplicating it. Add real-row and floating-boundary parity tests:
+
+```python
+def test_v91_ficr_matches_canonical_metric_on_real_rows() -> None:
+    expected_rates = np.abs(REAL_PREDICTION - REAL_ACTUAL) / REAL_CAPACITY
+    assert np.array_equal(
+        canonical_ficr_classes(REAL_ACTUAL, REAL_PREDICTION, REAL_CAPACITY),
+        ficr_class(expected_rates),
+    )
+
+
+@pytest.mark.parametrize(
+    ("rate", "expected"),
+    [
+        (0.06, 4),
+        (np.nextafter(0.06, np.inf), 3),
+        (0.08, 3),
+        (np.nextafter(0.08, np.inf), 0),
+    ],
+)
+def test_ficr_boundaries_match_canonical(rate: float, expected: int) -> None:
+    assert int(ficr_class(np.array([rate]))[0]) == expected
+```
+
+Also verify `actual == 0.10 * capacity` is included in official rows. Reconstruction tests require exact keys, prediction hash, metric parity, clipping-count parity and `max_abs_prediction_delta <= 1e-12` for both P0 and the stored prequential policy.
 
 - [ ] **Step 2: Run focused tests and confirm RED**
 
@@ -273,7 +327,12 @@ Also test all nine `{4,3,0} × {4,3,0}` migration cells, official threshold equa
 
 - [ ] **Step 3: Implement the three non-overlapping attribution contrasts**
 
-Build row-aligned portfolio predictions and compute:
+First reconstruct and validate:
+
+1. P0 against the stored V3 portfolio and expected anchor row hash;
+2. `[F1/F2=C5, F3=C6]` against stored V9 candidate rows and expected prequential row hash.
+
+Both must return `PASS`; otherwise emit `BLOCKED_RECONSTRUCTION_PARITY` and stop. Then build row-aligned portfolio predictions and compute:
 
 1. `C5_MINUS_V3` on F1/F2/F3;
 2. `C6_MINUS_C5` on F3 only;
@@ -288,7 +347,7 @@ The migration output must contain the nine class pairs with row count, actual ge
 - harmful: `4→3`, `4→0`, `3→0`;
 - beneficial: `3→4`, `0→3`, `0→4`.
 
-For G2 2023-12, summarize the above by frozen correction magnitude, predicted CF, hour, wind, direction, disagreement, C6-minus-C5 MOS delta, availability and lead categories. Actual and error class may be outcome columns but cannot define an inference condition. Store row-level diagnostics locally in Parquet; do not stage that Parquet in Git.
+For G2 2023-12, summarize the above by frozen correction magnitude, predicted CF, hour, wind, direction, disagreement, C6-minus-C5 MOS delta, availability and lead categories. Actual and error class may be outcome columns but cannot define an inference condition. Require at least 30 rows and 0.5% of parent official actual mass; otherwise label the slice `DESCRIPTIVE_LOW_SUPPORT`. Condition slices are never eligible for routing. Store row-level diagnostics locally in Parquet; do not stage that Parquet in Git.
 
 - [ ] **Step 5: Run analysis and verify reconciliation**
 
@@ -302,7 +361,7 @@ For G2 2023-12, summarize the above by frozen correction magnitude, predicted CF
 .venv/bin/pytest tests/test_analyze_gbdt_v91.py -q
 ```
 
-Inspect that `C6_MINUS_C5` contains no F1/F2 row and every migration group reconciles within `1e-12`.
+Inspect that both reconstruction parity gates PASS, `C6_MINUS_C5` contains no F1/F2 row, and every migration group reconciles within `1e-12`.
 
 - [ ] **Step 6: Commit bounded analysis code and summaries**
 
@@ -353,7 +412,7 @@ def test_p2_and_p3_modify_g2_lgb_delta_before_slot_weight_and_clip() -> None:
     assert_series_equal(p3, HAND_COMPUTED_P3)
 ```
 
-Also assert P1 leaves every G2 prediction exactly equal to P0, P2 applies exactly 25%, P3 clips the LGB delta at exactly 1% capacity, G1/G3 use the full external policy, all predictions remain within capacity, and no fifth candidate can enter the evaluation.
+Also assert P1 leaves every G2 prediction exactly equal to P0, P2 applies exactly 25%, and P3 clips the G2 LGB-component delta at exactly 1% capacity before the 0.50 slot weight. Verify P3's effective portfolio delta is bounded by 0.5% capacity, G1/G3 use the full external policy, all predictions remain within capacity, and no fifth candidate can enter the evaluation.
 
 - [ ] **Step 2: Run focused tests and confirm RED**
 
@@ -363,27 +422,37 @@ Also assert P1 leaves every G2 prediction exactly equal to P0, P2 applies exactl
 
 - [ ] **Step 3: Implement deterministic P0-P3 composition**
 
-Apply each policy to the identical 48,265 canonical rows. Write metrics for F1, F2, F3, pooled F2+F3, target, year-month and hard cohort. Recalculate the official metric from pooled rows. Include prediction volume, clipping count, maximum correction and G2 2023-12 migration summaries.
+Apply each policy to the identical 48,265 canonical rows. Write metrics for F1, F2, F3, pooled F2+F3, target, year-month and hard cohort. Every result row must include `candidate_id`, `fold_id`, `target`, `external_lgb_source`, and `policy_lineage`; `external_lgb_source` is C5 on F1/F2 and C6 on F3. Recalculate the official metric from pooled rows. Include prediction volume, clipping count, maximum correction and G2 2023-12 migration summaries.
 
 The exploratory screen uses the already frozen thresholds and may emit only:
 
 - `EXPLORATORY_REPAIR_SURVIVOR`;
 - `EXPLORATORY_REPAIR_REJECTED`;
-- `BLOCKED_INTEGRITY`.
+- `BLOCKED_INTEGRITY`;
+- `BLOCKED_RECONSTRUCTION_PARITY`.
 
 It must not emit `PROMOTED`, create a test prediction or create `_submit.csv`.
 
 - [ ] **Step 4: Implement deterministic V9.2 routing**
 
-Use the following order without looking outside the frozen outputs:
+Use the frozen `routing_gate` without looking outside the fixed outputs. `C5_SAFE` requires F2 Total ≥0, F3 Total ≥0, pooled F2+F3 Total ≥+0.0003, pooled FiCR ≥0, worst target ≥-0.0005, and worst hard cohort ≥-0.0010. `MOS_MATERIALLY_HARMFUL` uses `ANY` across F3 Total ≤-0.0003, F3 FiCR ≤-0.0006, G2 2023-12 Total ≤-0.0005, and G2 2023-12 FiCR ≤-0.0010.
 
-1. If C5 is safe and C6-minus-C5 is materially harmful, select `TRANSFER_C5_WITHOUT_MOS`.
-2. Otherwise, if P2 survives and ranks above P3, select `TRANSFER_C6_WITH_G2_SHRINK`.
-3. Otherwise, if P3 survives, select `TRANSFER_C6_WITH_G2_CAP`.
-4. Otherwise, if P1 survives, select `TRANSFER_C6_TARGET_SCOPED_G1_G3`.
-5. Else select `DO_NOT_TRANSFER_CURRENT_PACKAGE`.
+Implement the exact hierarchy:
 
-When P2 and P3 both survive, rank by pooled F2+F3 Total, FiCR, smaller maximum correction, then candidate ID. Store the rejected candidates and every failed guard.
+```python
+if c5_safe and mos_materially_harmful:
+    recommendation = "TRANSFER_C5_WITHOUT_MOS"
+elif p2.survives and (not p3.survives or rank([p2, p3]).winner == "P2"):
+    recommendation = "TRANSFER_C6_WITH_G2_SHRINK"
+elif p3.survives:
+    recommendation = "TRANSFER_C6_WITH_G2_CAP"
+elif p1.survives:
+    recommendation = "TRANSFER_C6_TARGET_SCOPED_G1_G3"
+else:
+    recommendation = "DO_NOT_TRANSFER_CURRENT_PACKAGE"
+```
+
+When P2 and P3 both survive, rank by pooled F2+F3 Total, FiCR, smaller maximum correction, then candidate ID. P2/P3 intentionally take priority over P1 because routing seeks a safe V9.2 package that preserves some G2 external signal; P1 is the fallback if both G2-preserving repairs fail. Test the `P2 pass/P3 fail`, `P2 fail/P3 pass`, both-pass and P1-only branches. Store rejected candidates and every failed guard.
 
 - [ ] **Step 5: Run composition and inspect exact candidate count**
 
@@ -398,7 +467,7 @@ When P2 and P3 both survive, rank by pooled F2+F3 Total, FiCR, smaller maximum c
 .venv/bin/pytest tests/test_compose_gbdt_v91.py -q
 ```
 
-Expected: four candidate IDs exactly; no model fit; no test prediction; no submission file.
+Expected: four candidate IDs exactly; source lineage is explicit on every row; no model fit; no test prediction; no submission file. Report labels must use `prequential external policy`; `C6 all-fold result` and `C6 F2 result` are forbidden.
 
 - [ ] **Step 6: Commit composition evidence**
 
@@ -424,6 +493,7 @@ git commit -m "feat: evaluate V9.1 fixed composition repairs"
 - Modify: `docs/dashboard_usage.md`
 - Generate: `reports/analysis_runs/gbdt_v91_closeout.md`
 - Generate: `reports/analysis_runs/gbdt_v91_closeout_manifest.json`
+- Generate: `reports/analysis_runs/gbdt_v91_closeout_manifest.sha256`
 
 **Interfaces:**
 
@@ -441,6 +511,7 @@ Test:
 - provenance is always `HOLD_KMA_PROVENANCE` until a separate provenance approval artifact exists;
 - lifecycle is `ANALYSIS_COMPLETE_EXPLORATORY_ONLY` and never promotion-ready;
 - every CSV/JSON/MD cited by the report exists and matches its manifest SHA;
+- the manifest excludes its own hash and the `.sha256` sidecar equals the computed manifest-file hash;
 - dashboard source is the physical Markdown/CSV evidence, not hard-coded result prose;
 - charts expose named C5/V3, C6/C5 F3, P0-P3, FiCR migration and G2 correction-magnitude series;
 - V9.1 loader does not require or expose a submission path;
@@ -464,7 +535,7 @@ The report must lead with:
 6. the V9.2 transfer recommendation;
 7. the exploratory-only and KMA-provenance limitations.
 
-The manifest contains input/output SHA256, row/key hashes, candidate catalog hash, config hash, fit counters and the three status axes. Raw row diagnostics remain local and are referenced by hash without being added to Git.
+The manifest contains input/output SHA256, row/key hashes, candidate catalog hash, config hash, fit counters and the three status axes. It must not contain its own SHA. Write the manifest file's hash to `gbdt_v91_closeout_manifest.sha256`; the Markdown report cites the manifest path and run ID, not that hash. Raw row diagnostics remain local and are referenced by hash without being added to Git.
 
 - [ ] **Step 4: Add source-backed dashboard views**
 
@@ -490,7 +561,8 @@ No numeric result should be embedded only in HTML source. If an artifact is abse
   --decision reports/analysis_runs/gbdt_v91_decision.json \
   --report reports/gbdt_v91_composition_repair_report_ko.md \
   --closeout reports/analysis_runs/gbdt_v91_closeout.md \
-  --manifest reports/analysis_runs/gbdt_v91_closeout_manifest.json
+  --manifest reports/analysis_runs/gbdt_v91_closeout_manifest.json \
+  --manifest-sha256 reports/analysis_runs/gbdt_v91_closeout_manifest.sha256
 .venv/bin/pytest tests/test_closeout_gbdt_v91.py tests/test_gbdt_v9_dashboard_scope.py -q
 ```
 
@@ -518,7 +590,8 @@ git add closeout_gbdt_v91.py tests/test_closeout_gbdt_v91.py \
   report_results.py tests/test_gbdt_v9_dashboard_scope.py README.md docs/dashboard_usage.md \
   reports/gbdt_v91_composition_repair_report_ko.md \
   reports/analysis_runs/gbdt_v91_closeout.md \
-  reports/analysis_runs/gbdt_v91_closeout_manifest.json
+  reports/analysis_runs/gbdt_v91_closeout_manifest.json \
+  reports/analysis_runs/gbdt_v91_closeout_manifest.sha256
 git commit -m "docs: publish V9.1 composition repair evidence"
 ```
 
