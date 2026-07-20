@@ -66,6 +66,7 @@ def test_markdown_is_physical_source_and_contains_key_caveats(tmp_path: Path) ->
     assert "## Inference-safe G2 condition diagnostics" in text
     assert "## G1 fold-safe MOS audit" in text
     assert "kpx_group_1:F1" in text
+    assert text.index("| P3 |") < text.index("## G1 fold-safe MOS audit")
 
 
 def test_closeout_exposes_g1_mos_fold_audit_without_changing_selection() -> None:

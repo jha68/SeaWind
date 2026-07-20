@@ -308,6 +308,14 @@ def render_v91_markdown(
             "|---|---:|---:|---:|---:|",
         ]
     )
+    for candidate in ("P0", "P1", "P2", "P3"):
+        row = composition[candidate]
+        lines.append(
+            f"| {candidate} | {_fmt(row['all']['official_score_delta'])} | "
+            f"{_fmt(row['pooled_f2_f3']['official_score_delta'])} | "
+            f"{_fmt(row['pooled_f2_f3']['official_ficr_delta'])} | "
+            f"{_fmt(row['g2_2023_12']['official_score_delta'])} |"
+        )
     g1_mos = closeout["g1_mos_fold_audit"]
     if g1_mos["fold_metrics"]:
         lines.extend(
@@ -336,14 +344,6 @@ def render_v91_markdown(
                 f"({', '.join(g1_mos['positive_folds']) or 'none'})",
                 "- Selection eligible: `false`; 기존 P0–P3 선택과 P1 결론은 변경하지 않음",
             ]
-        )
-    for candidate in ("P0", "P1", "P2", "P3"):
-        row = composition[candidate]
-        lines.append(
-            f"| {candidate} | {_fmt(row['all']['official_score_delta'])} | "
-            f"{_fmt(row['pooled_f2_f3']['official_score_delta'])} | "
-            f"{_fmt(row['pooled_f2_f3']['official_ficr_delta'])} | "
-            f"{_fmt(row['g2_2023_12']['official_score_delta'])} |"
         )
     migration = closeout["g2_2023_12_migration"]
     sensitivity = closeout["s1_sensitivity"]
