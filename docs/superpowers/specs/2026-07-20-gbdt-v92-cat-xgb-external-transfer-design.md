@@ -1,102 +1,156 @@
-# GBDT V9.2 CatBoost·XGBoost External Fusion Transfer Design
+# GBDT V9.2 G1 CatBoost·XGBoost External/MOS Transfer Design
 
 작성일: 2026-07-20
 
-상태: 사용자 방향 승인 완료, 구현 전
+상태: 사용자 수정 방향 승인 완료, 구현 전
 
-주 대상: `kpx_group_1`, `kpx_group_2`, `kpx_group_3`
+Primary target: `kpx_group_1`
 
 기준선:
 
 - Full portfolio: `gbdt_weighted_ensemble_v3`
-- CatBoost component: `cat_group3_target_composed_v3`
-- XGBoost component: `xgb_group3_target_composed_v3`
-- External package parent: V9 C6 `v9_lgb_full_mos`
+- CatBoost G1 component: `cat_g1_hardened_genw_a225_v3`
+- XGBoost G1 component: `xgb_spatial_abs_genw_a225_v3`
+- External interaction package: V9 C5 `v9_lgb_full_interaction`
+- External interaction + MOS package: V9 C6 `v9_lgb_full_mos`
 - OOF schema: `rolling_3fold_v3_frozen`
 
 ## 1. 결정과 목표
 
-V9.2는 V9에서 LightGBM에만 적용한 cutoff-safe multi-NWP feature package가 CatBoost와 XGBoost에서도 독립적인 예측 개선 또는 앙상블 diversity를 만드는지 검증한다. 모델 family별 기존 hyperparameter, native feature backbone, objective, sample-weight policy를 고정하고 외부 feature package만 추가한다.
+V9.2는 G1에서 LightGBM에 효과가 확인된 cutoff-safe multi-NWP interaction과 MOS 패키지가 CatBoost와 XGBoost에도 이전되는지 검증한다. 모델 family별 기존 G1 hyperparameter, native feature backbone, objective, sample-weight policy와 portfolio weight는 고정한다.
 
-핵심 인과 대비는 다음과 같다.
+최근 G1 MOS audit의 portfolio 증분은 다음과 같다.
+
+| Fold | C6-like − C5 Total | 1-nMAE | FiCR |
+|---|---:|---:|---:|
+| F1 | +0.002366 | -0.000049 | +0.004781 |
+| F2 | +0.000115 | -0.000262 | +0.000492 |
+| F3 | +0.007801 | +0.000794 | +0.014809 |
+
+MOS 증분은 3/3 fold에서 Total과 FiCR이 양수였지만, C5 interaction까지 포함한 C6-like package의 V3 대비 F1 Total은 `-0.000790`이었다. 따라서 V9.2는 MOS 증분과 full-package deployment 효과를 분리한다.
 
 ```text
-CatBoost external effect = CatBoost(full native + V9 external package)
-                         - CatBoost(native replay)
-
-XGBoost external effect  = XGBoost(full native + V9 external package)
-                         - XGBoost(native replay)
+Interaction effect = C5 family model - native replay
+MOS effect         = C6 family model - C5 family model
+Full package       = C6 family model - native replay
 ```
 
-최종 성공 기준은 standalone 점수만이 아니다. 기존 V3 portfolio에서 해당 family slot의 일부 또는 전부를 external candidate로 교체했을 때 forward-held-out official score와 FiCR이 개선되고, V9에서 실패한 `g2_2023_12` guard를 포함한 모든 안정성 조건을 통과해야 한다.
+최종 성공 기준은 standalone 개선이 아니라 G1의 CatBoost 또는 XGBoost slot을 제한적으로 교체했을 때 forward-held-out 전체 official score와 FiCR이 개선되는 것이다.
 
-## 2. 검토한 접근과 선택
+## 2. 범위와 제외 범위
 
-### A. 모든 family를 full ensemble로 재튜닝
+### 2.1 Primary scope
 
-외부 feature와 hyperparameter, weighting, family weight를 함께 최적화한다. 잠재 최고점은 높지만 무엇이 개선을 만들었는지 분리할 수 없고 V9의 실행 예산 실패를 반복할 위험이 크므로 제외한다.
+- Target: G1 only
+- Family: CatBoost, XGBoost
+- Package: native, C5 interaction, C6 interaction+MOS
+- Slot intervention: 한 family만 변경
+- Lambda: `{0.25, 0.50, 1.00}`
 
-### B. C5와 C6를 family별로 다시 분해
+### 2.2 V9.2에서 제외
 
-Cat/XGB 각각에서 KMA, GEFS, ECMWF, interaction, MOS를 원자적으로 재탐색한다. 정보량은 많지만 최소 10개 이상의 forecast run이 필요하고 같은 OOF에서 feature selection bias가 커지므로 제외한다.
+- G2 external transfer: C5 F2와 `g2_2023_12` FiCR 악화 때문에 별도 lineage로 분리
+- G3 C6 transfer: G3 MOS F3 증분이 Total `-0.000613`, FiCR `-0.001265`이므로 제외
+- G3 C5 transfer: 유망하지만 G1 family transfer와 동시에 선택하지 않고 후속 버전으로 분리
+- Cat+XGB 동시 교체
+- Hyperparameter, alpha, objective, backbone 또는 family weight 탐색
+- Learned gate, conditional mixture, residual target
+- KMA provenance 승인 전 submission 생성
 
-### C. 고정된 C6 package를 두 family에 이전 — 선택
+G2와 G3 prediction은 V3와 byte-for-byte 동일하게 유지한다.
 
-V9에서 portfolio evidence가 가장 강했던 C6 package를 한 덩어리로 이전한다. Native replay 2개와 external candidate 2개만 학습하고 slot intervention은 prediction arithmetic으로 평가한다. 이번 목표인 family transfer 여부를 가장 적은 자유도로 확인할 수 있어 이 안을 선택한다.
+## 3. 고정된 G1 native contract
 
-Cat+XGB external 동시 교체는 V9.2 승격 후보가 아니다. 두 family가 각각 양수이면 `V9.3_COMBINED_TRANSFER_CANDIDATE`로 기록하고 별도 nested confirmation에서 다룬다.
+| Family | Native source run | Feature backbone | Objective | Weight policy | Portfolio weight |
+|---|---|---|---|---|---:|
+| CatBoost | `cat_g1_hardened_genw_a225_v3` | `spatial_full_hardened` | `MAE` | generation `alpha=2.25` | 0.70 |
+| XGBoost | `xgb_spatial_abs_genw_a225_v3` | `spatial_full` | `reg:absoluteerror` | generation `alpha=2.25` | 0.10 |
 
-## 3. 고정된 family native contract
+Tree 수, learning rate, depth/leaves, regularization, early stopping, validation weight, random seed, clipping, feature dtype와 order는 signed incumbent artifact/config에서 읽는다. Run ID가 family와 package를 결정하며 임의 override를 허용하지 않는다.
 
-V9.2는 target별 현재 incumbent를 그대로 재현한다.
+코드·config를 읽는 `checkout_root`와 대용량 OOF/model을 읽는 `data_root`를 분리한다. 기본 `data_root`는 `/config/workspace/SeaWind`이며, worktree에서 실행해도 signed artifact는 logical role, expected basename과 SHA-256으로 해석한다. 동일 hash 복사본이 여러 개면 canonical `data_root`를 우선하고 모든 위치를 audit에 남긴다. 같은 logical role에 서로 다른 hash가 발견되거나 expected hash가 없으면 학습 전에 차단한다.
 
-| Family | Target | Native source run | Feature backbone | Objective | Weight |
-|---|---|---|---|---|---|
-| CatBoost | G1 | `cat_g1_hardened_genw_a225_v3` | `spatial_full_hardened` | `MAE` | generation `alpha=2.25` |
-| CatBoost | G2 | `cat_spatial_mae_genw_a225_v3` | `spatial_full` | `MAE` | generation `alpha=2.25` |
-| CatBoost | G3 | `cat_g3_genw_a275_v3` | `spatial_full` | `MAE` | generation `alpha=2.75` |
-| XGBoost | G1 | `xgb_spatial_abs_genw_a225_v3` | `spatial_full` | `reg:absoluteerror` | generation `alpha=2.25` |
-| XGBoost | G2 | `xgb_spatial_abs_genw_a225_v3` | `spatial_full` | `reg:absoluteerror` | generation `alpha=2.25` |
-| XGBoost | G3 | `xgb_g3_genw_a275_v3` | `spatial_full` | `reg:absoluteerror` | generation `alpha=2.75` |
+## 4. 이전할 feature package
 
-Tree 수, learning rate, depth/leaves, regularization, early stopping, validation weight, random seed, clipping과 feature order는 각 incumbent artifact/config에서 읽는다. V9.2는 alpha fine sweep, objective 변경, official-only row filtering, family removal 또는 ensemble weight 재최적화를 허용하지 않는다.
+Family native columns 뒤에 V9 external segment만 붙인다. LightGBM native segment는 CatBoost/XGBoost에 강제하지 않는다.
 
-## 4. 이전할 외부 feature package
+| Package | KMA | GEFS | Interaction | MOS | Added total |
+|---|---:|---:|---:|---:|---:|
+| Native | 0 | 0 | 0 | 0 | 0 |
+| C5 | 67 | 48 | 27 | 0 | 142 |
+| C6 | 67 | 48 | 27 | 6 | 148 |
 
-Native segment는 family별 incumbent backbone을 사용한다. LightGBM의 native segment를 CatBoost/XGBoost에 강제하지 않는다. 다음 V9 external segment만 뒤에 붙인다.
-
-| Target | KMA | GEFS | ECMWF | Interaction | MOS | Added total |
-|---|---:|---:|---:|---:|---:|---:|
-| G1 | 67 | 48 | 0 | 27 | 6 | 148 |
-| G2 | 67 | 48 | 0 | 27 | 6 | 148 |
-| G3 | 67 | 48 | 36 | 30 | 6 | 187 |
-
-Source scope, values, dtype와 order는 다음 V9 contract에 고정한다.
+G1에는 ECMWF를 추가하지 않는다. Source scope, dtype와 order는 다음 V9 contract를 기준으로 고정한다.
 
 - source allowlist hash: `75764f15ec3ddb83a8626560c1ea30d1107777b200ddec5879e7f6f4a9f83381`
 - final schema hash: `0b3dee660dd2b321db829dc274e516252ad1e2d6bcb32c1cd08217eb6323a548`
 - MOS contract hash: `945a59206cbf110ea44d43e2366c61a3b073e0b2f45f71ec899855f7e86cc6a6`
 
-MOS 여섯 열은 V9에서 생성한 inner/prequential OOF 값을 재사용한다. V9.2를 위해 SCADA MOS를 다시 fit하지 않는다. Validation row의 MOS 값이 해당 row의 SCADA label 또는 이후 history를 사용하지 않았다는 signature가 일치하지 않으면 external branch 전체를 닫는다.
+## 5. MOS feature-store와 chronology
 
-## 5. Candidate catalog
+MOS 여섯 열은 세 그룹의 fold-safe SCADA 풍속 예측값과 missing flag다. CatBoost와 XGBoost가 동일한 MOS feature-store를 공유하며 family별로 다시 만들지 않는다.
 
-점(`.`)은 run ID에 사용하지 않고 V9.2를 `v92`로 표기한다.
+| G1 consumer fold | G1 MOS | G2 MOS | G3 MOS |
+|---|---|---|---|
+| G12-F1 | G12-F1 history | G12-F1 history | unavailable: prediction NaN, missing=1 |
+| G12-F2 | G12-F2 history | G12-F2 history | G3-F1 history |
+| G12-F3 | signed V9 C6 F3 lineage | signed V9 C6 F3 lineage | signed V9 C6 F3 lineage |
 
-| ID | Run ID | Family | Added features | 실행 조건 |
+Phase 0은 다음 두 경로 중 하나만 선택한다.
+
+```text
+CACHE_REUSE:
+    V9.1 G1 MOS audit ledger와 prediction/schema hash exact match
+    신규 MOS fit = 0
+
+REBUILD:
+    동일 source map과 contract로 MOS auxiliary 20 fits 실행
+    생성된 feature-store hash를 동결
+```
+
+두 경로의 G1 MOS feature values와 missing flags는 동일 hash를 가져야 한다. Cache가 없는데 fit 0을 주장하거나, F1 G3를 이후 history로 채우거나, family마다 다른 MOS values를 사용하면 integrity failure다.
+
+Promotion 이후 test inference를 열 때는 세 source target별 full-history MOS 모델 3개를 별도 budget으로 fit한다. OOF MOS와 final MOS는 artifact role을 구분하고 test MOS는 train 전체까지만 사용한다.
+
+## 6. Candidate catalog
+
+점(`.`)은 run ID에 사용하지 않고 `v92`로 표기한다.
+
+| ID | Run ID | Family | Package | 실행 조건 |
 |---|---|---|---|---|
-| R-CAT | `v92_cat_native_replay` | CatBoost | none | always |
-| R-XGB | `v92_xgb_native_replay` | XGBoost | none | always |
-| E-CAT | `v92_cat_full_fusion` | CatBoost | V9 C6 external package | Cat replay PASS |
-| E-XGB | `v92_xgb_full_fusion` | XGBoost | V9 C6 external package | XGB replay PASS |
-| S-CAT | `v92_cat_full_fusion_seed137` | CatBoost | same as E-CAT | selected F3 policy only |
-| S-XGB | `v92_xgb_full_fusion_seed137` | XGBoost | same as E-XGB | selected F3 policy only |
+| R-CAT | `v92_cat_g1_native_replay` | CatBoost | Native | always |
+| R-XGB | `v92_xgb_g1_native_replay` | XGBoost | Native | always |
+| C5-CAT | `v92_cat_g1_c5_interaction` | CatBoost | C5 | Cat replay PASS |
+| C6-CAT | `v92_cat_g1_c6_full_mos` | CatBoost | C6 | Cat replay PASS |
+| C5-XGB | `v92_xgb_g1_c5_interaction` | XGBoost | C5 | XGB replay PASS |
+| C6-XGB | `v92_xgb_g1_c6_full_mos` | XGBoost | C6 | XGB replay PASS |
 
-S-CAT와 S-XGB 중 최대 하나만 실행할 수 있다. 둘 다 실행되면 budget integrity failure다.
+Seed-137 catalog에는 다음 네 개의 conditional ID를 등록하지만 frozen F3 policy와 같은 ID 하나만 실행한다.
 
-## 6. Replay gate
+- `v92_cat_g1_c5_interaction_seed137`
+- `v92_cat_g1_c6_full_mos_seed137`
+- `v92_xgb_g1_c5_interaction_seed137`
+- `v92_xgb_g1_c6_full_mos_seed137`
 
-각 family replay는 signed incumbent component와 동일 OOF key에서 비교한다.
+전체 실행에서 seed-137 run이 둘 이상이면 budget integrity failure다.
+
+## 7. Replay gate와 causal delta
+
+Replay는 다음 두 상태를 구분한다.
+
+### 7.1 Exact replay
+
+```text
+OOF key exact
+feature schema hash exact
+training-row fingerprint exact
+max absolute prediction delta / capacity <= 1e-9
+official score absolute delta <= 1e-12
+prediction volume absolute ratio delta <= 1e-12
+clipping count exact
+```
+
+### 7.2 Compatibility replay
 
 ```text
 prediction correlation >= 0.999
@@ -105,168 +159,165 @@ mean absolute prediction delta / capacity <= 0.001
 P99 absolute prediction delta / capacity <= 0.005
 max absolute prediction delta / capacity <= 0.020
 abs(prediction volume ratio - 1) <= 0.005
-feature schema hash and training-row fingerprint exact match
+feature schema hash and training-row fingerprint exact
 ```
 
-Replay가 실패한 family는 external attribution과 portfolio replacement에서 제외한다. 다른 family는 독립적으로 계속할 수 있다. 두 replay가 모두 실패하면 `CLOSED_NATIVE_REPLAY_FAILED`로 종료한다.
-
-## 7. Forward chronology
-
-### 7.1 F1 discovery
-
-Replay를 통과한 두 external candidate를 F1에서 학습한다. Family별 standalone delta와 세 slot intervention을 계산한다.
+Compatibility replay에서는 causal delta와 deployment delta를 모두 평가하고 같은 방향일 때만 진행한다.
 
 ```text
-lambda_grid = {0.25, 0.50, 1.00}
+P_causal
+  = P_v3 + lambda * w_family(G1) * (P_package - P_native_replay)
+
+P_deployment
+  = P_v3 + lambda * w_family(G1) * (P_package - P_signed_incumbent)
 ```
 
-F1에서 family별 F2 lambda를 하나 선택한다. Primary는 portfolio official score, tie-break는 FiCR, smaller prediction movement, smaller lambda 순서다. F1 portfolio delta가 음수거나 replay/volume/target guard를 통과하지 못한 family는 F2에 접근할 수 없다.
+G2/G3는 두 식 모두 V3 prediction을 그대로 사용한다. Exact replay이면 두 식은 numerical tolerance 안에서 같아야 한다. Compatibility replay에서 Total 또는 FiCR 부호가 다르면 해당 family를 닫는다.
 
-### 7.2 F2 first validation
+## 8. Forward chronology
 
-F1에서 열린 family만 F2 external model을 학습한다. 각 family는 F1에서 동결한 lambda 하나로만 F2 portfolio를 평가한다. F2 결과를 본 뒤 lambda를 바꾸지 않는다.
+### 8.1 F1 discovery
 
-### 7.3 F3 policy freeze
+Replay를 통과한 family의 C5와 C6를 모두 F1에서 학습한다. 각 family에 대해 C5, C6, C6−C5를 동일 lambda grid에서 평가한다.
 
-Pooled F1+F2 canonical rows에서 F3에 보낼 family와 lambda를 정확히 하나 선택한다. F1에서 동결한 F2 정책과 별도로 F3 정책을 선택할 수 있지만, F3 결과를 보기 전에 `gbdt_v92_family_selection.json`에 hash로 고정한다.
+Family별 F2 shared lambda는 각 lambda에서 `max(C5, C6)` portfolio Total을 primary로 선택한다. Tie-break는 해당 best package의 FiCR, C6−C5 FiCR, smaller movement, smaller lambda 순서다. 이때 family와 lambda만 동결하고 C5/C6 package는 아직 선택하지 않는다. F2에서는 C5와 C6 모두 같은 lambda를 사용한다.
 
-F3에서는 선택된 family만 학습하고 정책의 accept/reject만 수행한다. 다른 family의 F3 prediction과 metric은 생성하지 않는다. F3 결과로 family, lambda, feature, seed 또는 guard를 변경하지 않는다.
+### 8.2 F2 first validation
 
-F2와 F3의 stage-specific 정책을 실제 배포 당시 알 수 있었던 history로 선택한 prequential evidence로 연결하며, fold score 산술 평균 대신 row를 합쳐 공식 지표를 다시 계산한다.
+F1 opening gate를 통과한 family의 C5와 C6를 F2에서 학습한다. F1에서 동결한 shared lambda로만 selection metric을 계산한다. 다른 lambda는 descriptive artifact에도 생성하지 않는다.
 
-## 8. Portfolio intervention contract
+### 8.3 F3 policy freeze
 
-Standalone attribution은 external candidate와 동일 family replay를 비교한다. 실제 portfolio 적용은 signed incumbent component를 교체한다.
+Pooled F1+F2 canonical rows에서 `family + package + lambda` 하나를 선택해 `gbdt_v92_family_selection.json`에 hash로 고정한다. F3에서는 해당 policy 하나만 학습하고 accept/reject한다.
 
-```text
-P_candidate(g, family, lambda)
-  = P_v3(g)
-  + lambda * w_family(g) * (P_external_family(g) - P_incumbent_family(g))
-```
+F3 결과로 family, C5/C6, lambda, feature, seed 또는 guard를 변경하지 않는다. 두 번째 후보는 `EXPLORATORY_NEXT_LINEAGE`로만 기록하며 동일 F3에서 비교하지 않는다.
 
-Frozen family weights:
+Prequential F2+F3는 F3에 선택된 동일 family를 사용한다. F2 row에는 그 family의 F1-frozen shared lambda, F3 row에는 F1+F2-frozen lambda를 적용한다. Final/test refit은 F1+F2에서 동결한 F3 package와 lambda를 사용한다.
 
-| Target | CatBoost | XGBoost | LightGBM |
-|---|---:|---:|---:|
-| G1 | 0.70 | 0.10 | 0.20 |
-| G2 | 0.25 | 0.25 | 0.50 |
-| G3 | 0.60 | 0.35 | 0.05 |
+## 9. Metrics
 
-모든 weight는 유지하고 renormalization은 금지한다. G2 LightGBM slot은 byte-for-byte 보존한다. Cat과 XGB를 같은 V9.2 prediction에서 동시에 교체하지 않는다.
+공식 row는 `actual >= 0.10 * capacity`다. 모든 비교는 matched canonical key에서 다음을 기록한다.
 
-## 9. Metrics and diagnostic evidence
+- Standalone C5−replay, C6−C5, C6−replay
+- Causal portfolio와 deployment portfolio의 Total, `1-nMAE`, FiCR
+- F1/F2/F3 및 pooled F1+F2, prequential F2+F3
+- G1 target delta와 전체 portfolio delta
+- G2/G3 prediction byte parity
+- Actual-weighted FiCR migration matrix
+- 6%·8% boundary over/underprediction migration
+- Prediction volume, clipping, correction magnitude
+- Native/external residual correlation과 기존 LGB와의 residual correlation 변화
+- High-wind, source-disagreement top 10%, external-missing slice
+- G1 hard cohorts: `g1_2023_12`, `g1_2024_01`
 
-공식 row는 `actual >= 0.10 * capacity`다. 모든 비교는 matched key에서 다음을 기록한다.
-
-- Total, `1-nMAE`, FiCR delta
-- F1/F2/F3와 prequential F2+F3 pooled delta
-- target별 delta와 prediction volume
-- actual-weighted FiCR class migration matrix
-- 6%·8% boundary의 over/underprediction 방향별 migration
-- external-minus-native prediction delta distribution
-- native/external residual correlation
-- external family와 기존 LGB/other family 간 residual correlation 변화
-- high-wind, source-disagreement top 10%, external-missing slice
-- V5/V9 hard cohorts: `g1_2023_12`, `g1_2024_01`, `g2_2023_12`, `g2_2024_01`, `g3_2023_11`, `g3_2024_01`
-
-`g2_2023_12`는 별도 named guard다. 평균 nMAE가 좋아져도 FiCR migration이 악화되면 통과하지 못한다.
+Condition slice는 descriptive이고 selection에 사용하지 않는다.
 
 ## 10. Frozen gates
 
 ### 10.1 F1 family opening
 
+Replay PASS 후 다음을 모두 만족해야 한다.
+
 ```text
-standalone official total delta >= -0.0010
-best fixed-slot official total delta >= 0
-fixed-slot FiCR delta >= -0.0006
-all target fixed-slot score deltas >= -0.0010
+max(C5, C6) fixed-slot Total >= -0.0010
+max(C5, C6) fixed-slot FiCR >= -0.0020
 abs(prediction volume ratio - 1) <= 0.05
+G2/G3 prediction parity exact
 ```
+
+그리고 다음 중 하나를 만족해야 한다.
+
+```text
+best package Total >= 0
+OR
+C6-minus-C5 Total > 0 AND C6-minus-C5 FiCR > 0
+```
+
+이 규칙은 G1 LightGBM에서 MOS가 C5 손실을 완화했지만 F1 full package는 소폭 음수였던 사례를 사전에 허용한다.
 
 ### 10.2 F1+F2 selection for F3
 
 ```text
-F2 fixed-policy total delta >= 0
-F2 fixed-policy FiCR delta >= -0.0006
-pooled F1+F2 total delta >= +0.0003
-pooled F1+F2 1-nMAE delta >= -0.0003
-worst target delta >= -0.0005
-worst hard-cohort delta >= -0.0010
-g2_2023_12 total delta >= -0.0005
-g2_2023_12 FiCR delta >= -0.0010
+F2 selected-package Total >= 0
+F2 selected-package FiCR >= -0.0006
+pooled F1+F2 Total >= +0.0003
+pooled F1+F2 1-nMAE >= -0.0003
+G1 pooled target delta >= +0.0003
+worst G1 hard-cohort delta >= -0.0010
+abs(prediction volume ratio - 1) <= 0.05
+Compatibility replay이면 causal/deployment Total 및 FiCR 부호 일치
 ```
 
 ### 10.3 Final promotion
 
 ```text
-F2 prequential total delta >= 0
-F3 frozen-policy total delta >= 0
-F3 frozen-policy FiCR delta >= 0
-prequential F2+F3 pooled total delta >= +0.0003
-prequential pooled FiCR delta >= 0
-prequential pooled 1-nMAE delta >= -0.0003
-worst target delta >= -0.0005
-worst hard-cohort delta >= -0.0010
-g2_2023_12 total delta >= -0.0005
-g2_2023_12 FiCR delta >= -0.0010
+F2 prequential Total >= 0
+F3 frozen-policy Total >= 0
+F3 frozen-policy FiCR >= 0
+prequential F2+F3 pooled Total >= +0.0003
+prequential pooled FiCR >= 0
+prequential pooled 1-nMAE >= -0.0003
+G1 target delta >= +0.0003
+worst G1 hard-cohort delta >= -0.0010
 abs(prediction volume ratio - 1) <= 0.05
+G2/G3 prediction parity exact
 ```
 
-The paired day-block bootstrap uses F2+F3 prequential daily score deltas. The 95% lower bound must be greater than `-0.0002`; this is a stability guard, not a claim of statistical significance.
+Paired day-block bootstrap은 seed `92042`, `2,000` samples로 실행한다. 날짜를 복원추출한 각 sample에서 official `1-nMAE`, actual-weighted FiCR와 Total을 원시 row로 다시 계산하며, 일별 score delta의 산술 평균은 금지한다. Prequential F2+F3 Total delta의 95% lower bound는 `-0.0002`보다 커야 하며 이는 안정성 guard이지 통계적 유의성 주장으로 사용하지 않는다.
 
 ## 11. Seed confirmation
 
-Final promotion gate를 통과한 family만 seed 137로 F2/F3를 재학습한다. Feature schema, selected family, lambda, fold, objective와 weighting은 고정한다.
-
-다음 중 하나면 `CLOSED_SEED_INSTABILITY`다.
+Final promotion gate를 통과한 하나의 `family + package + lambda`만 seed 137로 F2/F3를 재학습한다. 다음 중 하나면 `CLOSED_SEED_INSTABILITY`다.
 
 ```text
-seed-confirm prequential total delta <= -0.0002
+seed-confirm prequential Total delta <= -0.0002
 seed-confirm FiCR delta <= -0.0004
-seed-confirm worst hard-cohort delta <= -0.0010
+seed-confirm worst G1 hard-cohort delta <= -0.0010
+causal/deployment direction mismatch
 ```
 
 ## 12. Budget
 
-| Phase | Forecast run IDs | Outer fits | MOS fits |
+| Phase | 최대 executed run IDs | Generation outer fits | MOS auxiliary fits |
 |---|---:|---:|---:|
-| Phase 0 audit | 0 | 0 | 0 |
-| Phase 1 native replay | 2 | 18 | 0 |
-| Phase 2 external F1/F2 | 2 | 6–12 | 0 |
-| Phase 3 selected F3 | 0 new | 0–3 | 0 |
-| Phase 4 selected seed confirmation | 0–1 | 0–6 | 0 |
-| Phase 5 closeout | 0 | 0 | 0 |
-| **Maximum pre-promotion** | **5** | **39** | **0** |
+| Phase 0 audit/MOS store | 0 | 0 | cache 0 / rebuild 20 |
+| Phase 1 G1 native replay | 2 | 6 | 0 |
+| Phase 2 C5/C6 F1 | 4 | 4 | 0 |
+| Phase 3 opened C5/C6 F2 | 0 new | 0–4 | 0 |
+| Phase 4 selected policy F3 | 0 new | 0–1 | 0 |
+| Phase 5 selected seed confirmation F2/F3 | 0–1 | 0–2 | 0 |
+| Phase 6 closeout | 0 | 0 | 0 |
+| **Maximum** | **7** | **17** | **cache 0 / rebuild 20** |
 
-Final historical refit 3회는 promotion과 external provenance 승인 뒤 별도 예산으로만 열린다. 실패·폐기된 completed fit도 execution ledger에 포함한다. 예약되지 않은 run, retry 또는 임의 seed는 금지한다.
+Promotion 이후 final/test는 별도 budget으로 G1 generation final fit 1회와 source-target MOS full-history fit 3회를 허용한다. 실패·폐기된 completed fit과 cache rebuild도 ledger에 포함한다. 예약되지 않은 run, retry 또는 임의 seed는 금지한다.
 
-## 13. Provenance and submission boundary
+## 13. Provenance와 submission boundary
 
-V9에서 KMA publication evidence가 완전히 승인되지 않았으므로 V9.2도 기본 상태는 submission blocked다. OOF predictive experiment는 실행할 수 있지만 다음이 모두 충족되기 전에는 sample-submission 형식 CSV를 생성하지 않는다.
+KMA publication evidence가 승인되지 않았으므로 기본 상태는 submission blocked다. OOF predictive experiment는 실행할 수 있지만 다음이 모두 충족되기 전에는 test prediction과 sample-submission 형식 CSV를 생성하지 않는다.
 
 - V9.2 final promotion PASS
-- seed confirmation PASS
-- external source provenance PASS
-- execution budget PASS
-- test feature schema/coverage shift PASS
-- user authorizes submission artifact generation
+- Seed confirmation PASS
+- External source provenance PASS
+- MOS final-inference lineage PASS
+- Execution budget PASS
+- Test feature schema/coverage shift PASS
+- 사용자 submission artifact 생성 승인
 
 Local test prediction은 `reports/artifacts/gbdt_v92_*/test_predictions.parquet`로만 저장하며 `_submit.csv` suffix를 사용하지 않는다.
 
 ## 14. Terminal states
 
+- `CLOSED_MOS_FEATURE_STORE_UNAVAILABLE`
 - `CLOSED_NATIVE_REPLAY_FAILED`
 - `CLOSED_NO_F1_FAMILY`
-- `CLOSED_NO_F2_FAMILY`
+- `CLOSED_NO_F2_POLICY`
 - `CLOSED_F3_REGRESSION`
-- `CLOSED_G2_2023_12_GUARD`
+- `CLOSED_G1_HARD_COHORT_GUARD`
 - `CLOSED_SEED_INSTABILITY`
 - `CLOSED_EXECUTION_BUDGET_OVERRUN`
 - `HOLD_EXTERNAL_PROVENANCE`
 - `PROMOTED_OOF_NOT_SUBMISSION_AUTHORIZED`
 - `PROMOTED_SUBMISSION_ELIGIBLE`
-
-두 family가 F2까지 각각 양수여도 F3에는 하나만 들어간다. 비선택 family는 `EXPLORATORY_NEXT_LINEAGE`로 기록한다. 둘을 동시에 쓰는 것은 V9.3 가설이며 V9.2 결과를 본 뒤 같은 F3에서 평가하지 않는다.
 
 ## 15. Required artifacts
 
@@ -274,7 +325,9 @@ Local test prediction은 `reports/artifacts/gbdt_v92_*/test_predictions.parquet`
 - `configs/gbdt_v92_candidate_catalog.json`
 - `configs/gbdt_v92_family_manifest.json`
 - `configs/gbdt_v92_portfolio_contract.json`
+- `configs/gbdt_v92_artifact_manifest.json`
 - `reports/analysis_runs/gbdt_v92_integrity_audit.json`
+- `reports/analysis_runs/gbdt_v92_mos_feature_store_audit.json`
 - `reports/analysis_runs/gbdt_v92_replay_parity.csv`
 - `reports/analysis_runs/gbdt_v92_standalone_metrics.csv`
 - `reports/analysis_runs/gbdt_v92_family_selection.json`
@@ -286,4 +339,4 @@ Local test prediction은 `reports/artifacts/gbdt_v92_*/test_predictions.parquet`
 - `reports/analysis_runs/gbdt_v92_closeout_manifest.json`
 - `reports/gbdt_v92_external_family_transfer_report_ko.md`
 
-대시보드 run ID는 `gbdt_v92_external_family_transfer`로 고정한다.
+대시보드 run ID는 `gbdt_v92_external_family_transfer`로 유지한다.
