@@ -6,6 +6,7 @@ from merge_gbdt_v91_g1_mos_audit import (
     AUDIT_CONTRAST,
     build_g1_mos_audit_rows,
     classify_g1_mos_audit,
+    merge_attribution_csv_text,
     reconstruct_g1_portfolio_frame,
 )
 
@@ -75,3 +76,14 @@ def test_lgb_component_is_evaluated_through_the_frozen_g1_portfolio_slot() -> No
     portfolio = reconstruct_g1_portfolio_frame(context, component)
 
     assert portfolio["prediction"].tolist() == [102.0, 106.0, 110.0]
+
+
+def test_attribution_merge_preserves_preexisting_csv_bytes() -> None:
+    original = "contrast,value\nBASE,0.1234567890123456789\n"
+    rows = pd.DataFrame({"contrast": [AUDIT_CONTRAST], "value": [0.25]})
+
+    merged = merge_attribution_csv_text(original, rows, ["contrast", "value"])
+
+    assert merged.startswith(original)
+    assert merged.count(AUDIT_CONTRAST) == 1
+    assert merge_attribution_csv_text(merged, rows, ["contrast", "value"]) == merged

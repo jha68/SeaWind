@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -179,6 +180,20 @@ def _atomic_text(path: Path, text: str) -> None:
     os.replace(temporary, path)
 
 
+def merge_attribution_csv_text(
+    original_text: str, metric_rows: pd.DataFrame, columns: list[str]
+) -> str:
+    lines = original_text.splitlines()
+    if not lines or next(csv.reader([lines[0]])) != columns:
+        raise ValueError("existing attribution CSV header differs from metric schema")
+    kept = [lines[0]]
+    for line in lines[1:]:
+        if line and next(csv.reader([line]))[0] != AUDIT_CONTRAST:
+            kept.append(line)
+    additions = metric_rows.loc[:, columns].to_csv(index=False, header=False).splitlines()
+    return "\n".join([*kept, *additions]) + "\n"
+
+
 def _manifest_hashes(path: Path) -> dict[str, str]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     return {
@@ -256,6 +271,7 @@ def merge_g1_mos_audit(root: Path, artifact_root: Path) -> Mapping[str, Any]:
     }
     metric_rows = build_g1_mos_audit_rows(references, candidates)
     attribution_path = analysis / "gbdt_v91_attribution_metrics.csv"
+    attribution_text = attribution_path.read_text(encoding="utf-8")
     attribution = pd.read_csv(attribution_path)
     f3_existing = attribution.loc[
         attribution["contrast"].eq("C6_MINUS_C5")
@@ -300,7 +316,12 @@ def merge_g1_mos_audit(root: Path, artifact_root: Path) -> Mapping[str, Any]:
     decision["g1_mos_fold_audit"] = classify_g1_mos_audit(metric_rows)
     if json.dumps(decision["screen"], sort_keys=True) != original_screen:
         raise ValueError("diagnostic audit changed the primary V9.1 selection")
-    _atomic_text(attribution_path, merged.to_csv(index=False))
+    _atomic_text(
+        attribution_path,
+        merge_attribution_csv_text(
+            attribution_text, metric_rows, list(attribution.columns)
+        ),
+    )
     _atomic_text(
         decision_path,
         json.dumps(decision, ensure_ascii=False, indent=2) + "\n",
