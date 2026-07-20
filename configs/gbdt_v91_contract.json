@@ -1,0 +1,80 @@
+{
+  "version": "gbdt_v91_contract_v1",
+  "fold_schema": "rolling_3fold_v3_frozen",
+  "source_hashes": {
+    "v9_portfolio_contract": "e817136912bea39f87bede4922013fe8f91b63a5128707b1ee791fd2843c4a71",
+    "c5_diagnostic_manifest": "d0f5fd4cfbc70988b7063cccccb7433fb66eae28151457493c848f74847793db",
+    "c6_candidate_lineage": "cfbb553ab255e0909da4d638434d9568867f8bb920ea233d1b19f956b863bfbc",
+    "portfolio_rows": "8a1c3f65ac33d0d730a732fe85348fc3376f03ac8d110f3c24021fae7266268b",
+    "anchor_rows_normalized": "a30d6d71b324cd7a785037a1a52f8b74a8ad946be34b95b65ab506a34d6dee65",
+    "prequential_rows_normalized": "17cc34e306e278f0b4e9bd3b05f29fa58e9764733b935785a05fba6c332b0577"
+  },
+  "row_universe": {
+    "name": "rolling_3fold_v3_canonical_oof",
+    "contains_all_validation_rows": true,
+    "official_filter_applied": false,
+    "expected_row_count": 48265,
+    "unique_key": ["fold_id", "target", "forecast_kst_dtm"],
+    "official_row_rule": "actual >= 0.10 * capacity"
+  },
+  "source_partitions": {
+    "C5": ["F1", "F2", "F3"],
+    "C6": ["F3"]
+  },
+  "lgb_slot_weights": {
+    "kpx_group_1": 0.2,
+    "kpx_group_2": 0.5,
+    "kpx_group_3": 0.05
+  },
+  "parity_gate": {
+    "max_abs_prediction_delta": 1e-12,
+    "metric_abs_delta": 1e-12,
+    "exact_key_required": true,
+    "prediction_hash_required": true,
+    "clipping_count_required": true
+  },
+  "budgets": {
+    "forecast_runs": 0,
+    "generation_fits": 0,
+    "mos_fits": 0,
+    "detector_fits": 0,
+    "deterministic_policies": 4
+  },
+  "condition_slice_reporting": {
+    "minimum_rows": 30,
+    "minimum_actual_mass_fraction": 0.005,
+    "small_slice_state": "DESCRIPTIVE_LOW_SUPPORT",
+    "eligible_for_routing": false
+  },
+  "exploratory_screen": {
+    "f2_total_min": 0.0,
+    "f3_total_min": 0.0,
+    "pooled_total_min": 0.0003,
+    "pooled_ficr_min": 0.0,
+    "pooled_one_minus_nmae_min": -0.0003,
+    "worst_target_min": -0.0005,
+    "worst_hard_cohort_min": -0.001,
+    "g2_2023_12_total_min": -0.0005,
+    "g2_2023_12_ficr_min": -0.001,
+    "volume_abs_max": 0.05
+  },
+  "routing_gate": {
+    "c5_safe": {
+      "combination": "ALL",
+      "f2_total_min": 0.0,
+      "f3_total_min": 0.0,
+      "pooled_total_min": 0.0003,
+      "pooled_ficr_min": 0.0,
+      "worst_target_min": -0.0005,
+      "worst_hard_cohort_min": -0.001
+    },
+    "mos_materially_harmful": {
+      "combination": "ANY",
+      "f3_total_max": -0.0003,
+      "f3_ficr_max": -0.0006,
+      "g2_2023_12_total_max": -0.0005,
+      "g2_2023_12_ficr_max": -0.001
+    }
+  },
+  "config_sha256": "594cc77ce0fa768a6392b278d45205c3c151faa9d3267a7d355feace6f7ee7ab"
+}

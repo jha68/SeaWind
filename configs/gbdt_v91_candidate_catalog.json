@@ -1,0 +1,43 @@
+{
+  "version": "gbdt_v91_candidate_catalog_v1",
+  "contract_version": "gbdt_v91_contract_v1",
+  "candidates": [
+    {
+      "candidate_id": "P0",
+      "g1_policy": "incumbent",
+      "g2_policy": "incumbent",
+      "g3_policy": "incumbent",
+      "g2_lambda": null,
+      "g2_lgb_delta_cap_capacity": null,
+      "effective_portfolio_delta_cap_capacity": null
+    },
+    {
+      "candidate_id": "P1",
+      "g1_policy": "external_policy",
+      "g2_policy": "incumbent",
+      "g3_policy": "external_policy",
+      "g2_lambda": null,
+      "g2_lgb_delta_cap_capacity": null,
+      "effective_portfolio_delta_cap_capacity": null
+    },
+    {
+      "candidate_id": "P2",
+      "g1_policy": "external_policy",
+      "g2_policy": "shrink_lgb_component",
+      "g3_policy": "external_policy",
+      "g2_lambda": 0.25,
+      "g2_lgb_delta_cap_capacity": null,
+      "effective_portfolio_delta_cap_capacity": null
+    },
+    {
+      "candidate_id": "P3",
+      "g1_policy": "external_policy",
+      "g2_policy": "cap_lgb_component_delta",
+      "g3_policy": "external_policy",
+      "g2_lambda": null,
+      "g2_lgb_delta_cap_capacity": 0.01,
+      "effective_portfolio_delta_cap_capacity": 0.005
+    }
+  ],
+  "config_sha256": "5f9179612331e3806a656d814c11826709a86ce1c34b58eb7b8ab74ad5338511"
+}

@@ -1,0 +1,150 @@
+{
+  "version": "gbdt_v91_artifact_manifest_v1",
+  "contract_version": "gbdt_v91_contract_v1",
+  "artifacts": [
+    {
+      "logical_role": "portfolio_rows",
+      "source": "PORTFOLIO",
+      "fold_id": null,
+      "partition_id": null,
+      "target": null,
+      "expected_sha256": "8a1c3f65ac33d0d730a732fe85348fc3376f03ac8d110f3c24021fae7266268b",
+      "expected_row_count": 48265,
+      "expected_basename": "portfolio_rows.parquet",
+      "allowed_relative_patterns": ["reports/artifacts/gbdt_v9_portfolio/portfolio_rows.parquet"]
+    },
+    {
+      "logical_role": "c5_f1_g1_prediction",
+      "source": "C5",
+      "fold_id": "F1",
+      "partition_id": "G12-F1",
+      "target": "kpx_group_1",
+      "expected_sha256": "effcbee57db2493ed17db525228c0335c1a075efddaa60c41522b11e78f64b66",
+      "expected_row_count": 4344,
+      "expected_basename": "prediction.parquet",
+      "allowed_relative_patterns": ["reports/artifacts/gbdt_v9_v9_lgb_full_interaction/G12-F1/kpx_group_1/prediction.parquet"]
+    },
+    {
+      "logical_role": "c5_f1_g2_prediction",
+      "source": "C5",
+      "fold_id": "F1",
+      "partition_id": "G12-F1",
+      "target": "kpx_group_2",
+      "expected_sha256": "d36bb640339033b0c05859ac9a24b15b263311eeec5c3ab9c1aab6d6a6c7dd02",
+      "expected_row_count": 4344,
+      "expected_basename": "prediction.parquet",
+      "allowed_relative_patterns": ["reports/artifacts/gbdt_v9_v9_lgb_full_interaction/G12-F1/kpx_group_2/prediction.parquet"]
+    },
+    {
+      "logical_role": "c5_f1_g3_prediction",
+      "source": "C5",
+      "fold_id": "F1",
+      "partition_id": "G3-F1",
+      "target": "kpx_group_3",
+      "expected_sha256": "3b477afff18bce018f6f079053a3b2745767227d1bfa1316aefde13135f4a504",
+      "expected_row_count": 4416,
+      "expected_basename": "prediction.parquet",
+      "allowed_relative_patterns": ["reports/artifacts/gbdt_v9_v9_lgb_full_interaction/G3-F1/kpx_group_3/prediction.parquet"]
+    },
+    {
+      "logical_role": "c5_f2_g1_prediction",
+      "source": "C5",
+      "fold_id": "F2",
+      "partition_id": "G12-F2",
+      "target": "kpx_group_1",
+      "expected_sha256": "9b367c56b13a9d540b056594061e60cd5b77ce843e5244d051d65383f6b56d5e",
+      "expected_row_count": 4413,
+      "expected_basename": "prediction.parquet",
+      "allowed_relative_patterns": ["reports/artifacts/gbdt_v9_v9_lgb_full_interaction/G12-F2/kpx_group_1/prediction.parquet"]
+    },
+    {
+      "logical_role": "c5_f2_g2_prediction",
+      "source": "C5",
+      "fold_id": "F2",
+      "partition_id": "G12-F2",
+      "target": "kpx_group_2",
+      "expected_sha256": "f54d2846d5364188099e41522f41ddb6c8b643b9ac25cf8033dd65f69ce7fb9d",
+      "expected_row_count": 4414,
+      "expected_basename": "prediction.parquet",
+      "allowed_relative_patterns": ["reports/artifacts/gbdt_v9_v9_lgb_full_interaction/G12-F2/kpx_group_2/prediction.parquet"]
+    },
+    {
+      "logical_role": "c5_f2_g3_prediction",
+      "source": "C5",
+      "fold_id": "F2",
+      "partition_id": "G3-F2",
+      "target": "kpx_group_3",
+      "expected_sha256": "d82f95c42a9182f3302e96c22caff835f001abe2747c48677f78590a0b12ea1a",
+      "expected_row_count": 4368,
+      "expected_basename": "prediction.parquet",
+      "allowed_relative_patterns": ["reports/artifacts/gbdt_v9_v9_lgb_full_interaction/G3-F2/kpx_group_3/prediction.parquet"]
+    },
+    {
+      "logical_role": "c5_f3_g1_prediction",
+      "source": "C5",
+      "fold_id": "F3",
+      "partition_id": "G12-F3",
+      "target": "kpx_group_1",
+      "expected_sha256": "fc2f7085d7f50b753ee5c44373bdc97651b094031984caed585c2c71b6921fa0",
+      "expected_row_count": 8778,
+      "expected_basename": "prediction.parquet",
+      "allowed_relative_patterns": ["reports/artifacts/gbdt_v9_v9_lgb_full_interaction/G12-F3/kpx_group_1/prediction.parquet"]
+    },
+    {
+      "logical_role": "c5_f3_g2_prediction",
+      "source": "C5",
+      "fold_id": "F3",
+      "partition_id": "G12-F3",
+      "target": "kpx_group_2",
+      "expected_sha256": "914044e0562a7efb5db0a425519c7566674be4173641ebb6fdd689d3609cf558",
+      "expected_row_count": 8778,
+      "expected_basename": "prediction.parquet",
+      "allowed_relative_patterns": ["reports/artifacts/gbdt_v9_v9_lgb_full_interaction/G12-F3/kpx_group_2/prediction.parquet"]
+    },
+    {
+      "logical_role": "c5_f3_g3_prediction",
+      "source": "C5",
+      "fold_id": "F3",
+      "partition_id": "G3-F3",
+      "target": "kpx_group_3",
+      "expected_sha256": "2be92861a7467512295b49443ea5ef0c242aea24050f5e6b61d4bd5ed396544a",
+      "expected_row_count": 4410,
+      "expected_basename": "prediction.parquet",
+      "allowed_relative_patterns": ["reports/artifacts/gbdt_v9_v9_lgb_full_interaction/G3-F3/kpx_group_3/prediction.parquet"]
+    },
+    {
+      "logical_role": "c6_f3_g1_prediction",
+      "source": "C6",
+      "fold_id": "F3",
+      "partition_id": "G12-F3",
+      "target": "kpx_group_1",
+      "expected_sha256": "165b8d271aad6794035981748cd70cae17fb24d765674d31ffdd502412f8fb7e",
+      "expected_row_count": 8778,
+      "expected_basename": "prediction.parquet",
+      "allowed_relative_patterns": ["reports/artifacts/gbdt_v9_v9_lgb_full_mos/G12-F3/kpx_group_1/prediction.parquet"]
+    },
+    {
+      "logical_role": "c6_f3_g2_prediction",
+      "source": "C6",
+      "fold_id": "F3",
+      "partition_id": "G12-F3",
+      "target": "kpx_group_2",
+      "expected_sha256": "4973cc8ef77c7bbf4e9bb85bfe7cfe4718c4cffe2cb46956810a9e5a15b1aeaa",
+      "expected_row_count": 8778,
+      "expected_basename": "prediction.parquet",
+      "allowed_relative_patterns": ["reports/artifacts/gbdt_v9_v9_lgb_full_mos/G12-F3/kpx_group_2/prediction.parquet"]
+    },
+    {
+      "logical_role": "c6_f3_g3_prediction",
+      "source": "C6",
+      "fold_id": "F3",
+      "partition_id": "G3-F3",
+      "target": "kpx_group_3",
+      "expected_sha256": "d0f24c05d14dd35efc34cab8c3fe80395d5778b76db603a0c662d00e5a52ca45",
+      "expected_row_count": 4410,
+      "expected_basename": "prediction.parquet",
+      "allowed_relative_patterns": ["reports/artifacts/gbdt_v9_v9_lgb_full_mos/G3-F3/kpx_group_3/prediction.parquet"]
+    }
+  ],
+  "config_sha256": "afb0a339de3e0412519651a06d27d514c7cb61d46d8740ed306409b110a9e5c4"
+}
