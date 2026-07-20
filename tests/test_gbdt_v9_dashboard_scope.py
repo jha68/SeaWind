@@ -224,35 +224,93 @@ def _production_budget(
         (ROOT / "configs/gbdt_v9_candidate_catalog.json").read_text()
     )
     run_ids = ["v9_confirmation_seed_20260719"] if confirmation_run else []
+    audit_path = analysis / "gbdt_v9_execution_audit.json"
+    _write_signed_json(
+        audit_path,
+        {
+            "version": "gbdt_v9_execution_audit_v1",
+            "scope": "TASK10_ALL_EXECUTION_ATTEMPTS",
+            "count_semantics": "COMPLETED_FIT_LOWER_BOUND",
+            "contract_sha256": contract["config_sha256"],
+            "partial_attempts_excluded": True,
+            "retained_completed_fits": {
+                "generation_outer_fits": confirmation_outer_fits,
+                "mos_auxiliary_prepromotion_fits": 0,
+            },
+            "discarded_completed_fit_lower_bounds": {
+                "generation_outer_fits": 73 - confirmation_outer_fits,
+                "mos_auxiliary_prepromotion_fits": 13,
+            },
+            "actual_execution_lower_bounds": {
+                "generation_outer_fits": 73,
+                "mos_auxiliary_prepromotion_fits": 13,
+            },
+            "evidence_basis": [
+                "completed generation fits counted from Task 10 execution logs",
+                "completed MOS fits counted from invalidated C6 attempts",
+            ],
+        },
+    )
+    audit = json.loads(audit_path.read_text(encoding="utf-8"))
     path = analysis / "gbdt_v9_budget_reconciliation.json"
     _write_signed_json(
         path,
         {
-            "version": "gbdt_v9_budget_reconciliation_v1",
-            "status": "PASS",
+            "version": "gbdt_v9_budget_reconciliation_v2",
+            "status": "FAIL_EXECUTION_BUDGET_OVERRUN",
             "contract_sha256": contract["config_sha256"],
             "catalog_sha256": catalog["config_sha256"],
-            "artifact_runs": {
-                "executed": len(run_ids),
-                "maximum": 8,
-                "run_ids": run_ids,
+            "execution_audit": {
+                "path": "reports/analysis_runs/gbdt_v9_execution_audit.json",
+                "sha256": file_sha256(audit_path),
+                "size_bytes": audit_path.stat().st_size,
+                "config_sha256": audit["config_sha256"],
             },
-            "generation_outer_fits": {
-                "executed": confirmation_outer_fits,
-                "maximum": 72,
-                "artifact_signatures": [],
-                "ablation_outer_fits": 0,
-                "ablation_sha256": None,
-                "confirmation_outer_fits": confirmation_outer_fits,
+            "retained_reproducibility": {
+                "artifact_runs": {
+                    "executed": len(run_ids),
+                    "maximum": 8,
+                    "run_ids": run_ids,
+                },
+                "generation_outer_fits": {
+                    "executed": confirmation_outer_fits,
+                    "maximum": 72,
+                    "artifact_signatures": [],
+                    "ablation_outer_fits": 0,
+                    "ablation_sha256": None,
+                    "confirmation_outer_fits": confirmation_outer_fits,
+                },
+                "mos_auxiliary_prepromotion_fits": {
+                    "executed": 0,
+                    "maximum": 12,
+                    "ledger_sha256": None,
+                    "reservation_ids": [],
+                },
+                "catboost_fits": 0,
+                "xgboost_fits": 0,
             },
-            "mos_auxiliary_prepromotion_fits": {
-                "executed": 0,
-                "maximum": 12,
-                "ledger_sha256": None,
-                "reservation_ids": [],
+            "actual_execution_lower_bounds": {
+                "count_semantics": "COMPLETED_FIT_LOWER_BOUND",
+                "partial_attempts_excluded": True,
+                "generation_outer_fits": {
+                    "executed_lower_bound": 73,
+                    "maximum": 72,
+                    "retained_completed": confirmation_outer_fits,
+                    "discarded_completed_lower_bound": (
+                        73 - confirmation_outer_fits
+                    ),
+                    "overrun_lower_bound": 1,
+                    "over_budget": True,
+                },
+                "mos_auxiliary_prepromotion_fits": {
+                    "executed_lower_bound": 13,
+                    "maximum": 12,
+                    "retained_completed": 0,
+                    "discarded_completed_lower_bound": 13,
+                    "overrun_lower_bound": 1,
+                    "over_budget": True,
+                },
             },
-            "catboost_fits": 0,
-            "xgboost_fits": 0,
             "confirmation_sha256": confirmation_sha256,
         },
     )
@@ -640,6 +698,7 @@ def _production_promotion_bundle(
         confirmation_outer_fits=confirmation["outer_fit_count"],
         confirmation_run=True,
     )
+    audit_path = analysis / "gbdt_v9_execution_audit.json"
     phase0_paths, provenance = _production_phase0_and_provenance(
         analysis, status="PASS"
     )
@@ -649,6 +708,7 @@ def _production_promotion_bundle(
         *standalone_paths,
         *portfolio_paths,
         confirmation_path,
+        audit_path,
         budget_path,
         *phase0_paths,
     ]
@@ -714,12 +774,14 @@ def _production_noensemble_bundle(
         confirmation_outer_fits=0,
         confirmation_run=False,
     )
+    audit_path = analysis / "gbdt_v9_execution_audit.json"
     upstream_paths = [
         surface_path,
         forward_path,
         *standalone_paths,
         *portfolio_paths,
         confirmation_path,
+        audit_path,
         budget_path,
     ]
     closeout_path, manifest_path = _write_closeout_bundle(
@@ -882,12 +944,69 @@ def test_v9_closeout_sets_complete_lifecycle_and_terminal_state(
         "Standalone LightGBM metrics",
         "Fixed-slot portfolio metrics",
         "FiCR migration",
-        "Run / fit counts",
+        "Budget evidence",
+        "Actual execution lower bounds",
         "Terminal state",
         "Candidate access stage",
         "Freshness and caveats",
     ):
         assert token in html
+
+
+def test_v9_f3_closed_closeout_ignores_unbound_not_run_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analysis, tracked = _configure_secure_dashboard(tmp_path, monkeypatch)
+    surface_path = _production_surface(analysis)
+    forward_path, stage_access = _production_forward(analysis)
+    standalone_paths = _production_standalone_summaries(analysis, stage_access)
+    confirmation_path = _production_confirmation(
+        analysis,
+        status="NOT_RUN_UPSTREAM_CLOSED",
+        outer_fit_count=0,
+    )
+    gates = {
+        "surface": "RETAIN_C0_TRAINING_SURFACE",
+        "native_replay": "PASS",
+        "source_fusion": "PASS",
+        "f3_confirmation": "FAIL",
+        "portfolio": "NOT_RUN",
+        "confirmation": "NOT_RUN",
+        "provenance": "NOT_RUN",
+    }
+    closeout_path, manifest_path = _write_closeout_bundle(
+        analysis,
+        terminal_state="CLOSED_NO_F3_CONFIRMATION",
+        gates=gates,
+        upstream_paths=[surface_path, forward_path, *standalone_paths],
+        evidence_overrides={
+            "source_fusion": {
+                "status": "PASS",
+                "selected_candidate_id": "C2",
+                "selected_run_id": "v9_lgb_kma_compact",
+                "ranking_scorecard": ["C2", 0.001, 0.001, 0.0, 48, 2],
+                "gates": {"pooled_materiality": True, "worst_target": True},
+            },
+            "f3_confirmation": {"status": "FAIL", "gate": {"status": "FAIL"}},
+        },
+    )
+    _track(
+        tracked,
+        surface_path,
+        forward_path,
+        *standalone_paths,
+        confirmation_path,
+        closeout_path,
+        manifest_path,
+    )
+
+    report_results.build_dashboard()
+
+    run = _v9_run(tmp_path / "reports")
+    assert run["artifact_status"]["confirmation"] == "available"
+    assert run["artifact_status"]["closeout_manifest"] == "available"
+    assert run["lifecycle_status"] == "COMPLETE"
+    assert run["terminal_state"] == "CLOSED_NO_F3_CONFIRMATION"
 
 
 def test_v9_dashboard_ignores_untracked_and_nested_summary_files(
@@ -1372,6 +1491,7 @@ def test_v9_dashboard_completes_producer_shaped_no_ensemble_with_not_run_confirm
         confirmation_outer_fits=0,
         confirmation_run=False,
     )
+    audit_path = analysis / "gbdt_v9_execution_audit.json"
     gates = {
         "surface": "RETAIN_C0_TRAINING_SURFACE",
         "native_replay": "PASS",
@@ -1391,6 +1511,7 @@ def test_v9_dashboard_completes_producer_shaped_no_ensemble_with_not_run_confirm
             *standalone_paths,
             *portfolio_paths,
             confirmation_path,
+            audit_path,
             budget_path,
         ],
         evidence_overrides={
@@ -1424,6 +1545,7 @@ def test_v9_dashboard_completes_producer_shaped_no_ensemble_with_not_run_confirm
         *standalone_paths,
         *portfolio_paths,
         confirmation_path,
+        audit_path,
         budget_path,
         closeout_path,
         manifest_path,
@@ -1434,6 +1556,39 @@ def test_v9_dashboard_completes_producer_shaped_no_ensemble_with_not_run_confirm
     run = _v9_run(tmp_path / "reports")
     assert run["lifecycle_status"] == "COMPLETE"
     assert run["terminal_state"] == "CLOSED_NO_ENSEMBLE_GAIN"
+    assert run["budget_status"] == "FAIL_EXECUTION_BUDGET_OVERRUN"
+    assert run["run_fit_counts"]["generation_outer_fits"]["executed"] == 0
+    assert run["actual_execution_lower_bounds"] == {
+        "count_semantics": "COMPLETED_FIT_LOWER_BOUND",
+        "partial_attempts_excluded": True,
+        "generation_outer_fits": {
+            "executed_lower_bound": 73,
+            "maximum": 72,
+            "retained_completed": 0,
+            "discarded_completed_lower_bound": 73,
+            "overrun_lower_bound": 1,
+            "over_budget": True,
+        },
+        "mos_auxiliary_prepromotion_fits": {
+            "executed_lower_bound": 13,
+            "maximum": 12,
+            "retained_completed": 0,
+            "discarded_completed_lower_bound": 13,
+            "overrun_lower_bound": 1,
+            "over_budget": True,
+        },
+    }
+    html = (tmp_path / "reports/dashboard.html").read_text(encoding="utf-8")
+    assert "Actual execution lower bounds" in html
+    assert "Partial attempts excluded" in html
+
+
+def test_v9_closed_c6_manifest_does_not_require_submission_lineage_artifacts() -> None:
+    assert report_results._v9_c6_required_logical_paths(
+        set(),
+        "C6",
+        provenance_status="NOT_RUN",
+    ) == set()
 
 
 def test_v9_dashboard_rejects_noncanonical_upstream_closed_confirmation_shape(
@@ -1473,7 +1628,8 @@ def test_v9_dashboard_rejects_budget_not_bound_to_confirmation_hash(
         confirmation_outer_fits=3,
         confirmation_run=True,
     )
-    _track(tracked, confirmation_path, budget_path)
+    audit_path = analysis / "gbdt_v9_execution_audit.json"
+    _track(tracked, confirmation_path, audit_path, budget_path)
 
     report_results.build_dashboard()
 
@@ -1493,7 +1649,8 @@ def test_v9_dashboard_rejects_budget_confirmation_claim_when_artifact_absent(
         confirmation_outer_fits=3,
         confirmation_run=True,
     )
-    _track(tracked, budget_path)
+    audit_path = analysis / "gbdt_v9_execution_audit.json"
+    _track(tracked, audit_path, budget_path)
 
     report_results.build_dashboard()
 
@@ -1610,48 +1767,104 @@ def test_v9_dashboard_uses_signed_production_identities_budget_and_f3_filters(
             },
         },
     )
+    audit_path = analysis / "gbdt_v9_execution_audit.json"
+    _write_signed_json(
+        audit_path,
+        {
+            "version": "gbdt_v9_execution_audit_v1",
+            "scope": "TASK10_ALL_EXECUTION_ATTEMPTS",
+            "count_semantics": "COMPLETED_FIT_LOWER_BOUND",
+            "contract_sha256": contract["config_sha256"],
+            "partial_attempts_excluded": True,
+            "retained_completed_fits": {
+                "generation_outer_fits": 36,
+                "mos_auxiliary_prepromotion_fits": 12,
+            },
+            "discarded_completed_fit_lower_bounds": {
+                "generation_outer_fits": 114,
+                "mos_auxiliary_prepromotion_fits": 24,
+            },
+            "actual_execution_lower_bounds": {
+                "generation_outer_fits": 150,
+                "mos_auxiliary_prepromotion_fits": 36,
+            },
+            "evidence_basis": [
+                "at least 114 discarded completed generation fits",
+                "at least 24 discarded completed MOS fits",
+            ],
+        },
+    )
+    audit = json.loads(audit_path.read_text(encoding="utf-8"))
     budget_path = analysis / "gbdt_v9_budget_reconciliation.json"
     _write_signed_json(
         budget_path,
         {
-            "version": "gbdt_v9_budget_reconciliation_v1",
-            "status": "PASS",
+            "version": "gbdt_v9_budget_reconciliation_v2",
+            "status": "FAIL_EXECUTION_BUDGET_OVERRUN",
             "contract_sha256": contract["config_sha256"],
             "catalog_sha256": json.loads(
                 (ROOT / "configs/gbdt_v9_candidate_catalog.json").read_text()
             )["config_sha256"],
-            "artifact_runs": {
-                "executed": 4,
-                "maximum": 8,
-                "run_ids": [
-                    "v9_lgb_full_interaction",
-                    "v9_lgb_full_mos",
-                    "v9_lgb_kma_compact",
-                    "v9_lgb_native_replay",
-                ],
+            "execution_audit": {
+                "path": "reports/analysis_runs/gbdt_v9_execution_audit.json",
+                "sha256": file_sha256(audit_path),
+                "size_bytes": audit_path.stat().st_size,
+                "config_sha256": audit["config_sha256"],
             },
-            "generation_outer_fits": {
-                "executed": 36,
-                "maximum": 72,
-                "artifact_signatures": [
-                    f"{index:064x}" for index in range(1, 34)
-                ],
-                "ablation_outer_fits": 3,
-                "ablation_sha256": "4" * 64,
-                "confirmation_outer_fits": 0,
+            "retained_reproducibility": {
+                "artifact_runs": {
+                    "executed": 4,
+                    "maximum": 8,
+                    "run_ids": [
+                        "v9_lgb_full_interaction",
+                        "v9_lgb_full_mos",
+                        "v9_lgb_kma_compact",
+                        "v9_lgb_native_replay",
+                    ],
+                },
+                "generation_outer_fits": {
+                    "executed": 36,
+                    "maximum": 72,
+                    "artifact_signatures": [
+                        f"{index:064x}" for index in range(1, 34)
+                    ],
+                    "ablation_outer_fits": 3,
+                    "ablation_sha256": "4" * 64,
+                    "confirmation_outer_fits": 0,
+                },
+                "mos_auxiliary_prepromotion_fits": {
+                    "executed": 12,
+                    "maximum": 12,
+                    "ledger_sha256": "5" * 64,
+                    "reservation_ids": [
+                        "6" * 64,
+                        "7" * 64,
+                        "8" * 64,
+                    ],
+                },
+                "catboost_fits": 0,
+                "xgboost_fits": 0,
             },
-            "mos_auxiliary_prepromotion_fits": {
-                "executed": 12,
-                "maximum": 12,
-                "ledger_sha256": "5" * 64,
-                "reservation_ids": [
-                    "6" * 64,
-                    "7" * 64,
-                    "8" * 64,
-                ],
+            "actual_execution_lower_bounds": {
+                "count_semantics": "COMPLETED_FIT_LOWER_BOUND",
+                "partial_attempts_excluded": True,
+                "generation_outer_fits": {
+                    "executed_lower_bound": 150,
+                    "maximum": 72,
+                    "retained_completed": 36,
+                    "discarded_completed_lower_bound": 114,
+                    "overrun_lower_bound": 78,
+                    "over_budget": True,
+                },
+                "mos_auxiliary_prepromotion_fits": {
+                    "executed_lower_bound": 36,
+                    "maximum": 12,
+                    "retained_completed": 12,
+                    "discarded_completed_lower_bound": 24,
+                    "overrun_lower_bound": 24,
+                    "over_budget": True,
+                },
             },
-            "catboost_fits": 0,
-            "xgboost_fits": 0,
             "confirmation_sha256": None,
         },
     )
@@ -1662,6 +1875,7 @@ def test_v9_dashboard_uses_signed_production_identities_budget_and_f3_filters(
         standalone_manifest_path,
         metrics_path,
         migration_path,
+        audit_path,
         budget_path,
     )
 
@@ -1672,6 +1886,13 @@ def test_v9_dashboard_uses_signed_production_identities_budget_and_f3_filters(
     assert run["run_fit_counts"]["artifact_runs"]["executed"] == 4
     assert run["run_fit_counts"]["generation_outer_fits"]["executed"] == 36
     assert run["run_fit_counts"]["mos_auxiliary_prepromotion_fits"]["executed"] == 12
+    assert run["budget_status"] == "FAIL_EXECUTION_BUDGET_OVERRUN"
+    assert run["actual_execution_lower_bounds"]["generation_outer_fits"][
+        "executed_lower_bound"
+    ] == 150
+    assert run["actual_execution_lower_bounds"][
+        "mos_auxiliary_prepromotion_fits"
+    ]["executed_lower_bound"] == 36
     rendered = json.dumps(
         {"metrics": run["standalone_metrics"], "migration": run["ficr_migration"]}
     )
@@ -1830,6 +2051,7 @@ def test_v9_dashboard_completes_only_for_exact_tracked_closeout_states(
             confirmation_outer_fits=confirmation["outer_fit_count"],
             confirmation_run=confirmation_status == "PASS",
         )
+        upstream_paths.append(analysis / "gbdt_v9_execution_audit.json")
         upstream_paths.append(budget_path)
         evidence_overrides["portfolio"] = {
             "status": portfolio_status,

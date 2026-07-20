@@ -29,17 +29,33 @@ attribution 표도 같은 대시보드에서 확인할 수 있습니다. 실험 
 상태와 artifact 표 설명은 [`dashboard_usage.md`](docs/dashboard_usage.md#g3-external-upgrade-version-a)에서 확인합니다.
 
 GBDT V9 Feature-Level Multi-NWP Fusion lifecycle도 같은 정적 대시보드에서
-확인할 수 있습니다. 아직 생성되지 않은 V9 요약은 `not run`으로 표시되며 V8 또는
-G3 Version A 결과로 대체하지 않습니다. 대시보드는 working tree, Git index, `HEAD`의
+확인할 수 있습니다. 이번 실행은 `CLOSED_NO_ENSEMBLE_GAIN`으로 완료되었으며,
+생성되지 않은 V9 요약은 `not run`으로 표시하고 V8 또는 G3 Version A 결과로
+대체하지 않습니다. 대시보드는 working tree, Git index, `HEAD`의
 bytes가 모두 같은 canonical summary만 읽고 JSON self-hash, CSV schema/content hash,
 candidate lineage를 검증합니다. terminal `COMPLETE`는 upstream hash와 Markdown hash를
-묶은 `gbdt_v9_closeout_manifest.json`까지 검증된 경우에만 게시합니다. run/fit 수는
-validated confirmation의 hash/status/count와 일치하는 signed budget reconciliation에서만
-가져옵니다. 기준 문서는
+묶은 `gbdt_v9_closeout_manifest.json`까지 검증된 경우에만 게시합니다. retained
+reproducibility 수와 전체 실행 lower bound는 signed execution audit에 연결된 budget
+reconciliation에서만 가져옵니다. 기준 문서는
 [`V9 approved design`](docs/superpowers/specs/2026-07-19-gbdt-v9-feature-level-multi-nwp-fusion-design.md),
 [`V9 implementation plan`](docs/superpowers/plans/2026-07-19-gbdt-v9-feature-level-multi-nwp-fusion.md),
 실행 후 단일 terminal state는
 [`V9 closeout report`](reports/analysis_runs/gbdt_v9_closeout.md)입니다.
+
+### GBDT V9 실행 결과 (2026-07-20)
+
+- teacher-blind Phase 0 audit와 native replay는 `PASS`였고, C0를 training surface로
+  유지했습니다.
+- F1 discovery와 pooled F1+F2 selection은 C5 `v9_lgb_full_interaction`을 선택했습니다.
+- 조건부 C6 `v9_lgb_full_mos`와 availability ablation은 실행되어 `PASS_STABLE`이었고,
+  signed Task 7 decision에서 C6 standalone gate가 `PASS`했습니다.
+- C6 portfolio는 hard cohort `g2_2023_12`의 `-0.003061` 때문에
+  `CLOSED_NO_ENSEMBLE_GAIN`으로 닫혔습니다. 따라서 final refit과 submission은 모두
+  생성하지 않았습니다.
+- retained reproducibility는 artifact run `7/8`, generation outer fit `36/72`, MOS
+  auxiliary fit `12/12`입니다. 하지만 discarded completed work를 포함한 실제 실행
+  lower bound는 generation `150/72`, MOS `36/12`이며 partial attempt는 제외되어
+  budget 상태는 `FAIL_EXECUTION_BUDGET_OVERRUN`입니다.
 
 ### G3 Version A A0–A2 결과 (2026-07-18)
 

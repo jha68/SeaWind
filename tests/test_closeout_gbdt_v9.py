@@ -171,6 +171,46 @@ def _write_budget_fold_signature(
     return path
 
 
+def _write_execution_audit(
+    report_dir: Path,
+    *,
+    retained_generation: int,
+    retained_mos: int,
+    discarded_generation_lower_bound: int,
+    discarded_mos_lower_bound: int,
+) -> dict:
+    return _write_self_hashed_json(
+        report_dir / "gbdt_v9_execution_audit.json",
+        {
+            "version": "gbdt_v9_execution_audit_v1",
+            "scope": "TASK10_ALL_EXECUTION_ATTEMPTS",
+            "count_semantics": "COMPLETED_FIT_LOWER_BOUND",
+            "contract_sha256": CONTRACT.config_sha256,
+            "partial_attempts_excluded": True,
+            "retained_completed_fits": {
+                "generation_outer_fits": retained_generation,
+                "mos_auxiliary_prepromotion_fits": retained_mos,
+            },
+            "discarded_completed_fit_lower_bounds": {
+                "generation_outer_fits": discarded_generation_lower_bound,
+                "mos_auxiliary_prepromotion_fits": discarded_mos_lower_bound,
+            },
+            "actual_execution_lower_bounds": {
+                "generation_outer_fits": (
+                    retained_generation + discarded_generation_lower_bound
+                ),
+                "mos_auxiliary_prepromotion_fits": (
+                    retained_mos + discarded_mos_lower_bound
+                ),
+            },
+            "evidence_basis": [
+                "completed generation fits counted from Task 10 execution logs",
+                "completed MOS fits counted from invalidated C6 attempts",
+            ],
+        },
+    )
+
+
 def _evidence_entry(root: Path, relative: str) -> dict[str, object]:
     path = root / relative
     return {
@@ -1459,7 +1499,13 @@ def test_rebuild_recipe_rejects_code_copies_that_are_not_tracked_at_root(
     assert any("tracked code" in reason for reason in result["failure_reasons"])
 
 
-def test_current_phase0_blocked_kma_evidence_holds_provenance() -> None:
+def test_current_phase0_blocked_kma_evidence_holds_provenance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing_task7(*_args: object, **_kwargs: object) -> dict[str, object]:
+        raise FileNotFoundError("Task 7 evidence is outside this Phase-0-only check")
+
+    monkeypatch.setattr(closeout, "load_signed_task7_evidence", missing_task7)
     result = audit_submission_provenance(
         ROOT / "reports/analysis_runs/gbdt_v9_source_inventory.csv",
         {},
@@ -1829,6 +1875,13 @@ def test_real_closeout_cli_closes_native_replay_without_downstream_artifacts(
 ) -> None:
     _copy_v9_contract(tmp_path)
     _write_surface_decision(tmp_path, replay_status="FAIL")
+    _write_execution_audit(
+        tmp_path / "reports/analysis_runs",
+        retained_generation=0,
+        retained_mos=0,
+        discarded_generation_lower_bound=0,
+        discarded_mos_lower_bound=0,
+    )
 
     assert closeout.main(
         [
@@ -1915,11 +1968,14 @@ def test_real_closeout_loader_recomputes_f3_failure_without_task7(
         },
         raising=False,
     )
-    monkeypatch.setattr(
-        closeout,
-        "load_signed_task7_evidence",
-        lambda *_args, **_kwargs: pytest.fail("Task 7 loaded after F3 failed"),
-    )
+    task7_calls = 0
+
+    def missing_task7(*_args: object, **_kwargs: object) -> dict[str, object]:
+        nonlocal task7_calls
+        task7_calls += 1
+        raise FileNotFoundError("Task 7 is not available")
+
+    monkeypatch.setattr(closeout, "load_signed_task7_evidence", missing_task7)
 
     evidence = closeout.load_v9_closeout_evidence(
         Path("reports/analysis_runs"), root=tmp_path
@@ -1930,9 +1986,10 @@ def test_real_closeout_loader_recomputes_f3_failure_without_task7(
     )
     assert evidence["f3_confirmation"]["gate"]["gates"]["f3_total"] is False
     assert evidence["portfolio"]["status"] == "NOT_RUN"
+    assert task7_calls == 1
 
 
-def test_real_closeout_loader_closes_no_ensemble_with_explicit_not_run_confirmation(
+def test_real_closeout_loader_uses_selected_c6_task7_before_parent_f3_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _copy_v9_contract(tmp_path)
@@ -1955,15 +2012,21 @@ def test_real_closeout_loader_closes_no_ensemble_with_explicit_not_run_confirmat
     monkeypatch.setattr(
         closeout,
         "evaluate_standalone_gate",
-        lambda *_args, **_kwargs: {"status": "PASS", "gates": {"f3_total": True}},
+        lambda *_args, **_kwargs: {"status": "FAIL", "gates": {"f3_total": False}},
         raising=False,
     )
-    selected = _selected_candidate()
+    selected = _selected_c6_candidate()
     selected["portfolio_status"] = "CLOSED_NO_ENSEMBLE_GAIN"
     task7 = {
         "selected_candidate": selected,
-        "decision": {"status": "CLOSED_NO_ENSEMBLE_GAIN"},
-        "task7_evidence_sha256": "b" * 64,
+        "decision": {
+            "status": "CLOSED_NO_ENSEMBLE_GAIN",
+            "standalone_gate": {
+                "status": "PASS",
+                "gates": {"f3_total": True},
+            },
+        },
+        "task7_evidence_sha256": selected["task7_evidence_sha256"],
     }
     confirmation = recompute_confirmation_from_task7(
         task7, seed=FROZEN_CONFIRMATION_SEED, contract=CONTRACT
@@ -1984,12 +2047,36 @@ def test_real_closeout_loader_closes_no_ensemble_with_explicit_not_run_confirmat
     assert resolve_v9_terminal_state(evidence, CONTRACT) == (
         "CLOSED_NO_ENSEMBLE_GAIN"
     )
+    assert evidence["f3_confirmation"] == {
+        "status": "PASS",
+        "gate": task7["decision"]["standalone_gate"],
+    }
+    assert evidence["portfolio"]["selected_candidate_id"] == "C6"
+    assert evidence["portfolio"]["selected_parent_id"] == "C4"
     assert evidence["confirmation"] == {
         "status": "NOT_RUN",
         "artifact_status": "NOT_RUN_UPSTREAM_CLOSED",
         "artifact_sha256": confirmation["config_sha256"],
     }
     assert evidence["provenance"]["status"] == "NOT_RUN"
+
+
+def test_closed_c6_manifest_hash_policy_does_not_require_submission_provenance(
+    tmp_path: Path,
+) -> None:
+    evidence = {
+        "portfolio": {
+            "status": "CLOSED_NO_ENSEMBLE_GAIN",
+            "selected_candidate_id": "C6",
+        },
+        "provenance": {"status": "NOT_RUN"},
+    }
+
+    assert closeout._required_c6_upstream_hashes(
+        tmp_path,
+        tmp_path / "reports/analysis_runs",
+        evidence,
+    ) == {}
 
 
 def test_closeout_task10_cli_writes_budget_markdown_and_bound_manifest(
@@ -1999,6 +2086,13 @@ def test_closeout_task10_cli_writes_budget_markdown_and_bound_manifest(
     report_dir = tmp_path / "reports/analysis_runs"
     report_dir.mkdir(parents=True)
     _write_surface_decision(tmp_path, replay_status="FAIL")
+    _write_execution_audit(
+        report_dir,
+        retained_generation=0,
+        retained_mos=0,
+        discarded_generation_lower_bound=0,
+        discarded_mos_lower_bound=0,
+    )
     evidence = {
         "surface": {"status": "CLOSED_NATIVE_REPLAY_FAILED"},
         "native_replay": {"status": "FAIL"},
@@ -2037,6 +2131,13 @@ def test_closeout_cli_resolves_relative_report_dir_under_explicit_root(
 ) -> None:
     _copy_v9_contract(tmp_path)
     _write_surface_decision(tmp_path, replay_status="FAIL")
+    _write_execution_audit(
+        tmp_path / "reports/analysis_runs",
+        retained_generation=0,
+        retained_mos=0,
+        discarded_generation_lower_bound=0,
+        discarded_mos_lower_bound=0,
+    )
     evidence = {
         "surface": {"status": "CLOSED_NATIVE_REPLAY_FAILED"},
         "native_replay": {"status": "FAIL"},
@@ -2145,14 +2246,22 @@ def test_budget_reconciliation_is_signed_and_uses_real_execution_artifacts(
             "contract_sha256": CONTRACT.config_sha256,
         },
     )
+    execution_audit = _write_execution_audit(
+        report_dir,
+        retained_generation=5,
+        retained_mos=4,
+        discarded_generation_lower_bound=68,
+        discarded_mos_lower_bound=9,
+    )
 
     writer = getattr(closeout, "write_v9_budget_reconciliation")
     result = writer(tmp_path, report_dir)
 
-    assert result["version"] == "gbdt_v9_budget_reconciliation_v1"
-    assert result["status"] == "PASS"
+    assert result["version"] == "gbdt_v9_budget_reconciliation_v2"
+    assert result["status"] == "FAIL_EXECUTION_BUDGET_OVERRUN"
     assert result["config_sha256"] == canonical_sha256(result)
-    assert result["artifact_runs"] == {
+    retained = result["retained_reproducibility"]
+    assert retained["artifact_runs"] == {
         "executed": 3,
         "maximum": 8,
         "run_ids": [
@@ -2161,18 +2270,45 @@ def test_budget_reconciliation_is_signed_and_uses_real_execution_artifacts(
             "v9_lgb_native_replay",
         ],
     }
-    assert result["generation_outer_fits"]["executed"] == 5
-    assert result["generation_outer_fits"]["maximum"] == 72
-    assert len(result["generation_outer_fits"]["artifact_signatures"]) == 2
-    assert result["generation_outer_fits"]["confirmation_outer_fits"] == 3
-    assert result["mos_auxiliary_prepromotion_fits"] == {
+    assert retained["generation_outer_fits"]["executed"] == 5
+    assert retained["generation_outer_fits"]["maximum"] == 72
+    assert len(retained["generation_outer_fits"]["artifact_signatures"]) == 2
+    assert retained["generation_outer_fits"]["confirmation_outer_fits"] == 3
+    assert retained["mos_auxiliary_prepromotion_fits"] == {
         "executed": 4,
         "maximum": 12,
         "ledger_sha256": file_sha256(ledger_path),
         "reservation_ids": [reservation["reservation_id"]],
     }
-    assert result["catboost_fits"] == 0
-    assert result["xgboost_fits"] == 0
+    assert retained["catboost_fits"] == 0
+    assert retained["xgboost_fits"] == 0
+    audit_path = report_dir / "gbdt_v9_execution_audit.json"
+    assert result["execution_audit"] == {
+        "path": "reports/analysis_runs/gbdt_v9_execution_audit.json",
+        "sha256": file_sha256(audit_path),
+        "size_bytes": audit_path.stat().st_size,
+        "config_sha256": execution_audit["config_sha256"],
+    }
+    assert result["actual_execution_lower_bounds"] == {
+        "count_semantics": "COMPLETED_FIT_LOWER_BOUND",
+        "partial_attempts_excluded": True,
+        "generation_outer_fits": {
+            "executed_lower_bound": 73,
+            "maximum": 72,
+            "retained_completed": 5,
+            "discarded_completed_lower_bound": 68,
+            "overrun_lower_bound": 1,
+            "over_budget": True,
+        },
+        "mos_auxiliary_prepromotion_fits": {
+            "executed_lower_bound": 13,
+            "maximum": 12,
+            "retained_completed": 4,
+            "discarded_completed_lower_bound": 9,
+            "overrun_lower_bound": 1,
+            "over_budget": True,
+        },
+    }
     assert result["confirmation_sha256"] == confirmation["config_sha256"]
     persisted = json.loads(
         (report_dir / "gbdt_v9_budget_reconciliation.json").read_text(
@@ -2428,15 +2564,65 @@ def _write_terminal_summary_fixture(
             "contract_sha256": contract_sha256,
         },
     )
+    execution_audit = _write_execution_audit(
+        report_dir,
+        retained_generation=3,
+        retained_mos=0,
+        discarded_generation_lower_bound=70,
+        discarded_mos_lower_bound=13,
+    )
+    execution_audit_path = report_dir / closeout.EXECUTION_AUDIT_NAME
     _write_self_hashed_json(
         report_dir / closeout.BUDGET_RECONCILIATION_NAME,
         {
-            "version": "gbdt_v9_budget_reconciliation_v1",
-            "status": "PASS",
+            "version": "gbdt_v9_budget_reconciliation_v2",
+            "status": "FAIL_EXECUTION_BUDGET_OVERRUN",
             "contract_sha256": contract_sha256,
             "confirmation_sha256": confirmation["config_sha256"],
-            "generation_outer_fits": {"confirmation_outer_fits": 3},
-            "artifact_runs": {"run_ids": ["v9_confirmation_seed_20260719"]},
+            "execution_audit": {
+                "path": "reports/analysis_runs/gbdt_v9_execution_audit.json",
+                "sha256": file_sha256(execution_audit_path),
+                "size_bytes": execution_audit_path.stat().st_size,
+                "config_sha256": execution_audit["config_sha256"],
+            },
+            "retained_reproducibility": {
+                "generation_outer_fits": {
+                    "executed": 3,
+                    "maximum": 72,
+                    "confirmation_outer_fits": 3,
+                },
+                "artifact_runs": {
+                    "executed": 1,
+                    "maximum": 8,
+                    "run_ids": ["v9_confirmation_seed_20260719"],
+                },
+                "mos_auxiliary_prepromotion_fits": {
+                    "executed": 0,
+                    "maximum": 12,
+                },
+                "catboost_fits": 0,
+                "xgboost_fits": 0,
+            },
+            "actual_execution_lower_bounds": {
+                "count_semantics": "COMPLETED_FIT_LOWER_BOUND",
+                "partial_attempts_excluded": True,
+                "generation_outer_fits": {
+                    "executed_lower_bound": 73,
+                    "maximum": 72,
+                    "retained_completed": 3,
+                    "discarded_completed_lower_bound": 70,
+                    "overrun_lower_bound": 1,
+                    "over_budget": True,
+                },
+                "mos_auxiliary_prepromotion_fits": {
+                    "executed_lower_bound": 13,
+                    "maximum": 12,
+                    "retained_completed": 0,
+                    "discarded_completed_lower_bound": 13,
+                    "overrun_lower_bound": 1,
+                    "over_budget": True,
+                },
+            },
         },
     )
     evidence = {

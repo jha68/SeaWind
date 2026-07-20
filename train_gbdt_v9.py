@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import shutil
@@ -48,6 +49,7 @@ from train_gbdt_candidates_v2 import (
     best_iteration,
     clip_kwh,
     coerce_numeric_frame,
+    select_feature_frame,
     target_hyperparams,
 )
 from train_gbdt_weight_sweep_v3 import (
@@ -407,6 +409,21 @@ def fit_row_masks(
     return train_mask.astype(bool), valid_mask.astype(bool)
 
 
+def _current_fold_target_evidence(
+    labels: pd.DataFrame,
+    fold: FoldDefinition,
+    target: str,
+    surface: V9Candidate | Mapping[str, Any] | str,
+) -> tuple[pd.Series, pd.DataFrame]:
+    train_mask, valid_mask = fit_row_masks(labels, fold, target, surface)
+    current_fold = labels.loc[
+        valid_mask, [FORECAST_TIME_COLUMN, target]
+    ].copy()
+    current_fold.sort_values(FORECAST_TIME_COLUMN, kind="stable", inplace=True)
+    current_fold.reset_index(drop=True, inplace=True)
+    return train_mask, current_fold
+
+
 def _read_json(path: Path, label: str) -> dict[str, Any]:
     try:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -686,7 +703,23 @@ def verify_c6_authorization(authorization: C6Authorization) -> C6Authorization:
     return authorization
 
 
-def _normalize_mos_f3_rows(frame: pd.DataFrame, role: str) -> pd.DataFrame:
+def _normalize_mos_f3_rows(
+    frame: pd.DataFrame,
+    role: str,
+    *,
+    expected_targets: Sequence[str] = TARGET_COLS,
+) -> pd.DataFrame:
+    if isinstance(expected_targets, (str, bytes)) or not isinstance(
+        expected_targets, Sequence
+    ):
+        raise TypeError("expected F3 targets must be an explicit sequence")
+    target_scope = tuple(map(str, expected_targets))
+    if (
+        not target_scope
+        or len(target_scope) != len(set(target_scope))
+        or not set(target_scope).issubset(TARGET_COLS)
+    ):
+        raise ValueError("expected F3 target scope is invalid")
     required = {
         "candidate_id",
         "target",
@@ -713,7 +746,7 @@ def _normalize_mos_f3_rows(frame: pd.DataFrame, role: str) -> pd.DataFrame:
         "kpx_group_3": "G3-F3",
     }
     if (
-        set(normalized["target"]) != set(TARGET_COLS)
+        set(normalized["target"]) != set(target_scope)
         or not normalized.apply(
             lambda row: row["fold_id"] == expected_folds[row["target"]], axis=1
         ).all()
@@ -1129,7 +1162,7 @@ def _load_actual_c6_f3(
             }
         )
         lineage = bundle.audit["v9"]["lineage"][target]
-        train_mask, _ = fit_row_masks(
+        train_mask, current_fold = _current_fold_target_evidence(
             current_labels, fold, target, surface_candidate
         )
         if (
@@ -1186,14 +1219,9 @@ def _load_actual_c6_f3(
         prediction = pd.read_parquet(fold_artifact.prediction_path).assign(
             candidate_id="C6"
         )
-        normalized = _normalize_mos_f3_rows(prediction, "actual C6")
-        current_fold = current_labels.loc[
-            current_labels[FORECAST_TIME_COLUMN].ge(fold.valid_start)
-            & current_labels[FORECAST_TIME_COLUMN].lt(fold.valid_end),
-            [FORECAST_TIME_COLUMN, target],
-        ].copy()
-        current_fold.sort_values(FORECAST_TIME_COLUMN, kind="stable", inplace=True)
-        current_fold.reset_index(drop=True, inplace=True)
+        normalized = _normalize_mos_f3_rows(
+            prediction, "actual C6", expected_targets=(target,)
+        )
         expected_keys = pd.DataFrame(
             {
                 "target": target,
@@ -1316,7 +1344,38 @@ def _current_training_labels(root: Path) -> pd.DataFrame:
 
 
 def _load_external_source_frames(root: Path) -> dict[str, pd.DataFrame]:
-    inventory_path = Path(root) / "reports/analysis_runs/gbdt_v9_source_inventory.csv"
+    root = Path(root)
+    inventory_path = root / "reports/analysis_runs/gbdt_v9_source_inventory.csv"
+    audit = _read_json(
+        root / "reports/analysis_runs/gbdt_v9_integrity_audit.json",
+        "V9 Phase 0 integrity audit",
+    )
+    inventory_key = inventory_path.relative_to(root).as_posix()
+    artifact_sha256 = audit.get("artifact_sha256")
+    if (
+        audit.get("config_sha256") != canonical_sha256(audit)
+        or audit.get("status") != "PASS"
+        or audit.get("teacher_blind") is not True
+        or not isinstance(artifact_sha256, Mapping)
+        or artifact_sha256.get(inventory_key) != file_sha256(inventory_path)
+    ):
+        raise ValueError("V9 source inventory is not bound to current Phase 0 PASS evidence")
+    external_contract = _read_json(
+        root / "configs/gbdt_v6_external_data_contract.json",
+        "external data contract",
+    )
+    external_root_value = external_contract.get("external_root")
+    if not isinstance(external_root_value, str) or not external_root_value:
+        raise ValueError("external data contract lacks its configured root")
+    external_root = Path(external_root_value)
+    if not external_root.is_absolute():
+        external_root = root / external_root
+    try:
+        resolved_external_root = external_root.resolve(strict=True)
+    except OSError as error:
+        raise ValueError("configured external data root is unavailable") from error
+    if not resolved_external_root.is_dir():
+        raise ValueError("configured external data root is not a directory")
     try:
         inventory = pd.read_csv(inventory_path, encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
@@ -1335,12 +1394,24 @@ def _load_external_source_frames(root: Path) -> dict[str, pd.DataFrame]:
             raise ValueError(f"{source_id} lacks one frozen model-eligible wide path")
         path = Path(paths[0])
         if not path.is_absolute():
-            path = Path(root) / path
-        _reject_symlink_components(path, f"{source_id} source frame")
+            path = root / path
         try:
-            frame = pd.read_csv(path, encoding="utf-8-sig")
-        except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
+            resolved_path = path.resolve(strict=True)
+        except OSError as error:
             raise ValueError(f"invalid {source_id} source frame: {path}") from error
+        if (
+            not resolved_path.is_file()
+            or not resolved_path.is_relative_to(resolved_external_root)
+        ):
+            raise ValueError(
+                f"{source_id} source frame is outside the configured external data root"
+            )
+        try:
+            frame = pd.read_csv(resolved_path, encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
+            raise ValueError(
+                f"invalid {source_id} source frame: {resolved_path}"
+            ) from error
         frames[source_id] = frame
     return frames
 
@@ -2229,6 +2300,55 @@ def _normalize_partitions(folds: Sequence[str]) -> tuple[str, ...]:
     return normalized
 
 
+def _prepare_native_v9_bundle(
+    bundle: FeatureBundle,
+    expected_schema: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> FeatureBundle:
+    """Apply the frozen incumbent feature-family and numeric dtype contract."""
+
+    if set(bundle.x_train) != set(TARGET_COLS) or set(bundle.x_test) != set(
+        TARGET_COLS
+    ):
+        raise ValueError("native V9 bundle target scope mismatch")
+    if set(expected_schema) != set(TARGET_COLS):
+        raise ValueError("frozen native V9 schema target scope mismatch")
+    family = v9_lgb_spec("C0").feature_family
+    x_train: dict[str, pd.DataFrame] = {}
+    x_test: dict[str, pd.DataFrame] = {}
+    feature_columns: dict[str, list[str]] = {}
+    for target in TARGET_COLS:
+        train = select_feature_frame(bundle.x_train[target], family)
+        schema_rows = list(expected_schema[target])
+        columns = [str(row.get("feature", "")) for row in schema_rows]
+        dtypes = [str(row.get("dtype", "")) for row in schema_rows]
+        if not columns or len(columns) != len(set(columns)) or any(not dtype for dtype in dtypes):
+            raise ValueError(f"{target} frozen native V9 schema is invalid")
+        if list(train.columns) != columns:
+            raise ValueError(f"{target} prepared native columns differ from frozen schema")
+        missing_test = set(columns).difference(bundle.x_test[target].columns)
+        if missing_test:
+            raise ValueError(
+                f"{target} native test frame lacks frozen columns: "
+                + ", ".join(sorted(missing_test)[:8])
+            )
+        test = coerce_numeric_frame(bundle.x_test[target].loc[:, columns])
+        for column, dtype in zip(columns, dtypes, strict=True):
+            train[column] = train[column].astype(dtype)
+            test[column] = test[column].astype(dtype)
+        if train.dtypes.astype(str).tolist() != test.dtypes.astype(str).tolist():
+            raise ValueError(f"{target} prepared native train/test dtype mismatch")
+        x_train[target] = train
+        x_test[target] = test
+        feature_columns[target] = list(train.columns)
+    return FeatureBundle(
+        base=bundle.base,
+        x_train=x_train,
+        x_test=x_test,
+        feature_columns=feature_columns,
+        audit=copy.deepcopy(bundle.audit),
+    )
+
+
 def train_v9_candidate(
     candidate_id: str,
     folds: Sequence[str],
@@ -2269,7 +2389,15 @@ def train_v9_candidate(
             surface_decision, selected_surface_id, root=Path(root)
         )
     if bundle is None:
-        native = build_feature_bundle(Path(root) / "open")
+        native_schema = {
+            target: materialize_v9_candidate_target_schema(
+                gate.final_schema, "C0", target
+            )
+            for target in TARGET_COLS
+        }
+        native = _prepare_native_v9_bundle(
+            build_feature_bundle(Path(root) / "open"), native_schema
+        )
         source_frames = (
             _load_external_source_frames(Path(root))
             if candidate.candidate_id in TASK5_CANDIDATES

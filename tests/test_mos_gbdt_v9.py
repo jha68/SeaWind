@@ -13,6 +13,7 @@ import mos_gbdt_v9 as mos
 import train_gbdt_v9 as trainer
 from features_gbdt_v2 import BaseFeatureFrames, FeatureBundle, TARGET_COLS
 from features_gbdt_v7 import feature_schema_hash
+from features_gbdt_v9 import materialize_v9_candidate_target_schema
 from gbdt_v9 import canonical_sha256, load_v9_mos_contract
 from mos_gbdt_v9 import (
     MOS_COLUMNS,
@@ -697,6 +698,50 @@ def test_c6_f3_comparison_accepts_only_exact_matched_parent_partition() -> None:
         validate_mos_f3_match(c6, parent, "C4")  # type: ignore[arg-type]
 
 
+def test_internal_c6_artifact_normalizer_accepts_one_explicit_target_only() -> None:
+    all_targets = _f3_rows("C6", 9_500.0)
+    single_target = all_targets.loc[
+        all_targets["target"].eq("kpx_group_1")
+    ].copy()
+
+    with pytest.raises(ValueError, match="exact F3 partition"):
+        trainer._normalize_mos_f3_rows(single_target, "actual C6")
+
+    normalized = trainer._normalize_mos_f3_rows(
+        single_target,
+        "actual C6",
+        expected_targets=("kpx_group_1",),
+    )
+
+    assert set(normalized["target"]) == {"kpx_group_1"}
+    assert set(normalized["fold_id"]) == {"G12-F3"}
+
+
+def test_current_fold_target_evidence_uses_training_validation_mask() -> None:
+    target = "kpx_group_1"
+    fold = _fold(target)
+    labels = pd.DataFrame(
+        {
+            FORECAST_TIME_COLUMN: [
+                fold.valid_start,
+                fold.valid_start + pd.Timedelta(hours=1),
+                fold.valid_start + pd.Timedelta(hours=2),
+            ],
+            target: [10.0, np.nan, 30.0],
+        }
+    )
+
+    _, current_fold = trainer._current_fold_target_evidence(
+        labels, fold, target, "C0"
+    )
+
+    assert current_fold[FORECAST_TIME_COLUMN].tolist() == [
+        fold.valid_start,
+        fold.valid_start + pd.Timedelta(hours=2),
+    ]
+    assert current_fold[target].tolist() == [10.0, 30.0]
+
+
 def test_availability_ablation_removes_only_allowed_quality_columns() -> None:
     columns = (
         "gfs_ws100_mean",
@@ -811,3 +856,76 @@ def test_c6_pipeline_rejects_noncanonical_seed_before_any_state_change(
         if path.is_file()
     }
     assert after == before
+
+
+def test_c6_pipeline_prepares_native_bundle_with_frozen_c0_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = trainer._load_training_gate(ROOT)
+    authorization = C6Authorization(
+        selection_path=str(tmp_path / "selection.json"),
+        root=str(ROOT),
+        artifact_root=str(tmp_path / "artifacts"),
+        surface_decision_path=str(tmp_path / "surface.json"),
+        selected_parent_id="C5",
+        evidence_json="{}",
+        authorization_sha256="a" * 64,
+    )
+    native = object()
+    prepared_native = object()
+    external_frames = {"source": pd.DataFrame()}
+    expected_native_schema = {
+        target: materialize_v9_candidate_target_schema(
+            gate.final_schema, "C0", target
+        )
+        for target in TARGET_COLS
+    }
+    stop = RuntimeError("stop after parent bundle assembly")
+
+    monkeypatch.setattr(trainer, "authorize_c6", lambda *_args, **_kwargs: authorization)
+    monkeypatch.setattr(trainer, "_load_training_gate", lambda _root: gate)
+    monkeypatch.setattr(
+        "features_gbdt_v2.build_feature_bundle",
+        lambda _path: native,
+    )
+    prepare_calls: list[tuple[object, object]] = []
+
+    def prepare(candidate: object, schema: object) -> object:
+        prepare_calls.append((candidate, schema))
+        return prepared_native
+
+    monkeypatch.setattr(trainer, "_prepare_native_v9_bundle", prepare)
+    monkeypatch.setattr(
+        trainer, "_load_external_source_frames", lambda _root: external_frames
+    )
+    build_calls: list[tuple[object, object, object, object]] = []
+
+    def stop_after_build(
+        candidate: object,
+        parent: object,
+        sources: object,
+        manifest: object,
+    ) -> object:
+        build_calls.append((candidate, parent, sources, manifest))
+        raise stop
+
+    monkeypatch.setattr("features_gbdt_v9.build_v9_bundle", stop_after_build)
+
+    with pytest.raises(RuntimeError, match="stop after parent bundle assembly"):
+        mos.run_c6_pipeline(
+            root=ROOT,
+            artifact_root=tmp_path / "artifacts",
+            output_root=tmp_path / "mos",
+            forward_selection=tmp_path / "selection.json",
+            surface_decision=tmp_path / "surface.json",
+        )
+
+    assert prepare_calls == [(native, expected_native_schema)]
+    assert build_calls == [
+        (
+            prepared_native,
+            gate.catalog.by_id("C5"),
+            external_frames,
+            gate.source_manifest,
+        )
+    ]

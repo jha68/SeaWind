@@ -1176,6 +1176,81 @@ def test_cli_exposes_forward_and_diagnostics_actions_fail_closed(
         action.assert_called_once()
 
 
+def test_diagnostics_cli_prepares_native_bundle_with_frozen_c0_schema(
+    tmp_path: Path,
+) -> None:
+    import evaluate_gbdt_v9 as evaluator
+
+    gate = evaluator._load_training_gate(ROOT)
+    f2, f3, access = _forward_chain("C5")
+    native = object()
+    prepared_native = object()
+    v9_bundle = object()
+    candidate_artifact = object()
+    control_artifact = object()
+    external_frames = {"source": pd.DataFrame()}
+    surface = {
+        "selected_candidate_id": "C0",
+        "selected_run_id": "v9_lgb_native_replay",
+    }
+    expected_native_schema = {
+        target: materialize_v9_candidate_target_schema(
+            gate.final_schema, "C0", target
+        )
+        for target in TARGETS
+    }
+
+    with (
+        patch.object(
+            evaluator,
+            "load_forward_selection",
+            return_value=(f2, f3, access, {}),
+        ),
+        patch.object(evaluator, "_decision_payload", return_value=surface),
+        patch.object(
+            evaluator,
+            "_candidate_artifact_from_layout",
+            side_effect=(candidate_artifact, control_artifact),
+        ),
+        patch.object(evaluator, "_load_training_gate", return_value=gate),
+        patch.object(evaluator, "build_feature_bundle", return_value=native),
+        patch.object(
+            evaluator,
+            "_prepare_native_v9_bundle",
+            return_value=prepared_native,
+            create=True,
+        ) as prepare_native,
+        patch.object(
+            evaluator,
+            "_load_external_source_frames",
+            return_value=external_frames,
+        ),
+        patch.object(evaluator, "build_v9_bundle", return_value=v9_bundle) as build,
+        patch.object(
+            evaluator,
+            "write_standalone_diagnostics",
+            return_value={"status": "PASS"},
+        ) as write,
+    ):
+        result = evaluator._run_diagnostics_cli(
+            tmp_path / "forward.json",
+            tmp_path / "surface.json",
+            root=ROOT,
+            artifact_root=tmp_path / "artifacts",
+            report_dir=tmp_path / "reports",
+        )
+
+    assert result == {"status": "PASS"}
+    prepare_native.assert_called_once_with(native, expected_native_schema)
+    build.assert_called_once_with(
+        prepared_native,
+        gate.catalog.by_id("C5"),
+        external_frames,
+        gate.source_manifest,
+    )
+    write.assert_called_once()
+
+
 def _surface_rows(*, improved: bool) -> tuple[pd.DataFrame, pd.DataFrame]:
     anchor_rows: list[dict[str, object]] = []
     control_rows: list[dict[str, object]] = []

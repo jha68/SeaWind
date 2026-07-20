@@ -55,6 +55,7 @@ ROOT = Path(__file__).resolve().parent
 CLOSEOUT_NAME = "gbdt_v9_closeout.md"
 CLOSEOUT_MANIFEST_NAME = "gbdt_v9_closeout_manifest.json"
 BUDGET_RECONCILIATION_NAME = "gbdt_v9_budget_reconciliation.json"
+EXECUTION_AUDIT_NAME = "gbdt_v9_execution_audit.json"
 CLOSEOUT_GATE_KEYS = (
     "surface",
     "native_replay",
@@ -83,6 +84,7 @@ _PORTFOLIO_REPORTS = _STANDALONE_REPORTS | {
     "gbdt_v9_portfolio_summary.json",
     "gbdt_v9_portfolio_metrics.csv",
     "gbdt_v9_confirmation.json",
+    EXECUTION_AUDIT_NAME,
     BUDGET_RECONCILIATION_NAME,
 }
 _PROVENANCE_REPORTS = _PORTFOLIO_REPORTS | {
@@ -1731,7 +1733,10 @@ def _required_c6_upstream_hashes(
         if isinstance(portfolio, Mapping)
         else None
     )
-    if selected_candidate_id != "C6":
+    if (
+        selected_candidate_id != "C6"
+        or _status(evidence.get("provenance")) != "PASS"
+    ):
         return {}
     artifact_manifest = _read_json(
         report_dir / "gbdt_v9_submission_provenance.json",
@@ -1943,22 +1948,73 @@ def _validate_closeout_report_summaries(
     if BUDGET_RECONCILIATION_NAME in required_names:
         budget = signed(
             BUDGET_RECONCILIATION_NAME,
-            "gbdt_v9_budget_reconciliation_v1",
+            "gbdt_v9_budget_reconciliation_v2",
         )
-        if budget.get("status") != "PASS":
-            raise ValueError("required V9 budget reconciliation is not PASS")
         confirmation_path = report_dir / CONFIRMATION_NAME
         confirmation = (
             _read_json(confirmation_path, "confirmation")
             if confirmation_path.is_file()
             else None
         )
-        generation = budget.get("generation_outer_fits")
-        artifact_runs = budget.get("artifact_runs")
-        if not isinstance(generation, Mapping) or not isinstance(
-            artifact_runs, Mapping
+        retained = budget.get("retained_reproducibility")
+        actual_lower_bounds = budget.get("actual_execution_lower_bounds")
+        if not isinstance(retained, Mapping) or not isinstance(
+            actual_lower_bounds, Mapping
         ):
             raise ValueError("required V9 budget sections are invalid")
+        generation = retained.get("generation_outer_fits")
+        artifact_runs = retained.get("artifact_runs")
+        mos = retained.get("mos_auxiliary_prepromotion_fits")
+        if (
+            not isinstance(generation, Mapping)
+            or not isinstance(artifact_runs, Mapping)
+            or not isinstance(mos, Mapping)
+            or type(generation.get("executed")) is not int
+            or type(mos.get("executed")) is not int
+            or type(artifact_runs.get("executed")) is not int
+            or generation.get("maximum")
+            != contract.budgets["generation_outer_fits"]
+            or mos.get("maximum")
+            != contract.budgets["mos_auxiliary_prepromotion_fits"]
+            or artifact_runs.get("maximum") != contract.budgets["artifact_runs"]
+            or generation["executed"] > generation["maximum"]
+            or mos["executed"] > mos["maximum"]
+            or artifact_runs["executed"] > artifact_runs["maximum"]
+            or retained.get("catboost_fits") != 0
+            or retained.get("xgboost_fits") != 0
+        ):
+            raise ValueError("required V9 retained budget evidence is invalid")
+        audit, audit_binding = _load_execution_audit(
+            root,
+            report_dir,
+            contract,
+            retained_generation=generation["executed"],
+            retained_mos=mos["executed"],
+        )
+        expected_actual = _actual_execution_lower_bounds(
+            audit,
+            contract,
+            retained_generation=generation["executed"],
+            retained_mos=mos["executed"],
+        )
+        overrun = any(
+            expected_actual[field]["over_budget"]
+            for field in (
+                "generation_outer_fits",
+                "mos_auxiliary_prepromotion_fits",
+            )
+        )
+        expected_status = (
+            "FAIL_EXECUTION_BUDGET_OVERRUN"
+            if overrun
+            else "INCONCLUSIVE_EXECUTION_BUDGET_LOWER_BOUND"
+        )
+        if (
+            budget.get("status") != expected_status
+            or budget.get("execution_audit") != audit_binding
+            or actual_lower_bounds != expected_actual
+        ):
+            raise ValueError("required V9 actual execution budget evidence is invalid")
         active = bool(
             confirmation
             and confirmation.get("status") in {"PASS", "HOLD"}
@@ -1969,6 +2025,7 @@ def _validate_closeout_report_summaries(
         run_ids = artifact_runs.get("run_ids")
         if (
             not isinstance(run_ids, list)
+            or artifact_runs.get("executed") != len(run_ids)
             or budget.get("confirmation_sha256")
             != (confirmation.get("config_sha256") if confirmation else None)
             or generation.get("confirmation_outer_fits") != expected_fits
@@ -2128,6 +2185,127 @@ def _budget_json(path: Path, label: str) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError(f"V9 {label} must be a JSON object")
     return payload
+
+
+def _load_execution_audit(
+    root: Path,
+    report_dir: Path,
+    contract: V9Contract,
+    *,
+    retained_generation: int,
+    retained_mos: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    path = report_dir / EXECUTION_AUDIT_NAME
+    if (
+        path.absolute()
+        != (root / "reports/analysis_runs" / EXECUTION_AUDIT_NAME).absolute()
+        or path.is_symlink()
+        or any(parent.is_symlink() for parent in path.parents)
+    ):
+        raise ValueError("V9 execution audit path contains a symbolic link")
+    audit = _budget_json(path, "execution audit")
+    expected_fields = {
+        "version",
+        "scope",
+        "count_semantics",
+        "contract_sha256",
+        "partial_attempts_excluded",
+        "retained_completed_fits",
+        "discarded_completed_fit_lower_bounds",
+        "actual_execution_lower_bounds",
+        "evidence_basis",
+        "config_sha256",
+    }
+    count_fields = {
+        "generation_outer_fits",
+        "mos_auxiliary_prepromotion_fits",
+    }
+    retained = audit.get("retained_completed_fits")
+    discarded = audit.get("discarded_completed_fit_lower_bounds")
+    actual = audit.get("actual_execution_lower_bounds")
+    evidence_basis = audit.get("evidence_basis")
+    if (
+        set(audit) != expected_fields
+        or audit.get("version") != "gbdt_v9_execution_audit_v1"
+        or audit.get("scope") != "TASK10_ALL_EXECUTION_ATTEMPTS"
+        or audit.get("count_semantics") != "COMPLETED_FIT_LOWER_BOUND"
+        or audit.get("contract_sha256") != contract.config_sha256
+        or audit.get("partial_attempts_excluded") is not True
+        or audit.get("config_sha256") != canonical_sha256(audit)
+        or not isinstance(retained, Mapping)
+        or set(retained) != count_fields
+        or not isinstance(discarded, Mapping)
+        or set(discarded) != count_fields
+        or not isinstance(actual, Mapping)
+        or set(actual) != count_fields
+        or not isinstance(evidence_basis, list)
+        or not evidence_basis
+        or any(not isinstance(item, str) or not item for item in evidence_basis)
+    ):
+        raise ValueError("V9 execution audit schema/integrity mismatch")
+    values = [
+        retained[field]
+        for field in count_fields
+    ] + [
+        discarded[field]
+        for field in count_fields
+    ] + [
+        actual[field]
+        for field in count_fields
+    ]
+    if any(type(value) is not int or value < 0 for value in values):
+        raise ValueError("V9 execution audit counts must be non-negative integers")
+    if (
+        retained["generation_outer_fits"] != retained_generation
+        or retained["mos_auxiliary_prepromotion_fits"] != retained_mos
+        or any(actual[field] != retained[field] + discarded[field] for field in count_fields)
+    ):
+        raise ValueError("V9 execution audit does not reconcile retained lower bounds")
+    binding = {
+        "path": f"reports/analysis_runs/{EXECUTION_AUDIT_NAME}",
+        "sha256": _file_sha256(path),
+        "size_bytes": path.stat().st_size,
+        "config_sha256": audit["config_sha256"],
+    }
+    return audit, binding
+
+
+def _actual_execution_lower_bounds(
+    audit: Mapping[str, Any],
+    contract: V9Contract,
+    *,
+    retained_generation: int,
+    retained_mos: int,
+) -> dict[str, Any]:
+    discarded = audit["discarded_completed_fit_lower_bounds"]
+    actual = audit["actual_execution_lower_bounds"]
+
+    def section(field: str, retained_count: int, maximum: int) -> dict[str, Any]:
+        executed_lower_bound = int(actual[field])
+        discarded_lower_bound = int(discarded[field])
+        return {
+            "executed_lower_bound": executed_lower_bound,
+            "maximum": maximum,
+            "retained_completed": retained_count,
+            "discarded_completed_lower_bound": discarded_lower_bound,
+            "overrun_lower_bound": max(0, executed_lower_bound - maximum),
+            "over_budget": executed_lower_bound > maximum,
+        }
+
+    return {
+        "count_semantics": audit["count_semantics"],
+        "partial_attempts_excluded": audit["partial_attempts_excluded"],
+        "generation_outer_fits": section(
+            "generation_outer_fits",
+            retained_generation,
+            contract.budgets["generation_outer_fits"],
+        ),
+        "mos_auxiliary_prepromotion_fits": section(
+            "mos_auxiliary_prepromotion_fits",
+            retained_mos,
+            contract.budgets["mos_auxiliary_prepromotion_fits"],
+        ),
+    }
 
 
 def write_v9_budget_reconciliation(
@@ -2313,32 +2491,60 @@ def write_v9_budget_reconciliation(
         or generation_outer_fits > contract.budgets["generation_outer_fits"]
     ):
         raise ValueError("V9 execution exceeds the frozen run/fit budget")
+    execution_audit, execution_audit_binding = _load_execution_audit(
+        root,
+        report_dir,
+        contract,
+        retained_generation=generation_outer_fits,
+        retained_mos=mos_executed,
+    )
+    actual_lower_bounds = _actual_execution_lower_bounds(
+        execution_audit,
+        contract,
+        retained_generation=generation_outer_fits,
+        retained_mos=mos_executed,
+    )
+    budget_overrun = any(
+        actual_lower_bounds[field]["over_budget"]
+        for field in (
+            "generation_outer_fits",
+            "mos_auxiliary_prepromotion_fits",
+        )
+    )
     result: dict[str, Any] = {
-        "version": "gbdt_v9_budget_reconciliation_v1",
-        "status": "PASS",
+        "version": "gbdt_v9_budget_reconciliation_v2",
+        "status": (
+            "FAIL_EXECUTION_BUDGET_OVERRUN"
+            if budget_overrun
+            else "INCONCLUSIVE_EXECUTION_BUDGET_LOWER_BOUND"
+        ),
         "contract_sha256": contract.config_sha256,
         "catalog_sha256": catalog.config_sha256,
-        "artifact_runs": {
-            "executed": len(run_ids),
-            "maximum": contract.budgets["artifact_runs"],
-            "run_ids": sorted(run_ids),
+        "execution_audit": execution_audit_binding,
+        "retained_reproducibility": {
+            "artifact_runs": {
+                "executed": len(run_ids),
+                "maximum": contract.budgets["artifact_runs"],
+                "run_ids": sorted(run_ids),
+            },
+            "generation_outer_fits": {
+                "executed": generation_outer_fits,
+                "maximum": contract.budgets["generation_outer_fits"],
+                "artifact_signatures": sorted(signatures),
+                "ablation_outer_fits": ablation_outer_fits,
+                "ablation_sha256": ablation_sha256,
+                "confirmation_outer_fits": confirmation_outer_fits,
+            },
+            "mos_auxiliary_prepromotion_fits": {
+                "executed": mos_executed,
+                "maximum": contract.budgets["mos_auxiliary_prepromotion_fits"],
+                "ledger_sha256": ledger_sha256,
+                "reservation_ids": reservation_ids,
+            },
+            "catboost_fits": 0,
+            "xgboost_fits": 0,
         },
-        "generation_outer_fits": {
-            "executed": generation_outer_fits,
-            "maximum": contract.budgets["generation_outer_fits"],
-            "artifact_signatures": sorted(signatures),
-            "ablation_outer_fits": ablation_outer_fits,
-            "ablation_sha256": ablation_sha256,
-            "confirmation_outer_fits": confirmation_outer_fits,
-        },
-        "mos_auxiliary_prepromotion_fits": {
-            "executed": mos_executed,
-            "maximum": contract.budgets["mos_auxiliary_prepromotion_fits"],
-            "ledger_sha256": ledger_sha256,
-            "reservation_ids": reservation_ids,
-        },
-        "catboost_fits": 0,
-        "xgboost_fits": 0,
+        "actual_execution_lower_bounds": actual_lower_bounds,
         "confirmation_sha256": confirmation_sha256,
     }
     result["config_sha256"] = canonical_sha256(result)
@@ -2579,85 +2785,123 @@ def load_v9_closeout_evidence(
     if evidence["source_fusion"]["status"] != "PASS":
         return evidence
 
-    diagnostics_dir = report_dir / "gbdt_v9_standalone_diagnostics"
-    diagnostics = load_standalone_diagnostics(diagnostics_dir)
-    if (
-        diagnostics.get("candidate_id")
-        != getattr(f3_selection, "selected_candidate_id", None)
-        or diagnostics.get("candidate_run_id")
-        != getattr(f3_selection, "selected_run_id", None)
-    ):
-        raise ValueError("standalone diagnostics lineage differs from forward selection")
-    rows_path = diagnostics_dir / "gbdt_v9_standalone_rows.csv"
+    task7: dict[str, Any] | None
+    task7_unavailable: FileNotFoundError | None = None
     try:
-        rows = pd.read_csv(rows_path)
-    except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
-        raise ValueError("invalid standalone row evidence") from error
-    required_columns = (
-        "target",
-        "fold_id",
-        "forecast_kst_dtm",
-        "actual",
-        "capacity",
-        "candidate_prediction",
-        "control_prediction",
-    )
-    if tuple(rows.columns) != required_columns:
-        raise ValueError("standalone row evidence schema mismatch")
-    rows["forecast_kst_dtm"] = pd.to_datetime(
-        rows["forecast_kst_dtm"], errors="raise"
-    )
+        task7 = load_signed_task7_evidence(report_dir, root=root)
+    except FileNotFoundError as error:
+        task7 = None
+        task7_unavailable = error
 
-    def partitions(prediction_column: str) -> dict[str, pd.DataFrame]:
-        result: dict[str, pd.DataFrame] = {}
-        for stage in ("F2", "F3"):
-            frame = rows.loc[rows["fold_id"].astype(str).str.endswith(f"-{stage}")].copy()
-            frame["prediction"] = frame[prediction_column]
-            result[stage] = frame.loc[
-                :, ["target", "fold_id", "forecast_kst_dtm", "actual", "prediction", "capacity"]
-            ]
-        return result
+    if task7 is None:
+        diagnostics_dir = report_dir / "gbdt_v9_standalone_diagnostics"
+        diagnostics = load_standalone_diagnostics(diagnostics_dir)
+        if (
+            diagnostics.get("candidate_id")
+            != getattr(f3_selection, "selected_candidate_id", None)
+            or diagnostics.get("candidate_run_id")
+            != getattr(f3_selection, "selected_run_id", None)
+        ):
+            raise ValueError(
+                "standalone diagnostics lineage differs from forward selection"
+            )
+        rows_path = diagnostics_dir / "gbdt_v9_standalone_rows.csv"
+        try:
+            rows = pd.read_csv(rows_path)
+        except (OSError, UnicodeDecodeError, pd.errors.ParserError) as error:
+            raise ValueError("invalid standalone row evidence") from error
+        required_columns = (
+            "target",
+            "fold_id",
+            "forecast_kst_dtm",
+            "actual",
+            "capacity",
+            "candidate_prediction",
+            "control_prediction",
+        )
+        if tuple(rows.columns) != required_columns:
+            raise ValueError("standalone row evidence schema mismatch")
+        rows["forecast_kst_dtm"] = pd.to_datetime(
+            rows["forecast_kst_dtm"], errors="raise"
+        )
 
-    standalone_gate = evaluate_standalone_gate(
-        partitions("candidate_prediction"),
-        partitions("control_prediction"),
-        contract,
+        def partitions(prediction_column: str) -> dict[str, pd.DataFrame]:
+            result: dict[str, pd.DataFrame] = {}
+            for stage in ("F2", "F3"):
+                frame = rows.loc[
+                    rows["fold_id"].astype(str).str.endswith(f"-{stage}")
+                ].copy()
+                frame["prediction"] = frame[prediction_column]
+                result[stage] = frame.loc[
+                    :,
+                    [
+                        "target",
+                        "fold_id",
+                        "forecast_kst_dtm",
+                        "actual",
+                        "prediction",
+                        "capacity",
+                    ],
+                ]
+            return result
+
+        standalone_gate = evaluate_standalone_gate(
+            partitions("candidate_prediction"),
+            partitions("control_prediction"),
+            contract,
+        )
+        if not isinstance(standalone_gate, Mapping) or _status(
+            standalone_gate
+        ) not in {"PASS", "FAIL"}:
+            raise ValueError("standalone gate result is invalid")
+        evidence["f3_confirmation"] = {
+            "status": _status(standalone_gate),
+            "gate": dict(standalone_gate),
+        }
+        if evidence["f3_confirmation"]["status"] != "PASS":
+            return evidence
+        assert task7_unavailable is not None
+        raise task7_unavailable
+
+    decision = task7.get("decision")
+    selected_candidate = task7.get("selected_candidate")
+    task7_hash = task7.get("task7_evidence_sha256")
+    standalone_gate = (
+        decision.get("standalone_gate") if isinstance(decision, Mapping) else None
     )
-    if not isinstance(standalone_gate, Mapping) or _status(standalone_gate) not in {
-        "PASS",
-        "FAIL",
-    }:
-        raise ValueError("standalone gate result is invalid")
+    if (
+        not isinstance(decision, Mapping)
+        or decision.get("status")
+        not in {"PROMOTE_V9_LGB_SLOT", "CLOSED_NO_ENSEMBLE_GAIN"}
+        or not isinstance(selected_candidate, Mapping)
+        or selected_candidate.get("portfolio_status") != decision.get("status")
+        or selected_candidate.get("task7_evidence_sha256") != task7_hash
+        or not isinstance(task7_hash, str)
+        or _SHA256.fullmatch(task7_hash) is None
+        or not isinstance(standalone_gate, Mapping)
+        or _status(standalone_gate) not in {"PASS", "FAIL"}
+    ):
+        raise ValueError("Task 7 closeout evidence identity is invalid")
     evidence["f3_confirmation"] = {
         "status": _status(standalone_gate),
         "gate": dict(standalone_gate),
     }
-    if evidence["f3_confirmation"]["status"] != "PASS":
-        return evidence
-
-    task7 = load_signed_task7_evidence(report_dir, root=root)
-    decision = task7.get("decision")
-    task7_hash = task7.get("task7_evidence_sha256")
-    if not isinstance(decision, Mapping) or not isinstance(task7_hash, str) or (
-        _SHA256.fullmatch(task7_hash) is None
-    ):
-        raise ValueError("Task 7 closeout evidence identity is invalid")
     evidence["portfolio"] = {
         "status": decision.get("status"),
         "task7_evidence_sha256": task7_hash,
     }
-    selected_candidate = task7.get("selected_candidate")
-    if isinstance(selected_candidate, Mapping):
-        for key in (
-            "selected_candidate_id",
-            "selected_candidate_run_id",
-            "selected_parent_id",
-            "selected_parent_run_id",
-            "candidate_policy",
-            "candidate_lineage_sha256",
-        ):
-            if key in selected_candidate:
-                evidence["portfolio"][key] = selected_candidate[key]
+    for key in (
+        "selected_candidate_id",
+        "selected_candidate_run_id",
+        "selected_parent_id",
+        "selected_parent_run_id",
+        "candidate_policy",
+        "candidate_lineage_sha256",
+    ):
+        if key in selected_candidate:
+            evidence["portfolio"][key] = selected_candidate[key]
+    if evidence["f3_confirmation"]["status"] != "PASS":
+        return evidence
     if evidence["portfolio"]["status"] != "PROMOTE_V9_LGB_SLOT":
         confirmation_path = report_dir / CONFIRMATION_NAME
         if not confirmation_path.is_file():

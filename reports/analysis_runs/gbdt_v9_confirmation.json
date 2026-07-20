@@ -1,0 +1,32 @@
+{
+  "candidate_lineage_sha256": "cfbb553ab255e0909da4d638434d9568867f8bb920ea233d1b19f956b863bfbc",
+  "candidate_policy": "C6_F3_WITH_MATCHED_PARENT_F1_F2",
+  "config_sha256": "0f2c1772e9a7e20f002765e6836c3f58b4c54ea476123a067d09938a17f3e80b",
+  "confirmation_hold": {
+    "ficr_max": -0.0004,
+    "portfolio_total_max": -0.0002,
+    "worst_hard_cohort_max": -0.001
+  },
+  "contract_sha256": "e817136912bea39f87bede4922013fe8f91b63a5128707b1ee791fd2843c4a71",
+  "deterministic_equivalent": false,
+  "evaluated_candidate_ids": [],
+  "ficr_delta": null,
+  "hard_cohort_deltas": {},
+  "hold_reasons": [
+    "upstream_portfolio_closed"
+  ],
+  "mode": "NOT_RUN",
+  "outer_fit_count": 0,
+  "perturbation": null,
+  "perturbation_evidence_sha256": null,
+  "portfolio_total_delta": null,
+  "seed": 20260719,
+  "selected_candidate_id": "C6",
+  "selected_candidate_run_id": "v9_lgb_full_mos",
+  "selected_parent_id": "C5",
+  "selected_parent_run_id": "v9_lgb_full_interaction",
+  "status": "NOT_RUN_UPSTREAM_CLOSED",
+  "task7_evidence_sha256": "7e1db5c5e60a1fbd3ae9b1428e7b9488a73b15abececdf84ee022d33ca6f06aa",
+  "version": "gbdt_v9_confirmation_v1",
+  "worst_hard_cohort_delta": null
+}

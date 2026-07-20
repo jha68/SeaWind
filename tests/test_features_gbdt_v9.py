@@ -407,6 +407,50 @@ def test_atomic_builder_rejects_forbidden_provenance_before_projection(
         )
 
 
+def test_ecmwf_audit_only_path_root_is_validated_and_dropped_before_projection(
+    features, manifest: dict[str, Any]
+) -> None:
+    sources = _source_frames(manifest)
+    base = _base_bundle()
+    kma = features.build_kma_compact(
+        base, sources["kma_compact"], "kpx_group_3", manifest
+    )
+    augmented_kma = _bundle_with_one_block(base, "kpx_group_3", kma)
+    gefs = features.build_gefs_compact(
+        augmented_kma, sources["gefs"], "kpx_group_3", manifest
+    )
+    augmented = _bundle_with_one_block(augmented_kma, "kpx_group_3", gefs)
+    source = sources["ecmwf_det"]
+    raw = _manifest_features(manifest, "ecmwf_det", "kpx_group_3")
+    source["ecmwf_ifs_path_root"] = ["ifs/0p25", "0p4-beta", np.nan]
+    source.loc[2, raw] = np.nan
+    source.loc[2, "ecmwf_det_selected_issue_kst_dtm"] = pd.NaT
+
+    block = features.build_ecmwf_det_compact(
+        augmented, source, "kpx_group_3", manifest
+    )
+
+    assert "ecmwf_ifs_path_root" not in block.train
+    assert "ecmwf_ifs_path_root" not in block.test
+    assert "ecmwf_ifs_path_root" not in block.lineage
+
+
+def test_ecmwf_audit_only_path_root_cannot_be_selected_as_a_model_feature(
+    features, manifest: dict[str, Any]
+) -> None:
+    source = _source_frames(manifest)["ecmwf_det"]
+    source["ecmwf_ifs_path_root"] = "0p4-beta"
+    selected = _manifest_features(manifest, "ecmwf_det", "kpx_group_3")
+
+    with pytest.raises(ValueError, match="audit-only|provenance|model"):
+        features._validate_source_provenance(
+            source,
+            [*selected, "ecmwf_ifs_path_root"],
+            block_id="ecmwf_det",
+            target="kpx_group_3",
+        )
+
+
 def test_gefs_compact_is_target_local_and_contains_spread_shear_and_disagreement(
     features, manifest: dict[str, Any]
 ) -> None:

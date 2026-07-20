@@ -1,0 +1,70 @@
+{
+  "version": "gbdt_v9_standalone_summary_v1",
+  "candidate_id": "C5",
+  "candidate_run_id": "v9_lgb_full_interaction",
+  "control_candidate_id": "C0",
+  "control_run_id": "v9_lgb_native_replay",
+  "stages": [
+    "F2",
+    "F3"
+  ],
+  "stage_access": {
+    "catalog_run_ids": [
+      "v9_lgb_native_replay",
+      "v9_lgb_official_only_control",
+      "v9_lgb_kma_compact",
+      "v9_lgb_kma_gefs",
+      "v9_lgb_full_source",
+      "v9_lgb_full_interaction",
+      "v9_lgb_full_mos"
+    ],
+    "f1_selected_run_id": "v9_lgb_full_interaction",
+    "pooled_f1_f2_selected_run_id": "v9_lgb_full_interaction"
+  },
+  "contract_sha256": "e817136912bea39f87bede4922013fe8f91b63a5128707b1ee791fd2843c4a71",
+  "diagnostic_manifest_sha256": "d0f5fd4cfbc70988b7063cccccb7433fb66eae28151457493c848f74847793db",
+  "files": {
+    "gbdt_v9_standalone_metrics.csv": {
+      "path": "reports/analysis_runs/gbdt_v9_standalone_metrics.csv",
+      "sha256": "0806c9a99033f9bb72e7e026e7e91998c87074f2acb5329dc2ef0208f45f446a",
+      "size_bytes": 2610,
+      "row_count": 12,
+      "columns": [
+        "candidate_id",
+        "candidate_run_id",
+        "control_candidate_id",
+        "control_run_id",
+        "stage",
+        "target",
+        "official_score_delta",
+        "official_ficr_delta",
+        "official_one_minus_nmae_delta",
+        "official_nmae_delta",
+        "prediction_volume_ratio",
+        "prediction_volume_abs_shift",
+        "official_eval_rows"
+      ]
+    },
+    "gbdt_v9_ficr_migration.csv": {
+      "path": "reports/analysis_runs/gbdt_v9_ficr_migration.csv",
+      "sha256": "758573eefabfd1d84c67c68e7780adbfc29581440bd8e77acc17d611f55df2a0",
+      "size_bytes": 16602,
+      "row_count": 162,
+      "columns": [
+        "candidate_id",
+        "candidate_run_id",
+        "control_candidate_id",
+        "control_run_id",
+        "stage",
+        "target",
+        "before_unit_price",
+        "after_unit_price",
+        "error_direction",
+        "row_count",
+        "actual_mass",
+        "settlement_delta_numerator"
+      ]
+    }
+  },
+  "config_sha256": "4bbd0e8c5b105ef6b1dc44dca54dcce6846dc5a86517fb1ba851f4bb015ffde0"
+}

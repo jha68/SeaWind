@@ -1479,7 +1479,10 @@ def run_c6_pipeline(
     import train_gbdt_v9 as trainer
     from analyze_gbdt_monthly_residual_diagnostics_v4 import _load_scada_hourly_wind
     from features_gbdt_v2 import build_feature_bundle
-    from features_gbdt_v9 import build_v9_bundle
+    from features_gbdt_v9 import (
+        build_v9_bundle,
+        materialize_v9_candidate_target_schema,
+    )
     from gbdt_v9 import load_v9_mos_contract
 
     root = Path(root).resolve()
@@ -1493,7 +1496,15 @@ def run_c6_pipeline(
     )
     gate = trainer._load_training_gate(root)
     parent_candidate = gate.catalog.by_id(authorization.selected_parent_id)
-    native = build_feature_bundle(root / "open")
+    native_schema = {
+        target: materialize_v9_candidate_target_schema(
+            gate.final_schema, "C0", target
+        )
+        for target in TARGET_COLS
+    }
+    native = trainer._prepare_native_v9_bundle(
+        build_feature_bundle(root / "open"), native_schema
+    )
     source_frames = trainer._load_external_source_frames(root)
     parent_bundle = build_v9_bundle(
         native, parent_candidate, source_frames, gate.source_manifest

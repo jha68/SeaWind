@@ -1071,6 +1071,77 @@ def test_c6_policy_fails_closed_on_partial_or_key_drifted_actual_evidence(
         )
 
 
+def test_strict_c6_loader_prepares_native_bundle_with_signed_c0_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import features_gbdt_v2 as native_features
+    import features_gbdt_v9 as v9_features
+    import train_gbdt_v9 as trainer
+
+    parent_candidate = object()
+    source_manifest = object()
+    final_schema = object()
+    gate = SimpleNamespace(
+        catalog=SimpleNamespace(by_id=lambda _candidate_id: parent_candidate),
+        source_manifest=source_manifest,
+        final_schema=final_schema,
+    )
+    authorization = SimpleNamespace(selected_parent_id="C5")
+    raw_native = object()
+    prepared_native = object()
+    source_frames = {"source": pd.DataFrame()}
+    expected_schema = {
+        target: [{"feature": f"{target}_signed_native"}]
+        for target in TARGET_COLS
+    }
+    stop = RuntimeError("stop after parent bundle assembly")
+
+    monkeypatch.setattr(trainer, "_load_training_gate", lambda _root: gate)
+    monkeypatch.setattr(
+        trainer, "_load_external_source_frames", lambda _root: source_frames
+    )
+    monkeypatch.setattr(
+        native_features, "build_feature_bundle", lambda _path: raw_native
+    )
+    monkeypatch.setattr(
+        v9_features,
+        "materialize_v9_candidate_target_schema",
+        lambda schema, candidate_id, target: expected_schema[target],
+    )
+    prepare_calls: list[tuple[object, object]] = []
+
+    def prepare(candidate: object, schema: object) -> object:
+        prepare_calls.append((candidate, schema))
+        return prepared_native
+
+    monkeypatch.setattr(trainer, "_prepare_native_v9_bundle", prepare)
+    build_calls: list[tuple[object, object, object, object]] = []
+
+    def stop_after_build(
+        candidate: object,
+        parent: object,
+        sources: object,
+        manifest: object,
+    ) -> object:
+        build_calls.append((candidate, parent, sources, manifest))
+        raise stop
+
+    monkeypatch.setattr(v9_features, "build_v9_bundle", stop_after_build)
+
+    with pytest.raises(RuntimeError, match="stop after parent bundle assembly"):
+        composer._load_strict_actual_c6_f3(
+            authorization,
+            root=tmp_path,
+            artifact_root=tmp_path / "artifacts",
+            c6_output_root=tmp_path / "c6",
+        )
+
+    assert prepare_calls == [(raw_native, expected_schema)]
+    assert build_calls == [
+        (prepared_native, parent_candidate, source_frames, source_manifest)
+    ]
+
+
 def test_compose_cli_integration_uses_resolved_c6_history_and_standalone_gate(
     tmp_path: Path,
     frozen_components,

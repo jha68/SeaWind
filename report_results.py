@@ -70,6 +70,7 @@ V9_SUMMARY_ARTIFACTS = {
     "forward_selection": "gbdt_v9_forward_selection.json",
     "portfolio_summary": "gbdt_v9_portfolio_summary.json",
     "portfolio_metrics": "gbdt_v9_portfolio_metrics.csv",
+    "execution_audit": "gbdt_v9_execution_audit.json",
     "budget_reconciliation": "gbdt_v9_budget_reconciliation.json",
     "confirmation": "gbdt_v9_confirmation.json",
     "submission_provenance": "gbdt_v9_submission_provenance.json",
@@ -93,6 +94,7 @@ V9_STANDALONE_REQUIRED_ARTIFACTS = V9_FORWARD_REQUIRED_ARTIFACTS | {
 V9_PORTFOLIO_REQUIRED_ARTIFACTS = V9_STANDALONE_REQUIRED_ARTIFACTS | {
     "portfolio_summary",
     "portfolio_metrics",
+    "execution_audit",
     "budget_reconciliation",
     "confirmation",
 }
@@ -946,32 +948,94 @@ def _v9_source_fusion_component(
     }
 
 
+def _v9_validate_execution_audit(
+    payload: dict[str, Any], contract: dict[str, Any]
+) -> bool:
+    exact = {
+        "version",
+        "scope",
+        "count_semantics",
+        "contract_sha256",
+        "partial_attempts_excluded",
+        "retained_completed_fits",
+        "discarded_completed_fit_lower_bounds",
+        "actual_execution_lower_bounds",
+        "evidence_basis",
+        "config_sha256",
+    }
+    count_fields = {
+        "generation_outer_fits",
+        "mos_auxiliary_prepromotion_fits",
+    }
+    retained = payload.get("retained_completed_fits")
+    discarded = payload.get("discarded_completed_fit_lower_bounds")
+    actual = payload.get("actual_execution_lower_bounds")
+    evidence_basis = payload.get("evidence_basis")
+    if (
+        set(payload) != exact
+        or payload.get("version") != "gbdt_v9_execution_audit_v1"
+        or payload.get("scope") != "TASK10_ALL_EXECUTION_ATTEMPTS"
+        or payload.get("count_semantics") != "COMPLETED_FIT_LOWER_BOUND"
+        or payload.get("contract_sha256") != contract.get("config_sha256")
+        or payload.get("partial_attempts_excluded") is not True
+        or not isinstance(retained, dict)
+        or set(retained) != count_fields
+        or not isinstance(discarded, dict)
+        or set(discarded) != count_fields
+        or not isinstance(actual, dict)
+        or set(actual) != count_fields
+        or not isinstance(evidence_basis, list)
+        or not evidence_basis
+        or any(not isinstance(item, str) or not item for item in evidence_basis)
+    ):
+        return False
+    values = [retained[field] for field in count_fields]
+    values += [discarded[field] for field in count_fields]
+    values += [actual[field] for field in count_fields]
+    return all(type(value) is int and value >= 0 for value in values) and all(
+        actual[field] == retained[field] + discarded[field]
+        for field in count_fields
+    )
+
+
 def _v9_validate_budget(
     payload: dict[str, Any],
     contract: dict[str, Any],
     candidates: list[dict[str, Any]],
     confirmation: dict[str, Any],
+    execution_audit: dict[str, Any],
+    execution_audit_path: Path,
 ) -> bool:
     exact = {
         "version",
         "status",
         "contract_sha256",
         "catalog_sha256",
-        "artifact_runs",
-        "generation_outer_fits",
-        "mos_auxiliary_prepromotion_fits",
-        "catboost_fits",
-        "xgboost_fits",
+        "execution_audit",
+        "retained_reproducibility",
+        "actual_execution_lower_bounds",
         "confirmation_sha256",
         "config_sha256",
     }
+    retained = payload.get("retained_reproducibility")
     if (
         set(payload) != exact
-        or payload.get("status") != "PASS"
+        or payload.get("version") != "gbdt_v9_budget_reconciliation_v2"
         or payload.get("contract_sha256") != contract.get("config_sha256")
         or payload.get("catalog_sha256") != contract.get("catalog_sha256")
-        or payload.get("catboost_fits") != 0
-        or payload.get("xgboost_fits") != 0
+        or not isinstance(retained, dict)
+        or set(retained)
+        != {
+            "artifact_runs",
+            "generation_outer_fits",
+            "mos_auxiliary_prepromotion_fits",
+            "catboost_fits",
+            "xgboost_fits",
+        }
+        or retained.get("catboost_fits") != 0
+        or retained.get("xgboost_fits") != 0
+        or not execution_audit
+        or not _v9_validate_execution_audit(execution_audit, contract)
     ):
         return False
     sections = {
@@ -995,7 +1059,7 @@ def _v9_validate_budget(
         "v9_confirmation_seed_20260719"
     }
     for key, fields in sections.items():
-        section = payload.get(key)
+        section = retained.get(key)
         if (
             not isinstance(section, dict)
             or set(section) != fields
@@ -1005,8 +1069,8 @@ def _v9_validate_budget(
             or section["executed"] > section["maximum"]
         ):
             return False
-    run_ids = payload["artifact_runs"].get("run_ids")
-    generation = payload["generation_outer_fits"]
+    run_ids = retained["artifact_runs"].get("run_ids")
+    generation = retained["generation_outer_fits"]
     signatures = generation.get("artifact_signatures")
     ablation_fits = generation.get("ablation_outer_fits")
     ablation_sha256 = generation.get("ablation_sha256")
@@ -1022,15 +1086,54 @@ def _v9_validate_budget(
         expected_confirmation_sha256 = None
         confirmation_executed = False
         expected_confirmation_fits = 0
-    mos = payload["mos_auxiliary_prepromotion_fits"]
+    mos = retained["mos_auxiliary_prepromotion_fits"]
     reservation_ids = mos.get("reservation_ids")
     ledger_sha256 = mos.get("ledger_sha256")
+    audit_binding = payload.get("execution_audit")
+    actual_lower_bounds = payload.get("actual_execution_lower_bounds")
+    expected_actual = {
+        "count_semantics": "COMPLETED_FIT_LOWER_BOUND",
+        "partial_attempts_excluded": True,
+    }
+    for key in ("generation_outer_fits", "mos_auxiliary_prepromotion_fits"):
+        retained_count = retained[key]["executed"]
+        executed_lower_bound = execution_audit["actual_execution_lower_bounds"][key]
+        discarded_lower_bound = execution_audit[
+            "discarded_completed_fit_lower_bounds"
+        ][key]
+        maximum = V9_COUNT_LIMITS[key]
+        expected_actual[key] = {
+            "executed_lower_bound": executed_lower_bound,
+            "maximum": maximum,
+            "retained_completed": retained_count,
+            "discarded_completed_lower_bound": discarded_lower_bound,
+            "overrun_lower_bound": max(0, executed_lower_bound - maximum),
+            "over_budget": executed_lower_bound > maximum,
+        }
+    expected_status = (
+        "FAIL_EXECUTION_BUDGET_OVERRUN"
+        if any(
+            expected_actual[key]["over_budget"]
+            for key in ("generation_outer_fits", "mos_auxiliary_prepromotion_fits")
+        )
+        else "INCONCLUSIVE_EXECUTION_BUDGET_LOWER_BOUND"
+    )
     return (
-        isinstance(run_ids, list)
+        isinstance(audit_binding, dict)
+        and audit_binding
+        == {
+            "path": "reports/analysis_runs/gbdt_v9_execution_audit.json",
+            "sha256": _v9_file_sha256(execution_audit_path),
+            "size_bytes": execution_audit_path.stat().st_size,
+            "config_sha256": execution_audit.get("config_sha256"),
+        }
+        and actual_lower_bounds == expected_actual
+        and payload.get("status") == expected_status
+        and isinstance(run_ids, list)
         and len(run_ids) == len(set(run_ids))
         and run_ids == sorted(run_ids)
         and set(run_ids).issubset(valid_run_ids)
-        and payload["artifact_runs"]["executed"] == len(run_ids)
+        and retained["artifact_runs"]["executed"] == len(run_ids)
         and payload.get("confirmation_sha256") == expected_confirmation_sha256
         and (confirmation_run_id in run_ids) is confirmation_executed
         and isinstance(signatures, list)
@@ -1153,7 +1256,8 @@ def _v9_candidate_access(
         else None
     )
     selected_control = surface.get("selected_run_id")
-    executed = budget.get("artifact_runs", {}).get("run_ids", [])
+    retained = budget.get("retained_reproducibility", {})
+    executed = retained.get("artifact_runs", {}).get("run_ids", [])
     c6_open = "v9_lgb_full_mos" in executed or portfolio_summary.get(
         "selected_candidate_id"
     ) == "C6"
@@ -1324,13 +1428,16 @@ def _v9_required_artifact_keys(
 
 
 def _v9_c6_required_logical_paths(
-    declared: set[str], selected_candidate_id: Any
+    declared: set[str],
+    selected_candidate_id: Any,
+    *,
+    provenance_status: str,
 ) -> set[str] | None:
     c6_selected = selected_candidate_id == "C6"
     c6_paths = {
         path for path in declared if path.startswith("reports/artifacts/gbdt_v9_c6_")
     }
-    if not c6_selected:
+    if not c6_selected or provenance_status != "PASS":
         return set() if not c6_paths else None
     fixed = {
         "reports/artifacts/gbdt_v9_c6_mos/gbdt_v9_c6_pipeline.json",
@@ -1507,7 +1614,13 @@ def _v9_validate_closeout_manifest(
         if confirmation.get("status") == "NOT_RUN_UPSTREAM_CLOSED"
         else confirmation.get("status")
     ) if confirmation else "NOT_RUN"
-    if confirmation:
+    if gates["f3_confirmation"] != "PASS":
+        if (
+            gates["confirmation"] != "NOT_RUN"
+            or evidence_components.get("confirmation") != {"status": "NOT_RUN"}
+        ):
+            return False
+    elif confirmation:
         if gates["confirmation"] != confirmation_gate:
             return False
         expected_confirmation_component = (
@@ -1649,7 +1762,9 @@ def _v9_validate_closeout_manifest(
         return False
     declared_set = set(declared_required)
     c6_required = _v9_c6_required_logical_paths(
-        declared_set, selected_identity.get("selected_candidate_id")
+        declared_set,
+        selected_identity.get("selected_candidate_id"),
+        provenance_status=gates["provenance"],
     )
     if (
         not required_keys
@@ -1944,15 +2059,48 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
         else:
             statuses["portfolio_summary"] = "invalid"
 
+    execution_audit = _v9_read_signed_json(
+        "execution_audit",
+        paths["execution_audit"],
+        statuses,
+        version="gbdt_v9_execution_audit_v1",
+        required={
+            "scope",
+            "count_semantics",
+            "partial_attempts_excluded",
+            "retained_completed_fits",
+            "discarded_completed_fit_lower_bounds",
+            "actual_execution_lower_bounds",
+            "evidence_basis",
+            "contract_sha256",
+            "config_sha256",
+        },
+    )
+    if execution_audit and not _v9_validate_execution_audit(
+        execution_audit, contract
+    ):
+        statuses["execution_audit"] = "invalid"
+        execution_audit = {}
     budget = _v9_read_signed_json(
         "budget_reconciliation",
         paths["budget_reconciliation"],
         statuses,
-        version="gbdt_v9_budget_reconciliation_v1",
-        required={"status", "artifact_runs", "generation_outer_fits", "config_sha256"},
+        version="gbdt_v9_budget_reconciliation_v2",
+        required={
+            "status",
+            "execution_audit",
+            "retained_reproducibility",
+            "actual_execution_lower_bounds",
+            "config_sha256",
+        },
     )
     if budget and not _v9_validate_budget(
-        budget, contract, candidates, confirmation
+        budget,
+        contract,
+        candidates,
+        confirmation,
+        execution_audit,
+        paths["execution_audit"],
     ):
         statuses["budget_reconciliation"] = "invalid"
         budget = {}
@@ -2043,9 +2191,10 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
     else:
         lifecycle_status = "NOT_RUN"
 
+    retained_budget = budget.get("retained_reproducibility") if budget else None
     counts: dict[str, dict[str, Any]] = {}
     for key in V9_COUNT_LIMITS:
-        section = budget.get(key) if budget else None
+        section = retained_budget.get(key) if isinstance(retained_budget, dict) else None
         counts[key] = {
             "executed": section["executed"] if isinstance(section, dict) else "not run",
             "maximum": V9_COUNT_LIMITS[key],
@@ -2108,6 +2257,10 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
         ),
         "candidate_access": candidate_access,
         "run_fit_counts": counts,
+        "budget_status": budget.get("status", "not run") if budget else "not run",
+        "actual_execution_lower_bounds": (
+            budget.get("actual_execution_lower_bounds", {}) if budget else {}
+        ),
         "closeout_markdown": closeout,
         "artifact_status": artifact_status,
         "artifact_sources": {key: str(path) for key, path in paths.items()},
@@ -5563,6 +5716,10 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         maximum: value?.maximum ?? 'not run',
         source: value?.source ?? 'not run'
       }}));
+      const executionBounds = run.actual_execution_lower_bounds || {{}};
+      const lowerBoundRows = ['generation_outer_fits', 'mos_auxiliary_prepromotion_fits']
+        .filter(name => executionBounds[name])
+        .map(name => ({{name, ...executionBounds[name]}}));
       setAnalysisSectionText({{
         analysisChart1Title: 'Training surface decision',
         analysisChart1Tip: 'F1 native replay and C0/C1 surface decision from the tracked V9 summary JSON.',
@@ -5574,8 +5731,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         analysisChart4Tip: 'Tracked before/after settlement-class migration counts and actual mass.',
         analysisTable1Title: 'Candidate access stage',
         analysisTable1Tip: 'F1 is discovery, F2 is first validation, and only the frozen pooled F1+F2 selection may open F3.',
-        analysisTable2Title: 'Run / fit counts',
-        analysisTable2Tip: 'Executed counts are displayed only when a tracked V9 summary states them; frozen maxima are 8 / 72 / 12.'
+        analysisTable2Title: 'Budget evidence',
+        analysisTable2Tip: 'Retained reproducibility is separate from audited actual-execution lower bounds; frozen maxima are 8 / 72 / 12.'
       }});
       document.getElementById('analysisChart4Legend').innerHTML = '';
       document.getElementById('analysisNotice').innerHTML =
@@ -5613,6 +5770,11 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       document.getElementById('analysisRegimeSummary').innerHTML =
         recordTable(countRows, ['name', 'executed', 'maximum', 'source']) +
+        '<h2 style="padding:16px 0 6px">Actual execution lower bounds</h2>' +
+        `<div class="sub">Budget status: ${{esc(run.budget_status || 'not run')}}. ` +
+        `Partial attempts excluded: ${{esc(executionBounds.partial_attempts_excluded ?? 'not run')}}. ` +
+        'All audited execution counts are lower bounds.</div>' +
+        recordTable(lowerBoundRows, ['name', 'executed_lower_bound', 'maximum', 'retained_completed', 'discarded_completed_lower_bound', 'overrun_lower_bound', 'over_budget']) +
         '<h2 style="padding:16px 0 6px">Freshness and caveats</h2>' +
         recordTable(statusRows, ['artifact', 'status']) +
         '<ul>' + (run.caveats || []).map(item => `<li>${{esc(item)}}</li>`).join('') + '</ul>';
@@ -6213,13 +6375,16 @@ def build_dashboard() -> None:
     runs.sort(key=lambda run: run.get("created_at_utc", ""), reverse=True)
 
     # Markdown is already persisted as a standalone report. Keeping duplicate
-    # prediction markdown in the embedded manifest adds hundreds of kilobytes
-    # without powering any chart, so only analysis markdown remains inline.
+    # prediction or long analysis markdown in the embedded manifest adds
+    # hundreds of kilobytes without powering any chart. Small analysis notes
+    # remain inline; longer reports stay available through their report paths.
     dashboard_runs: list[dict[str, Any]] = []
     for run in runs:
         compact = dict(run)
         compact.pop("report_markdown", None)
         if compact.get("run_type") == "prediction":
+            compact.pop("report_markdown_ko", None)
+        elif len(compact.get("report_markdown_ko", "")) > 4_000:
             compact.pop("report_markdown_ko", None)
         dashboard_runs.append(compact)
 

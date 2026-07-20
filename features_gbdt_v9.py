@@ -41,6 +41,9 @@ SPEED_AGREEMENT_THRESHOLD_MPS = 2.0
 VECTOR_AGREEMENT_THRESHOLD_MPS = 2.0
 CAPACITY_FACTOR_RATED_SPEED_MPS = 12.0
 HIGH_WIND_THRESHOLD_MPS = 18.0
+AUDIT_ONLY_PROVENANCE_COLUMNS = frozenset(
+    {("ecmwf_det", "ecmwf_ifs_path_root")}
+)
 CORE_CANDIDATE_IDS = ("C0", "C1", "C2", "C3", "C4", "C5")
 CORE_RUN_IDS = (
     "v9_lgb_native_replay",
@@ -207,6 +210,28 @@ def _validate_source_provenance(
         normalized = re.sub(r"[^a-z0-9]+", "_", name.strip().lower()).strip("_")
         if TASK2_OPEN_METEO.search(name):
             raise ValueError(f"{block_id}/{target} contains forbidden Open-Meteo provenance")
+        if (block_id, name) in AUDIT_ONLY_PROVENANCE_COLUMNS:
+            if name in projected:
+                raise ValueError(
+                    f"{block_id}/{target} audit-only provenance cannot be a model feature: {name}"
+                )
+            raw_values = source_frame[column]
+            values = raw_values.fillna("").astype(str).str.strip()
+            active = source_frame.loc[:, list(feature_columns)].notna().any(axis=1)
+            supplied = raw_values.notna() & values.ne("")
+            if (
+                (active & ~supplied).any()
+                or not values.loc[supplied]
+                .str.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,127})*"
+                )
+                .all()
+                or values.loc[supplied].str.contains(TASK2_OPEN_METEO).any()
+            ):
+                raise ValueError(
+                    f"{block_id}/{target} contains invalid audit-only provenance: {name}"
+                )
+            continue
         if name not in projected and TASK2_PROVIDER_TOKEN.search(normalized):
             raise ValueError(
                 f"{block_id}/{target} contains forbidden provenance name/path: {name}"

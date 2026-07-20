@@ -1369,13 +1369,25 @@ def _load_strict_actual_c6_f3(
     import mos_gbdt_v9 as mos
     import train_gbdt_v9 as trainer
     from features_gbdt_v2 import build_feature_bundle
-    from features_gbdt_v9 import build_v9_bundle
+    from features_gbdt_v9 import (
+        build_v9_bundle,
+        materialize_v9_candidate_target_schema,
+    )
     from gbdt_v9 import load_v9_mos_contract
 
     gate = trainer._load_training_gate(root)
     parent_candidate = gate.catalog.by_id(authorization.selected_parent_id)
+    native_schema = {
+        target: materialize_v9_candidate_target_schema(
+            gate.final_schema, "C0", target
+        )
+        for target in TARGET_COLS
+    }
+    native = trainer._prepare_native_v9_bundle(
+        build_feature_bundle(root / "open"), native_schema
+    )
     parent_bundle = build_v9_bundle(
-        build_feature_bundle(root / "open"),
+        native,
         parent_candidate,
         trainer._load_external_source_frames(root),
         gate.source_manifest,

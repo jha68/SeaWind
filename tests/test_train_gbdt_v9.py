@@ -162,6 +162,174 @@ def test_v9_c0_and_c1_specs_inherit_the_exact_frozen_lgb_contract() -> None:
         v9_lgb_spec(_candidate("C2"))
 
 
+def test_prepare_native_v9_bundle_applies_frozen_family_and_numeric_dtype_contract() -> None:
+    import train_gbdt_v9 as trainer
+
+    train_df = pd.DataFrame(
+        {
+            "forecast_kst_dtm": pd.date_range("2022-01-01", periods=2, freq="h"),
+            **{target: [1.0, 2.0] for target in TARGET_COLS},
+        }
+    )
+    test_df = pd.DataFrame(
+        {"forecast_kst_dtm": pd.date_range("2025-01-01", periods=2, freq="h")}
+    )
+    base = BaseFeatureFrames(
+        train_df=train_df,
+        test_df=test_df,
+        train_spatial={},
+        test_spatial={},
+        spatial_metadata=pd.DataFrame(),
+    )
+    columns = {
+        "stable": pd.Series([1.0, 2.0], dtype="float64"),
+        "numeric_object": pd.Series([3.0, 4.0], dtype="float64"),
+        "signed_float": pd.Series([5, 6], dtype="int64"),
+        "drop_x_daytime_10_19": pd.Series([5.0, 6.0], dtype="float64"),
+    }
+    native = FeatureBundle(
+        base=base,
+        x_train={target: pd.DataFrame(columns) for target in TARGET_COLS},
+        x_test={
+            target: pd.DataFrame(
+                {
+                    "stable": pd.Series([7.0, 8.0], dtype="float64"),
+                    "numeric_object": pd.Series([9.0, np.nan], dtype="object"),
+                    "signed_float": pd.Series([10, 11], dtype="int64"),
+                    "drop_x_daytime_10_19": pd.Series(
+                        [10.0, 11.0], dtype="float64"
+                    ),
+                }
+            )
+            for target in TARGET_COLS
+        },
+        feature_columns={target: list(columns) for target in TARGET_COLS},
+        audit={"original": True},
+    )
+    expected_schema = {
+        target: [
+            {"feature": "stable", "dtype": "float64"},
+            {"feature": "numeric_object", "dtype": "float64"},
+            {"feature": "signed_float", "dtype": "float64"},
+        ]
+        for target in TARGET_COLS
+    }
+
+    prepared = trainer._prepare_native_v9_bundle(native, expected_schema)
+
+    for target in TARGET_COLS:
+        assert prepared.feature_columns[target] == [
+            "stable",
+            "numeric_object",
+            "signed_float",
+        ]
+        assert list(prepared.x_train[target].columns) == [
+            "stable",
+            "numeric_object",
+            "signed_float",
+        ]
+        assert list(prepared.x_test[target].columns) == [
+            "stable",
+            "numeric_object",
+            "signed_float",
+        ]
+        assert prepared.x_train[target].dtypes.astype(str).tolist() == [
+            "float64",
+            "float64",
+            "float64",
+        ]
+        assert prepared.x_test[target].dtypes.astype(str).tolist() == [
+            "float64",
+            "float64",
+            "float64",
+        ]
+    assert native.feature_columns["kpx_group_1"] == list(columns)
+    assert native.x_test["kpx_group_1"]["numeric_object"].dtype == object
+
+
+def _write_external_loader_root(
+    tmp_path: Path, *, symlink_external_root: bool
+) -> tuple[Path, Path]:
+    import train_gbdt_v9 as trainer
+
+    root = tmp_path / "root"
+    (root / "configs").mkdir(parents=True)
+    external_root = root / "data/external"
+    if symlink_external_root:
+        shared = tmp_path / "shared_external"
+        shared.mkdir()
+        external_root.parent.mkdir(parents=True)
+        external_root.symlink_to(shared, target_is_directory=True)
+    else:
+        external_root.mkdir(parents=True)
+    (root / "configs/gbdt_v6_external_data_contract.json").write_text(
+        json.dumps({"external_root": "data/external"}), encoding="utf-8"
+    )
+    rows = []
+    for source_id in ("kma_safe", "gefs", "ecmwf_det"):
+        source_path = external_root / f"{source_id}.csv"
+        pd.DataFrame({"forecast_kst_dtm": ["2023-01-01 00:00:00"]}).to_csv(
+            source_path, index=False
+        )
+        rows.append(
+            {
+                "source_id": source_id,
+                "wide_path": f"data/external/{source_id}.csv",
+                "model_scope_state": "MODEL_ELIGIBLE",
+            }
+        )
+    report_dir = root / "reports/analysis_runs"
+    report_dir.mkdir(parents=True)
+    inventory_path = report_dir / "gbdt_v9_source_inventory.csv"
+    pd.DataFrame(rows).to_csv(inventory_path, index=False)
+    audit = {
+        "version": "gbdt_v9_integrity_audit_v1",
+        "status": "PASS",
+        "teacher_blind": True,
+        "artifact_sha256": {
+            "reports/analysis_runs/gbdt_v9_source_inventory.csv": trainer.file_sha256(
+                inventory_path
+            )
+        },
+    }
+    audit["config_sha256"] = trainer.canonical_sha256(audit)
+    (report_dir / "gbdt_v9_integrity_audit.json").write_text(
+        json.dumps(audit), encoding="utf-8"
+    )
+    return root, inventory_path
+
+
+def test_external_source_loader_accepts_phase0_audited_root_symlink(
+    tmp_path: Path,
+) -> None:
+    import train_gbdt_v9 as trainer
+
+    root, _ = _write_external_loader_root(tmp_path, symlink_external_root=True)
+
+    frames = trainer._load_external_source_frames(root)
+
+    assert set(frames) == {"kma_safe", "gefs", "ecmwf_det"}
+    assert all(len(frame) == 1 for frame in frames.values())
+
+
+def test_external_source_loader_rejects_inventory_not_bound_by_phase0(
+    tmp_path: Path,
+) -> None:
+    import train_gbdt_v9 as trainer
+
+    root, inventory_path = _write_external_loader_root(
+        tmp_path, symlink_external_root=False
+    )
+    inventory = pd.read_csv(inventory_path)
+    inventory.loc[inventory["source_id"].eq("kma_safe"), "wide_path"] = (
+        "data/external/gefs.csv"
+    )
+    inventory.to_csv(inventory_path, index=False)
+
+    with pytest.raises(ValueError, match="inventory.*hash|Phase 0"):
+        trainer._load_external_source_frames(root)
+
+
 def test_c1_changes_only_outer_fit_eligibility_and_keeps_full_validation() -> None:
     labels = _tiny_c0_bundle().base.train_df
     c0_train, c0_valid = fit_row_masks(labels, _fold(), "kpx_group_1", "C0")

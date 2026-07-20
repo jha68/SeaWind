@@ -38,6 +38,7 @@ from train_gbdt_v9 import (
     _fold_payload,
     _load_training_gate,
     _load_external_source_frames,
+    _prepare_native_v9_bundle,
     _reject_symlink_components,
     _signature_hash,
     _v9_direct_lgb_spec,
@@ -3069,7 +3070,15 @@ def _run_diagnostics_cli(
     )
     gate = _load_training_gate(Path(root))
     candidate = gate.catalog.by_id(f3_selection.selected_candidate_id)
-    native = build_feature_bundle(Path(root) / "open")
+    native_schema = {
+        target: materialize_v9_candidate_target_schema(
+            gate.final_schema, "C0", target
+        )
+        for target in TARGET_COLS
+    }
+    native = _prepare_native_v9_bundle(
+        build_feature_bundle(Path(root) / "open"), native_schema
+    )
     bundle = build_v9_bundle(
         native,
         candidate,

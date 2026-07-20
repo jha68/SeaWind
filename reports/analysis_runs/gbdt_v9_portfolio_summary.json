@@ -1,0 +1,48 @@
+{
+  "version": "gbdt_v9_portfolio_summary_v1",
+  "status": "CLOSED_NO_ENSEMBLE_GAIN",
+  "selected_candidate_id": "C6",
+  "selected_candidate_run_id": "v9_lgb_full_mos",
+  "selected_parent_id": "C5",
+  "selected_parent_run_id": "v9_lgb_full_interaction",
+  "candidate_policy": "C6_F3_WITH_MATCHED_PARENT_F1_F2",
+  "candidate_lineage_sha256": "cfbb553ab255e0909da4d638434d9568867f8bb920ea233d1b19f956b863bfbc",
+  "contract_sha256": "e817136912bea39f87bede4922013fe8f91b63a5128707b1ee791fd2843c4a71",
+  "summary": {
+    "path": "reports/analysis_runs/gbdt_v9_portfolio_metrics.csv",
+    "sha256": "e4d7a37b0abc855c582ef3ab1a1d712aedeea75138d5a8711a05ce26ba2f6625",
+    "size_bytes": 6749,
+    "row_count": 12,
+    "columns": [
+      "scope",
+      "name",
+      "official_score_delta",
+      "official_ficr_delta",
+      "official_one_minus_nmae_delta",
+      "official_nmae_delta",
+      "prediction_volume_ratio",
+      "prediction_volume_abs_shift",
+      "official_eval_rows",
+      "passed",
+      "anchor_rows_sha256",
+      "candidate_rows_sha256",
+      "contract_sha256",
+      "closure_reason",
+      "portfolio_evaluated",
+      "standalone_status",
+      "selected_candidate_id",
+      "selected_candidate_run_id",
+      "selected_parent_id",
+      "selected_parent_run_id",
+      "candidate_policy",
+      "candidate_lineage_sha256"
+    ]
+  },
+  "rows": {
+    "path": "reports/artifacts/gbdt_v9_portfolio/portfolio_rows.parquet",
+    "sha256": "8a1c3f65ac33d0d730a732fe85348fc3376f03ac8d110f3c24021fae7266268b",
+    "size_bytes": 4510221,
+    "row_count": 48265
+  },
+  "config_sha256": "fe7c8078fa1278ee9d73a6a20ae57642d28e926177d791008a74387cdf91996f"
+}
