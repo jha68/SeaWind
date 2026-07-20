@@ -11,6 +11,8 @@ import pytest
 from gbdt_v91_g1_mos_audit import (
     build_g1_mos_matrix,
     load_g1_mos_audit_contract,
+    planned_fit_requests,
+    run_g1_mos_fold_audit,
     source_assignments,
 )
 from gbdt_v9 import canonical_sha256
@@ -150,3 +152,32 @@ def test_f2_g3_pair_uses_only_g3_f1_history() -> None:
     valid_mask = timestamps >= consumer.valid_start
     assert matrix.loc[valid_mask, "mos_kpx_group_3_wind_speed_pred"].eq(9.0).all()
     assert list(matrix.columns) == list(MOS_COLUMNS)
+
+
+def test_orchestrator_requests_only_frozen_20_plus_2_fits() -> None:
+    contract = load_g1_mos_audit_contract(CONTRACT_PATH)
+    result = planned_fit_requests(contract)
+    assert result["fit_counts"] == {"mos_auxiliary": 20, "generation": 2}
+    assert result["consumer_folds"] == ["G12-F1", "G12-F2"]
+    assert result["g3_source_folds"] == {
+        "G12-F1": None,
+        "G12-F2": "G3-F1",
+    }
+    assert result["mos_artifacts"] == [
+        {"consumer_fold": "G12-F1", "target": "kpx_group_1", "fold_id": "G12-F1"},
+        {"consumer_fold": "G12-F1", "target": "kpx_group_2", "fold_id": "G12-F1"},
+        {"consumer_fold": "G12-F2", "target": "kpx_group_1", "fold_id": "G12-F2"},
+        {"consumer_fold": "G12-F2", "target": "kpx_group_2", "fold_id": "G12-F2"},
+        {"consumer_fold": "G12-F2", "target": "kpx_group_3", "fold_id": "G3-F1"},
+    ]
+
+
+def test_orchestrator_refuses_existing_output_before_loading_data(tmp_path: Path) -> None:
+    output = tmp_path / "existing"
+    output.mkdir()
+    with pytest.raises(FileExistsError, match="already exists"):
+        run_g1_mos_fold_audit(
+            data_root=tmp_path / "unavailable-data",
+            contract_path=CONTRACT_PATH,
+            output_root=output,
+        )

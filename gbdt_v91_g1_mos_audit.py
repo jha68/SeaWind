@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import argparse
+import hashlib
 import json
+import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -12,6 +16,7 @@ import pandas as pd
 from gbdt_v9 import canonical_sha256
 from mos_gbdt_v9 import MOS_COLUMNS, predict_outer_mos
 from validation_gbdt_v3 import FoldDefinition
+from validation_gbdt_v3 import rolling_fold_definitions
 
 
 TARGETS = ("kpx_group_1", "kpx_group_2", "kpx_group_3")
@@ -154,6 +159,39 @@ def source_assignments(
         raise ValueError(f"unsupported G1 consumer fold: {consumer_fold}") from error
 
 
+def planned_fit_requests(contract: G1MOSAuditContract) -> dict[str, Any]:
+    if not isinstance(contract, G1MOSAuditContract):
+        raise TypeError("contract must be a G1MOSAuditContract")
+    artifacts = [
+        {
+            "consumer_fold": consumer_fold,
+            "target": target,
+            "fold_id": assignment.fold_id,
+        }
+        for consumer_fold in contract.consumer_folds
+        for target, assignment in source_assignments(contract, consumer_fold).items()
+        if assignment.mode == "model"
+    ]
+    fit_counts = {
+        "mos_auxiliary": 4 * len(artifacts),
+        "generation": len(contract.consumer_folds),
+    }
+    if fit_counts != {
+        "mos_auxiliary": contract.mos_fit_budget,
+        "generation": contract.generation_fit_budget,
+    }:
+        raise ValueError("planned fits differ from the frozen diagnostic budget")
+    return {
+        "fit_counts": fit_counts,
+        "consumer_folds": list(contract.consumer_folds),
+        "g3_source_folds": {
+            fold: source_assignments(contract, fold)["kpx_group_3"].fold_id
+            for fold in contract.consumer_folds
+        },
+        "mos_artifacts": artifacts,
+    }
+
+
 def _mos_pair(target: str) -> tuple[str, str]:
     if target not in TARGETS:
         raise ValueError(f"unknown MOS source target: {target}")
@@ -279,3 +317,281 @@ def build_g1_mos_matrix(
     if list(result.columns) != list(MOS_COLUMNS) or not result.index.equals(index):
         raise ValueError("G1 MOS audit matrix differs from the canonical six-column schema")
     return result.astype(float)
+
+
+def _find_fold(fold_id: str, target: str) -> FoldDefinition:
+    matches = [
+        fold
+        for fold in rolling_fold_definitions()
+        if fold.fold_id == fold_id and fold.target == target
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"missing frozen fold {fold_id}/{target}")
+    return matches[0]
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _atomic_json(path: Path, payload: Mapping[str, Any]) -> None:
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(temporary, path)
+
+
+def run_g1_mos_fold_audit(
+    *,
+    data_root: Path,
+    contract_path: Path,
+    output_root: Path,
+    seed: int = 42,
+) -> dict[str, Any]:
+    output_root = Path(output_root).resolve()
+    if output_root.exists():
+        raise FileExistsError(f"G1 MOS audit output already exists: {output_root}")
+    contract = load_g1_mos_audit_contract(contract_path)
+    plan = planned_fit_requests(contract)
+    data_root = Path(data_root).resolve()
+    staging = output_root.with_name(f".{output_root.name}.{os.getpid()}.tmp")
+    if staging.exists():
+        raise FileExistsError(f"G1 MOS audit staging already exists: {staging}")
+    staging.mkdir(parents=True)
+    try:
+        from analyze_gbdt_monthly_residual_diagnostics_v4 import (
+            _load_scada_hourly_wind,
+        )
+        from features_gbdt_v2 import CAPACITY_KWH, TARGET_COLS, build_feature_bundle
+        from features_gbdt_v9 import (
+            build_v9_bundle,
+            materialize_v9_candidate_target_schema,
+        )
+        from gbdt_v9 import load_v9_mos_contract
+        from mos_gbdt_v9 import (
+            _cli_source_frame,
+            build_mos_training_rows,
+            fit_prequential_mos,
+            write_mos_artifact,
+        )
+        import train_gbdt_v9 as trainer
+
+        gate = trainer._load_training_gate(data_root)
+        parent_candidate = gate.catalog.by_id("C5")
+        native_schema = {
+            target: materialize_v9_candidate_target_schema(
+                gate.final_schema, "C0", target
+            )
+            for target in TARGET_COLS
+        }
+        native = trainer._prepare_native_v9_bundle(
+            build_feature_bundle(data_root / "open"), native_schema
+        )
+        parent_bundle = build_v9_bundle(
+            native,
+            parent_candidate,
+            trainer._load_external_source_frames(data_root),
+            gate.source_manifest,
+        )
+        scada = _load_scada_hourly_wind(data_root / "open/train")
+        mos_contract = load_v9_mos_contract(
+            data_root / "configs/gbdt_v9_mos_contract.json"
+        )
+        if tuple(mos_contract.columns) != contract.mos_columns:
+            raise ValueError("diagnostic MOS columns differ from canonical C6")
+        labels = parent_bundle.base.train_df.loc[
+            :, ["forecast_kst_dtm", *TARGET_COLS]
+        ].copy()
+        labels["forecast_kst_dtm"] = pd.to_datetime(
+            labels["forecast_kst_dtm"], errors="raise"
+        )
+        generation_records: list[dict[str, Any]] = []
+        mos_records: list[dict[str, Any]] = []
+        actual_mos_fits = 0
+        for consumer_fold_id in contract.consumer_folds:
+            consumer_fold = _find_fold(consumer_fold_id, contract.consumer_target)
+            assignments = source_assignments(contract, consumer_fold_id)
+            artifacts: dict[str, Any] = {}
+            for source_target, assignment in assignments.items():
+                if assignment.mode == "missing":
+                    continue
+                source_fold = _find_fold(str(assignment.fold_id), source_target)
+                source_labels = scada.loc[
+                    scada["target"].eq(source_target),
+                    ["forecast_kst_dtm", "scada_wind_speed"],
+                ].rename(columns={"scada_wind_speed": source_target})
+                rows = build_mos_training_rows(
+                    _cli_source_frame(parent_bundle, source_target, "C5"),
+                    source_labels,
+                    source_fold,
+                    mos_contract,
+                )
+                artifact = fit_prequential_mos(rows, source_target, mos_contract)
+                directory = (
+                    staging
+                    / "mos_artifacts"
+                    / consumer_fold_id
+                    / source_target
+                )
+                write_mos_artifact(artifact, directory)
+                artifacts[source_target] = artifact
+                actual_mos_fits += int(artifact.fit_count)
+                mos_records.append(
+                    {
+                        "consumer_fold": consumer_fold_id,
+                        "target": source_target,
+                        "source_fold": source_fold.fold_id,
+                        "fit_count": int(artifact.fit_count),
+                        "artifact_sha256": artifact.artifact_sha256,
+                        "train_end": source_fold.train_end.isoformat(),
+                        "consumer_valid_start": consumer_fold.valid_start.isoformat(),
+                    }
+                )
+            mos_matrix = build_g1_mos_matrix(
+                parent_bundle,
+                artifacts,
+                consumer_fold,
+                contract,
+            )
+            parent_features = parent_bundle.x_train[contract.consumer_target]
+            if set(contract.mos_columns).intersection(parent_features.columns):
+                raise ValueError("C5 parent already contains MOS audit columns")
+            augmented = pd.concat([parent_features, mos_matrix], axis=1)
+            surface = gate.catalog.by_id("C0")
+            train_mask, valid_mask = trainer.fit_row_masks(
+                labels,
+                consumer_fold,
+                contract.consumer_target,
+                surface,
+            )
+            selected_columns = list(augmented.columns)
+            x_fit = trainer.coerce_numeric_frame(
+                augmented.loc[train_mask, selected_columns]
+            )
+            x_valid = trainer.coerce_numeric_frame(
+                augmented.loc[valid_mask, selected_columns]
+            )
+            y_fit = pd.to_numeric(
+                labels.loc[train_mask, contract.consumer_target], errors="raise"
+            )
+            y_valid = pd.to_numeric(
+                labels.loc[valid_mask, contract.consumer_target], errors="raise"
+            )
+            spec = trainer._v9_direct_lgb_spec("C6", seed=seed)
+            fit_weights, valid_weights, normalization = trainer.fit_fold_weights(
+                y_fit, y_valid, contract.consumer_target, spec.policy
+            )
+            model = trainer.fit_v9_weighted_model(
+                spec=spec,
+                target=contract.consumer_target,
+                x_fit=x_fit,
+                y_fit=y_fit / CAPACITY_KWH[contract.consumer_target],
+                x_valid=x_valid,
+                y_valid=y_valid / CAPACITY_KWH[contract.consumer_target],
+                n_estimators=spec.max_estimators,
+                early_stopping=True,
+                sample_weight_fit=np.asarray(fit_weights, dtype=float),
+                sample_weight_valid=np.asarray(valid_weights, dtype=float),
+            )
+            prediction = trainer.clip_kwh(
+                np.asarray(model.predict(x_valid), dtype=float)
+                * CAPACITY_KWH[contract.consumer_target],
+                contract.consumer_target,
+                spec.clip_policy,
+            )
+            prediction_frame = pd.DataFrame(
+                {
+                    "target": contract.consumer_target,
+                    "fold_id": consumer_fold.fold_id,
+                    "forecast_kst_dtm": labels.loc[
+                        valid_mask, "forecast_kst_dtm"
+                    ].to_numpy(),
+                    "actual": y_valid.to_numpy(dtype=float),
+                    "prediction": prediction,
+                    "capacity": float(CAPACITY_KWH[contract.consumer_target]),
+                }
+            )
+            prediction_dir = staging / "predictions" / consumer_fold.fold_id
+            prediction_dir.mkdir(parents=True, exist_ok=True)
+            prediction_path = prediction_dir / "prediction.parquet"
+            prediction_frame.to_parquet(prediction_path, index=False)
+            model_dir = staging / "models" / consumer_fold.fold_id
+            model_dir.mkdir(parents=True, exist_ok=True)
+            model_path = model_dir / "model.txt"
+            getattr(model, "booster_", model).save_model(str(model_path))
+            schema_path = model_dir / "feature_schema.csv"
+            pd.DataFrame(
+                {
+                    "feature": selected_columns,
+                    "dtype": augmented.dtypes.astype(str).tolist(),
+                }
+            ).to_csv(schema_path, index=False)
+            generation_records.append(
+                {
+                    "consumer_fold": consumer_fold.fold_id,
+                    "target": contract.consumer_target,
+                    "fit_count": 1,
+                    "fit_rows": int(train_mask.sum()),
+                    "valid_rows": int(valid_mask.sum()),
+                    "feature_count": len(selected_columns),
+                    "normalization": float(normalization),
+                    "prediction_path": prediction_path.relative_to(staging).as_posix(),
+                    "prediction_sha256": _file_sha256(prediction_path),
+                    "model_path": model_path.relative_to(staging).as_posix(),
+                    "model_sha256": _file_sha256(model_path),
+                    "schema_path": schema_path.relative_to(staging).as_posix(),
+                    "schema_sha256": _file_sha256(schema_path),
+                }
+            )
+        fit_counts = {
+            "mos_auxiliary": actual_mos_fits,
+            "generation": len(generation_records),
+        }
+        if fit_counts != plan["fit_counts"]:
+            raise ValueError("executed fits differ from the frozen 20+2 budget")
+        ledger: dict[str, Any] = {
+            "version": "gbdt_v91_g1_mos_fold_audit_ledger_v1",
+            "contract_sha256": contract.config_sha256,
+            "state": "DIAGNOSTIC_ONLY",
+            "selection_eligible": False,
+            "data_root": str(data_root),
+            "fit_counts": fit_counts,
+            "consumer_folds": list(contract.consumer_folds),
+            "g3_source_folds": plan["g3_source_folds"],
+            "mos_artifacts": mos_records,
+            "generation_artifacts": generation_records,
+            "final_refits": 0,
+            "test_predictions": 0,
+            "submissions": 0,
+        }
+        ledger["config_sha256"] = canonical_sha256(ledger)
+        _atomic_json(staging / "diagnostic_ledger.json", ledger)
+        output_root.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(staging, output_root)
+        return ledger
+    except BaseException:
+        if staging.exists():
+            shutil.rmtree(staging)
+        raise
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run G1 fold-safe MOS audit")
+    parser.add_argument("--data-root", type=Path, required=True)
+    parser.add_argument("--contract", type=Path, required=True)
+    parser.add_argument("--output-root", type=Path, required=True)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+    result = run_g1_mos_fold_audit(
+        data_root=args.data_root,
+        contract_path=args.contract,
+        output_root=args.output_root,
+        seed=args.seed,
+    )
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
