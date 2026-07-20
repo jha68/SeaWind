@@ -2208,6 +2208,7 @@ def test_v9_readme_and_dashboard_docs_link_frozen_sources() -> None:
         "docs/superpowers/specs/2026-07-19-gbdt-v9-feature-level-multi-nwp-fusion-design.md",
         "docs/superpowers/plans/2026-07-19-gbdt-v9-feature-level-multi-nwp-fusion.md",
         "reports/analysis_runs/gbdt_v9_closeout.md",
+        "reports/gbdt_v9_fusion_report_ko.md",
     ):
         assert path in readme
     for token in (
@@ -2254,71 +2255,20 @@ def test_v9_dashboard_renderer_uses_real_svg_charts() -> None:
     assert "C6 hard-cohort guard delta" in renderer
 
 
-def test_v9_dashboard_report_summarizes_decision_evidence() -> None:
-    report = report_results._v9_dashboard_report_markdown(
-        surface={
-            "status": "RETAIN_C0_TRAINING_SURFACE",
-            "deltas": {
-                "official_total": 0.001220192,
-                "ficr": 0.001901622,
-                "one_minus_nmae": 0.000538762,
-            },
-            "target_deltas": {
-                "kpx_group_1": 0.008343931,
-                "kpx_group_2": -0.000730230,
-                "kpx_group_3": -0.005588554,
-            },
-        },
-        standalone=[
-            {
-                "stage": "F2",
-                "target": "ALL",
-                "official_score_delta": 0.006433759,
-                "official_ficr_delta": 0.010077408,
-            },
-            {
-                "stage": "F3",
-                "target": "ALL",
-                "official_score_delta": -0.001773720,
-                "official_ficr_delta": -0.003524713,
-            },
-        ],
-        portfolio=[
-            {
-                "scope": "POOLED",
-                "name": "F2+F3",
-                "official_score_delta": 0.002853574,
-                "official_ficr_delta": 0.005017231,
-                "passed": True,
-            },
-            {
-                "scope": "HARD_COHORT",
-                "name": "g2_2023_12",
-                "official_score_delta": -0.003060650,
-                "official_ficr_delta": -0.007186825,
-                "passed": False,
-            },
-        ],
-        migration=[
-            {
-                "stage": "F2",
-                "settlement_delta_numerator": 1200.0,
-                "actual_mass": 400.0,
-            },
-            {
-                "stage": "F3",
-                "settlement_delta_numerator": -300.0,
-                "actual_mass": 100.0,
-            },
-        ],
-        budget_status="FAIL_EXECUTION_BUDGET_OVERRUN",
-        terminal_state="CLOSED_NO_ENSEMBLE_GAIN",
-    )
+def test_v9_dashboard_uses_canonical_markdown_report_file() -> None:
+    report_path = ROOT / "reports" / "gbdt_v9_fusion_report_ko.md"
+    assert report_path.is_file(), "V9 detailed report must be a tracked Markdown file"
+    report = report_path.read_text(encoding="utf-8")
+    run = report_results.load_gbdt_v9_dashboard_run()
 
+    assert not hasattr(report_results, "_v9_dashboard_report_markdown")
+    assert run["report_path"] == "reports/gbdt_v9_fusion_report_ko.md"
+    assert run["report_ko_path"] == "reports/gbdt_v9_fusion_report_ko.md"
+    assert run["report_markdown_ko"] == report
+    assert len(report) <= 4_000
     for token in (
-        "# GBDT V9 상세 결과 리포트",
-        "## 1. 실험 목적",
-        "## 2. 단계별 결과",
+        "# GBDT V9 Feature-Level Multi-NWP Fusion 결과 보고서",
+        "## 기술 요약",
         "+0.006434",
         "-0.001774",
         "+0.002854",

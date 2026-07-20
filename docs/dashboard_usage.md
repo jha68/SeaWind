@@ -164,8 +164,9 @@ V9 화면은 `report_results.py`가 다음 allowlist의 committed summary JSON/C
 - signed budget counts: `reports/analysis_runs/gbdt_v9_budget_reconciliation.json`
 - confirmation: `reports/analysis_runs/gbdt_v9_confirmation.json`
 - submission provenance: `reports/analysis_runs/gbdt_v9_submission_provenance.json`
-- terminal report: `reports/analysis_runs/gbdt_v9_closeout.md`
+- terminal evidence: `reports/analysis_runs/gbdt_v9_closeout.md`
 - terminal binding manifest: `reports/analysis_runs/gbdt_v9_closeout_manifest.json`
+- reader-facing detailed report: `reports/gbdt_v9_fusion_report_ko.md`
 
 파일이 없으면 해당 card/table/terminal state는 `not run`으로 표시합니다. V8이나 G3
 Version A 값을 fallback으로 사용하지 않습니다. 화면의 freshness는 가장 최근 tracked
@@ -177,6 +178,11 @@ self-hash와 frozen binding, CSV의 exact schema와 signed content hash가 모�
 reconcile되고 confirmation hash/status/outer-fit count/run ID도 validated confirmation과
 일치하는 값만 게시하며, confirmation artifact가 없으면 hash/count/run ID가 모두
 비어 있어야 합니다.
+
+상세 보고서는 terminal evidence와 역할이 다릅니다. closeout Markdown과 manifest는
+terminal state를 해시로 고정하고, `gbdt_v9_fusion_report_ko.md`는 검증된 결과의 해석과
+표를 보존합니다. 대시보드의 Markdown 영역은 상세 보고서 파일을 그대로 읽어 표시하며,
+파일이 없거나 읽을 수 없을 때에만 signed closeout 본문으로 fallback합니다.
 
 Candidate access 표는 surface control, forward-selection의 `stage_access`, 실제 budget
 run ID를 함께 사용합니다. 선택한 C0/C1 control은 F2/F3의 `OPEN_CONTROL`, source-fusion

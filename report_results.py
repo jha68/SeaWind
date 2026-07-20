@@ -1809,140 +1809,6 @@ def _v9_validate_closeout_manifest(
     )
 
 
-def _v9_report_delta(value: Any) -> str:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return "N/A"
-    if not math.isfinite(number):
-        return "N/A"
-    return f"{number:+.6f}"
-
-
-def _v9_dashboard_report_markdown(
-    *,
-    surface: dict[str, Any],
-    standalone: list[dict[str, Any]],
-    portfolio: list[dict[str, Any]],
-    migration: list[dict[str, Any]],
-    budget_status: str,
-    terminal_state: str,
-) -> str:
-    """Create a compact analytical report from already-validated V9 summaries."""
-
-    surface_deltas = surface.get("deltas")
-    if not isinstance(surface_deltas, dict):
-        surface_deltas = {}
-    target_deltas = surface.get("target_deltas")
-    if not isinstance(target_deltas, dict):
-        target_deltas = {}
-
-    lines = [
-        "# GBDT V9 상세 결과 리포트",
-        "",
-        "## 1. 실험 목적",
-        "",
-        "- 기존 GFS+LDAPS LightGBM에 cutoff-safe 외부 NWP를 feature-level로 결합했을 때의 독립적인 OOF 개선을 검증했습니다.",
-        "- C0 native replay를 기준으로 C1 학습 표면, C5 full interaction, C6 MOS fixed-slot portfolio를 순차 검증했습니다.",
-        "- 아래 값은 서명·해시 검증을 통과한 canonical summary에서 대시보드가 파생한 표시용 결과입니다.",
-        "",
-        "## 2. 단계별 결과",
-        "",
-        "| 단계 | 범위 | Total Δ | FiCR Δ | 판정 |",
-        "|---|---|---:|---:|---|",
-        "| C1 vs C0 | F1 전체 | "
-        f"{_v9_report_delta(surface_deltas.get('official_total'))} | "
-        f"{_v9_report_delta(surface_deltas.get('ficr'))} | "
-        f"{surface.get('status', 'not run')} |",
-    ]
-    for row in standalone:
-        if str(row.get("target")) != "ALL":
-            continue
-        lines.append(
-            f"| C5 vs C0 | {row.get('stage', 'N/A')} | "
-            f"{_v9_report_delta(row.get('official_score_delta'))} | "
-            f"{_v9_report_delta(row.get('official_ficr_delta'))} | standalone |"
-        )
-    for row in portfolio:
-        if str(row.get("scope")) not in {"FOLD", "POOLED"}:
-            continue
-        lines.append(
-            f"| C6 fixed-slot | {row.get('name', 'N/A')} | "
-            f"{_v9_report_delta(row.get('official_score_delta'))} | "
-            f"{_v9_report_delta(row.get('official_ficr_delta'))} | "
-            f"{'PASS' if str(row.get('passed')).lower() == 'true' else 'FAIL'} |"
-        )
-
-    lines.extend(
-        [
-            "",
-            "## 3. 그룹·hard-cohort 진단",
-            "",
-            "| 범위 | Total Δ | FiCR Δ | Guard |",
-            "|---|---:|---:|---|",
-        ]
-    )
-    for target, value in target_deltas.items():
-        lines.append(f"| C1 {target} | {_v9_report_delta(value)} | N/A | surface |")
-    for row in portfolio:
-        if str(row.get("scope")) not in {"TARGET", "HARD_COHORT"}:
-            continue
-        lines.append(
-            f"| {row.get('name', 'N/A')} | "
-            f"{_v9_report_delta(row.get('official_score_delta'))} | "
-            f"{_v9_report_delta(row.get('official_ficr_delta'))} | "
-            f"{'PASS' if str(row.get('passed')).lower() == 'true' else 'FAIL'} |"
-        )
-
-    migration_by_stage: dict[str, dict[str, float]] = {}
-    for row in migration:
-        stage = str(row.get("stage", "N/A"))
-        bucket = migration_by_stage.setdefault(
-            stage, {"gain": 0.0, "harm": 0.0, "mass": 0.0}
-        )
-        try:
-            settlement = float(row.get("settlement_delta_numerator", 0.0))
-            actual_mass = float(row.get("actual_mass", 0.0))
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(settlement):
-            if settlement >= 0:
-                bucket["gain"] += settlement
-            else:
-                bucket["harm"] += settlement
-        if math.isfinite(actual_mass):
-            bucket["mass"] += actual_mass
-
-    lines.extend(
-        [
-            "",
-            "## 4. FiCR migration 요약",
-            "",
-            "| Stage | 개선 settlement numerator | 악화 settlement numerator | Net |",
-            "|---|---:|---:|---:|",
-        ]
-    )
-    for stage, values in sorted(migration_by_stage.items()):
-        lines.append(
-            f"| {stage} | {_v9_report_delta(values['gain'])} | "
-            f"{_v9_report_delta(values['harm'])} | "
-            f"{_v9_report_delta(values['gain'] + values['harm'])} |"
-        )
-
-    lines.extend(
-        [
-            "",
-            "## 5. 최종 판단",
-            "",
-            f"- Terminal state: `{terminal_state}`",
-            f"- Budget audit: `{budget_status}`",
-            "- C6 fixed-slot portfolio는 pooled 기준 개선됐지만 hard-cohort guard와 실행 예산 감사 조건을 모두 만족하지 못했습니다.",
-            "- 따라서 final refit과 제출 파일 생성은 열지 않았으며, V9 외부 NWP 효과는 후속 lineage의 근거로만 보존합니다.",
-        ]
-    )
-    return "\n".join(lines) + "\n"
-
-
 def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
     """Build the V9 lifecycle exclusively from bounded tracked summaries."""
 
@@ -2364,20 +2230,28 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
     visible_migration = _visible_v9_rows(
         migration, candidate_access, closeout_complete=closeout_complete
     )
+    detailed_report_path = REPORT_DIR / "gbdt_v9_fusion_report_ko.md"
+    report_text = closeout
+    selected_report_path = paths["closeout"]
+    if (
+        closeout
+        and detailed_report_path.is_file()
+        and not detailed_report_path.is_symlink()
+    ):
+        try:
+            detailed_report = detailed_report_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            detailed_report = ""
+        if detailed_report.startswith(
+            "# GBDT V9 Feature-Level Multi-NWP Fusion 결과 보고서"
+        ):
+            report_text = detailed_report
+            selected_report_path = detailed_report_path
     report_payload = (
         {
-            "report_path": str(paths["closeout"]),
-            "report_ko_path": str(paths["closeout"]),
-            "report_markdown_ko": _v9_dashboard_report_markdown(
-                surface=surface_payload,
-                standalone=visible_standalone,
-                portfolio=visible_portfolio,
-                migration=visible_migration,
-                budget_status=(
-                    budget.get("status", "not run") if budget else "not run"
-                ),
-                terminal_state=terminal_state,
-            ),
+            "report_path": str(selected_report_path),
+            "report_ko_path": str(selected_report_path),
+            "report_markdown_ko": report_text,
         }
         if closeout
         else {}
@@ -2409,7 +2283,10 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
         ),
         "closeout_markdown": closeout,
         "artifact_status": artifact_status,
-        "artifact_sources": {key: str(path) for key, path in paths.items()},
+        "artifact_sources": {
+            **{key: str(path) for key, path in paths.items()},
+            "detailed_report": str(detailed_report_path),
+        },
         "freshness": {
             "latest_source_updated_at_utc": latest_source,
             "available_source_count": len(available_paths),

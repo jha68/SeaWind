@@ -40,7 +40,9 @@ reconciliation에서만 가져옵니다. 기준 문서는
 [`V9 approved design`](docs/superpowers/specs/2026-07-19-gbdt-v9-feature-level-multi-nwp-fusion-design.md),
 [`V9 implementation plan`](docs/superpowers/plans/2026-07-19-gbdt-v9-feature-level-multi-nwp-fusion.md),
 실행 후 단일 terminal state는
-[`V9 closeout report`](reports/analysis_runs/gbdt_v9_closeout.md)입니다.
+[`V9 closeout evidence`](reports/analysis_runs/gbdt_v9_closeout.md)에 고정되어 있고,
+reader-facing 분석 결과는
+[`V9 detailed report`](reports/gbdt_v9_fusion_report_ko.md)에 기록합니다.
 
 ### GBDT V9 실행 결과 (2026-07-20)
 
