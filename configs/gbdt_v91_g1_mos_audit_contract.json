@@ -1,0 +1,39 @@
+{
+  "version": "gbdt_v91_g1_mos_audit_contract_v1",
+  "consumer_target": "kpx_group_1",
+  "consumer_folds": ["G12-F1", "G12-F2"],
+  "mos_columns": [
+    "mos_kpx_group_1_wind_speed_pred",
+    "mos_kpx_group_1_wind_speed_missing",
+    "mos_kpx_group_2_wind_speed_pred",
+    "mos_kpx_group_2_wind_speed_missing",
+    "mos_kpx_group_3_wind_speed_pred",
+    "mos_kpx_group_3_wind_speed_missing"
+  ],
+  "source_map": {
+    "G12-F1": {
+      "kpx_group_1": {"mode": "model", "fold_id": "G12-F1"},
+      "kpx_group_2": {"mode": "model", "fold_id": "G12-F1"},
+      "kpx_group_3": {"mode": "missing", "fold_id": null}
+    },
+    "G12-F2": {
+      "kpx_group_1": {"mode": "model", "fold_id": "G12-F2"},
+      "kpx_group_2": {"mode": "model", "fold_id": "G12-F2"},
+      "kpx_group_3": {"mode": "model", "fold_id": "G3-F1"}
+    }
+  },
+  "budgets": {
+    "mos_auxiliary_fits": 20,
+    "generation_fits": 2,
+    "final_refits": 0,
+    "test_predictions": 0,
+    "submissions": 0
+  },
+  "fold_positive_rule": {
+    "official_score_delta_strict_min": 0.0,
+    "official_ficr_delta_strict_min": 0.0
+  },
+  "selection_eligible": false,
+  "state": "DIAGNOSTIC_ONLY",
+  "config_sha256": "9b3ec67af6f3944aea6d3657021cafc63f1449883a3b9c6f0833250e16a2d93c"
+}
