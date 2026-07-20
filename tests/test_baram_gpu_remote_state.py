@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 import json
 import os
@@ -74,7 +74,8 @@ def make_runtime_fixture(tmp_path: Path, payload: dict[str, object]) -> RunnerRu
         lock_config=LockConfig(
             lock_root=lock_root, backend="flock", gpu_id=0
         ),
-        session_name="baram-hajunseo-test",
+        session_name=f"baram-{payload['run_id']}",
+        request=RunRequest.from_dict(payload),
     )
 
 
@@ -280,6 +281,43 @@ def test_load_runner_runtime_rejects_symlink_component(tmp_path: Path) -> None:
     runtime.run_code.symlink_to(real_code, target_is_directory=True)
     with pytest.raises(ValueError, match="symlink|canonical"):
         load_runner_runtime(runtime.request_path)
+
+
+def test_loaded_runtime_executes_only_the_validated_request_after_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = make_layout_runtime_fixture(tmp_path)
+    original = request_payload()
+    replacement = request_payload("c" * 12 + "-" + "d" * 12)
+    replacement["argv"] = ["replacement-command", "--must-not-run"]
+    temporary = runtime.request_path.with_name("replacement.json")
+    temporary.write_text(json.dumps(replacement), encoding="utf-8")
+    os.replace(temporary, runtime.request_path)
+    captured: dict[str, object] = {}
+
+    class FakePopen:
+        pid = 3011
+        returncode = None
+
+        def __init__(self, argv, **_kwargs):
+            captured["argv"] = argv
+
+        def wait(self, timeout=None):
+            self.returncode = 0
+            return 0
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(remote_runner, "verify_gpu_available", lambda _gpu_id: None)
+    monkeypatch.setattr(remote_runner.subprocess, "Popen", FakePopen)
+
+    assert run_request(runtime) == 0
+    state = json.loads((runtime.run_dir / "state.json").read_text())
+    assert captured["argv"] == original["argv"]
+    assert state["source_id"] == original["source_id"]
+    assert state["run_id"] == original["run_id"]
+    assert state["session_name"] == f"baram-{original['run_id']}"
 
 
 def test_runner_script_can_start_by_path_outside_repository(tmp_path: Path) -> None:
@@ -697,6 +735,139 @@ def test_mkdir_release_keeps_owner_metadata_if_directory_was_modified(
     assert json.loads((lockdir / "owner.json").read_text()) == owner.to_dict()
 
 
+def test_mkdir_release_keeps_canonical_name_occupied_during_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = LockOwner(
+        RUN_ID,
+        "hajunseo",
+        socket.gethostname(),
+        os.getpid(),
+        "2026-07-20T19:00:00Z",
+        0,
+    )
+    lockdir = tmp_path / "gpu0.lockdir"
+    lock = MkdirLock(lockdir, owner)
+    lock.__enter__()
+    original_stat = os.stat
+    contender_blocked: list[bool] = []
+
+    def inspect_while_releasing(path, *args, **kwargs):
+        if (
+            isinstance(path, str)
+            and path.startswith(".gpu0.lockdir.")
+            and kwargs.get("dir_fd") is not None
+        ):
+            try:
+                os.mkdir("gpu0.lockdir", dir_fd=kwargs["dir_fd"])
+            except FileExistsError:
+                contender_blocked.append(True)
+            else:
+                contender_blocked.append(False)
+                os.rmdir("gpu0.lockdir", dir_fd=kwargs["dir_fd"])
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", inspect_while_releasing)
+    lock.__exit__(None, None, None)
+    assert contender_blocked == [True]
+    assert not lockdir.exists()
+
+
+def test_mkdir_failed_replacement_restore_leaves_canonical_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = LockOwner(
+        RUN_ID,
+        "hajunseo",
+        socket.gethostname(),
+        os.getpid(),
+        "2026-07-20T19:00:00Z",
+        0,
+    )
+    replacement_owner = LockOwner(
+        "hajunseo_20260720_190001",
+        "hajunseo",
+        socket.gethostname(),
+        os.getpid() + 1,
+        "2026-07-20T19:00:01Z",
+        0,
+    )
+    lockdir = tmp_path / "gpu0.lockdir"
+    moved = tmp_path / "moved.lockdir"
+    lock = MkdirLock(lockdir, owner)
+    lock.__enter__()
+    lockdir.rename(moved)
+    lockdir.mkdir()
+    (lockdir / "owner.json").write_text(
+        json.dumps(replacement_owner.to_dict()), encoding="utf-8"
+    )
+    exchanges = 0
+
+    def fail_second_exchange(directory_fd: int, source: str, destination: str):
+        nonlocal exchanges
+        exchanges += 1
+        if exchanges == 2:
+            raise OSError("restore exchange failed")
+        library = remote_state.ctypes.CDLL(None, use_errno=True)
+        result = library.renameat2(
+            directory_fd,
+            os.fsencode(source),
+            directory_fd,
+            os.fsencode(destination),
+            2,
+        )
+        if result != 0:
+            error_number = remote_state.ctypes.get_errno()
+            raise OSError(error_number, os.strerror(error_number))
+
+    monkeypatch.setattr(
+        remote_state, "_rename_exchange_at", fail_second_exchange, raising=False
+    )
+    with pytest.raises(OSError, match="restore exchange failed"):
+        lock.__exit__(None, None, None)
+    assert exchanges == 2
+    assert lockdir.is_dir(), "canonical lock name must remain fail-closed"
+    with pytest.raises(BlockingIOError):
+        with MkdirLock(lockdir, replacement_owner):
+            pass
+
+
+def test_mkdir_owner_failure_closes_descriptors_when_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = LockOwner(
+        RUN_ID,
+        "hajunseo",
+        socket.gethostname(),
+        os.getpid(),
+        "2026-07-20T19:00:00Z",
+        0,
+    )
+    lock = MkdirLock(tmp_path / "gpu0.lockdir", owner)
+    opened_fds: list[int] = []
+
+    def fail_owner_write(directory, _name: str, _payload) -> None:
+        opened_fds.extend([directory.fd, lock._required_parent().fd])
+        raise RuntimeError("primary owner write failure")
+
+    def fail_cleanup(_self) -> None:
+        raise OSError("secondary cleanup failure")
+
+    monkeypatch.setattr(remote_state, "atomic_write_json_at", fail_owner_write)
+    monkeypatch.setattr(
+        MkdirLock, "_remove_created_lock_if_still_linked", fail_cleanup
+    )
+    with pytest.raises(RuntimeError, match="primary owner write failure") as raised:
+        lock.__enter__()
+    assert isinstance(raised.value.__cause__, OSError)
+    assert "secondary cleanup failure" in str(raised.value.__cause__)
+    assert lock._parent is None
+    assert lock._lock_directory is None
+    for fd in opened_fds:
+        with pytest.raises(OSError):
+            os.fstat(fd)
+
+
 def test_stale_unlock_requires_all_evidence() -> None:
     owner = LockOwner(
         run_id=RUN_ID,
@@ -793,6 +964,27 @@ def test_probe_falls_back_to_real_two_process_mkdir_contention(
     config = probe_lock_backends(tmp_path)
     assert config.backend == "mkdir"
     assert calls == ["flock", "mkdir"]
+
+
+def test_probe_rejects_mkdir_when_safe_exchange_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed: list[str] = []
+
+    def only_mkdir_would_contend(_root: Path, backend: str) -> bool:
+        probed.append(backend)
+        return backend == "mkdir"
+
+    monkeypatch.setattr(remote_state, "_probe_backend", only_mkdir_would_contend)
+    monkeypatch.setattr(
+        remote_state,
+        "_supports_safe_mkdir_exchange",
+        lambda _root: False,
+        raising=False,
+    )
+    with pytest.raises(RuntimeError, match="verified|backend"):
+        probe_lock_backends(tmp_path)
+    assert probed == ["flock"]
 
 
 def test_probe_cleans_first_contender_if_second_cannot_start(
@@ -1076,12 +1268,14 @@ import sys
 from pathlib import Path
 from scripts.gpu import remote_runner
 from scripts.gpu.remote_runner import RunnerRuntime, run_request
-from scripts.gpu.remote_state import LockConfig
+from scripts.gpu.remote_state import LockConfig, load_run_request
 request, run_dir, lock_root = map(Path, sys.argv[1:])
 remote_runner.verify_gpu_available = lambda _gpu_id: None
+validated_request = load_run_request(request)
 runtime = RunnerRuntime(
     request, run_dir, run_dir / "code",
-    LockConfig(lock_root, "flock", 0), "baram-test",
+    LockConfig(lock_root, "flock", 0),
+    f"baram-{validated_request.run_id}", validated_request,
 )
 run_request(runtime)
 """
@@ -1290,6 +1484,7 @@ while not Path(ready).exists(): time.sleep(0.01)
         grandchild_code,
     ]
     runtime.request_path.write_text(json.dumps(payload), encoding="utf-8")
+    runtime = replace(runtime, request=RunRequest.from_dict(payload))
     monkeypatch.setattr(remote_runner, "verify_gpu_available", lambda _gpu_id: None)
     try:
         result = run_request(runtime)

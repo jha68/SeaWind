@@ -61,6 +61,7 @@ class RunnerRuntime:
     run_code: Path
     lock_config: LockConfig
     session_name: str
+    request: RunRequest
     filesystem: "RunnerFilesystem | None" = None
 
 
@@ -205,6 +206,7 @@ def _runtime_from_payload(
             gpu_id=request.gpu_id,
         ),
         session_name=session_name,
+        request=request,
     )
 
 
@@ -275,13 +277,7 @@ def run_request(runtime: RunnerRuntime) -> int:
     """Own the selected GPU lock until the shell-free child has exited."""
     filesystem = _pin_runtime_filesystem(runtime)
     try:
-        request = RunRequest.from_dict(
-            read_bounded_json_at(
-                filesystem.run_dir,
-                runtime.request_path.name,
-                label="run request",
-            )
-        )
+        request = runtime.request
         _validate_runtime_for_request(runtime, request)
         verify_lock_backend_identity(filesystem.lock_root, runtime.lock_config)
         filesystem.prepare_outputs()

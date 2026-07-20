@@ -705,9 +705,14 @@ class MkdirLock:
             atomic_write_json_at(
                 lock_directory, "owner.json", self.owner.to_dict()
             )
-        except BaseException:
-            self._remove_created_lock_if_still_linked()
-            self._close_descriptors()
+        except BaseException as primary_error:
+            try:
+                self._remove_created_lock_if_still_linked()
+            except BaseException as cleanup_error:
+                raise primary_error from cleanup_error
+            finally:
+                self._acquired = False
+                self._close_descriptors()
             raise
         return self
 
@@ -729,14 +734,13 @@ class MkdirLock:
                 if not active_exception:
                     raise RuntimeError("mkdir lock directory contents changed")
                 return
-            quarantine = self._quarantine_created_entry()
-            if quarantine is None:
+            exchange = self._exchange_created_entry()
+            if exchange is None:
                 if not active_exception:
                     raise RuntimeError("mkdir lock directory identity was replaced")
                 return
-            os.unlink("owner.json", dir_fd=lock_directory.fd)
-            parent = self._required_parent()
-            os.rmdir(quarantine, dir_fd=parent.fd)
+            quarantine, placeholder = exchange
+            self._complete_owned_release(quarantine, placeholder)
         except FileNotFoundError:
             if not active_exception:
                 raise RuntimeError("mkdir lock disappeared while owned")
@@ -747,48 +751,113 @@ class MkdirLock:
     def _remove_created_lock_if_still_linked(self) -> None:
         if not self._acquired:
             return
-        quarantine = self._quarantine_created_entry()
-        if quarantine is None:
+        exchange = self._exchange_created_entry()
+        if exchange is None:
             self._acquired = False
             return
+        quarantine, placeholder = exchange
         lock_directory = self._lock_directory
         if lock_directory is not None:
             try:
                 os.unlink("owner.json", dir_fd=lock_directory.fd)
             except FileNotFoundError:
                 pass
+        parent = self._required_parent()
         try:
-            os.rmdir(quarantine, dir_fd=self._required_parent().fd)
-        except OSError:
-            pass
+            os.rmdir(quarantine, dir_fd=parent.fd)
+            self._remove_empty_directory_if_identity(
+                self.path.name, placeholder
+            )
+        finally:
+            placeholder.close()
         self._acquired = False
 
-    def _quarantine_created_entry(self) -> str | None:
-        """Atomically isolate the named entry before any destructive cleanup."""
+    def _exchange_created_entry(
+        self,
+    ) -> tuple[str, PinnedDirectory] | None:
+        """Exchange the canonical entry with a placeholder without a name gap."""
         parent = self._required_parent()
         quarantine = f".{self.path.name}.{uuid.uuid4().hex}.release"
+        os.mkdir(quarantine, 0o700, dir_fd=parent.fd)
+        placeholder = parent.open_dir(quarantine)
         try:
-            _rename_noreplace_at(
-                parent.fd, self.path.name, quarantine
-            )
-        except FileNotFoundError:
-            return None
+            _rename_exchange_at(parent.fd, self.path.name, quarantine)
+        except BaseException as exchange_error:
+            cleanup_error: BaseException | None = None
+            try:
+                try:
+                    _rename_noreplace_at(
+                        parent.fd, quarantine, self.path.name
+                    )
+                except FileExistsError:
+                    self._remove_empty_directory_if_identity(
+                        quarantine, placeholder
+                    )
+            except BaseException as error:
+                cleanup_error = error
+            finally:
+                placeholder.close()
+            failure = RuntimeError("mkdir lock exchange failed")
+            if cleanup_error is not None:
+                raise failure from cleanup_error
+            raise failure from exchange_error
         try:
             current = os.stat(
                 quarantine, dir_fd=parent.fd, follow_symlinks=False
             )
-        except FileNotFoundError:
+            if (
+                stat.S_ISDIR(current.st_mode)
+                and (current.st_dev, current.st_ino) == self._created_identity
+            ):
+                return quarantine, placeholder
+            try:
+                _rename_exchange_at(parent.fd, self.path.name, quarantine)
+            except BaseException as restoration_error:
+                raise OSError(
+                    errno.EIO,
+                    "mkdir lock replacement restore exchange failed",
+                ) from restoration_error
+            self._remove_empty_directory_if_identity(
+                quarantine, placeholder
+            )
+            placeholder.close()
             return None
-        if (
-            stat.S_ISDIR(current.st_mode)
-            and (current.st_dev, current.st_ino) == self._created_identity
-        ):
-            return quarantine
+        except BaseException:
+            placeholder.close()
+            raise
+
+    def _complete_owned_release(
+        self, quarantine: str, placeholder: PinnedDirectory
+    ) -> None:
+        lock_directory = self._required_lock_directory()
+        parent = self._required_parent()
         try:
-            _rename_noreplace_at(parent.fd, quarantine, self.path.name)
-        except OSError:
-            pass
-        return None
+            os.unlink("owner.json", dir_fd=lock_directory.fd)
+            os.rmdir(quarantine, dir_fd=parent.fd)
+            try:
+                self._remove_empty_directory_if_identity(
+                    self.path.name, placeholder
+                )
+            except BaseException as release_error:
+                raise RuntimeError(
+                    "mkdir canonical placeholder release failed"
+                ) from release_error
+        finally:
+            placeholder.close()
+
+    def _remove_empty_directory_if_identity(
+        self, name: str, directory: PinnedDirectory
+    ) -> None:
+        parent = self._required_parent()
+        current = os.stat(name, dir_fd=parent.fd, follow_symlinks=False)
+        if (
+            not stat.S_ISDIR(current.st_mode)
+            or (current.st_dev, current.st_ino) != directory.identity
+        ):
+            raise RuntimeError("mkdir release placeholder identity changed")
+        if os.listdir(directory.fd):
+            raise RuntimeError("mkdir release placeholder contents changed")
+        os.rmdir(name, dir_fd=parent.fd)
 
     def _required_parent(self) -> PinnedDirectory:
         if self._parent is None:
@@ -902,6 +971,8 @@ def probe_lock_backends(base: Path, gpu_id: int = 0) -> LockConfig:
     lock_root.mkdir(mode=0o700, exist_ok=True)
     _require_real_directory(lock_root, "lock_root")
     for backend in ("flock", "mkdir"):
+        if backend == "mkdir" and not _supports_safe_mkdir_exchange(lock_root):
+            continue
         if _probe_backend(lock_root, backend):
             config = LockConfig(lock_root, backend, gpu_id)  # type: ignore[arg-type]
             with PinnedDirectory.open_absolute(lock_root) as directory:
@@ -1141,6 +1212,19 @@ def _rename_noreplace_at(
     directory_fd: int, source: str, destination: str
 ) -> None:
     """Linux renameat2(RENAME_NOREPLACE), used for identity-safe cleanup."""
+    _renameat2_at(directory_fd, source, destination, flags=1)
+
+
+def _rename_exchange_at(
+    directory_fd: int, source: str, destination: str
+) -> None:
+    """Atomically exchange two same-parent names without a vacancy window."""
+    _renameat2_at(directory_fd, source, destination, flags=2)
+
+
+def _renameat2_at(
+    directory_fd: int, source: str, destination: str, *, flags: int
+) -> None:
     _require_leaf_name(source)
     _require_leaf_name(destination)
     library = ctypes.CDLL(None, use_errno=True)
@@ -1152,7 +1236,7 @@ def _rename_noreplace_at(
         os.fsencode(source),
         directory_fd,
         os.fsencode(destination),
-        1,  # RENAME_NOREPLACE
+        flags,
     )
     if result != 0:
         error_number = ctypes.get_errno()
@@ -1161,6 +1245,44 @@ def _rename_noreplace_at(
         if error_number == errno.EEXIST:
             raise FileExistsError(destination)
         raise OSError(error_number, os.strerror(error_number))
+
+
+def _supports_safe_mkdir_exchange(lock_root: Path) -> bool:
+    """Verify same-filesystem RENAME_EXCHANGE support for mkdir lock release."""
+    first = f".exchange-probe-{uuid.uuid4().hex}-a"
+    second = f".exchange-probe-{uuid.uuid4().hex}-b"
+    try:
+        with PinnedDirectory.open_absolute(lock_root) as directory:
+            os.mkdir(first, 0o700, dir_fd=directory.fd)
+            try:
+                os.mkdir(second, 0o700, dir_fd=directory.fd)
+                first_before = os.stat(
+                    first, dir_fd=directory.fd, follow_symlinks=False
+                )
+                second_before = os.stat(
+                    second, dir_fd=directory.fd, follow_symlinks=False
+                )
+                _rename_exchange_at(directory.fd, first, second)
+                first_after = os.stat(
+                    first, dir_fd=directory.fd, follow_symlinks=False
+                )
+                second_after = os.stat(
+                    second, dir_fd=directory.fd, follow_symlinks=False
+                )
+                return (
+                    (first_after.st_dev, first_after.st_ino)
+                    == (second_before.st_dev, second_before.st_ino)
+                    and (second_after.st_dev, second_after.st_ino)
+                    == (first_before.st_dev, first_before.st_ino)
+                )
+            finally:
+                for name in (first, second):
+                    try:
+                        os.rmdir(name, dir_fd=directory.fd)
+                    except FileNotFoundError:
+                        pass
+    except OSError:
+        return False
 
 
 def _require_exact_keys(
