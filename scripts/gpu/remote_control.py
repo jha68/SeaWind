@@ -18,6 +18,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tarfile
 import time
 import uuid
 
@@ -44,6 +45,7 @@ from scripts.gpu.remote_state import (
     RunRequest,
     StateDiagnosis,
     atomic_write_json_at,
+    atomic_write_text_at,
     can_unlock_stale,
     diagnose_state,
     probe_lock_backends,
@@ -61,10 +63,14 @@ START_TIMEOUT_SECONDS = 5.0
 START_POLL_SECONDS = 0.05
 _JSON_LIMIT_BYTES = 1024 * 1024
 _STAGING_RE = re.compile(r"^\.staging-[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+_INCOMING_RE = re.compile(r"^[0-9a-f]{32}\.tar$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _ACTION_KEYS: dict[str, frozenset[str]] = {
     "probe": frozenset({"action"}),
     "init": frozenset({"action", "gpu_id"}),
+    "current": frozenset({"action"}),
+    "extract": frozenset({"action", "incoming", "staging", "manifest"}),
+    "cleanup-incoming": frozenset({"action", "incoming"}),
     "publish": frozenset({"action", "staging"}),
     "start": frozenset(
         {"action", "run_id", "team_user", "gpu_id", "source_id", "argv", "env"}
@@ -75,6 +81,7 @@ _ACTION_KEYS: dict[str, frozenset[str]] = {
     "list": frozenset({"action"}),
     "unlock": frozenset({"action", "run_id", "stale"}),
     "pull-manifest": frozenset({"action", "run_id"}),
+    "pull-manifest-full": frozenset({"action", "run_id"}),
 }
 _STATE_KEYS = frozenset(
     {
@@ -289,6 +296,253 @@ def validate_staging_release(path: Path) -> SourceIdentity:
     if complete != expected:
         raise ValueError("baram-release completion sentinel does not match source_id")
     return identity
+
+
+def _current(context: ControlContext) -> dict[str, object]:
+    """Resolve the personal current symlink without accepting a mutable path."""
+    with PinnedDirectory.open_absolute(context.layout.releases) as releases:
+        try:
+            metadata = os.stat("current", dir_fd=releases.fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return {"status": "EMPTY", "source_id": None}
+        if not stat.S_ISLNK(metadata.st_mode):
+            raise ValueError("release current must be a symbolic link")
+        target = os.readlink("current", dir_fd=releases.fd)
+        source_id = validate_source_id(target)
+        if PurePosixPath(target).name != target:
+            raise ValueError("release current target must be one source_id")
+        target_directory = releases.open_dir(source_id)
+        try:
+            identity = validate_staging_release(
+                context.layout.releases / source_id
+            )
+            _assert_directory_entry(
+                releases,
+                source_id,
+                target_directory,
+                label="current immutable release",
+            )
+        finally:
+            target_directory.close()
+        if identity.source_id != source_id:
+            raise ValueError("current release identity does not match its target")
+        current = os.stat("current", dir_fd=releases.fd, follow_symlinks=False)
+        if (
+            current.st_dev,
+            current.st_ino,
+            current.st_mtime_ns,
+            current.st_ctime_ns,
+        ) != (
+            metadata.st_dev,
+            metadata.st_ino,
+            metadata.st_mtime_ns,
+            metadata.st_ctime_ns,
+        ):
+            raise ValueError("release current changed while resolving")
+    return {"status": "OK", "source_id": source_id}
+
+
+def _extract(payload: Mapping[str, object], context: ControlContext) -> dict[str, object]:
+    """Extract one uploaded manifest-only tar into a new release staging path."""
+    incoming_name = payload["incoming"]
+    staging_name = payload["staging"]
+    manifest = payload["manifest"]
+    if not isinstance(incoming_name, str) or _INCOMING_RE.fullmatch(incoming_name) is None:
+        raise ValueError("incoming must be one safe UUID tar name")
+    if not isinstance(staging_name, str) or _STAGING_RE.fullmatch(staging_name) is None:
+        raise ValueError("staging must be one safe .staging-* directory name")
+    if not isinstance(manifest, dict):
+        raise ValueError("release manifest must be a JSON object")
+    raw_entries = manifest.get("entries")
+    if not isinstance(raw_entries, list) or len(raw_entries) > 100_000:
+        raise ValueError("release manifest entries must be a bounded list")
+    expected: dict[str, Mapping[str, object]] = {}
+    for raw_entry in raw_entries:
+        if not isinstance(raw_entry, Mapping):
+            raise ValueError("release manifest entry must be an object")
+        raw_path = raw_entry.get("path")
+        if not isinstance(raw_path, str):
+            raise ValueError("release manifest entry path must be a string")
+        relative = safe_relative_path(raw_path).as_posix()
+        if relative in expected:
+            raise ValueError("release manifest paths must be unique")
+        expected[relative] = raw_entry
+    symlink_paths = {
+        path for path, entry in expected.items() if entry.get("kind") == "symlink"
+    }
+    for path in expected:
+        parts = PurePosixPath(path).parts
+        if any("/".join(parts[:index]) in symlink_paths for index in range(1, len(parts))):
+            raise ValueError("release manifest cannot place entries below a symlink")
+
+    archive = context.layout.incoming / incoming_name
+    staging = context.layout.releases / staging_name
+    archive_fd: int | None = None
+    created = False
+    try:
+        archive_fd = os.open(
+            archive,
+            os.O_RDONLY
+            | os.O_CLOEXEC
+            | os.O_NONBLOCK
+            | getattr(os, "O_NOFOLLOW", 0),
+        )
+        archive_before = os.fstat(archive_fd)
+        if not stat.S_ISREG(archive_before.st_mode):
+            raise ValueError("incoming archive must be a regular file")
+        if archive_before.st_size > 512 * 1024 * 1024:
+            raise ValueError("incoming archive exceeds 512 MiB")
+        os.mkdir(staging, 0o700)
+        created = True
+        with os.fdopen(os.dup(archive_fd), "rb") as archive_handle:
+            with tarfile.open(fileobj=archive_handle, mode="r:*") as tar:
+                members = tar.getmembers()
+                if len(members) != len(expected):
+                    raise ValueError("tar member set differs from release manifest")
+                by_name: dict[str, tarfile.TarInfo] = {}
+                for member in members:
+                    relative = safe_relative_path(member.name).as_posix()
+                    if relative in by_name or relative not in expected:
+                        raise ValueError("tar member set differs from release manifest")
+                    if not (member.isfile() or member.issym()):
+                        raise ValueError("tar contains a directory, hardlink, or special file")
+                    by_name[relative] = member
+                if set(by_name) != set(expected):
+                    raise ValueError("tar member set differs from release manifest")
+
+                # Materialize regular files first so no later path traversal can
+                # pass through a symlink created from another member.
+                for relative in sorted(by_name, key=lambda value: value.encode("utf-8")):
+                    member = by_name[relative]
+                    if not member.isfile():
+                        continue
+                    entry = expected[relative]
+                    entry_size = entry.get("size_bytes")
+                    entry_mode = entry.get("mode")
+                    if (
+                        entry.get("kind") != "file"
+                        or type(entry_size) is not int
+                        or entry_size < 0
+                        or member.size != entry_size
+                        or type(entry_mode) is not int
+                        or not 0 <= entry_mode <= 0o7777
+                    ):
+                        raise ValueError(f"tar member differs from manifest: {relative}")
+                    destination = staging / Path(relative)
+                    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    source = tar.extractfile(member)
+                    if source is None:
+                        raise ValueError(f"tar file has no content: {relative}")
+                    fd = os.open(
+                        destination,
+                        os.O_WRONLY
+                        | os.O_CREAT
+                        | os.O_EXCL
+                        | os.O_CLOEXEC
+                        | getattr(os, "O_NOFOLLOW", 0),
+                        entry_mode,
+                    )
+                    try:
+                        remaining = member.size
+                        while remaining:
+                            chunk = source.read(min(1024 * 1024, remaining))
+                            if not chunk:
+                                raise ValueError(f"tar file is truncated: {relative}")
+                            view = memoryview(chunk)
+                            while view:
+                                written = os.write(fd, view)
+                                if written <= 0:
+                                    raise OSError("short write while extracting tar")
+                                view = view[written:]
+                            remaining -= len(chunk)
+                        if source.read(1):
+                            raise ValueError(f"tar file exceeds declared size: {relative}")
+                        os.fchmod(fd, entry_mode)
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                        source.close()
+                for relative in sorted(by_name, key=lambda value: value.encode("utf-8")):
+                    member = by_name[relative]
+                    if not member.issym():
+                        continue
+                    entry = expected[relative]
+                    if (
+                        entry.get("kind") != "symlink"
+                        or not isinstance(member.linkname, str)
+                        or member.linkname != entry.get("symlink_target")
+                        or os.path.isabs(member.linkname)
+                        or "\0" in member.linkname
+                    ):
+                        raise ValueError(f"tar symlink differs from manifest: {relative}")
+                    destination = staging / Path(relative)
+                    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    os.symlink(member.linkname, destination)
+        archive_after = os.fstat(archive_fd)
+        if (
+            archive_before.st_dev,
+            archive_before.st_ino,
+            archive_before.st_size,
+            archive_before.st_mtime_ns,
+            archive_before.st_ctime_ns,
+        ) != (
+            archive_after.st_dev,
+            archive_after.st_ino,
+            archive_after.st_size,
+            archive_after.st_mtime_ns,
+            archive_after.st_ctime_ns,
+        ):
+            raise ValueError("incoming archive changed during extraction")
+        with PinnedDirectory.open_absolute(staging) as directory:
+            atomic_write_json_at(directory, RELEASE_MANIFEST, manifest)
+            source_id = manifest.get("source_id")
+            if not isinstance(source_id, str):
+                raise ValueError("release manifest source_id must be a string")
+            atomic_write_text_at(directory, RELEASE_COMPLETE, source_id + "\n")
+        identity = validate_staging_release(staging)
+        return {
+            "status": "EXTRACTED",
+            "source_id": identity.source_id,
+            "staging": staging_name,
+        }
+    except BaseException:
+        if created:
+            try:
+                metadata = os.stat(staging, follow_symlinks=False)
+                if stat.S_ISDIR(metadata.st_mode):
+                    shutil.rmtree(staging)
+            except FileNotFoundError:
+                pass
+        raise
+    finally:
+        if archive_fd is not None:
+            os.close(archive_fd)
+        try:
+            metadata = os.stat(archive, follow_symlinks=False)
+            if stat.S_ISREG(metadata.st_mode):
+                os.unlink(archive)
+        except FileNotFoundError:
+            pass
+
+
+def _cleanup_incoming(
+    payload: Mapping[str, object], context: ControlContext
+) -> dict[str, object]:
+    incoming_name = payload["incoming"]
+    if not isinstance(incoming_name, str) or _INCOMING_RE.fullmatch(incoming_name) is None:
+        raise ValueError("incoming must be one safe UUID tar name")
+    with PinnedDirectory.open_absolute(context.layout.incoming) as incoming:
+        try:
+            metadata = os.stat(
+                incoming_name, dir_fd=incoming.fd, follow_symlinks=False
+            )
+        except FileNotFoundError:
+            return {"status": "ABSENT", "incoming": incoming_name}
+        if not stat.S_ISREG(metadata.st_mode):
+            raise ValueError("incoming cleanup target must be a regular file")
+        os.unlink(incoming_name, dir_fd=incoming.fd)
+        os.fsync(incoming.fd)
+    return {"status": "REMOVED", "incoming": incoming_name}
 
 
 def _publish(payload: Mapping[str, object], context: ControlContext) -> dict[str, object]:
@@ -1289,7 +1543,12 @@ def _open_relative_regular(directory: PinnedDirectory, relative: str) -> int:
         os.close(current)
 
 
-def _pull_manifest(payload: Mapping[str, object], context: ControlContext) -> dict[str, object]:
+def _pull_manifest(
+    payload: Mapping[str, object],
+    context: ControlContext,
+    *,
+    include_all: bool = False,
+) -> dict[str, object]:
     run_id = validate_run_id(payload["run_id"])
     with _pinned_run(context, run_id) as (runs, directory):
         manifest = read_bounded_json_at(
@@ -1312,6 +1571,7 @@ def _pull_manifest(payload: Mapping[str, object], context: ControlContext) -> di
         if not isinstance(raw_entries, list) or len(raw_entries) > 1024:
             raise ValueError("artifact manifest entries must be a bounded list")
         defaults: list[dict[str, object]] = []
+        selected: list[dict[str, object]] = []
         prior: bytes | None = None
         seen: set[str] = set()
         for entry in raw_entries:
@@ -1346,6 +1606,12 @@ def _pull_manifest(payload: Mapping[str, object], context: ControlContext) -> di
                 if actual_size != size or actual_digest != digest:
                     raise ValueError(f"default artifact does not match manifest: {relative}")
                 defaults.append(dict(entry))
+            if include_all and not pull_default:
+                actual_size, actual_digest = _hash_artifact(directory, relative)
+                if actual_size != size or actual_digest != digest:
+                    raise ValueError(f"full artifact does not match manifest: {relative}")
+            if include_all or pull_default:
+                selected.append(dict(entry))
         total = sum(int(entry["size_bytes"]) for entry in defaults)
         claimed = manifest["default_total_size_bytes"]
         if type(claimed) is not int or claimed != total:
@@ -1357,8 +1623,9 @@ def _pull_manifest(payload: Mapping[str, object], context: ControlContext) -> di
         "status": "OK",
         "run_id": run_id,
         "source_id": manifest["source_id"],
-        "artifacts": defaults,
+        "artifacts": selected,
         "default_total_size_bytes": total,
+        "total_size_bytes": sum(int(entry["size_bytes"]) for entry in selected),
     }
 
 
@@ -1406,6 +1673,12 @@ def dispatch(
         return _probe_control(context)
     if action == "init":
         return _init_control(payload, context)
+    if action == "current":
+        return _current(context)
+    if action == "extract":
+        return _extract(payload, context)
+    if action == "cleanup-incoming":
+        return _cleanup_incoming(payload, context)
     if action == "publish":
         return _publish(payload, context)
     if action == "start":
@@ -1422,6 +1695,8 @@ def dispatch(
         return _unlock(payload, context)
     if action == "pull-manifest":
         return _pull_manifest(payload, context)
+    if action == "pull-manifest-full":
+        return _pull_manifest(payload, context, include_all=True)
     raise AssertionError("unreachable action")
 
 

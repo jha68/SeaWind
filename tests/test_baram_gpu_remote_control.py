@@ -14,6 +14,7 @@ import pytest
 
 from scripts.gpu import remote_bootstrap, remote_control
 from scripts.gpu.baram_contract import atomic_write_json
+from scripts.gpu.baram_remote import build_tar_archive
 from scripts.gpu.baram_source import (
     build_source_identity,
     source_manifest_payload,
@@ -735,6 +736,52 @@ def test_publish_validates_frozen_metadata_and_is_idempotent(tmp_path: Path) -> 
     assert context.layout.current.readlink() == Path(source_id)
 
 
+def test_tar_extract_publish_and_current_are_content_bound(tmp_path: Path) -> None:
+    context = make_context(tmp_path)
+    source = tmp_path / "source"
+    source.mkdir()
+    ignore = source / ".gpuignore"
+    ignore.write_text("", encoding="utf-8")
+    (source / "train.py").write_text("print('ok')\n", encoding="utf-8")
+    identity = build_source_identity(source, ignore, commit_id="a" * 40)
+    incoming_name = "1" * 32 + ".tar"
+    archive = context.layout.incoming / incoming_name
+    build_tar_archive(identity, source, archive)
+
+    extracted = dispatch(
+        {
+            "action": "extract",
+            "incoming": incoming_name,
+            "staging": ".staging-tar",
+            "manifest": source_manifest_payload(identity),
+        },
+        context=context,
+    )
+    assert extracted["status"] == "EXTRACTED"
+    assert not archive.exists()
+    published = dispatch(
+        {"action": "publish", "staging": ".staging-tar"}, context=context
+    )
+    assert published["source_id"] == identity.source_id
+    assert dispatch({"action": "current"}, context=context) == {
+        "status": "OK",
+        "source_id": identity.source_id,
+    }
+
+
+def test_cleanup_incoming_is_bounded_and_idempotent(tmp_path: Path) -> None:
+    context = make_context(tmp_path)
+    name = "2" * 32 + ".tar"
+    archive = context.layout.incoming / name
+    archive.write_bytes(b"partial")
+    assert dispatch(
+        {"action": "cleanup-incoming", "incoming": name}, context=context
+    )["status"] == "REMOVED"
+    assert dispatch(
+        {"action": "cleanup-incoming", "incoming": name}, context=context
+    )["status"] == "ABSENT"
+
+
 def test_publish_rejects_wrong_completion_sentinel(tmp_path: Path) -> None:
     context = make_context(tmp_path)
     staging, _source_id = _real_release_staging(context, ".staging-bad")
@@ -992,6 +1039,13 @@ def test_pull_manifest_returns_only_hash_verified_defaults(tmp_path: Path) -> No
     )
     assert [item["path"] for item in result["artifacts"]] == ["run_meta.json"]
     assert result["default_total_size_bytes"] == compact.stat().st_size
+    full = dispatch(
+        {"action": "pull-manifest-full", "run_id": RUN_ID}, context=context
+    )
+    assert [item["path"] for item in full["artifacts"]] == [
+        "outputs/model.bin",
+        "run_meta.json",
+    ]
 
     compact.write_text("tampered\n", encoding="utf-8")
     with pytest.raises(ValueError, match="does not match"):
