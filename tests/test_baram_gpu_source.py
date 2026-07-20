@@ -224,6 +224,37 @@ def test_project_policy_excludes_only_local_api_check_symlink(
     ]
 
 
+def test_literal_multicomponent_rule_does_not_exclude_nested_suffix(
+    tmp_path: Path,
+) -> None:
+    nested = tmp_path / "nested/data/processed/api_checks/external_data"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("eligible\n", encoding="utf-8")
+
+    identity = build_source_identity(
+        tmp_path, Path("scripts/gpu/.gpuignore"), commit_id="a" * 40
+    )
+
+    assert [entry.path for entry in identity.entries] == [
+        "nested/data/processed/api_checks/external_data"
+    ]
+
+
+def test_nested_suffix_external_symlink_still_fails_closed(
+    tmp_path: Path,
+) -> None:
+    nested = tmp_path / "nested/data/processed/api_checks/external_data"
+    nested.parent.mkdir(parents=True)
+    outside = tmp_path.parent / "nested-external-api-check-data"
+    outside.mkdir(exist_ok=True)
+    nested.symlink_to(outside)
+
+    with pytest.raises(ValueError, match="outside repository"):
+        build_source_identity(
+            tmp_path, Path("scripts/gpu/.gpuignore"), commit_id="a" * 40
+        )
+
+
 def test_project_policy_excludes_model_artifact_directories_only(
     tmp_path: Path,
 ) -> None:

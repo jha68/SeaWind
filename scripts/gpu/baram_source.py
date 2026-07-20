@@ -51,6 +51,7 @@ _RELEASE_METADATA_PATHS = frozenset(
     {".baram-release.json", ".baram-release-complete"}
 )
 _HASH_CHUNK_BYTES = 1024 * 1024
+_GLOB_METACHARACTERS = frozenset("*?[")
 
 
 @dataclass(frozen=True)
@@ -349,6 +350,12 @@ def _is_ignored(
                 and ancestor.match(directory_pattern)
                 for ancestor in ancestors
             ):
+                return True
+            continue
+        if "/" in pattern and not any(
+            character in _GLOB_METACHARACTERS for character in pattern
+        ):
+            if relative == pattern:
                 return True
             continue
         if path.match(pattern):
