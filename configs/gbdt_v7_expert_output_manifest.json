@@ -1,0 +1,126 @@
+{
+  "catalog_sha256": "63f9a8c094d659805d5338d9f7bffd1d34af2253a88adeec0b4427fc063f7108",
+  "executed_fit_budget": {
+    "artifact_runs": 5,
+    "final_refits": 15,
+    "outer_fold_fits": 45
+  },
+  "runs": [
+    {
+      "artifacts": {
+        "config": {
+          "path": "reports/artifacts/gbdt_v7_gfs_lgb/candidate_config.json",
+          "sha256": "e47b6da82564a0e96e66ba60da694e595fd2bf10064d7e7bf3eab7249a94d44d"
+        },
+        "metrics": {
+          "path": "reports/artifacts/gbdt_v7_gfs_lgb/fold_metrics.csv",
+          "sha256": "5f7b6900283012788fbdf8a5bda83b8ce4cf5711157b21a9128d3bdf99d6247c"
+        },
+        "oof": {
+          "path": "reports/artifacts/gbdt_v7_gfs_lgb/oof_predictions.parquet",
+          "sha256": "e098477288639643d3ca45ac5dee1457585166e713aa1991b95329e919bbde93"
+        }
+      },
+      "role": "P_gfs_lgb",
+      "run_id": "gbdt_v7_gfs_lgb",
+      "target_scope": [
+        "kpx_group_1",
+        "kpx_group_2",
+        "kpx_group_3"
+      ]
+    },
+    {
+      "artifacts": {
+        "config": {
+          "path": "reports/artifacts/gbdt_v7_ldaps_lgb/candidate_config.json",
+          "sha256": "e5f77a1bda4a897615b8a1dcaa106361cee064c077ed46b865ef3f30f75d0061"
+        },
+        "metrics": {
+          "path": "reports/artifacts/gbdt_v7_ldaps_lgb/fold_metrics.csv",
+          "sha256": "a6a875b0d96334a583745ec0908e0718689c9fcebbc87f4ce15893187bdb36d7"
+        },
+        "oof": {
+          "path": "reports/artifacts/gbdt_v7_ldaps_lgb/oof_predictions.parquet",
+          "sha256": "90b85c49a0ef242f3d64e64bba2ccfc50af70ff6bdf6e71c70ed6f39c422ae3e"
+        }
+      },
+      "role": "P_ldaps_lgb",
+      "run_id": "gbdt_v7_ldaps_lgb",
+      "target_scope": [
+        "kpx_group_1",
+        "kpx_group_2",
+        "kpx_group_3"
+      ]
+    },
+    {
+      "artifacts": {
+        "config": {
+          "path": "reports/artifacts/gbdt_v7_gfs_ext_lgb/candidate_config.json",
+          "sha256": "e4d300be8aa1f05886013105eb5220db9969fdccb7ca3adad12a6f7b9d31b86d"
+        },
+        "metrics": {
+          "path": "reports/artifacts/gbdt_v7_gfs_ext_lgb/fold_metrics.csv",
+          "sha256": "9c666878ddb5ec98f5aa4de1d14365474d913ae370ec6c6ba333a83933ff28b1"
+        },
+        "oof": {
+          "path": "reports/artifacts/gbdt_v7_gfs_ext_lgb/oof_predictions.parquet",
+          "sha256": "99e11bab082d952bcb4084a27af1b2767329f2c516ae9fcd3c8ec07b571c6f6c"
+        }
+      },
+      "role": "P_gfs_ext_lgb",
+      "run_id": "gbdt_v7_gfs_ext_lgb",
+      "target_scope": [
+        "kpx_group_1",
+        "kpx_group_2",
+        "kpx_group_3"
+      ]
+    },
+    {
+      "artifacts": {
+        "config": {
+          "path": "reports/artifacts/gbdt_v7_ldaps_ext_lgb/candidate_config.json",
+          "sha256": "ccbd0409c21301695068acc9328395849968e4835337302b7984c517ceb1e0ab"
+        },
+        "metrics": {
+          "path": "reports/artifacts/gbdt_v7_ldaps_ext_lgb/fold_metrics.csv",
+          "sha256": "6e1e5fbc33b6c9fa1374d246da7e2d7e76ccbabb31e246bfbb386128f2612170"
+        },
+        "oof": {
+          "path": "reports/artifacts/gbdt_v7_ldaps_ext_lgb/oof_predictions.parquet",
+          "sha256": "197d5f1c12fd2c3ca11e7dd2366ce06b55a27fbdfa3a9fc7001cf21b2991940e"
+        }
+      },
+      "role": "P_ldaps_ext_lgb",
+      "run_id": "gbdt_v7_ldaps_ext_lgb",
+      "target_scope": [
+        "kpx_group_1",
+        "kpx_group_2",
+        "kpx_group_3"
+      ]
+    },
+    {
+      "artifacts": {
+        "config": {
+          "path": "reports/artifacts/gbdt_v7_ext_only_lgb/candidate_config.json",
+          "sha256": "28955c457ada5f07fb964f14d4424fbd396378c936b67190d232a23754b46ff4"
+        },
+        "metrics": {
+          "path": "reports/artifacts/gbdt_v7_ext_only_lgb/fold_metrics.csv",
+          "sha256": "2a9059601a764f4484f7b96919e5c76855bda39856b19e9cda211d20355e384b"
+        },
+        "oof": {
+          "path": "reports/artifacts/gbdt_v7_ext_only_lgb/oof_predictions.parquet",
+          "sha256": "00f3707b2fe52522b448c8061a9aa2946592ee38f2a519df933e53c817e516f2"
+        }
+      },
+      "role": "P_ext_only_lgb",
+      "run_id": "gbdt_v7_ext_only_lgb",
+      "target_scope": [
+        "kpx_group_1",
+        "kpx_group_2",
+        "kpx_group_3"
+      ]
+    }
+  ],
+  "version": "gbdt_v7_expert_output_manifest_v1"
+}

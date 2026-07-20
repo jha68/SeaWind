@@ -1,0 +1,154 @@
+{
+  "version": "gbdt_v8_residual_contract_v1",
+  "target": "kpx_group_3",
+  "capacity_kwh": 21000.0,
+  "fold_schema": "rolling_3fold_v3_frozen",
+  "training_label": "(actual-anchor_prediction)/capacity_kwh",
+  "native_feature_columns": [
+    "hour_sin",
+    "hour_cos",
+    "month_sin",
+    "month_cos",
+    "doy_sin",
+    "doy_cos",
+    "is_winter",
+    "gfs_local_ws10_dw",
+    "gfs_local_ws80_dw",
+    "gfs_local_ws100_dw",
+    "gfs_local_wd100_sin_dw",
+    "gfs_local_wd100_cos_dw",
+    "gfs_local_shear_100_80_dw",
+    "gfs_local_surface_0_gust_dw",
+    "gfs_local_air_density_proxy_dw",
+    "gfs_local_wind_power_density_proxy_dw",
+    "ldaps_local_ws10_dw",
+    "ldaps_local_ws50_dw",
+    "ldaps_local_wd50_sin_dw",
+    "ldaps_local_wd50_cos_dw",
+    "ldaps_local_shear_50_10_dw",
+    "ldaps_local_wind_component_spread_50_dw",
+    "ldaps_local_surface_0_sp_dw",
+    "ldaps_local_meanSea_0_prmsl_dw",
+    "ldaps_local_etc_0_blh_dw",
+    "ldaps_local_air_density_proxy_dw",
+    "ldaps_local_wind_power_density_proxy_dw",
+    "gfs_ldaps_ws_diff",
+    "gfs_ldaps_ws_abs_diff",
+    "gfs_ldaps_ws_ratio",
+    "gfs_ldaps_ws_p90_diff",
+    "gfs_ldaps_ws_p90_abs_diff",
+    "gfs_ldaps_ws_p90_ratio",
+    "gfs_ldaps_ws_max_diff",
+    "gfs_ldaps_ws_max_abs_diff",
+    "gfs_ldaps_ws_max_ratio",
+    "gfs_ldaps_u_diff",
+    "gfs_ldaps_v_diff",
+    "gfs_ldaps_vector_diff",
+    "gfs_ldaps_direction_diff",
+    "forecast_disagreement_index"
+  ],
+  "prediction_context_columns": [
+    "anchor_prediction_cf",
+    "cat_prediction_cf",
+    "xgb_prediction_cf",
+    "lgb_prediction_cf",
+    "family_mean_cf",
+    "family_std_cf",
+    "family_range_cf",
+    "cat_minus_xgb_cf",
+    "cat_minus_lgb_cf",
+    "xgb_minus_lgb_cf",
+    "anchor_minus_family_mean_cf"
+  ],
+  "prediction_context_artifacts": {
+    "anchor": "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv",
+    "cat": "open/cat_g3_genw_a275_v3_models/oof_predictions.csv",
+    "xgb": "open/xgb_g3_genw_a275_v3_models/oof_predictions.csv",
+    "lgb": "open/lgb_spatial_l1_mixed_a225_b025_v3_models/oof_predictions.csv"
+  },
+  "external_candidates": [
+    "ecmwf_det",
+    "ecmwf_det_enfo"
+  ],
+  "external_blocks": {
+    "ecmwf_det": [
+      "ecmwf_det_g3"
+    ],
+    "ecmwf_det_enfo": [
+      "ecmwf_det_g3",
+      "ecmwf_enfo_g3"
+    ]
+  },
+  "external_lineage_artifacts": {
+    "ecmwf_det": "reports/artifacts/g3a_lgb_both_ecmwf_det/feature_lineage.csv",
+    "ecmwf_det_enfo": "reports/artifacts/g3a_lgb_both_ecmwf_det_enfo/feature_lineage.csv"
+  },
+  "excluded_features": [
+    "v6_ecmwf_available",
+    "stopped_probability_v2"
+  ],
+  "model_parameters": {
+    "objective": "regression_l1",
+    "metric": "l1",
+    "boosting_type": "gbdt",
+    "n_estimators": 200,
+    "learning_rate": 0.03,
+    "num_leaves": 15,
+    "max_depth": 4,
+    "min_child_samples": 96,
+    "min_split_gain": 0.0,
+    "subsample": 0.9,
+    "subsample_freq": 1,
+    "colsample_bytree": 0.75,
+    "reg_alpha": 0.1,
+    "reg_lambda": 4.0,
+    "max_bin": 127,
+    "random_state": 42,
+    "deterministic": true,
+    "force_col_wise": true,
+    "n_jobs": 4,
+    "verbosity": -1
+  },
+  "weight_policy": {
+    "kind": "mixed",
+    "alpha": 2.25,
+    "beta": 0.25
+  },
+  "stages": {
+    "F1": {
+      "state": "UNAVAILABLE_NO_PRE_F1_OOF_CONTEXT",
+      "history_folds": [],
+      "prediction_fold": null,
+      "expected_fit_rows": 0,
+      "expected_prediction_rows": 0
+    },
+    "F2": {
+      "state": "MATCHED_RESIDUAL_DISCOVERY_SELECTION",
+      "history_folds": [
+        "G3-F1"
+      ],
+      "prediction_fold": "G3-F2",
+      "expected_fit_rows": 4416,
+      "expected_prediction_rows": 4368
+    },
+    "F3": {
+      "state": "F2_FROZEN_POLICY_HELD_OUT_CONFIRMATION",
+      "history_folds": [
+        "G3-F1",
+        "G3-F2"
+      ],
+      "prediction_fold": "G3-F3",
+      "expected_fit_rows": 8784,
+      "expected_prediction_rows": 4410
+    }
+  },
+  "final_state": "DISABLED_UNTIL_PHASE4_PROMOTION",
+  "run_ids": [
+    "v8_g3_residual_base_only_seed42",
+    "v8_g3_residual_ext_ecmwf_det_seed42",
+    "v8_g3_residual_ext_ecmwf_det_enfo_seed42"
+  ],
+  "artifact_run_budget": 3,
+  "fit_budget": 6,
+  "contract_sha256": "84e716f29a90673df70386a0b2b4cc58742a60438c28fe1ccdea84534d1f5d9f"
+}

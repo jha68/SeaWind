@@ -1,0 +1,190 @@
+{
+  "analysis_type": "gbdt_v7_routing_decision",
+  "arbitration_audit": [
+    {
+      "arbitration_applied": false,
+      "independent_family_vote_count": 1,
+      "no_op_reason": "INDEPENDENT_CONSENSUS_UNAVAILABLE",
+      "status": "INDEPENDENT_CONSENSUS_UNAVAILABLE",
+      "target": "kpx_group_1"
+    },
+    {
+      "arbitration_applied": false,
+      "independent_family_vote_count": 1,
+      "no_op_reason": "INDEPENDENT_CONSENSUS_UNAVAILABLE",
+      "status": "INDEPENDENT_CONSENSUS_UNAVAILABLE",
+      "target": "kpx_group_2"
+    },
+    {
+      "arbitration_applied": false,
+      "independent_family_vote_count": 1,
+      "no_op_reason": "INDEPENDENT_CONSENSUS_UNAVAILABLE",
+      "status": "INDEPENDENT_CONSENSUS_UNAVAILABLE",
+      "target": "kpx_group_3"
+    }
+  ],
+  "coverage_shift": [],
+  "created_at_utc": "2026-07-18 06:46:56 UTC",
+  "final_decision": "SAFETY_ONLY",
+  "forward_selection": {
+    "F1": "descriptive_only",
+    "F2": [
+      "F1"
+    ],
+    "F3": [
+      "F1",
+      "F2"
+    ]
+  },
+  "natural_evidence": [
+    {
+      "F2_actual_mass": 0.0,
+      "F2_days": 0,
+      "F2_rows": 0,
+      "F3_actual_mass": 0.0,
+      "F3_days": 0,
+      "F3_rows": 0,
+      "route": "LDAPS_UNAVAILABLE",
+      "status": "SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE",
+      "target": "kpx_group_1",
+      "total_actual_mass": 0.0,
+      "total_days": 0,
+      "total_rows": 0
+    },
+    {
+      "F2_actual_mass": 0.0,
+      "F2_days": 0,
+      "F2_rows": 0,
+      "F3_actual_mass": 0.0,
+      "F3_days": 0,
+      "F3_rows": 0,
+      "route": "GFS_UNAVAILABLE",
+      "status": "SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE",
+      "target": "kpx_group_1",
+      "total_actual_mass": 0.0,
+      "total_days": 0,
+      "total_rows": 0
+    },
+    {
+      "F2_actual_mass": 0.0,
+      "F2_days": 0,
+      "F2_rows": 0,
+      "F3_actual_mass": 0.0,
+      "F3_days": 0,
+      "F3_rows": 0,
+      "route": "BOTH_UNAVAILABLE",
+      "status": "SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE",
+      "target": "kpx_group_1",
+      "total_actual_mass": 0.0,
+      "total_days": 0,
+      "total_rows": 0
+    },
+    {
+      "F2_actual_mass": 0.0,
+      "F2_days": 0,
+      "F2_rows": 0,
+      "F3_actual_mass": 0.0,
+      "F3_days": 0,
+      "F3_rows": 0,
+      "route": "LDAPS_UNAVAILABLE",
+      "status": "SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE",
+      "target": "kpx_group_2",
+      "total_actual_mass": 0.0,
+      "total_days": 0,
+      "total_rows": 0
+    },
+    {
+      "F2_actual_mass": 0.0,
+      "F2_days": 0,
+      "F2_rows": 0,
+      "F3_actual_mass": 0.0,
+      "F3_days": 0,
+      "F3_rows": 0,
+      "route": "GFS_UNAVAILABLE",
+      "status": "SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE",
+      "target": "kpx_group_2",
+      "total_actual_mass": 0.0,
+      "total_days": 0,
+      "total_rows": 0
+    },
+    {
+      "F2_actual_mass": 0.0,
+      "F2_days": 0,
+      "F2_rows": 0,
+      "F3_actual_mass": 0.0,
+      "F3_days": 0,
+      "F3_rows": 0,
+      "route": "BOTH_UNAVAILABLE",
+      "status": "SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE",
+      "target": "kpx_group_2",
+      "total_actual_mass": 0.0,
+      "total_days": 0,
+      "total_rows": 0
+    },
+    {
+      "F2_actual_mass": 0.0,
+      "F2_days": 0,
+      "F2_rows": 0,
+      "F3_actual_mass": 0.0,
+      "F3_days": 0,
+      "F3_rows": 0,
+      "route": "LDAPS_UNAVAILABLE",
+      "status": "SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE",
+      "target": "kpx_group_3",
+      "total_actual_mass": 0.0,
+      "total_days": 0,
+      "total_rows": 0
+    },
+    {
+      "F2_actual_mass": 0.0,
+      "F2_days": 0,
+      "F2_rows": 0,
+      "F3_actual_mass": 0.0,
+      "F3_days": 0,
+      "F3_rows": 0,
+      "route": "GFS_UNAVAILABLE",
+      "status": "SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE",
+      "target": "kpx_group_3",
+      "total_actual_mass": 0.0,
+      "total_days": 0,
+      "total_rows": 0
+    },
+    {
+      "F2_actual_mass": 0.0,
+      "F2_days": 0,
+      "F2_rows": 0,
+      "F3_actual_mass": 0.0,
+      "F3_days": 0,
+      "F3_rows": 0,
+      "route": "BOTH_UNAVAILABLE",
+      "status": "SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE",
+      "target": "kpx_group_3",
+      "total_actual_mass": 0.0,
+      "total_days": 0,
+      "total_rows": 0
+    }
+  ],
+  "pooled_delta": [],
+  "promotion_guards": [],
+  "provenance": {
+    "manifest_path": "configs/gbdt_v7_artifact_manifest.json"
+  },
+  "report_ko_path": "reports/gbdt_v7_phase2_4_report_ko.md",
+  "report_markdown_ko": "# V7 Phase 2~4 라우팅 결정 보고서\n\nNatural fallback과 synthetic stress를 분리하고 F2/F3 forward-nested 선택, pooled delta, promotion guard, coverage shift와 provenance를 검토했습니다.\n\n## Natural evidence\n\n```json\n[\n  {\n    \"F2_actual_mass\": 0.0,\n    \"F2_days\": 0,\n    \"F2_rows\": 0,\n    \"F3_actual_mass\": 0.0,\n    \"F3_days\": 0,\n    \"F3_rows\": 0,\n    \"route\": \"LDAPS_UNAVAILABLE\",\n    \"status\": \"SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE\",\n    \"target\": \"kpx_group_1\",\n    \"total_actual_mass\": 0.0,\n    \"total_days\": 0,\n    \"total_rows\": 0\n  },\n  {\n    \"F2_actual_mass\": 0.0,\n    \"F2_days\": 0,\n    \"F2_rows\": 0,\n    \"F3_actual_mass\": 0.0,\n    \"F3_days\": 0,\n    \"F3_rows\": 0,\n    \"route\": \"GFS_UNAVAILABLE\",\n    \"status\": \"SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE\",\n    \"target\": \"kpx_group_1\",\n    \"total_actual_mass\": 0.0,\n    \"total_days\": 0,\n    \"total_rows\": 0\n  },\n  {\n    \"F2_actual_mass\": 0.0,\n    \"F2_days\": 0,\n    \"F2_rows\": 0,\n    \"F3_actual_mass\": 0.0,\n    \"F3_days\": 0,\n    \"F3_rows\": 0,\n    \"route\": \"BOTH_UNAVAILABLE\",\n    \"status\": \"SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE\",\n    \"target\": \"kpx_group_1\",\n    \"total_actual_mass\": 0.0,\n    \"total_days\": 0,\n    \"total_rows\": 0\n  },\n  {\n    \"F2_actual_mass\": 0.0,\n    \"F2_days\": 0,\n    \"F2_rows\": 0,\n    \"F3_actual_mass\": 0.0,\n    \"F3_days\": 0,\n    \"F3_rows\": 0,\n    \"route\": \"LDAPS_UNAVAILABLE\",\n    \"status\": \"SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE\",\n    \"target\": \"kpx_group_2\",\n    \"total_actual_mass\": 0.0,\n    \"total_days\": 0,\n    \"total_rows\": 0\n  },\n  {\n    \"F2_actual_mass\": 0.0,\n    \"F2_days\": 0,\n    \"F2_rows\": 0,\n    \"F3_actual_mass\": 0.0,\n    \"F3_days\": 0,\n    \"F3_rows\": 0,\n    \"route\": \"GFS_UNAVAILABLE\",\n    \"status\": \"SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE\",\n    \"target\": \"kpx_group_2\",\n    \"total_actual_mass\": 0.0,\n    \"total_days\": 0,\n    \"total_rows\": 0\n  },\n  {\n    \"F2_actual_mass\": 0.0,\n    \"F2_days\": 0,\n    \"F2_rows\": 0,\n    \"F3_actual_mass\": 0.0,\n    \"F3_days\": 0,\n    \"F3_rows\": 0,\n    \"route\": \"BOTH_UNAVAILABLE\",\n    \"status\": \"SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE\",\n    \"target\": \"kpx_group_2\",\n    \"total_actual_mass\": 0.0,\n    \"total_days\": 0,\n    \"total_rows\": 0\n  },\n  {\n    \"F2_actual_mass\": 0.0,\n    \"F2_days\": 0,\n    \"F2_rows\": 0,\n    \"F3_actual_mass\": 0.0,\n    \"F3_days\": 0,\n    \"F3_rows\": 0,\n    \"route\": \"LDAPS_UNAVAILABLE\",\n    \"status\": \"SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE\",\n    \"target\": \"kpx_group_3\",\n    \"total_actual_mass\": 0.0,\n    \"total_days\": 0,\n    \"total_rows\": 0\n  },\n  {\n    \"F2_actual_mass\": 0.0,\n    \"F2_days\": 0,\n    \"F2_rows\": 0,\n    \"F3_actual_mass\": 0.0,\n    \"F3_days\": 0,\n    \"F3_rows\": 0,\n    \"route\": \"GFS_UNAVAILABLE\",\n    \"status\": \"SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE\",\n    \"target\": \"kpx_group_3\",\n    \"total_actual_mass\": 0.0,\n    \"total_days\": 0,\n    \"total_rows\": 0\n  },\n  {\n    \"F2_actual_mass\": 0.0,\n    \"F2_days\": 0,\n    \"F2_rows\": 0,\n    \"F3_actual_mass\": 0.0,\n    \"F3_days\": 0,\n    \"F3_rows\": 0,\n    \"route\": \"BOTH_UNAVAILABLE\",\n    \"status\": \"SAFETY_ONLY_INSUFFICIENT_NATURAL_EVIDENCE\",\n    \"target\": \"kpx_group_3\",\n    \"total_actual_mass\": 0.0,\n    \"total_days\": 0,\n    \"total_rows\": 0\n  }\n]\n```\n\n## Synthetic evidence\n\n```json\n[\n  {\n    \"reason\": \"NO_TEACHER_BLIND_OUTAGE_PROTOTYPE\",\n    \"status\": \"SYNTHETIC_BASELINE_UNAVAILABLE\"\n  }\n]\n```\n\n## Forward-nested 결정\n\n```json\n{\n  \"arbitration\": {\n    \"status\": \"INDEPENDENT_CONSENSUS_UNAVAILABLE\"\n  },\n  \"arbitration_row_audit\": \"reports/analysis_runs/gbdt_v7_arbitration_row_audit.parquet\",\n  \"catalog_hash\": \"518924817f8f9f1d1bab37a23d347198c51e607bdea4d4f862db4d46e4b3667d\",\n  \"contract_file_sha256\": \"94548936a4b567b9faa1df3e8d62c0f31992cf514f4e3f3e38c2e5009b500975\",\n  \"contract_hash\": \"a97b31354cf04476f235c47b086cbdf27d75039482707ce66ffab6e1208a092d\",\n  \"contract_sha256\": \"a97b31354cf04476f235c47b086cbdf27d75039482707ce66ffab6e1208a092d\",\n  \"final_submission_path\": null,\n  \"natural\": {\n    \"route_count\": 9,\n    \"status\": \"SAFETY_ONLY\"\n  },\n  \"routing_catalog_sha256\": \"518924817f8f9f1d1bab37a23d347198c51e607bdea4d4f862db4d46e4b3667d\",\n  \"score_files\": {\n    \"natural\": \"reports/analysis_runs/gbdt_v7_natural_fallback_evaluation.csv\",\n    \"synthetic\": \"reports/analysis_runs/gbdt_v7_synthetic_fallback_evaluation.csv\"\n  },\n  \"selection_contract\": {\n    \"F1\": \"descriptive_only\",\n    \"F2\": [\n      \"F1\"\n    ],\n    \"F3\": [\n      \"F1\",\n      \"F2\"\n    ]\n  },\n  \"synthetic\": {\n    \"reason\": \"NO_TEACHER_BLIND_OUTAGE_PROTOTYPE\",\n    \"status\": \"SYNTHETIC_BASELINE_UNAVAILABLE\"\n  },\n  \"version\": \"gbdt_v7_forward_nested_decision_v1\"\n}\n```\n\n최종 결정: **SAFETY_ONLY**\n\n제출 상태: **BLOCKED**.\n",
+  "run_id": "gbdt_v7_routing_review",
+  "run_name": "V7 routing decision",
+  "run_type": "analysis",
+  "selected_policies": [],
+  "submission": {
+    "eligible": false,
+    "path": null,
+    "reason": "BLOCKED_PROVENANCE_OR_NO_PROMOTED_BRANCH"
+  },
+  "synthetic_evidence": [
+    {
+      "reason": "NO_TEACHER_BLIND_OUTAGE_PROTOTYPE",
+      "status": "SYNTHETIC_BASELINE_UNAVAILABLE"
+    }
+  ],
+  "report_path": "reports/gbdt_v7_phase2_4_report_ko.md"
+}

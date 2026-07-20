@@ -1,0 +1,40 @@
+{
+  "version": "gbdt_g3_version_a_a4_decision_v1",
+  "status": "A4_COMPLETE",
+  "final_decision": "PROMOTE_LOCAL_ONLY",
+  "selected_composition": "cat_only",
+  "eligible_candidates": [
+    "cat_only"
+  ],
+  "branch_opening": {
+    "cat_lgb": {
+      "F2": false,
+      "F3": true,
+      "FINAL": false
+    }
+  },
+  "weight_search": {
+    "F2": null,
+    "F3": null,
+    "FINAL": null
+  },
+  "test_distribution": {
+    "lgb_only": {
+      "prediction_volume_shift": 0.00021654219429745325,
+      "upper_tail_frequency_shift": 0.0001141552511415532,
+      "guard": "PASS"
+    },
+    "cat_only": {
+      "prediction_volume_shift": 0.006075395307183484,
+      "upper_tail_frequency_shift": 0.0036529680365296807,
+      "guard": "PASS"
+    },
+    "cat_lgb": {
+      "prediction_volume_shift": 0.0,
+      "upper_tail_frequency_shift": 0.0,
+      "guard": "PASS"
+    }
+  },
+  "submission_authorized": false,
+  "submission_block_reason": "BLOCKED_PROVENANCE"
+}

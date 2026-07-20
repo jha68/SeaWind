@@ -1,0 +1,4 @@
+run_id,keys_equal,schema_equal,dtype_equal,training_row_fingerprint_equal,prediction_correlation,mean_abs_prediction_delta_kwh,max_abs_prediction_delta_kwh,colab_numpy,colab_pandas,local_numpy,local_pandas
+g3a_lgb_both_ecmwf_det,True,True,True,True,0.9999999999999998,4.457548733454767e-13,1.0913936421275139e-11,2.0.2,2.2.2,2.5.1,3.0.3
+g3a_lgb_both_ecmwf_enfo,True,True,True,True,1.0,1.3162637823208873e-12,2.000888343900442e-11,2.0.2,2.2.2,2.5.1,3.0.3
+g3a_lgb_both_ecmwf_thermo,True,True,True,True,1.0,4.902270797881516e-13,1.2732925824820995e-11,2.0.2,2.2.2,2.5.1,3.0.3

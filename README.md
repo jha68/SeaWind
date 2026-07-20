@@ -23,6 +23,115 @@ PORT=3000 python serve_dashboard.py
 
 대시보드 생성과 Coolify 설정은 `docs/dashboard_usage.md`를 참고합니다.
 
+G3 External Upgrade Version A의 실행 전·진행 중·완료 상태와 source
+attribution 표도 같은 대시보드에서 확인할 수 있습니다. 실험 계약은
+[`G3 Version A design`](docs/superpowers/specs/2026-07-18-g3-external-upgrade-version-a-design.md),
+상태와 artifact 표 설명은 [`dashboard_usage.md`](docs/dashboard_usage.md#g3-external-upgrade-version-a)에서 확인합니다.
+
+GBDT V9 Feature-Level Multi-NWP Fusion lifecycle도 같은 정적 대시보드에서
+확인할 수 있습니다. 이번 실행은 `CLOSED_NO_ENSEMBLE_GAIN`으로 완료되었으며,
+생성되지 않은 V9 요약은 `not run`으로 표시하고 V8 또는 G3 Version A 결과로
+대체하지 않습니다. 대시보드는 working tree, Git index, `HEAD`의
+bytes가 모두 같은 canonical summary만 읽고 JSON self-hash, CSV schema/content hash,
+candidate lineage를 검증합니다. terminal `COMPLETE`는 upstream hash와 Markdown hash를
+묶은 `gbdt_v9_closeout_manifest.json`까지 검증된 경우에만 게시합니다. retained
+reproducibility 수와 전체 실행 lower bound는 signed execution audit에 연결된 budget
+reconciliation에서만 가져옵니다. 기준 문서는
+[`V9 approved design`](docs/superpowers/specs/2026-07-19-gbdt-v9-feature-level-multi-nwp-fusion-design.md),
+[`V9 implementation plan`](docs/superpowers/plans/2026-07-19-gbdt-v9-feature-level-multi-nwp-fusion.md),
+실행 후 단일 terminal state는
+[`V9 closeout report`](reports/analysis_runs/gbdt_v9_closeout.md)입니다.
+
+### GBDT V9 실행 결과 (2026-07-20)
+
+- teacher-blind Phase 0 audit와 native replay는 `PASS`였고, C0를 training surface로
+  유지했습니다.
+- F1 discovery와 pooled F1+F2 selection은 C5 `v9_lgb_full_interaction`을 선택했습니다.
+- 조건부 C6 `v9_lgb_full_mos`와 availability ablation은 실행되어 `PASS_STABLE`이었고,
+  signed Task 7 decision에서 C6 standalone gate가 `PASS`했습니다.
+- C6 portfolio는 hard cohort `g2_2023_12`의 `-0.003061` 때문에
+  `CLOSED_NO_ENSEMBLE_GAIN`으로 닫혔습니다. 따라서 final refit과 submission은 모두
+  생성하지 않았습니다.
+- retained reproducibility는 artifact run `7/8`, generation outer fit `36/72`, MOS
+  auxiliary fit `12/12`입니다. 하지만 discarded completed work를 포함한 실제 실행
+  lower bound는 generation `150/72`, MOS `36/12`이며 partial attempt는 제외되어
+  budget 상태는 `FAIL_EXECUTION_BUDGET_OVERRUN`입니다.
+
+### G3 Version A A0–A2 결과 (2026-07-18)
+
+- A0 native replay는 실제 Version A zero-block 경로로 재학습했으며 V3 LGB
+  anchor와 수치적으로 동일했습니다(OOF score delta `0.000000`, 최대 예측 차이
+  `2.0e-11 kWh`). 다만 V3 artifact에 seed/thread·dtype 계약이 없고 실행 환경의
+  NumPy/Pandas 버전도 달라 상태는 보수적으로 `COMPATIBILITY_REPLAY`입니다.
+- A1의 6개 source attribution 후보 중 `ECMWF ENFO`만 confirmatory gate를
+  통과했습니다(F2+F3 pooled score `+0.012269`, FiCR `+0.022566`).
+- ECMWF 3개 후보는 Colab CPU와 로컬 CPU에서 독립 재학습했고 OOF key·schema·
+  dtype·training-row fingerprint가 일치했으며 최대 예측 차이는 `2.0e-11 kWh`
+  이하였습니다.
+- A2에서는 full external package가 package gate를 통과했습니다(score
+  `+0.008909`, FiCR `+0.014128`). 다만 ENFO atomic보다 score가
+  `-0.003359` 낮아 새 component champion으로 승격하지 않습니다.
+- F2=DET, F3/FINAL=ENFO를 사용한 forward-nested interaction은 score
+  `+0.005289`였지만 native-gap hard-cohort guard를 통과하지 못했습니다.
+- 모든 외부 source는 현재 `local experiment only`이며 provenance가 승인되기
+  전까지 submission 생성은 차단됩니다.
+
+### G3 Version A A3 결과 (2026-07-18)
+
+- CatBoost native replay는 실제 GPU anchor와 수치적으로 동일했고
+  `COMPATIBILITY_REPLAY`를 통과했습니다.
+- Cat direct 전이는 pooled fixed-slot `+0.000507`이었지만 F2가 `-0.001256`으로
+  악화되어 `FAIL_CONFIRMATORY_DIRECTION`으로 탈락했습니다.
+- Cat diversity 전이는 F1·F2를 native no-op으로 유지하고 F3부터 full external
+  package를 적용해 component `+0.006471`, frozen 60% slot `+0.002195`, FiCR
+  `+0.003447`로 A3 gate를 통과했습니다.
+- XGBoost native replay는 correlation/clipping 계약을 통과하지 못해 외부 전이를
+  실행하지 않았고 direct/diversity branch를 `BLOCKED_REPLAY`로 닫았습니다.
+- A4 조합에는 A1의 LGB ENFO와 A3의 Cat diversity를 모두 넘깁니다. 상세 결과는
+  [`G3 Version A 결과 보고서`](reports/gbdt_g3_version_a_report_ko.md)에 기록합니다.
+
+### G3 Version A A4 결과 (2026-07-18)
+
+- LGB ENFO 단독 5% slot 교체는 portfolio score `-0.000002`, FiCR
+  `-0.000032`로 승격되지 않았습니다.
+- Cat diversity 단독 60% slot 교체는 portfolio score `+0.000485`, FiCR
+  `+0.000753`, 1-nMAE `+0.000217`로 최종 composition gate를 통과했습니다.
+- Cat+LGB는 F3에서 개선됐지만 F2 branch가 닫혔고 full-history FINAL branch도
+  열리지 않아 `FAIL_FINAL_BRANCH_CLOSED`로 종료했습니다.
+- Optional weight search는 F2/F3/FINAL 모두 opening 조건을 충족하지 못해
+  실행되지 않았습니다.
+- A4 로컬 선택은 `cat_only`이며, test G3 volume shift `+0.6075%`와 upper-tail
+  shift `+0.3653%p`는 distribution guard를 통과했습니다. 외부 provenance 승인
+  전 제출 생성은 계속 차단합니다.
+
+### G3 Version A A5 확인 결과 (2026-07-18)
+
+- 동일한 현재 NumPy/Pandas 환경에서 CatBoost seed 42 대조군과 seed 20260718
+  확인군을 재학습했지만 portfolio score delta가 각각 `-0.000134`, `-0.000028`로
+  모두 음수였습니다.
+- 두 run 모두 1-nMAE는 소폭 개선됐으나 FiCR이 `-0.000443`, `-0.000262`
+  악화됐고, 1,000회 paired day-block bootstrap의 총점 양수율도 `36.6%`,
+  `48.8%`에 그쳤습니다.
+- Aggregate test volume은 약 `-3.9%`였지만 월별 fold-month envelope에서는
+  각각 6개, 5개 월이 이탈해 distribution guard도 실패했습니다.
+- A4 `cat_only`의 양수 point estimate는 실행 환경과 seed 변화에서 재현되지 않아
+  A5 최종 결정은 `HOLD_LOCAL_ONLY`입니다. 제출 후보나 information queue는
+  생성하지 않습니다.
+
+### G3 Version A A6 closeout (2026-07-18)
+
+- 33개 항목의 analytical manifest와 G3-only changed-target proof를 생성했습니다.
+  G1/G2 test prediction은 exact parity이고, G3만 8,520행 변경됐습니다.
+- 최종 gate는 provenance `BLOCKED_PROVENANCE`, integrity `PASS`, distribution
+  `FAIL_A5_CONFIRMATION_DISTRIBUTION`, confirmation `HOLD_LOCAL_ONLY`입니다.
+- lifecycle은 `COMPLETE`로 닫았지만 최종 결정은 `HOLD_LOCAL_ONLY`이며 information
+  queue는 0개입니다. 제출 CSV와 자동 업로드는 생성하지 않았습니다.
+- Dashboard는 A6 closeout·authorization·queue·changed-target proof의 SHA-256을
+  publication manifest로 재검증한 경우에만 terminal 상태를 표시합니다.
+- Closeout 감사에서 A4 test artifact의 `prediction`과 `kpx_group_3` 열 동기화
+  결함을 발견해 수정하고 A4 산출물을 재생성했습니다. OOF 점수에는 영향이 없지만
+  실제 제출 열 무결성에는 필수 수정입니다.
+
 ## 학습 실행
 
 ```bash

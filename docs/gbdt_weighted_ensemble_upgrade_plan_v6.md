@@ -505,3 +505,15 @@ reports/submissions/gbdt_v6_submission_registry.json
 - 제출 후보의 재현 패키지 미완성
 
 V6 완료는 외부 feature를 모두 넣은 모델을 만드는 것이 아니다. 각 source가 제공하는 추가 정보가 실제 OOF와 FiCR에서 무엇인지 분리하고, 새로운 정보가 있는 block만 family 확인과 nested composition으로 전달해야 한다. 마지막 public 제출은 높은 local 점수 순서가 아니라 외부 source의 transfer와 FiCR 개선 메커니즘을 최대한 구분하는 순서로 수행한다.
+
+<!-- GBDT_V6_CORE_CLOSEOUT_START -->
+## Core closeout
+
+- Core status: `COMPLETE / RETAIN_V3`
+- Recommended run: `gbdt_weighted_ensemble_v3`
+- Phase 4A strong pass: `0`
+- Phase 5: `NOT_OPENED_BY_GATE`
+- Phase 6: `BLOCKED_NO_SURVIVOR_AND_PROVENANCE`
+- Final submission: `null`
+- Final weights: `null`
+<!-- GBDT_V6_CORE_CLOSEOUT_END -->

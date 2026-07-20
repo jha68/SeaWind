@@ -1,0 +1,21 @@
+{
+  "bootstrap_repetitions_executed": 0,
+  "bootstrap_sha256": "2a387eb00385122f19b86160a12f41daf34cc92da577079ecefcf9aa217db5e7",
+  "closeout_status": "CLOSED_INSUFFICIENT_CONFIRMATORY_EVIDENCE",
+  "confirmation_fit_count": 0,
+  "contract_sha256": "1827cd6278b937e24fac6dec6114c2b0fc3051b289eb84f96a612032302096b8",
+  "execution_state": "EXECUTED_NOT_OPENED",
+  "f3_actual_accessed": false,
+  "metrics_sha256": "2dbdd72ab0197a03816331b08d805f8b6c1c291da320fb310eeb5c7ae2a59b56",
+  "migration_sha256": "30c393539dab5228307f85f970e94d9696289e00496e9702b94f49a22a3e24c7",
+  "phase": "PHASE4",
+  "phase3_decision_sha256": "b90b150096cd2c0a8fc4f26834722ed85f5c876bb473eb6419a7d5a43d0c077c",
+  "promotion_eligible": false,
+  "promotion_gate_evaluated": false,
+  "selected_policy_id": null,
+  "status": "NOT_OPENED_NO_FROZEN_F3_POLICY",
+  "submission_authorized": false,
+  "test_prediction_authorized": false,
+  "upstream_phase3_status": "NOT_OPENED_NO_SELECTED_DETECTOR",
+  "version": "gbdt_v8_confirmation_decision_v1"
+}

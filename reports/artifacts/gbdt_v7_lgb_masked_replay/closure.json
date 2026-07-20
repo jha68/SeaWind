@@ -1,0 +1,8 @@
+{
+  "eligible_sources": [],
+  "final_refit_count": 0,
+  "fit_count": 0,
+  "reason": "NO_TEACHER_BLIND_OUTAGE_PROTOTYPE",
+  "state": "SYNTHETIC_BASELINE_UNAVAILABLE",
+  "version": "gbdt_v7_masked_replay_closure_v1"
+}

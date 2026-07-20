@@ -1,0 +1,33 @@
+{
+  "allowed_feature_count": 121,
+  "artifact_sha256": {
+    "configs/gbdt_v9_feature_manifest.json": "133d93c083d7ccd81808ee2f95f575dacf490b25ee98e1538e09792c07939fe2",
+    "reports/analysis_runs/gbdt_v9_feature_inventory.csv": "610e7237548c0efc3d2b2f637c2ea8eb3e7e5098ebdebae0c702821d07fca408",
+    "reports/analysis_runs/gbdt_v9_source_inventory.csv": "82ded5fab05ea6992d527fa531a95cd5365f2efc3a3c4def908fd91e86fec836"
+  },
+  "availability_semantics": {
+    "kma_safe": {
+      "contract_evidence": "ISSUE_TIME_WITHOUT_PUBLICATION_EVIDENCE",
+      "eligibility_scope": "LOCAL_PHASE0_ONLY",
+      "phase0_availability": "ISSUE_TIME_ONLY_PROXY",
+      "publication_evidence_verified": false,
+      "submission_provenance_state": "BLOCKED_PROVENANCE"
+    }
+  },
+  "config_sha256": "c94633b856a8b0fc7c8663dc9f8c0d5faf01f3f63cf901b7fc156dcc373fbe60",
+  "manifest_config_sha256": "75764f15ec3ddb83a8626560c1ea30d1107777b200ddec5879e7f6f4a9f83381",
+  "read_policy": {
+    "external_contract_paths_only": true,
+    "prediction_values_read": false,
+    "sample_timestamp_column_only": true,
+    "score_values_read": false,
+    "target_values_read": false
+  },
+  "rejected_feature_count": 74,
+  "sample_timestamp_source": "open/sample_submission.csv",
+  "source_contract": "configs/gbdt_v6_external_data_contract.json",
+  "source_rows": 24,
+  "status": "PASS",
+  "teacher_blind": true,
+  "version": "gbdt_v9_integrity_audit_v1"
+}

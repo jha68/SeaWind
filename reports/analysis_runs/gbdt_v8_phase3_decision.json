@@ -1,0 +1,56 @@
+{
+  "closeout_reason": "UPSTREAM_F2_POSITIVE_ROW_FLOOR_FAILED",
+  "closeout_status": "CLOSED_INSUFFICIENT_CONFIRMATORY_EVIDENCE",
+  "evaluated_policy_count": 0,
+  "execution_state": "EXECUTED_NOT_OPENED",
+  "f3_actual_accessed": false,
+  "f3_policy_count": 0,
+  "output_artifact_hashes": {
+    "policy_metrics": "ec42594befc901413ae23190ece42f493f77ad20b996cf0228f7ae1a7d13e879",
+    "policy_migration": "880bba94b4754f303de2c00fdf4a7b1f54d1c3e7bcc01fabe96985b5ff09ed65"
+  },
+  "phase": "PHASE3",
+  "phase3_opened": false,
+  "policy_catalog_created": false,
+  "promotion_eligible": false,
+  "selected_detector": null,
+  "status": "NOT_OPENED_NO_SELECTED_DETECTOR",
+  "submission_authorized": false,
+  "upstream_evidence_floor": {
+    "confirmation": {
+      "state": "NOT_READ_F2_EVIDENCE_FLOOR_FAILED"
+    },
+    "selection_valid": {
+      "passed": false,
+      "population_rows": 1464,
+      "positive_days": 13,
+      "positive_rows": 26
+    }
+  },
+  "upstream_hashes": {
+    "contract_sha256": "1827cd6278b937e24fac6dec6114c2b0fc3051b289eb84f96a612032302096b8",
+    "detector_catalog_sha256": "af0c311dd6156eb84bd784c7b5234c74fb6ecd5d5577c3c4997290ca4163c113",
+    "detector_decision_file_sha256": "3147473cd150ef597523d5b2e3d263b4c7683636071e76fdeac2e034bf950f20",
+    "detector_output_artifact_hashes": {
+      "availability_ablation": "7f0ebf77692deea2d3c49c878c3ab2d2eefcaaefac225ebc53ea43ddec061508",
+      "calibration": "c5a61f1d49c1ee7bca5751783da4ed2a5d6e8688632fe93b9559f07f0305b7bf",
+      "common_conditions": "baeb8fe052a128023c9206fb10e55e274a2fb0ba6ffb0df393b6f1e313a5efd8",
+      "operating_points": "4cada173e4160fe30d79ce484ec2f7310269df2b35f4b38f0045ddad84018458",
+      "row_scores": "ead0daef87306a9588e65552eb58225e4196b80d827ea24a25eb59033b9cbd72"
+    },
+    "detector_phase2_selection_sha256": "dfbc1907ce059610d9e477c176f910ba998fe6d504c47ad8b9d83c590933c225",
+    "detector_source_artifact_hashes": {
+      "base_only_oof": "d67fe645258d38e3e719a5bc891f009f58b6d74110c53af9789271e081d42ead",
+      "catalog": "f4b368bc9d161463fcba48208d356a0fb5c7adc3156b8cf29152d4b463687024",
+      "external_lineage": "df09ebbe9c6096b621ea4dac8311e6edbcc7bc80d28de035be568d9a062c5e2e",
+      "external_oof": "d76367362a70b919be753d1b495e43c8099dc251bce426f35acf56323e3bcbd5",
+      "labels": "dad088a90be4bcbf57482eb823473a4f1cc1dc95b9f6680c8a0fe7cfffad9642",
+      "residual_contract": "f26fbced36e1bb42f947e972cf93f079133bf176a688757d1609f8c270239058",
+      "survivors": "7ec1242113a6ca592b632b63ff6a69a970dade8b56d3e31e89eb5a79ce7d05ee"
+    },
+    "phase2_survivor_file_sha256": "7ec1242113a6ca592b632b63ff6a69a970dade8b56d3e31e89eb5a79ce7d05ee",
+    "phase2_survivor_selection_sha256": "dfbc1907ce059610d9e477c176f910ba998fe6d504c47ad8b9d83c590933c225"
+  },
+  "upstream_status": "INSUFFICIENT_CONFIRMATORY_EVIDENCE",
+  "version": "gbdt_v8_phase3_decision_v1"
+}

@@ -1,0 +1,25 @@
+{
+  "version": "gbdt_v9_execution_audit_v1",
+  "scope": "TASK10_ALL_EXECUTION_ATTEMPTS",
+  "count_semantics": "COMPLETED_FIT_LOWER_BOUND",
+  "contract_sha256": "e817136912bea39f87bede4922013fe8f91b63a5128707b1ee791fd2843c4a71",
+  "partial_attempts_excluded": true,
+  "retained_completed_fits": {
+    "generation_outer_fits": 36,
+    "mos_auxiliary_prepromotion_fits": 12
+  },
+  "discarded_completed_fit_lower_bounds": {
+    "generation_outer_fits": 114,
+    "mos_auxiliary_prepromotion_fits": 24
+  },
+  "actual_execution_lower_bounds": {
+    "generation_outer_fits": 150,
+    "mos_auxiliary_prepromotion_fits": 36
+  },
+  "evidence_basis": [
+    "141 CLI-reported completed direct fold artifacts across all attempts; 33 are retained, leaving 108 discarded completed fits.",
+    "Two failed C6 pipeline attempts completed three primary C6 folds each without CLI success summaries, adding at least 6 discarded generation fits.",
+    "Two invalidated C6 attempts each consumed 12 MOS fits, adding at least 24 discarded MOS fits."
+  ],
+  "config_sha256": "05f6ef1913cf1b99d560451782502f5215cc2f057c6236d551bf8ad03a38dd45"
+}

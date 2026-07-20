@@ -11,3 +11,6 @@ open/test/
 
 # Training artifacts stay local or in an external artifact store.
 open/*_models/
+
+# Submission candidates stay local; leaderboard CSVs are not source artifacts.
+*_submit.csv

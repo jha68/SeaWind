@@ -1,0 +1,5 @@
+run_id,status,artifact_dir,training_status
+g3a_cat_direct,TRAINED,reports/artifacts/g3a_cat_direct,
+g3a_cat_diversity,TRAINED,reports/artifacts/g3a_cat_diversity,
+g3a_cat_native_replay,COMPATIBILITY_REPLAY,reports/artifacts/g3a_cat_native_replay,TRAINED
+g3a_xgb_native_replay,FAIL_CLIPPING,reports/artifacts/g3a_xgb_native_replay,TRAINED

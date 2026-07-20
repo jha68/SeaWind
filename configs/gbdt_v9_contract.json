@@ -1,0 +1,61 @@
+{
+  "version": "gbdt_v9_contract_v1",
+  "fold_schema": "rolling_3fold_v3_frozen",
+  "cutoff": {
+    "timezone": "Asia/Seoul",
+    "operational_hour": 14,
+    "day_offset": -1,
+    "strict": true
+  },
+  "surface_gate": {
+    "total_min": 0.0003,
+    "ficr_min": 0.0,
+    "one_minus_nmae_min": -0.0003,
+    "worst_target_min": -0.001,
+    "volume_abs_max": 0.05
+  },
+  "standalone_gate": {
+    "f2_total_min": 0.0,
+    "f3_total_min": 0.0,
+    "pooled_total_min": 0.0005,
+    "pooled_ficr_alternative_min": 0.001,
+    "per_fold_ficr_min": -0.0006,
+    "worst_target_min": -0.001,
+    "volume_abs_max": 0.05
+  },
+  "portfolio_gate": {
+    "f2_total_min": 0.0,
+    "f3_total_min": 0.0,
+    "pooled_total_min": 0.0003,
+    "pooled_ficr_min": 0.0,
+    "worst_target_min": -0.0005,
+    "worst_hard_cohort_min": -0.001,
+    "volume_abs_max": 0.05
+  },
+  "confirmation_hold": {
+    "portfolio_total_max": -0.0002,
+    "ficr_max": -0.0004,
+    "worst_hard_cohort_max": -0.001
+  },
+  "feature_caps": {
+    "kma_compact": 96,
+    "gefs": 48,
+    "ecmwf_det": 36,
+    "interaction": 64,
+    "mos": 6
+  },
+  "budgets": {
+    "artifact_runs": 8,
+    "generation_outer_fits": 72,
+    "mos_auxiliary_prepromotion_fits": 12
+  },
+  "closure_states": [
+    "CLOSED_NATIVE_REPLAY_FAILED",
+    "CLOSED_NO_SOURCE_FUSION_GAIN",
+    "CLOSED_NO_F3_CONFIRMATION",
+    "CLOSED_NO_ENSEMBLE_GAIN",
+    "HOLD_PROVENANCE",
+    "PROMOTE_V9_LGB_SLOT"
+  ],
+  "config_sha256": "e817136912bea39f87bede4922013fe8f91b63a5128707b1ee791fd2843c4a71"
+}

@@ -1,0 +1,52 @@
+{
+  "version": "gbdt_v7_routing_catalog_v1",
+  "selection_objective": "official_total_score",
+  "tie_break": [
+    "ficr_gain",
+    "migration_net",
+    "worst_fold",
+    "lower_coverage",
+    "smaller_delta"
+  ],
+  "high_gap": {
+    "quantile": 0.9,
+    "requires_material_absolute_floor": true
+  },
+  "temperature_grid": [
+    0.5,
+    1.0,
+    2.0
+  ],
+  "intervention_fraction_grid": [
+    0.25,
+    0.5,
+    0.75,
+    1.0
+  ],
+  "r_max": {
+    "kpx_group_1": 1.0,
+    "kpx_group_2": 0.8,
+    "kpx_group_3": 1.0
+  },
+  "final_delta_cap_capacity_fraction": 0.03,
+  "policy_families": {
+    "SOURCE_ONLY_ARBITRATION": {
+      "promotion_eligible": true
+    },
+    "EXTERNAL_ASSISTED_ARBITRATION": {
+      "promotion_eligible": true,
+      "direct_ext_only_weight": 0.0
+    },
+    "FIXED_EXTERNAL_BLEND_CONTROL": {
+      "promotion_eligible": true,
+      "alpha_grid": [
+        0.05,
+        0.1
+      ]
+    },
+    "NEAREST_SOURCE_HARD_SWITCH": {
+      "promotion_eligible": false,
+      "submission_eligible": false
+    }
+  }
+}

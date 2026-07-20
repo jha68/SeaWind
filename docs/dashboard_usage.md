@@ -1,4 +1,4 @@
-# SeaWind V2/V3/V4/V5 Dashboard Usage Guide
+# SeaWind V2–V7 and G3 Version A Dashboard Usage Guide
 
 ## 범위
 
@@ -84,6 +84,131 @@ V5.1 Phase 2B review는 V5의 high-wind `strong_pass`를 실제 correction actio
 - 한국어 보고서: `reports/gbdt_v51_phase2b_report_ko.md`
 
 V5.1 freeze는 기존 `gbdt_v5_hypothesis_freeze.json`을 수정하지 않고 SHA256으로 parent를 참조합니다. 따라서 detector가 강하다는 이유만으로 Phase 3 candidate를 생성하지 않습니다.
+
+## G3 External Upgrade Version A
+
+G3 Version A 화면은 `report_results.py`가 원본 집계 artifact를 읽어 메모리에서
+구성하며, 상태 표시를 위해 가짜 metrics·decision 파일을 생성하지 않습니다.
+
+- Run ID: `gbdt_g3_version_a`
+- Analysis type: `gbdt_g3_version_a`
+- `PLANNED`: catalog와 result artifact가 아직 없음
+- `RUNNING`: `configs/gbdt_g3_version_a_catalog.json`이 동결됐거나 일부 result artifact가 존재함
+- `COMPLETE`: decision artifact가 완료 상태를 선언함
+- 설계 계약: [`2026-07-18-g3-external-upgrade-version-a-design.md`](superpowers/specs/2026-07-18-g3-external-upgrade-version-a-design.md)
+
+화면은 artifact가 도착하는 순서대로 다음 source-backed 표를 채웁니다.
+
+- source eligibility: `reports/analysis_runs/gbdt_g3_version_a_source_scope.csv`
+- native replay: `reports/analysis_runs/gbdt_g3_version_a_replay_metrics.csv`
+- source attribution: `reports/analysis_runs/gbdt_g3_version_a_atomic_metrics.csv`
+- package controls: `reports/analysis_runs/gbdt_g3_version_a_package_metrics.csv`
+- forward-nested interaction: `reports/analysis_runs/gbdt_g3_version_a_interaction_metrics.csv`
+- Colab/local 재현성 감사: `reports/analysis_runs/gbdt_g3_version_a_colab_local_parity.csv`
+- forward selection: `reports/analysis_runs/gbdt_g3_version_a_forward_selection.csv`
+- family transfer: `reports/analysis_runs/gbdt_g3_version_a_family_metrics.csv`
+- fixed-slot composition: `reports/analysis_runs/gbdt_g3_version_a_composition_metrics.csv`
+- distribution guard: `reports/analysis_runs/gbdt_g3_version_a_distribution_audit.csv`
+- A5 동일 환경 확인: `reports/analysis_runs/gbdt_g3_version_a_confirmation_metrics.csv`
+- A5 paired bootstrap: `reports/analysis_runs/gbdt_g3_version_a_confirmation_bootstrap.csv`
+- A5 월별 distribution guard: `reports/analysis_runs/gbdt_g3_version_a_confirmation_distribution_audit.csv`
+- A5 decision: `reports/analysis_runs/gbdt_g3_version_a_confirmation_decision.json`
+- A6 terminal closeout: `reports/analysis_runs/gbdt_g3_version_a_closeout.json`
+- A6 authorization: `reports/analysis_runs/gbdt_g3_version_a_authorization_decision.json`
+- A6 information queue: `reports/analysis_runs/gbdt_g3_version_a_information_queue.json`
+- A6 analytical manifest: `configs/gbdt_g3_version_a_artifact_manifest.json`
+- A6 publication manifest: `configs/gbdt_g3_version_a_publication_manifest.json`
+- A4 G3-only proof: `reports/analysis_runs/gbdt_g3_version_a_a4_changed_target_proof.json`
+- A4 composition decision: `reports/analysis_runs/gbdt_g3_version_a_decision.json`
+- 한국어 결과 보고서: `reports/gbdt_g3_version_a_report_ko.md`
+
+A3 family-transfer artifact가 도착해도 terminal decision이 없으면 lifecycle은
+`RUNNING`을 유지합니다. Family metrics 파일은 optional source이므로 아직 생성되지
+않은 동안에는 빈 배열로 표시하며, 한국어 보고서는 파일이 실제로 존재할 때만
+manifest의 `report_path`, `report_ko_path`, `report_markdown_ko`에 노출됩니다.
+
+A4가 완료되면 composition 표에는 LGB-only, Cat-only, forward-nested Cat+LGB를
+구분해 표시합니다. `gbdt_g3_version_a_decision.json`의 상태가 `A4_COMPLETE`이면
+lifecycle은 `COMPLETE`이며, 현재 로컬 선택은 `cat_only`, 제출 상태는 외부 데이터
+증빙 승인 전까지 `BLOCKED_PROVENANCE`입니다. Distribution 표에는 OOF
+target×fold×month뿐 아니라 2025 test 월별 volume·upper-tail audit도 포함됩니다.
+
+Artifact가 없거나 일부만 있으면 빈 표 대신 현재 `PLANNED`/`RUNNING` 상태를
+표시합니다. 이는 결과가 0이라는 뜻이 아니라 아직 source artifact가 없다는 뜻입니다.
+Open-Meteo는 Version A feature와 attribution 범위에서 계속 금지됩니다.
+
+A5가 완료되면 같은 표 하단에 `A5 confirmation` 행이 추가됩니다. 이번 실행에서는
+동일한 현재 환경의 CatBoost seed 42와 seed 20260718이 모두 pooled score·FiCR·
+hard-cohort·bootstrap·월별 distribution gate를 통과하지 못했습니다. A6 closeout이
+존재하면 dashboard의 terminal decision은 A4의 `PROMOTE_LOCAL_ONLY` 대신 A6의
+`HOLD_LOCAL_ONLY`를 우선 표시합니다. 이 상태에서는 information queue가 비어 있고
+sample-submission 형식 CSV도 생성되지 않습니다.
+
+## GBDT V9 Feature-Level Multi-NWP Fusion
+
+V9 화면은 `report_results.py`가 다음 allowlist의 committed summary JSON/CSV/Markdown만
+읽어 구성합니다. 각 파일은 working tree, Git index, `HEAD`의 bytes가 모두 같아야
+합니다. `reports/artifacts/`의 model과 row-level Parquet은 대시보드 입력이 아니며
+로컬에 없어도 정상입니다.
+
+- Phase 0 integrity: `reports/analysis_runs/gbdt_v9_integrity_audit.json`
+- Phase 0 source inventory: `reports/analysis_runs/gbdt_v9_source_inventory.csv`
+- Phase 0 feature inventory: `reports/analysis_runs/gbdt_v9_feature_inventory.csv`
+- training surface: `reports/analysis_runs/gbdt_v9_surface_decision.json`
+- forward access: `reports/analysis_runs/gbdt_v9_forward_selection.json`
+- standalone manifest: `reports/analysis_runs/gbdt_v9_standalone_summary.json`
+- standalone table: `reports/analysis_runs/gbdt_v9_standalone_metrics.csv`
+- FiCR migration: `reports/analysis_runs/gbdt_v9_ficr_migration.csv`
+- fixed-slot portfolio manifest: `reports/analysis_runs/gbdt_v9_portfolio_summary.json`
+- fixed-slot portfolio table: `reports/analysis_runs/gbdt_v9_portfolio_metrics.csv`
+- signed budget counts: `reports/analysis_runs/gbdt_v9_budget_reconciliation.json`
+- confirmation: `reports/analysis_runs/gbdt_v9_confirmation.json`
+- submission provenance: `reports/analysis_runs/gbdt_v9_submission_provenance.json`
+- terminal report: `reports/analysis_runs/gbdt_v9_closeout.md`
+- terminal binding manifest: `reports/analysis_runs/gbdt_v9_closeout_manifest.json`
+
+파일이 없으면 해당 card/table/terminal state는 `not run`으로 표시합니다. V8이나 G3
+Version A 값을 fallback으로 사용하지 않습니다. 화면의 freshness는 가장 최근 tracked
+V9 summary의 파일 수정 시각과 available/missing source 수를 함께 표시합니다. JSON
+self-hash와 frozen binding, CSV의 exact schema와 signed content hash가 모두 맞아야
+게시합니다. `COMPLETE`는 self-hashed terminal manifest의 six-state gate/refit/submission
+정책, 모든 available upstream SHA-256, exact closeout Markdown SHA-256이 함께 맞아야
+합니다. 실행 수와 fit 수는 `gbdt_v9_budget_reconciliation.json`에 실측 artifact가
+reconcile되고 confirmation hash/status/outer-fit count/run ID도 validated confirmation과
+일치하는 값만 게시하며, confirmation artifact가 없으면 hash/count/run ID가 모두
+비어 있어야 합니다.
+
+Candidate access 표는 surface control, forward-selection의 `stage_access`, 실제 budget
+run ID를 함께 사용합니다. 선택한 C0/C1 control은 F2/F3의 `OPEN_CONTROL`, source-fusion
+후보는 frozen selection까지만 `OPEN`, C6는 실제 MOS evidence가 있을 때만
+`OPEN_CONDITIONAL`입니다. Candidate/control lineage가 manifest와 일치하지 않는 row는
+게시하지 않으며 terminal closeout 전에는 unidentified 또는 sealed F3 row를 렌더링하지
+않습니다.
+
+Colab alias는 각각 단일 bounded command입니다. Alias 뒤에 임의 인자를 붙일 수 없고,
+prior gate artifact가 없거나 실패하면 다음 alias가 자체 입력 검증에서 중단됩니다.
+모든 V9 alias는 이전 report를 payload에 넣고 이번 결과를 local canonical path로 되돌리는
+`--include-reports --merge-results`가 필수입니다. `run all` alias와 gate를 넘는 implicit
+chaining은 없습니다.
+
+```bash
+python scripts/colab_train.py --include-reports --merge-results -- v9-phase0
+python scripts/colab_train.py --include-reports --merge-results -- v9-controls
+# controls 학습 뒤 surface decision을 명시적으로 생성하고 PASS를 확인
+python evaluate_gbdt_v9.py --stage surface --report-dir reports/analysis_runs
+python scripts/colab_train.py --include-reports --merge-results -- v9-source
+python scripts/colab_train.py --include-reports --merge-results -- v9-interaction
+# F2/F3 forward-selection 명령은 승인된 implementation plan 순서로 별도 실행
+python scripts/colab_train.py --include-reports --merge-results -- v9-mos
+python scripts/colab_train.py --include-reports --merge-results -- v9-compose
+python scripts/colab_train.py --include-reports --merge-results -- v9-confirmation
+python scripts/colab_train.py --include-reports --merge-results -- v9-closeout
+```
+
+각 alias는 성공한 이전 단계의 summary를 자동 생성하거나 재사용하지 않습니다. 특히
+`v9-mos`, `v9-compose`, `v9-confirmation`, `v9-closeout`은 각각 frozen forward
+selection, standalone gate, portfolio, confirmation/provenance evidence가 준비됐다는
+전제에서만 실행합니다.
 
 ## 주요 파일
 

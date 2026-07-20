@@ -1,0 +1,154 @@
+{
+  "version": "gbdt_v9_candidate_catalog_v1",
+  "fold_schema": "rolling_3fold_v3_frozen",
+  "candidates": [
+    {
+      "candidate_id": "C0",
+      "run_id": "v9_lgb_native_replay",
+      "status": "control",
+      "blocks": [],
+      "target_blocks": {
+        "kpx_group_1": [],
+        "kpx_group_2": [],
+        "kpx_group_3": []
+      },
+      "conditional_parents": []
+    },
+    {
+      "candidate_id": "C1",
+      "run_id": "v9_lgb_official_only_control",
+      "status": "surface_control",
+      "blocks": [],
+      "target_blocks": {
+        "kpx_group_1": [],
+        "kpx_group_2": [],
+        "kpx_group_3": []
+      },
+      "conditional_parents": []
+    },
+    {
+      "candidate_id": "C2",
+      "run_id": "v9_lgb_kma_compact",
+      "status": "predeclared",
+      "blocks": [
+        "kma_compact"
+      ],
+      "target_blocks": {
+        "kpx_group_1": [
+          "kma_compact"
+        ],
+        "kpx_group_2": [
+          "kma_compact"
+        ],
+        "kpx_group_3": [
+          "kma_compact"
+        ]
+      },
+      "conditional_parents": []
+    },
+    {
+      "candidate_id": "C3",
+      "run_id": "v9_lgb_kma_gefs",
+      "status": "predeclared",
+      "blocks": [
+        "kma_compact",
+        "gefs"
+      ],
+      "target_blocks": {
+        "kpx_group_1": [
+          "kma_compact",
+          "gefs"
+        ],
+        "kpx_group_2": [
+          "kma_compact",
+          "gefs"
+        ],
+        "kpx_group_3": [
+          "kma_compact",
+          "gefs"
+        ]
+      },
+      "conditional_parents": []
+    },
+    {
+      "candidate_id": "C4",
+      "run_id": "v9_lgb_full_source",
+      "status": "predeclared",
+      "blocks": [
+        "kma_compact",
+        "gefs",
+        "ecmwf_det"
+      ],
+      "target_blocks": {
+        "kpx_group_1": [
+          "kma_compact",
+          "gefs"
+        ],
+        "kpx_group_2": [
+          "kma_compact",
+          "gefs"
+        ],
+        "kpx_group_3": [
+          "kma_compact",
+          "gefs",
+          "ecmwf_det"
+        ]
+      },
+      "conditional_parents": []
+    },
+    {
+      "candidate_id": "C5",
+      "run_id": "v9_lgb_full_interaction",
+      "status": "predeclared",
+      "blocks": [
+        "kma_compact",
+        "gefs",
+        "ecmwf_det",
+        "interaction"
+      ],
+      "target_blocks": {
+        "kpx_group_1": [
+          "kma_compact",
+          "gefs",
+          "interaction"
+        ],
+        "kpx_group_2": [
+          "kma_compact",
+          "gefs",
+          "interaction"
+        ],
+        "kpx_group_3": [
+          "kma_compact",
+          "gefs",
+          "ecmwf_det",
+          "interaction"
+        ]
+      },
+      "conditional_parents": []
+    },
+    {
+      "candidate_id": "C6",
+      "run_id": "v9_lgb_full_mos",
+      "status": "conditional",
+      "blocks": [
+        "mos"
+      ],
+      "target_blocks": {
+        "kpx_group_1": [
+          "mos"
+        ],
+        "kpx_group_2": [
+          "mos"
+        ],
+        "kpx_group_3": [
+          "mos"
+        ]
+      },
+      "conditional_parents": [
+        "v9_lgb_full_source",
+        "v9_lgb_full_interaction"
+      ]
+    }
+  ],
+  "config_sha256": "644b4e6b4933ae4110b41e177b75c801dbacc5bfbdb79fe5ef18642d84e82525"
+}

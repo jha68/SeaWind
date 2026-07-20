@@ -1,0 +1,207 @@
+{
+  "allowed_external_fallback_sources": [
+    "gefs",
+    "kma_safe",
+    "ecmwf_det",
+    "ecmwf_enfo",
+    "ecmwf_thermo"
+  ],
+  "availability_sha256": "648a314afd4180029f36ecd1bb9ff27826c74b7ab19d33099430bc7139488abb",
+  "availability_thresholds": {
+    "degraded_min_fraction": 0.25,
+    "usable_min_fraction": 0.75
+  },
+  "config_sha256": "a97b31354cf04476f235c47b086cbdf27d75039482707ce66ffab6e1208a092d",
+  "consensus": {
+    "canonical_height": "10m_uv",
+    "excluded_primary_vote_families": [
+      "NOAA_GFS_FAMILY",
+      "KMA_FAMILY"
+    ],
+    "minimum_independent_family_votes": 2
+  },
+  "external_consensus": {
+    "kpx_group_1": {
+      "independent_family_vote_count": 1,
+      "state": "INDEPENDENT_CONSENSUS_UNAVAILABLE"
+    },
+    "kpx_group_2": {
+      "independent_family_vote_count": 1,
+      "state": "INDEPENDENT_CONSENSUS_UNAVAILABLE"
+    },
+    "kpx_group_3": {
+      "independent_family_vote_count": 1,
+      "state": "INDEPENDENT_CONSENSUS_UNAVAILABLE"
+    }
+  },
+  "final_delta_cap_capacity_fraction": 0.03,
+  "forbidden_v7_sources": [
+    "station_d2",
+    "station_mos",
+    "open_meteo_history"
+  ],
+  "independence_families": {
+    "ECMWF_FAMILY": [
+      "ecmwf_det",
+      "ecmwf_enfo",
+      "ecmwf_thermo"
+    ],
+    "KMA_FAMILY": [
+      "ldaps",
+      "kma_safe"
+    ],
+    "NOAA_GFS_FAMILY": [
+      "gfs",
+      "gefs"
+    ]
+  },
+  "lgb_slot_weights": {
+    "kpx_group_1": 0.2,
+    "kpx_group_2": 0.5,
+    "kpx_group_3": 0.05
+  },
+  "open_meteo_forbidden": true,
+  "operational_cutoff": "D-1 14:00 Asia/Seoul",
+  "physical_gap": {
+    "absolute_floor": {
+      "direction_deg": 60.0,
+      "direction_min_wind_mps": 4.0,
+      "speed_mps": 2.0,
+      "uv_mps": 3.0
+    },
+    "direction_min_wind_mps": 2.0,
+    "high_gap_quantile": 0.9,
+    "q": 0.75,
+    "scale_floor": {
+      "dispersion_mps": 0.5,
+      "speed_mps": 0.5,
+      "uv_mps": 1.0
+    },
+    "stage_contracts": {
+      "F2": {
+        "evaluation_fold": "F2",
+        "fit_folds": [
+          "F1"
+        ],
+        "high_gap_quantile": 0.9,
+        "scale_quantile": 0.75,
+        "targets": {
+          "kpx_group_1": {
+            "high_gap_q90": 1.0712480672428664,
+            "scale_dispersion": 0.5,
+            "scale_speed": 3.460365963749865,
+            "scale_uv": 3.813261981603306
+          },
+          "kpx_group_2": {
+            "high_gap_q90": 1.0047292246809822,
+            "scale_dispersion": 0.5955494401368804,
+            "scale_speed": 4.019539629483383,
+            "scale_uv": 4.282139672511015
+          },
+          "kpx_group_3": {
+            "high_gap_q90": 1.0522686879833172,
+            "scale_dispersion": 0.5172407786363263,
+            "scale_speed": 3.812871732232927,
+            "scale_uv": 4.117399751560145
+          }
+        }
+      },
+      "F3": {
+        "evaluation_fold": "F3",
+        "fit_folds": [
+          "F1",
+          "F2"
+        ],
+        "high_gap_quantile": 0.9,
+        "scale_quantile": 0.75,
+        "targets": {
+          "kpx_group_1": {
+            "high_gap_q90": 1.0723273069981922,
+            "scale_dispersion": 0.5,
+            "scale_speed": 3.336601642607119,
+            "scale_uv": 3.7102705448729374
+          },
+          "kpx_group_2": {
+            "high_gap_q90": 1.018158116687733,
+            "scale_dispersion": 0.5642916222236083,
+            "scale_speed": 3.913487215351505,
+            "scale_uv": 4.179059276741229
+          },
+          "kpx_group_3": {
+            "high_gap_q90": 1.0498903305903247,
+            "scale_dispersion": 0.5576795402677889,
+            "scale_speed": 3.819526177032997,
+            "scale_uv": 4.125636425938532
+          }
+        }
+      },
+      "test": {
+        "evaluation_fold": "test",
+        "fit_folds": [
+          "F1",
+          "F2",
+          "F3"
+        ],
+        "high_gap_quantile": 0.9,
+        "scale_quantile": 0.75,
+        "targets": {
+          "kpx_group_1": {
+            "high_gap_q90": 1.0637280013835788,
+            "scale_dispersion": 0.5,
+            "scale_speed": 3.392314005365101,
+            "scale_uv": 3.773189656137107
+          },
+          "kpx_group_2": {
+            "high_gap_q90": 1.0448014966527666,
+            "scale_dispersion": 0.5623963601106134,
+            "scale_speed": 3.7897243687690225,
+            "scale_uv": 4.061431972944753
+          },
+          "kpx_group_3": {
+            "high_gap_q90": 1.064329765248092,
+            "scale_dispersion": 0.5325019856629483,
+            "scale_speed": 3.783600572639229,
+            "scale_uv": 4.0722914980566385
+          }
+        }
+      }
+    },
+    "weights": {
+      "direction": 0.15,
+      "dispersion": 0.15,
+      "speed": 0.2,
+      "uv": 0.5
+    }
+  },
+  "physical_gap_audit_sha256": "55365283dd997935537deef9ce6dfc34991328bd4a758f999bef46b2465937fb",
+  "required_vector_sets": {
+    "GFS": [
+      [
+        "heightAboveGround_10_10u",
+        "heightAboveGround_10_10v"
+      ],
+      [
+        "heightAboveGround_100_100u",
+        "heightAboveGround_100_100v"
+      ]
+    ],
+    "LDAPS": [
+      [
+        "heightAboveGround_10_10u",
+        "heightAboveGround_10_10v"
+      ],
+      [
+        "heightAboveGround_50_50MUmax",
+        "heightAboveGround_50_50MUmin",
+        "heightAboveGround_50_50MVmax",
+        "heightAboveGround_50_50MVmin"
+      ]
+    ]
+  },
+  "seed_config_sha256": "c158a865e436a118a994de9681dee5eed492f317e4c464f8df01dacd80ce3e52",
+  "seed_version": "gbdt_v7_source_quality_contract_seed_v1",
+  "source_selection_sha256": "b6e53130fa625b082adf1cc92d21503f86ef0464ba575068bec911a7bc394cd2",
+  "strict_cutoff": true,
+  "target_local_grid_count": 4,
+  "version": "gbdt_v7_source_quality_contract_v1"
+}

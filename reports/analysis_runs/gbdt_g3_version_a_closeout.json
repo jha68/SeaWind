@@ -1,0 +1,30 @@
+{
+  "artifact_manifest_sha256": "40473bff61358a720183032cbdbe68c79a50fcaa9a0dd49aa6dc4d380be8f9c4",
+  "authorization": {
+    "a4_decision_sha256": "d40c1fcb9665574e63564477d2ba4c545af633156fc33df28c613f81b1ee3515",
+    "a5_decision_sha256": "5ebe98ce8f00af23dd1a2b64434db1010b52a5d8aaa2d895b0cac095d31f3a65",
+    "automatic_upload": false,
+    "confirmation_status": "HOLD_LOCAL_ONLY",
+    "decision_gate_status": "BLOCKED_PROVENANCE",
+    "distribution_status": "FAIL_A5_CONFIRMATION_DISTRIBUTION",
+    "evidence_manifest_sha256": "32aa933b4b7a980ad59f6c6def4c8ebb71b219e41b2b1a217ddbee3410381d52",
+    "final_action": "BLOCKED_PROVENANCE",
+    "integrity_status": "PASS",
+    "provenance_status": "BLOCKED_PROVENANCE",
+    "submission_authorized": false,
+    "submission_grade_status": "BLOCKED_SUBMISSION_GRADE_EVIDENCE",
+    "version": "gbdt_g3_version_a_a6_authorization_v1"
+  },
+  "automatic_upload": false,
+  "final_action": "BLOCKED_PROVENANCE",
+  "final_decision": "HOLD_LOCAL_ONLY",
+  "information_queue_size": 0,
+  "information_submission": [],
+  "lifecycle_status": "COMPLETE",
+  "open_meteo_forbidden": true,
+  "selected_composition": null,
+  "status": "A6_COMPLETE",
+  "submission_authorized": false,
+  "submission_block_reason": "BLOCKED_CONFIRMATION_DISTRIBUTION_AND_PROVENANCE",
+  "version": "gbdt_g3_version_a_a6_closeout_v1"
+}
