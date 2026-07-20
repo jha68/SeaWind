@@ -59,12 +59,20 @@ def make_runtime_fixture(tmp_path: Path, payload: dict[str, object]) -> RunnerRu
     run_code.mkdir()
     request_path = run_dir / "request.json"
     request_path.write_text(json.dumps(payload), encoding="utf-8")
+    lock_root = tmp_path / "locks"
+    lock_root.mkdir()
+    (lock_root / "backend.json").write_text(
+        json.dumps(
+            {"lock_root": str(lock_root), "backend": "flock", "gpu_id": 0}
+        ),
+        encoding="utf-8",
+    )
     return RunnerRuntime(
         request_path=request_path,
         run_dir=run_dir,
         run_code=run_code,
         lock_config=LockConfig(
-            lock_root=tmp_path / "locks", backend="flock", gpu_id=0
+            lock_root=lock_root, backend="flock", gpu_id=0
         ),
         session_name="baram-hajunseo-test",
     )
@@ -80,6 +88,12 @@ def make_layout_runtime_fixture(tmp_path: Path) -> RunnerRuntime:
     run_code.mkdir()
     lock_root = remote_base / ".gpu-locks"
     lock_root.mkdir()
+    (lock_root / "backend.json").write_text(
+        json.dumps(
+            {"lock_root": str(lock_root), "backend": "flock", "gpu_id": 0}
+        ),
+        encoding="utf-8",
+    )
     request_path = run_dir / "request.json"
     request_path.write_text(json.dumps(request_payload()), encoding="utf-8")
     runtime_payload = {
@@ -166,7 +180,7 @@ def test_request_replaced_by_symlink_during_open_is_rejected(
         return original_path_open(path, *args, **kwargs)
 
     def racing_os_open(path, flags, *args, **kwargs):
-        if armed and Path(path) == request_path:
+        if armed and path == request_path.name and kwargs.get("dir_fd") is not None:
             replace_request()
         return original_os_open(path, flags, *args, **kwargs)
 
@@ -192,7 +206,7 @@ def test_request_growth_after_open_is_rejected_without_unbounded_read(
     def growing_open(path, flags, *args, **kwargs):
         nonlocal armed
         fd = original_open(path, flags, *args, **kwargs)
-        if armed and Path(path) == request_path:
+        if armed and path == request_path.name and kwargs.get("dir_fd") is not None:
             armed = False
             with request_path.open("ab") as handle:
                 handle.write(b" " * (limit * 4))
@@ -399,7 +413,7 @@ def test_artifact_failure_preserves_child_terminal_result(
     monkeypatch.setattr(
         remote_runner,
         "write_artifact_manifest",
-        lambda *_args: (_ for _ in ()).throw(ValueError("x" * 5000)),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("x" * 5000)),
     )
     result = run_request(make_runtime_fixture(tmp_path, request_payload()))
     state = json.loads((tmp_path / "run/state.json").read_text())
@@ -437,14 +451,14 @@ def test_post_spawn_failure_terminates_child_before_releasing_lock(
             return self.returncode
 
     writes = 0
-    real_atomic_write_json = remote_runner.atomic_write_json
+    real_atomic_write_json_at = remote_runner.atomic_write_json_at
 
-    def fail_running_state(path, payload):
+    def fail_running_state(directory, name, payload):
         nonlocal writes
         writes += 1
         if writes == 2:
             raise OSError("state write failed after spawn")
-        real_atomic_write_json(path, payload)
+        real_atomic_write_json_at(directory, name, payload)
 
     def fake_group_signal(process, signum):
         events.append(f"signal-{signum.name}")
@@ -453,7 +467,7 @@ def test_post_spawn_failure_terminates_child_before_releasing_lock(
     monkeypatch.setattr(remote_runner, "acquire_gpu_lock", fake_lock)
     monkeypatch.setattr(remote_runner, "verify_gpu_available", lambda _gpu_id: None)
     monkeypatch.setattr(remote_runner.subprocess, "Popen", FakePopen)
-    monkeypatch.setattr(remote_runner, "atomic_write_json", fail_running_state)
+    monkeypatch.setattr(remote_runner, "atomic_write_json_at", fail_running_state)
     monkeypatch.setattr(remote_runner, "_signal_child_process_group", fake_group_signal)
 
     run_request(make_runtime_fixture(tmp_path, request_payload()))
@@ -1129,19 +1143,21 @@ def test_terminal_state_and_signal_forwarding_share_one_linearization_point(
 
     forwarded: list[signal.Signals] = []
     writes = 0
-    real_atomic_write_json = remote_runner.atomic_write_json
+    real_atomic_write_json_at = remote_runner.atomic_write_json_at
 
-    def racing_terminal_write(path, payload):
+    def racing_terminal_write(directory, name, payload):
         nonlocal writes
         writes += 1
         if writes == 3:
             os.kill(os.getpid(), signal.SIGTERM)
-        real_atomic_write_json(path, payload)
+        real_atomic_write_json_at(directory, name, payload)
 
     monkeypatch.setattr(remote_runner, "acquire_gpu_lock", fake_lock)
     monkeypatch.setattr(remote_runner, "verify_gpu_available", lambda _gpu_id: None)
     monkeypatch.setattr(remote_runner.subprocess, "Popen", FakePopen)
-    monkeypatch.setattr(remote_runner, "atomic_write_json", racing_terminal_write)
+    monkeypatch.setattr(
+        remote_runner, "atomic_write_json_at", racing_terminal_write
+    )
     monkeypatch.setattr(
         remote_runner,
         "_signal_child_process_group",
@@ -1203,3 +1219,284 @@ def test_sigint_cancels_and_timeout_escalates_to_sigkill(
     assert signal.SIGKILL in sent
     assert result == -int(signal.SIGKILL)
     assert state["state"] == "CANCELLED"
+
+
+@pytest.mark.parametrize(
+    "backend_payload",
+    [
+        None,
+        {"lock_root": "WRONG", "backend": "flock", "gpu_id": 0},
+        {"lock_root": "EXPECTED", "backend": "mkdir", "gpu_id": 0},
+        {"lock_root": "EXPECTED", "backend": "flock", "gpu_id": 1},
+        {"lock_root": "EXPECTED", "backend": "flock", "gpu_id": False},
+        {
+            "lock_root": "EXPECTED",
+            "backend": "flock",
+            "gpu_id": 0,
+            "unknown": True,
+        },
+    ],
+)
+def test_runtime_requires_exact_verified_backend_identity(
+    tmp_path: Path, backend_payload: dict[str, object] | None
+) -> None:
+    runtime = make_layout_runtime_fixture(tmp_path)
+    backend_path = runtime.lock_config.lock_root / "backend.json"
+    if backend_payload is None:
+        backend_path.unlink()
+    else:
+        payload = dict(backend_payload)
+        if payload.get("lock_root") == "EXPECTED":
+            payload["lock_root"] = str(runtime.lock_config.lock_root)
+        backend_path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises((ValueError, FileNotFoundError), match="backend|verified|lock"):
+        load_runner_runtime(runtime.request_path)
+
+
+def test_normal_leader_exit_drains_lingering_process_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = make_runtime_fixture(tmp_path, request_payload())
+    ready = tmp_path / "lingering-ready"
+    terminated = tmp_path / "lingering-terminated"
+    pgid_path = tmp_path / "lingering-pgid"
+    grandchild_code = r"""
+import os, signal, sys, time
+from pathlib import Path
+ready, terminated, pgid_path = map(Path, sys.argv[1:])
+def stop(_signum, _frame):
+    terminated.write_text("term", encoding="utf-8")
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+pgid_path.write_text(str(os.getpgrp()), encoding="utf-8")
+ready.write_text("ready", encoding="utf-8")
+while True: time.sleep(0.05)
+"""
+    leader_code = r"""
+import subprocess, sys, time
+from pathlib import Path
+ready, terminated, pgid_path, code = sys.argv[1:]
+subprocess.Popen([sys.executable, "-c", code, ready, terminated, pgid_path])
+while not Path(ready).exists(): time.sleep(0.01)
+"""
+    payload = request_payload()
+    payload["argv"] = [
+        sys.executable,
+        "-c",
+        leader_code,
+        str(ready),
+        str(terminated),
+        str(pgid_path),
+        grandchild_code,
+    ]
+    runtime.request_path.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(remote_runner, "verify_gpu_available", lambda _gpu_id: None)
+    try:
+        result = run_request(runtime)
+        assert result == 0
+        assert terminated.exists(), "runner released lock with a live descendant"
+        state = json.loads((runtime.run_dir / "state.json").read_text())
+        assert state["state"] == "SUCCEEDED"
+    finally:
+        if pgid_path.exists():
+            try:
+                os.killpg(int(pgid_path.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_group_drain_waits_until_absent_after_sigkill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    existence = iter([True, True, True, False])
+    checks: list[bool] = []
+    signals: list[signal.Signals] = []
+
+    def group_exists(_pgid: int) -> bool:
+        value = next(existence)
+        checks.append(value)
+        return value
+
+    monkeypatch.setattr(remote_runner, "_process_group_exists", group_exists)
+    monkeypatch.setattr(
+        remote_runner,
+        "_signal_process_group_id",
+        lambda _pgid, signum: signals.append(signum),
+    )
+    monkeypatch.setattr(remote_runner.time, "sleep", lambda _seconds: None)
+    remote_runner._drain_process_group(1234, grace_seconds=0)
+    assert signals == [signal.SIGTERM, signal.SIGKILL]
+    assert checks[-2:] == [True, False]
+
+
+def test_mkdir_lock_replacement_identity_is_never_deleted(tmp_path: Path) -> None:
+    owner = LockOwner(
+        RUN_ID,
+        "hajunseo",
+        socket.gethostname(),
+        os.getpid(),
+        "2026-07-20T19:00:00Z",
+        0,
+    )
+    lockdir = tmp_path / "gpu0.lockdir"
+    moved = tmp_path / "moved.lockdir"
+    lock = MkdirLock(lockdir, owner)
+    lock.__enter__()
+    lockdir.rename(moved)
+    lockdir.mkdir()
+    (lockdir / "owner.json").write_text(
+        json.dumps(owner.to_dict()), encoding="utf-8"
+    )
+    with pytest.raises(RuntimeError, match="identity|replaced|changed"):
+        lock.__exit__(None, None, None)
+    assert (lockdir / "owner.json").exists()
+    assert (moved / "owner.json").exists()
+
+
+def test_mkdir_owner_write_failure_does_not_delete_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = LockOwner(
+        RUN_ID,
+        "hajunseo",
+        socket.gethostname(),
+        os.getpid(),
+        "2026-07-20T19:00:00Z",
+        0,
+    )
+    lockdir = tmp_path / "gpu0.lockdir"
+    moved = tmp_path / "moved.lockdir"
+
+    def replace_then_fail(_directory, _name: str, _payload) -> None:
+        lockdir.rename(moved)
+        lockdir.mkdir()
+        raise RuntimeError("owner write failed")
+
+    monkeypatch.setattr(remote_state, "atomic_write_json_at", replace_then_fail)
+    with pytest.raises(RuntimeError, match="owner write failed"):
+        with MkdirLock(lockdir, owner):
+            pass
+    assert lockdir.is_dir(), "replacement lock was deleted"
+    assert moved.is_dir(), "original pinned lock directory was deleted"
+
+
+def test_artifact_request_same_size_mutation_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = tmp_path / "run"
+    (run_dir / "outputs").mkdir(parents=True)
+    (run_dir / "outputs/a.bin").write_bytes(b"a")
+    (run_dir / "outputs/b.bin").write_bytes(b"b")
+    request_path = run_dir / "outputs/artifacts.request.json"
+    first = json.dumps(
+        {
+            "artifacts": [
+                {"path": "outputs/a.bin", "kind": "other", "pull_default": False}
+            ]
+        }
+    )
+    second = first.replace("a.bin", "b.bin")
+    assert len(first) == len(second)
+    request_path.write_text(first, encoding="utf-8")
+    original_times = request_path.stat()
+    original_read = os.read
+    mutated = False
+
+    def racing_read(fd: int, size: int):
+        nonlocal mutated
+        data = original_read(fd, size)
+        try:
+            target = Path(f"/proc/self/fd/{fd}").resolve()
+        except OSError:
+            target = None
+        if not mutated and target == request_path:
+            mutated = True
+            request_path.write_text(second, encoding="utf-8")
+            os.utime(
+                request_path,
+                ns=(original_times.st_atime_ns, original_times.st_mtime_ns),
+            )
+        return data
+
+    monkeypatch.setattr(os, "read", racing_read)
+    with pytest.raises(ValueError, match="changed|mutation"):
+        write_artifact_manifest(run_dir, RunRequest.from_dict(request_payload()))
+
+
+def test_pinned_run_directory_prevents_ancestor_swap_escape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = make_runtime_fixture(tmp_path, request_payload())
+    moved = tmp_path / "original-run"
+    replacement = runtime.run_dir
+    swapped = False
+
+    def swap_after_lock(_gpu_id: int) -> None:
+        nonlocal swapped
+        runtime.run_dir.rename(moved)
+        replacement.mkdir()
+        (replacement / "code").mkdir()
+        (replacement / "logs").mkdir()
+        (replacement / "outputs").mkdir()
+        swapped = True
+
+    class FakePopen:
+        pid = 7001
+        returncode = None
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def wait(self, timeout=None):
+            self.returncode = 0
+            return 0
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(remote_runner, "verify_gpu_available", swap_after_lock)
+    monkeypatch.setattr(remote_runner.subprocess, "Popen", FakePopen)
+    result = run_request(runtime)
+    assert swapped and result == 0
+    assert (moved / "state.json").is_file()
+    assert (moved / "logs/train.log").is_file()
+    assert not (replacement / "state.json").exists()
+    assert not (replacement / "logs/train.log").exists()
+    assert replacement.is_dir()
+
+
+def test_pinned_lock_root_prevents_ancestor_swap_escape(tmp_path: Path) -> None:
+    request = RunRequest.from_dict(request_payload())
+    lock_root = tmp_path / ".gpu-locks"
+    lock_root.mkdir()
+    moved = tmp_path / "original-locks"
+    pinned = remote_state.PinnedDirectory.open_absolute(lock_root)
+    try:
+        lock_root.rename(moved)
+        lock_root.mkdir()
+        config = LockConfig(lock_root=lock_root, backend="flock", gpu_id=0)
+        with acquire_gpu_lock(config, request, lock_directory=pinned):
+            assert (moved / "gpu0.lock").is_file()
+            assert not (lock_root / "gpu0.lock").exists()
+        assert lock_root.is_dir()
+    finally:
+        pinned.close()
+
+
+@pytest.mark.parametrize("failure", [BlockingIOError("busy"), RuntimeError("setup")])
+def test_signal_during_lock_acquisition_failure_records_cancelled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: BaseException,
+) -> None:
+    @contextmanager
+    def signalled_failure(*_args, **_kwargs):
+        os.kill(os.getpid(), signal.SIGTERM)
+        raise failure
+        yield
+
+    monkeypatch.setattr(remote_runner, "acquire_gpu_lock", signalled_failure)
+    result = run_request(make_runtime_fixture(tmp_path, request_payload()))
+    state = json.loads((tmp_path / "run/state.json").read_text())
+    assert state["state"] == "CANCELLED"
+    assert result == 128 + signal.SIGTERM

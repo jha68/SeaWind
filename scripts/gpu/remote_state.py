@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+import ctypes
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import errno
@@ -23,7 +24,6 @@ from typing import Literal, TypeAlias
 import uuid
 
 from scripts.gpu.baram_contract import (
-    atomic_write_json,
     safe_relative_path,
     validate_gpu_id,
     validate_run_id,
@@ -79,6 +79,7 @@ _RUNNER_ARTIFACTS = (
 )
 _ARTIFACT_REQUEST_KEYS = frozenset({"artifacts"})
 _ARTIFACT_ENTRY_KEYS = frozenset({"path", "kind", "pull_default"})
+_LOCK_BACKEND_KEYS = frozenset({"lock_root", "backend", "gpu_id"})
 _JSON_LIMIT_BYTES = 1024 * 1024
 _HASH_CHUNK_BYTES = 1024 * 1024
 
@@ -266,9 +267,230 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+class PinnedDirectory:
+    """An opened directory whose identity survives ancestor renames."""
+
+    def __init__(self, path: Path, fd: int) -> None:
+        metadata = os.fstat(fd)
+        if not stat.S_ISDIR(metadata.st_mode):
+            os.close(fd)
+            raise ValueError(f"pinned path is not a directory: {path}")
+        self.path = path
+        self.fd = fd
+        self.identity = (metadata.st_dev, metadata.st_ino)
+
+    @classmethod
+    def open_absolute(cls, path: Path) -> "PinnedDirectory":
+        """Open every component without following symlinks and retain the leaf."""
+        if not isinstance(path, Path) or not path.is_absolute():
+            raise ValueError("directory path must be an absolute Path")
+        parts = path.parts
+        if any(part in {"", ".", ".."} for part in parts[1:]):
+            raise ValueError("directory path must be lexically canonical")
+        flags = (
+            os.O_RDONLY
+            | os.O_CLOEXEC
+            | os.O_DIRECTORY
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        fd = os.open("/", flags)
+        try:
+            for component in parts[1:]:
+                try:
+                    next_fd = os.open(component, flags, dir_fd=fd)
+                except OSError as exc:
+                    if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+                        raise ValueError(
+                            f"directory path contains a symlink or non-directory: {path}"
+                        ) from exc
+                    raise
+                os.close(fd)
+                fd = next_fd
+        except BaseException:
+            os.close(fd)
+            raise
+        return cls(path, fd)
+
+    def open_dir(self, relative: str) -> "PinnedDirectory":
+        """Open a descendant directory relative to this retained descriptor."""
+        parts = safe_relative_path(relative).parts
+        flags = (
+            os.O_RDONLY
+            | os.O_CLOEXEC
+            | os.O_DIRECTORY
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        fd = os.dup(self.fd)
+        try:
+            for component in parts:
+                try:
+                    next_fd = os.open(component, flags, dir_fd=fd)
+                except OSError as exc:
+                    if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+                        raise ValueError(
+                            "directory path contains a symlink or non-directory: "
+                            f"{relative}"
+                        ) from exc
+                    raise
+                os.close(fd)
+                fd = next_fd
+        except BaseException:
+            os.close(fd)
+            raise
+        return type(self)(self.path.joinpath(*parts), fd)
+
+    def ensure_dir(self, name: str, mode: int = 0o700) -> "PinnedDirectory":
+        """Create, then pin, one direct non-symlink child directory."""
+        _require_leaf_name(name)
+        try:
+            os.mkdir(name, mode=mode, dir_fd=self.fd)
+        except FileExistsError:
+            pass
+        return self.open_dir(name)
+
+    @property
+    def proc_path(self) -> str:
+        return f"/proc/self/fd/{self.fd}"
+
+    def same_identity(self, other: "PinnedDirectory") -> bool:
+        return self.identity == other.identity
+
+    def close(self) -> None:
+        fd = self.fd
+        if fd < 0:
+            return
+        self.fd = -1
+        os.close(fd)
+
+    def __enter__(self) -> "PinnedDirectory":
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        del exc_type, exc_value, traceback
+        self.close()
+
+
+def read_bounded_file_at(
+    directory: PinnedDirectory,
+    relative: str,
+    *,
+    label: str,
+    max_bytes: int,
+) -> bytes:
+    """Read a stable regular file through a pinned directory descriptor."""
+    fd = _open_relative_file_at(directory.fd, relative)
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError(f"{label} must be a regular file")
+        if before.st_size > max_bytes:
+            raise ValueError(f"{label} exceeds the size bound")
+        chunks: list[bytes] = []
+        remaining = max_bytes + 1
+        while remaining:
+            chunk = os.read(fd, min(_HASH_CHUNK_BYTES, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+        if len(raw) > max_bytes:
+            raise ValueError(f"{label} exceeds the size bound")
+        after = os.fstat(fd)
+        if _file_identity(before) != _file_identity(after):
+            raise ValueError(f"{label} changed while it was read")
+        return raw
+    finally:
+        os.close(fd)
+
+
+def read_bounded_json_at(
+    directory: PinnedDirectory,
+    relative: str,
+    *,
+    label: str,
+    max_bytes: int = _JSON_LIMIT_BYTES,
+) -> dict[str, object]:
+    """Read one exact bounded UTF-8 JSON object from a pinned directory."""
+    raw = read_bounded_file_at(
+        directory, relative, label=label, max_bytes=max_bytes
+    )
+    try:
+        payload = _json_loads_no_duplicates(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{label} is not valid UTF-8 JSON") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"{label} must be a JSON object")
+    return payload
+
+
+def atomic_write_file_at(
+    directory: PinnedDirectory,
+    name: str,
+    value: bytes,
+    *,
+    mode: int = 0o600,
+) -> None:
+    """Atomically replace one direct child of a pinned directory."""
+    _require_leaf_name(name)
+    temporary = f".{name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    fd: int | None = None
+    try:
+        fd = os.open(
+            temporary,
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | os.O_CLOEXEC
+            | getattr(os, "O_NOFOLLOW", 0),
+            mode,
+            dir_fd=directory.fd,
+        )
+        view = memoryview(value)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short atomic file write")
+            view = view[written:]
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        os.rename(temporary, name, src_dir_fd=directory.fd, dst_dir_fd=directory.fd)
+        os.fsync(directory.fd)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        try:
+            os.unlink(temporary, dir_fd=directory.fd)
+        except FileNotFoundError:
+            pass
+
+
+def atomic_write_json_at(
+    directory: PinnedDirectory, name: str, payload: Mapping[str, object]
+) -> None:
+    """Atomically write JSON relative to a pinned directory."""
+    atomic_write_file_at(directory, name, _json_bytes(payload))
+
+
+def atomic_write_text_at(
+    directory: PinnedDirectory, name: str, value: str
+) -> None:
+    """Atomically write UTF-8 text relative to a pinned directory."""
+    atomic_write_file_at(directory, name, value.encode("utf-8"))
+
+
 def load_run_request(path: Path) -> RunRequest:
     """Load one exact, bounded request JSON document without following a symlink."""
-    return RunRequest.from_dict(_load_json_object(path, "run request"))
+    with PinnedDirectory.open_absolute(path.parent) as directory:
+        return RunRequest.from_dict(
+            read_bounded_json_at(
+                directory,
+                path.name,
+                label="run request",
+                max_bytes=_JSON_LIMIT_BYTES,
+            )
+        )
 
 
 def diagnose_state(
@@ -321,27 +543,54 @@ def diagnose_state(
 class FlockLock:
     """A non-blocking advisory file lock, optionally carrying owner metadata."""
 
-    def __init__(self, path: Path, owner: LockOwner | None = None) -> None:
+    def __init__(
+        self,
+        path: Path,
+        owner: LockOwner | None = None,
+        *,
+        directory: PinnedDirectory | None = None,
+    ) -> None:
         self.path = path
         self.owner = owner
         self._handle = None
+        self._provided_directory = directory
+        self._directory: PinnedDirectory | None = None
 
     def __enter__(self) -> "FlockLock":
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(
-            self.path,
-            os.O_RDWR
-            | os.O_CREAT
-            | os.O_CLOEXEC
-            | os.O_NONBLOCK
-            | getattr(os, "O_NOFOLLOW", 0),
-            0o600,
-        )
+        _require_leaf_name(self.path.name)
+        if self._provided_directory is None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            directory = PinnedDirectory.open_absolute(self.path.parent)
+        else:
+            directory = PinnedDirectory(
+                self._provided_directory.path,
+                os.dup(self._provided_directory.fd),
+            )
+        self._directory = directory
+        try:
+            fd = os.open(
+                self.path.name,
+                os.O_RDWR
+                | os.O_CREAT
+                | os.O_CLOEXEC
+                | os.O_NONBLOCK
+                | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+                dir_fd=directory.fd,
+            )
+        except BaseException:
+            directory.close()
+            self._directory = None
+            raise
         opened = os.fstat(fd)
         try:
-            current = self.path.lstat()
+            current = os.stat(
+                self.path.name, dir_fd=directory.fd, follow_symlinks=False
+            )
         except OSError:
             os.close(fd)
+            directory.close()
+            self._directory = None
             raise
         if (
             not stat.S_ISREG(opened.st_mode)
@@ -349,12 +598,16 @@ class FlockLock:
             or (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino)
         ):
             os.close(fd)
+            directory.close()
+            self._directory = None
             raise ValueError("flock path must be one stable regular file")
         handle = os.fdopen(fd, "r+b", buffering=0)
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             handle.close()
+            directory.close()
+            self._directory = None
             raise
         self._handle = handle
         if self.owner is not None:
@@ -370,6 +623,8 @@ class FlockLock:
                     fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
                 finally:
                     handle.close()
+                    directory.close()
+                    self._directory = None
                 raise
         return self
 
@@ -387,29 +642,72 @@ class FlockLock:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         finally:
             handle.close()
+            directory = self._directory
+            self._directory = None
+            if directory is not None:
+                directory.close()
 
 
 class MkdirLock:
     """A non-blocking atomic-directory lock that never clears prior state."""
 
-    def __init__(self, path: Path, owner: LockOwner) -> None:
+    def __init__(
+        self,
+        path: Path,
+        owner: LockOwner,
+        *,
+        directory: PinnedDirectory | None = None,
+    ) -> None:
         self.path = path
         self.owner = owner
         self._acquired = False
+        self._provided_directory = directory
+        self._parent: PinnedDirectory | None = None
+        self._lock_directory: PinnedDirectory | None = None
+        self._created_identity: tuple[int, int] | None = None
 
     def __enter__(self) -> "MkdirLock":
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        _require_leaf_name(self.path.name)
+        if self._provided_directory is None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            parent = PinnedDirectory.open_absolute(self.path.parent)
+        else:
+            parent = PinnedDirectory(
+                self._provided_directory.path,
+                os.dup(self._provided_directory.fd),
+            )
+        self._parent = parent
         try:
-            os.mkdir(self.path, 0o700)
+            os.mkdir(self.path.name, 0o700, dir_fd=parent.fd)
         except FileExistsError as exc:
+            parent.close()
+            self._parent = None
             raise BlockingIOError(
                 errno.EWOULDBLOCK, "GPU lock is already owned", str(self.path)
             ) from exc
+        except BaseException:
+            parent.close()
+            self._parent = None
+            raise
         self._acquired = True
         try:
-            atomic_write_json(self.path / "owner.json", self.owner.to_dict())
+            lock_fd = os.open(
+                self.path.name,
+                os.O_RDONLY
+                | os.O_CLOEXEC
+                | os.O_DIRECTORY
+                | getattr(os, "O_NOFOLLOW", 0),
+                dir_fd=parent.fd,
+            )
+            lock_directory = PinnedDirectory(self.path, lock_fd)
+            self._lock_directory = lock_directory
+            self._created_identity = lock_directory.identity
+            atomic_write_json_at(
+                lock_directory, "owner.json", self.owner.to_dict()
+            )
         except BaseException:
-            self._remove_owned_lock_unchecked()
+            self._remove_created_lock_if_still_linked()
+            self._close_descriptors()
             raise
         return self
 
@@ -418,46 +716,112 @@ class MkdirLock:
         if not self._acquired:
             return
         try:
-            stored = _load_json_object(self.path / "owner.json", "lock owner")
+            lock_directory = self._required_lock_directory()
+            stored = read_bounded_json_at(
+                lock_directory, "owner.json", label="lock owner"
+            )
             if stored != self.owner.to_dict():
                 if not active_exception:
                     raise RuntimeError("mkdir lock owner metadata changed")
                 return
-            with os.scandir(self.path) as scanner:
-                names = {entry.name for entry in scanner}
+            names = set(os.listdir(lock_directory.fd))
             if names != {"owner.json"}:
                 if not active_exception:
                     raise RuntimeError("mkdir lock directory contents changed")
                 return
-            (self.path / "owner.json").unlink()
-            self.path.rmdir()
+            quarantine = self._quarantine_created_entry()
+            if quarantine is None:
+                if not active_exception:
+                    raise RuntimeError("mkdir lock directory identity was replaced")
+                return
+            os.unlink("owner.json", dir_fd=lock_directory.fd)
+            parent = self._required_parent()
+            os.rmdir(quarantine, dir_fd=parent.fd)
         except FileNotFoundError:
             if not active_exception:
                 raise RuntimeError("mkdir lock disappeared while owned")
         finally:
             self._acquired = False
+            self._close_descriptors()
 
-    def _remove_owned_lock_unchecked(self) -> None:
+    def _remove_created_lock_if_still_linked(self) -> None:
+        if not self._acquired:
+            return
+        quarantine = self._quarantine_created_entry()
+        if quarantine is None:
+            self._acquired = False
+            return
+        lock_directory = self._lock_directory
+        if lock_directory is not None:
+            try:
+                os.unlink("owner.json", dir_fd=lock_directory.fd)
+            except FileNotFoundError:
+                pass
         try:
-            (self.path / "owner.json").unlink()
-        except FileNotFoundError:
-            pass
-        try:
-            self.path.rmdir()
-        except FileNotFoundError:
+            os.rmdir(quarantine, dir_fd=self._required_parent().fd)
+        except OSError:
             pass
         self._acquired = False
+
+    def _quarantine_created_entry(self) -> str | None:
+        """Atomically isolate the named entry before any destructive cleanup."""
+        parent = self._required_parent()
+        quarantine = f".{self.path.name}.{uuid.uuid4().hex}.release"
+        try:
+            _rename_noreplace_at(
+                parent.fd, self.path.name, quarantine
+            )
+        except FileNotFoundError:
+            return None
+        try:
+            current = os.stat(
+                quarantine, dir_fd=parent.fd, follow_symlinks=False
+            )
+        except FileNotFoundError:
+            return None
+        if (
+            stat.S_ISDIR(current.st_mode)
+            and (current.st_dev, current.st_ino) == self._created_identity
+        ):
+            return quarantine
+        try:
+            _rename_noreplace_at(parent.fd, quarantine, self.path.name)
+        except OSError:
+            pass
+        return None
+
+    def _required_parent(self) -> PinnedDirectory:
+        if self._parent is None:
+            raise RuntimeError("mkdir lock parent descriptor is unavailable")
+        return self._parent
+
+    def _required_lock_directory(self) -> PinnedDirectory:
+        if self._lock_directory is None:
+            raise RuntimeError("mkdir lock directory descriptor is unavailable")
+        return self._lock_directory
+
+    def _close_descriptors(self) -> None:
+        if self._lock_directory is not None:
+            self._lock_directory.close()
+            self._lock_directory = None
+        if self._parent is not None:
+            self._parent.close()
+            self._parent = None
 
 
 @contextmanager
 def acquire_gpu_lock(
-    config: LockConfig, request: RunRequest
+    config: LockConfig,
+    request: RunRequest,
+    *,
+    lock_directory: PinnedDirectory | None = None,
 ) -> Iterator[LockOwner]:
     """Acquire the selected shared-GPU lock and yield its exact owner record."""
     if config.gpu_id != request.gpu_id:
         raise ValueError("lock GPU_ID does not match run request")
-    config.lock_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _require_real_directory(config.lock_root, "lock_root")
+    if lock_directory is None:
+        config.lock_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _require_real_directory(config.lock_root, "lock_root")
     owner = LockOwner(
         run_id=request.run_id,
         team_user=request.team_user,
@@ -468,11 +832,15 @@ def acquire_gpu_lock(
     )
     if config.backend == "flock":
         lock = FlockLock(
-            config.lock_root / f"gpu{config.gpu_id}.lock", owner
+            config.lock_root / f"gpu{config.gpu_id}.lock",
+            owner,
+            directory=lock_directory,
         )
     else:
         lock = MkdirLock(
-            config.lock_root / f"gpu{config.gpu_id}.lockdir", owner
+            config.lock_root / f"gpu{config.gpu_id}.lockdir",
+            owner,
+            directory=lock_directory,
         )
     with lock:
         yield owner
@@ -495,6 +863,30 @@ def can_unlock_stale(
     )
 
 
+def verify_lock_backend_identity(
+    lock_directory: PinnedDirectory, config: LockConfig
+) -> None:
+    """Authenticate ``backend.json`` against the exact selected lock identity."""
+    payload = read_bounded_json_at(
+        lock_directory, "backend.json", label="verified lock backend"
+    )
+    _require_exact_keys(payload, _LOCK_BACKEND_KEYS, "verified lock backend")
+    if (
+        not isinstance(payload["lock_root"], str)
+        or not isinstance(payload["backend"], str)
+        or not isinstance(payload["gpu_id"], int)
+        or isinstance(payload["gpu_id"], bool)
+    ):
+        raise ValueError("verified lock backend has invalid field types")
+    expected: dict[str, object] = {
+        "lock_root": str(config.lock_root),
+        "backend": config.backend,
+        "gpu_id": config.gpu_id,
+    }
+    if payload != expected:
+        raise ValueError("verified lock backend identity does not match runtime")
+
+
 def probe_lock_backends(base: Path, gpu_id: int = 0) -> LockConfig:
     """Verify a lock backend with two independent contenders on ``base``."""
     if not isinstance(base, Path):
@@ -512,91 +904,106 @@ def probe_lock_backends(base: Path, gpu_id: int = 0) -> LockConfig:
     for backend in ("flock", "mkdir"):
         if _probe_backend(lock_root, backend):
             config = LockConfig(lock_root, backend, gpu_id)  # type: ignore[arg-type]
-            atomic_write_json(
-                lock_root / "backend.json",
-                {
-                    "lock_root": str(config.lock_root),
-                    "backend": config.backend,
-                    "gpu_id": config.gpu_id,
-                },
-            )
+            with PinnedDirectory.open_absolute(lock_root) as directory:
+                atomic_write_json_at(
+                    directory,
+                    "backend.json",
+                    {
+                        "lock_root": str(config.lock_root),
+                        "backend": config.backend,
+                        "gpu_id": config.gpu_id,
+                    },
+                )
             return config
     raise RuntimeError("no verified GPU lock backend")
 
 
 def write_artifact_manifest(
-    run_dir: Path, request: RunRequest
+    run_dir: Path,
+    request: RunRequest,
+    *,
+    run_directory: PinnedDirectory | None = None,
 ) -> dict[str, object]:
     """Hash the exact runner and explicitly registered artifact file set."""
-    _require_real_directory(run_dir, "run_dir")
-    entries: list[ArtifactEntry] = []
-    for relative, kind, pull_default in _RUNNER_ARTIFACTS:
-        try:
-            entry = _artifact_entry(
-                run_dir,
-                relative,
-                kind=kind,
-                pull_default=pull_default,
-            )
-        except FileNotFoundError:
-            continue
-        entries.append(entry)
-
-    artifact_request = _load_artifact_request(run_dir)
-    seen: set[str] = set()
-    for raw_entry in artifact_request:
-        _require_exact_keys(raw_entry, _ARTIFACT_ENTRY_KEYS, "artifact entry")
-        raw_path = raw_entry["path"]
-        if not isinstance(raw_path, str):
-            raise ValueError("artifact path must be a string")
-        relative = safe_relative_path(raw_path).as_posix()
-        if not relative.startswith("outputs/"):
-            raise ValueError("experiment artifact path must be below outputs")
-        if relative == "outputs/artifacts.request.json":
-            raise ValueError("artifacts.request.json cannot list itself")
-        if relative in seen:
-            raise ValueError(f"duplicate artifact path: {relative}")
-        seen.add(relative)
-        kind = raw_entry["kind"]
-        if not isinstance(kind, str) or kind not in _EXPLICIT_ARTIFACT_KINDS:
-            raise ValueError("artifact kind is invalid")
-        pull_default = raw_entry["pull_default"]
-        if not isinstance(pull_default, bool):
-            raise ValueError("artifact pull_default must be boolean")
-        if pull_default and kind in {"model", "row_predictions"}:
-            raise ValueError(f"{kind} cannot set pull_default true")
-        entries.append(
-            _artifact_entry(
-                run_dir,
-                relative,
-                kind=kind,
-                pull_default=pull_default,
-            )
-        )
-
-    entries.sort(key=lambda entry: entry.path.encode("utf-8"))
-    default_total = sum(
-        entry.size_bytes for entry in entries if entry.pull_default
-    )
-    if default_total > MAX_DEFAULT_ARTIFACT_BYTES:
-        raise ValueError("default artifacts exceed the 128 MiB total bound")
-    payload: dict[str, object] = {
-        "schema_version": 1,
-        "run_id": request.run_id,
-        "team_user": request.team_user,
-        "source_id": request.source_id,
-        "generated_at": utc_now(),
-        "artifacts": [entry.to_dict() for entry in entries],
-        "default_total_size_bytes": default_total,
-    }
-    atomic_write_json(run_dir / "artifact_manifest.json", payload)
-    return payload
-
-
-def _load_artifact_request(run_dir: Path) -> list[Mapping[str, object]]:
+    owned_directory = run_directory is None
+    directory = run_directory or PinnedDirectory.open_absolute(run_dir)
     try:
-        raw = _read_relative_file(
-            run_dir, "outputs/artifacts.request.json", _JSON_LIMIT_BYTES
+        entries: list[ArtifactEntry] = []
+        for relative, kind, pull_default in _RUNNER_ARTIFACTS:
+            try:
+                entry = _artifact_entry(
+                    directory,
+                    relative,
+                    kind=kind,
+                    pull_default=pull_default,
+                )
+            except FileNotFoundError:
+                continue
+            entries.append(entry)
+
+        artifact_request = _load_artifact_request(directory)
+        seen: set[str] = set()
+        for raw_entry in artifact_request:
+            _require_exact_keys(raw_entry, _ARTIFACT_ENTRY_KEYS, "artifact entry")
+            raw_path = raw_entry["path"]
+            if not isinstance(raw_path, str):
+                raise ValueError("artifact path must be a string")
+            relative = safe_relative_path(raw_path).as_posix()
+            if not relative.startswith("outputs/"):
+                raise ValueError("experiment artifact path must be below outputs")
+            if relative == "outputs/artifacts.request.json":
+                raise ValueError("artifacts.request.json cannot list itself")
+            if relative in seen:
+                raise ValueError(f"duplicate artifact path: {relative}")
+            seen.add(relative)
+            kind = raw_entry["kind"]
+            if not isinstance(kind, str) or kind not in _EXPLICIT_ARTIFACT_KINDS:
+                raise ValueError("artifact kind is invalid")
+            pull_default = raw_entry["pull_default"]
+            if not isinstance(pull_default, bool):
+                raise ValueError("artifact pull_default must be boolean")
+            if pull_default and kind in {"model", "row_predictions"}:
+                raise ValueError(f"{kind} cannot set pull_default true")
+            entries.append(
+                _artifact_entry(
+                    directory,
+                    relative,
+                    kind=kind,
+                    pull_default=pull_default,
+                )
+            )
+
+        entries.sort(key=lambda entry: entry.path.encode("utf-8"))
+        default_total = sum(
+            entry.size_bytes for entry in entries if entry.pull_default
+        )
+        if default_total > MAX_DEFAULT_ARTIFACT_BYTES:
+            raise ValueError("default artifacts exceed the 128 MiB total bound")
+        payload: dict[str, object] = {
+            "schema_version": 1,
+            "run_id": request.run_id,
+            "team_user": request.team_user,
+            "source_id": request.source_id,
+            "generated_at": utc_now(),
+            "artifacts": [entry.to_dict() for entry in entries],
+            "default_total_size_bytes": default_total,
+        }
+        atomic_write_json_at(directory, "artifact_manifest.json", payload)
+        return payload
+    finally:
+        if owned_directory:
+            directory.close()
+
+
+def _load_artifact_request(
+    run_directory: PinnedDirectory,
+) -> list[Mapping[str, object]]:
+    try:
+        raw = read_bounded_file_at(
+            run_directory,
+            "outputs/artifacts.request.json",
+            label="artifact request",
+            max_bytes=_JSON_LIMIT_BYTES,
         )
     except FileNotFoundError:
         return []
@@ -619,14 +1026,14 @@ def _load_artifact_request(run_dir: Path) -> list[Mapping[str, object]]:
 
 
 def _artifact_entry(
-    run_dir: Path,
+    run_directory: PinnedDirectory,
     relative: str,
     *,
     kind: str,
     pull_default: bool,
 ) -> ArtifactEntry:
     canonical = safe_relative_path(relative).as_posix()
-    fd = _open_relative_file(run_dir, canonical)
+    fd = _open_relative_file_at(run_directory.fd, canonical)
     try:
         before = os.fstat(fd)
         if not stat.S_ISREG(before.st_mode):
@@ -673,41 +1080,12 @@ def _artifact_entry(
         os.close(fd)
 
 
-def _read_relative_file(run_dir: Path, relative: str, limit: int) -> bytes:
-    fd = _open_relative_file(run_dir, relative)
-    try:
-        metadata = os.fstat(fd)
-        if not stat.S_ISREG(metadata.st_mode):
-            raise ValueError(f"file is not regular: {relative}")
-        if metadata.st_size > limit:
-            raise ValueError(f"file exceeds size bound: {relative}")
-        chunks: list[bytes] = []
-        remaining = limit + 1
-        while remaining:
-            chunk = os.read(fd, min(_HASH_CHUNK_BYTES, remaining))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        value = b"".join(chunks)
-        if len(value) > limit:
-            raise ValueError(f"file exceeds size bound: {relative}")
-        return value
-    finally:
-        os.close(fd)
-
-
-def _open_relative_file(root: Path, relative: str) -> int:
+def _open_relative_file_at(root_fd: int, relative: str) -> int:
     parts = safe_relative_path(relative).parts
     flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     directory_flags = flags | os.O_DIRECTORY | nofollow
-    try:
-        directory_fd = os.open(root, directory_flags)
-    except OSError as exc:
-        raise ValueError(
-            f"run directory is a symlink or not a directory: {root}"
-        ) from exc
+    directory_fd = os.dup(root_fd)
     try:
         for component in parts[:-1]:
             try:
@@ -738,70 +1116,51 @@ def _open_relative_file(root: Path, relative: str) -> int:
         os.close(directory_fd)
 
 
-def _load_json_object(path: Path, label: str) -> dict[str, object]:
-    try:
-        before = path.lstat()
-    except FileNotFoundError:
-        raise
-    if not stat.S_ISREG(before.st_mode):
-        raise ValueError(f"{label} must be a non-symlink regular file")
-    if before.st_size > _JSON_LIMIT_BYTES:
-        raise ValueError(f"{label} exceeds the JSON size bound")
-    try:
-        fd = os.open(
-            path,
-            os.O_RDONLY
-            | os.O_CLOEXEC
-            | os.O_NONBLOCK
-            | getattr(os, "O_NOFOLLOW", 0),
-        )
-    except OSError as exc:
-        if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
-            raise ValueError(
-                f"{label} cannot be opened without following a symlink"
-            ) from exc
-        raise ValueError(f"cannot open {label}") from exc
-    try:
-        opened = os.fstat(fd)
-        if (
-            not stat.S_ISREG(opened.st_mode)
-            or (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino)
-        ):
-            raise ValueError(f"{label} changed before it could be opened safely")
-        if opened.st_size > _JSON_LIMIT_BYTES:
-            raise ValueError(f"{label} exceeds the JSON size bound")
-        try:
-            chunks: list[bytes] = []
-            remaining = _JSON_LIMIT_BYTES + 1
-            while remaining:
-                chunk = os.read(fd, min(_HASH_CHUNK_BYTES, remaining))
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                remaining -= len(chunk)
-            raw = b"".join(chunks)
-            if len(raw) > _JSON_LIMIT_BYTES:
-                raise ValueError(f"{label} exceeds the JSON size bound")
-            after = os.fstat(fd)
-            payload = _json_loads_no_duplicates(raw.decode("utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError(f"{label} is not valid UTF-8 JSON") from exc
-        if (
-            opened.st_size,
-            opened.st_mtime_ns,
-            opened.st_ctime_ns,
-        ) != (
-            after.st_size,
-            after.st_mtime_ns,
-            after.st_ctime_ns,
-        ):
-            raise ValueError(f"{label} changed while it was read")
-    finally:
-        if fd >= 0:
-            os.close(fd)
-    if not isinstance(payload, dict):
-        raise ValueError(f"{label} must be a JSON object")
-    return payload
+def _file_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+    )
+
+
+def _require_leaf_name(name: str) -> None:
+    if (
+        not isinstance(name, str)
+        or not name
+        or name in {".", ".."}
+        or "/" in name
+        or "\0" in name
+    ):
+        raise ValueError("file name must be one safe path component")
+
+
+def _rename_noreplace_at(
+    directory_fd: int, source: str, destination: str
+) -> None:
+    """Linux renameat2(RENAME_NOREPLACE), used for identity-safe cleanup."""
+    _require_leaf_name(source)
+    _require_leaf_name(destination)
+    library = ctypes.CDLL(None, use_errno=True)
+    renameat2 = getattr(library, "renameat2", None)
+    if renameat2 is None:
+        raise OSError(errno.ENOSYS, "renameat2 is unavailable")
+    result = renameat2(
+        directory_fd,
+        os.fsencode(source),
+        directory_fd,
+        os.fsencode(destination),
+        1,  # RENAME_NOREPLACE
+    )
+    if result != 0:
+        error_number = ctypes.get_errno()
+        if error_number == errno.ENOENT:
+            raise FileNotFoundError(source)
+        if error_number == errno.EEXIST:
+            raise FileExistsError(destination)
+        raise OSError(error_number, os.strerror(error_number))
 
 
 def _require_exact_keys(
@@ -958,6 +1317,7 @@ __all__ = [
     "MAX_DEFAULT_ARTIFACT_BYTES",
     "MAX_ERROR_CHARS",
     "MkdirLock",
+    "PinnedDirectory",
     "RESERVED_ENV",
     "RUN_STATES",
     "RunRequest",
@@ -965,10 +1325,16 @@ __all__ = [
     "StateDiagnosis",
     "TERMINAL_STATES",
     "acquire_gpu_lock",
+    "atomic_write_file_at",
+    "atomic_write_json_at",
+    "atomic_write_text_at",
     "can_unlock_stale",
     "diagnose_state",
     "load_run_request",
     "probe_lock_backends",
+    "read_bounded_file_at",
+    "read_bounded_json_at",
     "utc_now",
+    "verify_lock_backend_identity",
     "write_artifact_manifest",
 ]

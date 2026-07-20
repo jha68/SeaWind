@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack
+import ctypes
 from dataclasses import dataclass, replace
 import errno
 import os
@@ -13,7 +14,6 @@ import socket
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from typing import Literal, Sequence
@@ -23,16 +23,18 @@ if __package__ in {None, ""}:
     if (package_root / "scripts" / "gpu").is_dir():
         sys.path.insert(0, str(package_root))
 
-from scripts.gpu.baram_contract import atomic_write_json
 from scripts.gpu.remote_state import (
     LockConfig,
     MAX_ERROR_CHARS,
+    PinnedDirectory,
     RunRequest,
     RunState,
-    _load_json_object as _load_state_json_object,
     acquire_gpu_lock,
-    load_run_request,
+    atomic_write_json_at,
+    atomic_write_text_at,
+    read_bounded_json_at,
     utc_now,
+    verify_lock_backend_identity,
     write_artifact_manifest,
 )
 
@@ -59,14 +61,102 @@ class RunnerRuntime:
     run_code: Path
     lock_config: LockConfig
     session_name: str
+    filesystem: "RunnerFilesystem | None" = None
+
+
+@dataclass
+class RunnerFilesystem:
+    """All filesystem capabilities retained for one runner lifetime."""
+
+    run_dir: PinnedDirectory
+    run_code: PinnedDirectory
+    lock_root: PinnedDirectory
+    logs: PinnedDirectory | None = None
+    outputs: PinnedDirectory | None = None
+
+    def prepare_outputs(self) -> None:
+        if self.logs is None:
+            self.logs = self.run_dir.ensure_dir("logs")
+        if self.outputs is None:
+            self.outputs = self.run_dir.ensure_dir("outputs")
+
+    def close(self) -> None:
+        for name in ("outputs", "logs", "lock_root", "run_code", "run_dir"):
+            directory = getattr(self, name)
+            if directory is not None:
+                directory.close()
+                setattr(self, name, None)
 
 
 def load_runner_runtime(request_path: Path) -> RunnerRuntime:
     """Load and revalidate Task 4's exact detached-runner handoff file."""
     request_path = _canonical_input_path(request_path, "request_path")
-    request = load_run_request(request_path)
-    runtime_path = request_path.with_name("runner_runtime.json")
-    payload = _load_state_json_object(runtime_path, "runner runtime")
+    request_parent = PinnedDirectory.open_absolute(request_path.parent)
+    filesystem: RunnerFilesystem | None = None
+    try:
+        request = RunRequest.from_dict(
+            read_bounded_json_at(
+                request_parent, request_path.name, label="run request"
+            )
+        )
+        payload = read_bounded_json_at(
+            request_parent, "runner_runtime.json", label="runner runtime"
+        )
+        runtime = _runtime_from_payload(request_path, request, payload)
+
+        remote_base = _absolute_canonical_path(
+            payload["remote_base"], "remote_base"
+        )
+        remote_directory = PinnedDirectory.open_absolute(remote_base)
+        user_directory: PinnedDirectory | None = None
+        runs_directory: PinnedDirectory | None = None
+        run_directory: PinnedDirectory | None = None
+        run_code: PinnedDirectory | None = None
+        lock_root: PinnedDirectory | None = None
+        try:
+            user_directory = remote_directory.open_dir(
+                f"workspaces/{request.team_user}"
+            )
+            runs_directory = user_directory.open_dir("runs")
+            run_directory = runs_directory.open_dir(request.run_id)
+            run_code = run_directory.open_dir("code")
+            lock_root = remote_directory.open_dir(".gpu-locks")
+            filesystem = RunnerFilesystem(
+                run_dir=run_directory,
+                run_code=run_code,
+                lock_root=lock_root,
+            )
+        finally:
+            if filesystem is None:
+                if lock_root is not None:
+                    lock_root.close()
+                if run_code is not None:
+                    run_code.close()
+                if run_directory is not None:
+                    run_directory.close()
+            if runs_directory is not None:
+                runs_directory.close()
+            if user_directory is not None:
+                user_directory.close()
+            remote_directory.close()
+
+        if not filesystem.run_dir.same_identity(request_parent):
+            raise ValueError("request run directory changed during validation")
+        verify_lock_backend_identity(filesystem.lock_root, runtime.lock_config)
+        return replace(runtime, filesystem=filesystem)
+    except BaseException:
+        if filesystem is not None:
+            filesystem.close()
+        raise
+    finally:
+        request_parent.close()
+
+
+def _runtime_from_payload(
+    request_path: Path,
+    request: RunRequest,
+    payload: dict[str, object],
+) -> RunnerRuntime:
     actual_keys = set(payload)
     if actual_keys != _RUNTIME_KEYS:
         raise ValueError(
@@ -85,7 +175,7 @@ def load_runner_runtime(request_path: Path) -> RunnerRuntime:
     run_code = _absolute_canonical_path(payload["run_code"], "run_code")
     lock_root = _absolute_canonical_path(payload["lock_root"], "lock_root")
     backend = payload["lock_backend"]
-    if backend not in {"flock", "mkdir"}:
+    if not isinstance(backend, str) or backend not in {"flock", "mkdir"}:
         raise ValueError("lock_backend must be flock or mkdir")
     session_name = payload["session_name"]
     expected_session = f"baram-{request.run_id}"
@@ -105,23 +195,6 @@ def load_runner_runtime(request_path: Path) -> RunnerRuntime:
         if actual != expected:
             raise ValueError(f"{label} does not match the approved runtime layout")
 
-    for path, label in (
-        (remote_base, "remote_base"),
-        (user_root, "user_root"),
-        (run_dir, "run_dir"),
-        (run_code, "run_code"),
-        (lock_root, "lock_root"),
-    ):
-        try:
-            metadata = path.lstat()
-        except FileNotFoundError as exc:
-            raise ValueError(f"{label} does not exist") from exc
-        if (
-            not stat.S_ISDIR(metadata.st_mode)
-            or path.resolve(strict=True) != path
-        ):
-            raise ValueError(f"{label} contains a symlink or is not canonical")
-
     return RunnerRuntime(
         request_path=request_path,
         run_dir=run_dir,
@@ -136,15 +209,24 @@ def load_runner_runtime(request_path: Path) -> RunnerRuntime:
 
 
 def build_run_env(
-    request: RunRequest, runtime: RunnerRuntime
+    request: RunRequest,
+    runtime: RunnerRuntime,
+    *,
+    filesystem: RunnerFilesystem | None = None,
 ) -> dict[str, str]:
     """Build the child environment with runner-owned values applied last."""
     environment = dict(os.environ)
     environment.pop("LD_PRELOAD", None)
     environment.update(request.env)
-    environment["PYTHONPATH"] = str(runtime.run_code)
+    environment["PYTHONPATH"] = (
+        "." if filesystem is not None else str(runtime.run_code)
+    )
     environment["CUDA_VISIBLE_DEVICES"] = str(request.gpu_id)
-    environment["OUTPUT_DIR"] = str(runtime.run_dir / "outputs")
+    environment["OUTPUT_DIR"] = (
+        filesystem.outputs.proc_path
+        if filesystem is not None and filesystem.outputs is not None
+        else str(runtime.run_dir / "outputs")
+    )
     return environment
 
 
@@ -191,177 +273,233 @@ def verify_gpu_available(gpu_id: int) -> None:
 
 def run_request(runtime: RunnerRuntime) -> int:
     """Own the selected GPU lock until the shell-free child has exited."""
-    request = load_run_request(runtime.request_path)
-    _validate_runtime_for_request(runtime, request)
-    _ensure_run_subdirectory(runtime.run_dir, "logs")
-    _ensure_run_subdirectory(runtime.run_dir, "outputs")
-    state_path = runtime.run_dir / "state.json"
-    exit_code_path = runtime.run_dir / "exit_code.txt"
-    started_at = utc_now()
-    child: subprocess.Popen[bytes] | None = None
-    cancelled = False
-    cancellation_started_at: float | None = None
-    previous_handlers: dict[int, signal.Handlers] = {}
-
-    def cancel_child(_signum: int, _frame: object) -> None:
-        nonlocal cancelled, cancellation_started_at
-        cancelled = True
-        if cancellation_started_at is None:
-            cancellation_started_at = time.monotonic()
-        if child is not None:
-            _signal_child_process_group(child, signal.SIGTERM)
-
-    if threading.current_thread() is threading.main_thread():
-        for signum in (signal.SIGTERM, signal.SIGINT):
-            previous_handlers[signum] = signal.getsignal(signum)
-            signal.signal(signum, cancel_child)
-
-    base_state = RunState(
-        schema_version=1,
-        state="RUNNING",
-        run_id=request.run_id,
-        team_user=request.team_user,
-        gpu_id=request.gpu_id,
-        source_id=request.source_id,
-        session_name=runtime.session_name,
-        hostname=socket.gethostname(),
-        runner_pid=os.getpid(),
-        child_pid=None,
-        lock_backend=runtime.lock_config.backend,
-        started_at=started_at,
-        updated_at=started_at,
-        finished_at=None,
-        exit_code=None,
-        error=None,
-        artifact_error=None,
-    )
-
+    filesystem = _pin_runtime_filesystem(runtime)
     try:
-        lock_stack = ExitStack()
+        request = RunRequest.from_dict(
+            read_bounded_json_at(
+                filesystem.run_dir,
+                runtime.request_path.name,
+                label="run request",
+            )
+        )
+        _validate_runtime_for_request(runtime, request)
+        verify_lock_backend_identity(filesystem.lock_root, runtime.lock_config)
+        filesystem.prepare_outputs()
+        started_at = utc_now()
+        child: subprocess.Popen[bytes] | None = None
+        cancelled = False
+        cancellation_started_at: float | None = None
+        previous_handlers: dict[int, signal.Handlers] = {}
+
+        def cancel_child(_signum: int, _frame: object) -> None:
+            nonlocal cancelled, cancellation_started_at
+            cancelled = True
+            if cancellation_started_at is None:
+                cancellation_started_at = time.monotonic()
+            if child is not None:
+                _signal_child_process_group(child, signal.SIGTERM)
+
+        if threading.current_thread() is threading.main_thread():
+            for signum in (signal.SIGTERM, signal.SIGINT):
+                previous_handlers[signum] = signal.getsignal(signum)
+                signal.signal(signum, cancel_child)
+
+        base_state = RunState(
+            schema_version=1,
+            state="RUNNING",
+            run_id=request.run_id,
+            team_user=request.team_user,
+            gpu_id=request.gpu_id,
+            source_id=request.source_id,
+            session_name=runtime.session_name,
+            hostname=socket.gethostname(),
+            runner_pid=os.getpid(),
+            child_pid=None,
+            lock_backend=runtime.lock_config.backend,
+            started_at=started_at,
+            updated_at=started_at,
+            finished_at=None,
+            exit_code=None,
+            error=None,
+            artifact_error=None,
+        )
+
         try:
-            lock_stack.enter_context(
-                acquire_gpu_lock(runtime.lock_config, request)
-            )
-        except BlockingIOError as exc:
-            failed = _terminal_state(
-                base_state,
-                state="FAILED",
-                exit_code=75,
-                error=_capped_error(exc),
-            )
-            atomic_write_json(state_path, failed.to_dict())
-            _atomic_write_text(exit_code_path, "75\n")
-            return 75
-        except Exception as exc:
-            failed = _terminal_state(
-                base_state,
-                state="FAILED",
-                exit_code=1,
-                error=_capped_error(exc),
-            )
-            atomic_write_json(state_path, failed.to_dict())
-            _atomic_write_text(exit_code_path, "1\n")
-            return 1
-        try:
-            verify_gpu_available(request.gpu_id)
-            if cancelled:
-                terminal = _terminal_state(
-                    base_state,
-                    state="CANCELLED",
-                    exit_code=128 + signal.SIGTERM,
+            lock_stack = ExitStack()
+            try:
+                lock_stack.enter_context(
+                    acquire_gpu_lock(
+                        runtime.lock_config,
+                        request,
+                        lock_directory=filesystem.lock_root,
+                    )
                 )
-                atomic_write_json(state_path, terminal.to_dict())
-                _atomic_write_text(exit_code_path, f"{terminal.exit_code}\n")
-                return terminal.exit_code or 1
-            atomic_write_json(state_path, base_state.to_dict())
-            with _open_train_log(runtime.run_dir) as log:
-                child = subprocess.Popen(
-                    list(request.argv),
-                    cwd=runtime.run_code,
-                    env=build_run_env(request, runtime),
-                    stdin=subprocess.DEVNULL,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    shell=False,
-                    start_new_session=True,
-                )
-                running = replace(
-                    base_state,
-                    child_pid=child.pid,
-                    updated_at=utc_now(),
-                )
-                atomic_write_json(state_path, running.to_dict())
-                if cancelled:
-                    _signal_child_process_group(child, signal.SIGTERM)
-                exit_code = _wait_for_child(
-                    child,
-                    cancellation_requested=lambda: cancelled,
-                    cancellation_started=lambda: cancellation_started_at,
-                )
+            except Exception as exc:
                 _disarm_cancellation_handlers(previous_handlers)
                 run_was_cancelled = cancelled
-                if run_was_cancelled:
-                    _finish_cancelled_process_group(
-                        child.pid, cancellation_started_at
+                terminal_code = (
+                    128 + signal.SIGTERM
+                    if run_was_cancelled
+                    else 75 if isinstance(exc, BlockingIOError) else 1
+                )
+                failed = _terminal_state(
+                    base_state,
+                    state="CANCELLED" if run_was_cancelled else "FAILED",
+                    exit_code=terminal_code,
+                    error=None if run_was_cancelled else _capped_error(exc),
+                )
+                atomic_write_json_at(filesystem.run_dir, "state.json", failed.to_dict())
+                atomic_write_text_at(
+                    filesystem.run_dir, "exit_code.txt", f"{terminal_code}\n"
+                )
+                return terminal_code
+            try:
+                verify_gpu_available(request.gpu_id)
+                if cancelled:
+                    terminal = _terminal_state(
+                        base_state,
+                        state="CANCELLED",
+                        exit_code=128 + signal.SIGTERM,
+                    )
+                    atomic_write_json_at(
+                        filesystem.run_dir, "state.json", terminal.to_dict()
+                    )
+                    atomic_write_text_at(
+                        filesystem.run_dir,
+                        "exit_code.txt",
+                        f"{terminal.exit_code}\n",
+                    )
+                    return terminal.exit_code or 1
+                atomic_write_json_at(
+                    filesystem.run_dir, "state.json", base_state.to_dict()
+                )
+                _enable_child_subreaper()
+                with _open_train_log(filesystem.logs) as log:
+                    inherited_fds = (
+                        filesystem.run_code.fd,
+                        filesystem.outputs.fd,
+                    )
+                    child = subprocess.Popen(
+                        list(request.argv),
+                        cwd=filesystem.run_code.proc_path,
+                        env=build_run_env(
+                            request, runtime, filesystem=filesystem
+                        ),
+                        stdin=subprocess.DEVNULL,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        shell=False,
+                        start_new_session=True,
+                        pass_fds=inherited_fds,
+                    )
+                    running = replace(
+                        base_state,
+                        child_pid=child.pid,
+                        updated_at=utc_now(),
+                    )
+                    atomic_write_json_at(
+                        filesystem.run_dir, "state.json", running.to_dict()
+                    )
+                    if cancelled:
+                        _signal_child_process_group(child, signal.SIGTERM)
+                    exit_code = _wait_for_child(
+                        child,
+                        cancellation_requested=lambda: cancelled,
+                        cancellation_started=lambda: cancellation_started_at,
+                    )
+                    _disarm_cancellation_handlers(previous_handlers)
+                    run_was_cancelled = cancelled
+                    grace_seconds = _remaining_signal_grace(
+                        cancellation_started_at if run_was_cancelled else None
+                    )
+                    _drain_process_group(
+                        child.pid, grace_seconds=grace_seconds
                     )
 
-            terminal_name: Literal["SUCCEEDED", "FAILED", "CANCELLED"]
-            if run_was_cancelled:
-                terminal_name = "CANCELLED"
-            elif exit_code == 0:
-                terminal_name = "SUCCEEDED"
-            else:
-                terminal_name = "FAILED"
-            terminal = _terminal_state(
-                running,
-                state=terminal_name,
-                exit_code=exit_code,
-            )
-            atomic_write_json(state_path, terminal.to_dict())
-            _atomic_write_text(exit_code_path, f"{exit_code}\n")
-            try:
-                write_artifact_manifest(runtime.run_dir, request)
-            except Exception as exc:
-                terminal = replace(
-                    terminal,
-                    updated_at=utc_now(),
-                    artifact_error=_capped_error(exc),
+                terminal_name: Literal["SUCCEEDED", "FAILED", "CANCELLED"]
+                if run_was_cancelled:
+                    terminal_name = "CANCELLED"
+                elif exit_code == 0:
+                    terminal_name = "SUCCEEDED"
+                else:
+                    terminal_name = "FAILED"
+                terminal = _terminal_state(
+                    running,
+                    state=terminal_name,
+                    exit_code=exit_code,
                 )
-                atomic_write_json(state_path, terminal.to_dict())
-            return exit_code
-        except Exception as exc:
-            _disarm_cancellation_handlers(previous_handlers)
-            run_was_cancelled = cancelled
-            if child is not None:
-                _terminate_child_after_failure(child)
-            failed = _terminal_state(
-                replace(
-                    base_state,
-                    child_pid=child.pid if child is not None else None,
-                ),
-                state="CANCELLED" if run_was_cancelled else "FAILED",
-                exit_code=(
-                    child.returncode
+                atomic_write_json_at(
+                    filesystem.run_dir, "state.json", terminal.to_dict()
+                )
+                atomic_write_text_at(
+                    filesystem.run_dir, "exit_code.txt", f"{exit_code}\n"
+                )
+                try:
+                    write_artifact_manifest(
+                        runtime.run_dir,
+                        request,
+                        run_directory=filesystem.run_dir,
+                    )
+                except Exception as exc:
+                    terminal = replace(
+                        terminal,
+                        updated_at=utc_now(),
+                        artifact_error=_capped_error(exc),
+                    )
+                    atomic_write_json_at(
+                        filesystem.run_dir, "state.json", terminal.to_dict()
+                    )
+                return exit_code
+            except Exception as exc:
+                _disarm_cancellation_handlers(previous_handlers)
+                run_was_cancelled = cancelled
+                if child is not None:
+                    _terminate_child_after_failure(child)
+                failure_code = (
+                    128 + signal.SIGTERM
+                    if run_was_cancelled and child is None
+                    else child.returncode
                     if child is not None and child.returncode is not None
                     else 1
-                ),
-                error=_capped_error(exc),
-            )
-            atomic_write_json(state_path, failed.to_dict())
-            _atomic_write_text(exit_code_path, f"{failed.exit_code}\n")
-            return failed.exit_code or 1
+                )
+                failed = _terminal_state(
+                    replace(
+                        base_state,
+                        child_pid=child.pid if child is not None else None,
+                    ),
+                    state="CANCELLED" if run_was_cancelled else "FAILED",
+                    exit_code=failure_code,
+                    error=_capped_error(exc),
+                )
+                atomic_write_json_at(
+                    filesystem.run_dir, "state.json", failed.to_dict()
+                )
+                atomic_write_text_at(
+                    filesystem.run_dir,
+                    "exit_code.txt",
+                    f"{failed.exit_code}\n",
+                )
+                return failed.exit_code or 1
+            finally:
+                lock_stack.close()
         finally:
-            lock_stack.close()
+            for signum, previous in previous_handlers.items():
+                signal.signal(signum, previous)
     finally:
-        for signum, previous in previous_handlers.items():
-            signal.signal(signum, previous)
+        filesystem.close()
 
 
 def _signal_child_process_group(
     child: subprocess.Popen[bytes], signum: signal.Signals
 ) -> None:
+    _signal_process_group_id(child.pid, signum)
+
+
+def _signal_process_group_id(
+    process_group_id: int, signum: signal.Signals
+) -> None:
     try:
-        os.killpg(child.pid, signum)
+        os.killpg(process_group_id, signum)
     except ProcessLookupError:
         pass
 
@@ -395,21 +533,48 @@ def _wait_for_child(
                 killed = True
 
 
+def _process_group_exists(process_group_id: int) -> bool:
+    while True:
+        try:
+            reaped, _status = os.waitpid(-process_group_id, os.WNOHANG)
+        except (ChildProcessError, ProcessLookupError):
+            break
+        if reaped == 0:
+            break
+    try:
+        os.killpg(process_group_id, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _drain_process_group(
+    process_group_id: int, *, grace_seconds: float = _SIGNAL_TIMEOUT_SECONDS
+) -> None:
+    """Terminate and reap every process before the caller releases its lock."""
+    if not _process_group_exists(process_group_id):
+        return
+    _signal_process_group_id(process_group_id, signal.SIGTERM)
+    deadline = time.monotonic() + max(0.0, grace_seconds)
+    while time.monotonic() < deadline:
+        if not _process_group_exists(process_group_id):
+            return
+        time.sleep(0.05)
+    if not _process_group_exists(process_group_id):
+        return
+    _signal_process_group_id(process_group_id, signal.SIGKILL)
+    while _process_group_exists(process_group_id):
+        time.sleep(0.05)
+
+
 def _finish_cancelled_process_group(
     process_group_id: int, cancellation_started_at: float | None
 ) -> None:
-    started_at = cancellation_started_at or time.monotonic()
-    deadline = started_at + _SIGNAL_TIMEOUT_SECONDS
-    while time.monotonic() < deadline:
-        try:
-            os.killpg(process_group_id, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.05)
-    try:
-        os.killpg(process_group_id, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    """Compatibility wrapper for the process-group drain contract."""
+    _drain_process_group(
+        process_group_id,
+        grace_seconds=_remaining_signal_grace(cancellation_started_at),
+    )
 
 
 def _terminate_child_after_failure(child: subprocess.Popen[bytes]) -> None:
@@ -420,7 +585,27 @@ def _terminate_child_after_failure(child: subprocess.Popen[bytes]) -> None:
     except subprocess.TimeoutExpired:
         _signal_child_process_group(child, signal.SIGKILL)
         child.wait()
-    _finish_cancelled_process_group(child.pid, started_at)
+    _drain_process_group(
+        child.pid, grace_seconds=_remaining_signal_grace(started_at)
+    )
+
+
+def _remaining_signal_grace(started_at: float | None) -> float:
+    if started_at is None:
+        return _SIGNAL_TIMEOUT_SECONDS
+    return max(
+        0.0,
+        _SIGNAL_TIMEOUT_SECONDS - (time.monotonic() - started_at),
+    )
+
+
+def _enable_child_subreaper() -> None:
+    """Ensure orphaned descendants remain reapable by this runner on Linux."""
+    library = ctypes.CDLL(None, use_errno=True)
+    result = library.prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+    if result != 0:
+        error_number = ctypes.get_errno()
+        raise OSError(error_number, "cannot enable child subreaper")
 
 
 def _terminal_state(
@@ -450,54 +635,40 @@ def _validate_runtime_for_request(
         raise ValueError("run_code must equal run_dir/code")
     if runtime.lock_config.gpu_id != request.gpu_id:
         raise ValueError("lock GPU_ID does not match request GPU_ID")
-    for path, label in (
-        (runtime.run_dir, "run_dir"),
-        (runtime.run_code, "run_code"),
-    ):
-        try:
-            metadata = path.lstat()
-        except FileNotFoundError as exc:
-            raise ValueError(f"{label} does not exist") from exc
-        if not stat.S_ISDIR(metadata.st_mode):
-            raise ValueError(f"{label} must be a non-symlink directory")
-        if path.resolve(strict=True) != path:
-            raise ValueError(f"{label} contains a symlink")
 
 
-def _ensure_run_subdirectory(run_dir: Path, name: str) -> None:
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    directory_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | nofollow
-    root_fd = os.open(run_dir, directory_flags)
+def _pin_runtime_filesystem(runtime: RunnerRuntime) -> RunnerFilesystem:
+    if runtime.filesystem is not None:
+        return runtime.filesystem
+    _canonical_input_path(runtime.run_dir, "run_dir")
+    _canonical_input_path(runtime.run_code, "run_code")
+    _canonical_input_path(runtime.lock_config.lock_root, "lock_root")
+    if runtime.request_path != runtime.run_dir / "request.json":
+        raise ValueError("request_path must equal run_dir/request.json")
+    if runtime.run_code != runtime.run_dir / "code":
+        raise ValueError("run_code must equal run_dir/code")
+    run_directory = PinnedDirectory.open_absolute(runtime.run_dir)
+    run_code: PinnedDirectory | None = None
+    lock_root: PinnedDirectory | None = None
     try:
-        try:
-            os.mkdir(name, mode=0o700, dir_fd=root_fd)
-        except FileExistsError:
-            pass
-        try:
-            child_fd = os.open(name, directory_flags, dir_fd=root_fd)
-        except OSError as exc:
-            if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
-                raise ValueError(
-                    f"{name} must be a non-symlink directory"
-                ) from exc
-            raise
-        try:
-            if not stat.S_ISDIR(os.fstat(child_fd).st_mode):
-                raise ValueError(f"{name} must be a directory")
-        finally:
-            os.close(child_fd)
-    finally:
-        os.close(root_fd)
+        run_code = run_directory.open_dir("code")
+        lock_root = PinnedDirectory.open_absolute(runtime.lock_config.lock_root)
+        return RunnerFilesystem(run_directory, run_code, lock_root)
+    except BaseException:
+        if lock_root is not None:
+            lock_root.close()
+        if run_code is not None:
+            run_code.close()
+        run_directory.close()
+        raise
 
 
-def _open_train_log(run_dir: Path):
+def _open_train_log(logs: PinnedDirectory | None):
+    if logs is None:
+        raise RuntimeError("logs directory was not prepared")
     nofollow = getattr(os, "O_NOFOLLOW", 0)
-    directory_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | nofollow
-    root_fd = os.open(run_dir, directory_flags)
-    logs_fd: int | None = None
     log_fd: int | None = None
     try:
-        logs_fd = os.open("logs", directory_flags, dir_fd=root_fd)
         try:
             log_fd = os.open(
                 "train.log",
@@ -507,7 +678,7 @@ def _open_train_log(run_dir: Path):
                 | os.O_CLOEXEC
                 | nofollow,
                 0o600,
-                dir_fd=logs_fd,
+                dir_fd=logs.fd,
             )
         except OSError as exc:
             if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
@@ -521,9 +692,6 @@ def _open_train_log(run_dir: Path):
     finally:
         if log_fd is not None:
             os.close(log_fd)
-        if logs_fd is not None:
-            os.close(logs_fd)
-        os.close(root_fd)
 
 
 def _capped_error(exc: BaseException) -> str:
@@ -531,35 +699,11 @@ def _capped_error(exc: BaseException) -> str:
     return text[:MAX_ERROR_CHARS]
 
 
-def _atomic_write_text(path: Path, value: str) -> None:
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            delete=False,
-        ) as handle:
-            temporary = Path(handle.name)
-            handle.write(value)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-        temporary = None
-    finally:
-        if temporary is not None:
-            try:
-                temporary.unlink()
-            except FileNotFoundError:
-                pass
-
-
 def _canonical_input_path(path: Path, label: str) -> Path:
     if not isinstance(path, Path) or not path.is_absolute():
         raise ValueError(f"{label} must be an absolute Path")
-    if path.resolve(strict=False) != path:
-        raise ValueError(f"{label} contains a symlink or is not canonical")
+    if any(part in {"", ".", ".."} for part in path.parts[1:]):
+        raise ValueError(f"{label} is not lexically canonical")
     return path
 
 
@@ -596,6 +740,7 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "RunnerFilesystem",
     "RunnerRuntime",
     "build_run_env",
     "load_runner_runtime",
