@@ -2293,6 +2293,8 @@ def test_v91_dashboard_uses_signed_physical_sources_without_submission() -> None
     assert run["terminal_state"] == "ANALYSIS_COMPLETE_EXPLORATORY_ONLY"
     assert run["provenance_state"] == "HOLD_KMA_PROVENANCE"
     assert run["target_fold_metrics"]
+    assert len(run["g1_mos_fold_metrics"]) == 3
+    assert run["g1_mos_fold_audit"]["selection_eligible"] is False
     assert run["sensitivity_metrics"]
     assert "submission_path" not in run
 

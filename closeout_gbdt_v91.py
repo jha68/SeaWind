@@ -84,6 +84,29 @@ def build_v91_closeout(
         }
         for _, row in c5_target_fold.iterrows()
     ]
+    g1_mos_rows = attribution.loc[
+        attribution["contrast"].eq("G1_MOS_MINUS_C5_FOLD_AUDIT")
+        & attribution["scope_type"].eq("target_fold")
+    ].copy()
+    g1_mos_rows.sort_values("scope_value", inplace=True)
+    g1_mos_decision = dict(
+        decision.get(
+            "g1_mos_fold_audit",
+            {
+                "state": "NOT_RUN",
+                "selection_eligible": False,
+                "positive_fold_count": 0,
+                "positive_folds": [],
+            },
+        )
+    )
+    g1_mos_decision["fold_metrics"] = [
+        {
+            "scope_value": str(row["scope_value"]),
+            **_delta_record(row),
+        }
+        for _, row in g1_mos_rows.iterrows()
+    ]
     composition_summary = {
         candidate: {
             "all": _delta_record(
@@ -197,6 +220,7 @@ def build_v91_closeout(
         "row_universe": dict(audit["row_universe"]),
         "attribution_summary": attribution_summary,
         "c5_target_fold_summary": target_fold_summary,
+        "g1_mos_fold_audit": g1_mos_decision,
         "composition_summary": composition_summary,
         "s1_sensitivity": {
             "state": "EXPLORATORY_NEXT_LINEAGE",
@@ -284,6 +308,35 @@ def render_v91_markdown(
             "|---|---:|---:|---:|---:|",
         ]
     )
+    g1_mos = closeout["g1_mos_fold_audit"]
+    if g1_mos["fold_metrics"]:
+        lines.extend(
+            [
+                "",
+                "## G1 fold-safe MOS audit",
+                "",
+                "G1에 동일한 C6 MOS 6개 컬럼을 fold-safe하게 추가한 진단입니다. "
+                "F1은 G3 history가 없어 G3 MOS를 결측 처리했고, F2는 G3 F1 history를 사용했습니다.",
+                "",
+                "| Target×fold | Total Δ | 1-nMAE Δ | FiCR Δ |",
+                "|---|---:|---:|---:|",
+            ]
+        )
+        for row in g1_mos["fold_metrics"]:
+            lines.append(
+                f"| {row['scope_value']} | {_fmt(row['official_score_delta'])} | "
+                f"{_fmt(row['official_one_minus_nmae_delta'])} | "
+                f"{_fmt(row['official_ficr_delta'])} |"
+            )
+        lines.extend(
+            [
+                "",
+                f"- Diagnostic state: `{g1_mos['state']}`",
+                f"- Positive folds: `{g1_mos['positive_fold_count']}/3` "
+                f"({', '.join(g1_mos['positive_folds']) or 'none'})",
+                "- Selection eligible: `false`; 기존 P0–P3 선택과 P1 결론은 변경하지 않음",
+            ]
+        )
     for candidate in ("P0", "P1", "P2", "P3"):
         row = composition[candidate]
         lines.append(

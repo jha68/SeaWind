@@ -64,6 +64,16 @@ def test_markdown_is_physical_source_and_contains_key_caveats(tmp_path: Path) ->
     assert "## C5 target×fold interaction" in text
     assert "kpx_group_3:F3" in text
     assert "## Inference-safe G2 condition diagnostics" in text
+    assert "## G1 fold-safe MOS audit" in text
+    assert "kpx_group_1:F1" in text
+
+
+def test_closeout_exposes_g1_mos_fold_audit_without_changing_selection() -> None:
+    closeout = _actual_closeout()
+    audit = closeout["g1_mos_fold_audit"]
+    assert audit["selection_eligible"] is False
+    assert len(audit["fold_metrics"]) == 3
+    assert closeout["selected_primary_candidate"] == "P1"
 
 
 def test_manifest_avoids_self_reference_and_sidecar_matches(tmp_path: Path) -> None:

@@ -2357,6 +2357,12 @@ def load_gbdt_v91_dashboard_run() -> dict[str, Any]:
     conditions = _read_dashboard_csv(paths["conditions"]) if manifest_valid else []
     sensitivity = _read_dashboard_csv(paths["sensitivity"]) if manifest_valid else []
     attribution = _read_dashboard_csv(paths["attribution"]) if manifest_valid else []
+    g1_mos_fold_metrics = [
+        row
+        for row in attribution
+        if row.get("contrast") == "G1_MOS_MINUS_C5_FOLD_AUDIT"
+        and row.get("scope_type") == "target_fold"
+    ]
     latest = (
         datetime.fromtimestamp(
             max(path.stat().st_mtime for path in required), timezone.utc
@@ -2389,6 +2395,15 @@ def load_gbdt_v91_dashboard_run() -> dict[str, Any]:
             row for row in composition if row.get("scope_type") == "target_fold"
         ],
         "attribution_metrics": attribution,
+        "g1_mos_fold_metrics": g1_mos_fold_metrics,
+        "g1_mos_fold_audit": (
+            decision.get(
+                "g1_mos_fold_audit",
+                {"state": "not run", "selection_eligible": False},
+            )
+            if decision
+            else {"state": "not run", "selection_eligible": False}
+        ),
         "ficr_migration": [
             row
             for row in migration
@@ -5824,6 +5839,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       const composition = run.composition_metrics || [];
       const pooled = composition.filter(row => row.scope_type === 'pooled_confirmatory');
       const targetFold = run.target_fold_metrics || [];
+      const g1MosFold = run.g1_mos_fold_metrics || [];
       const migration = run.ficr_migration || [];
       const conditions = (run.condition_slices || []).filter(row => row.support_state === 'SUPPORTED');
       const sensitivity = run.sensitivity_metrics || [];
@@ -5831,8 +5847,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       setAnalysisSectionText({{
         analysisChart1Title: 'P0–P3 pooled F2+F3 delta',
         analysisChart1Tip: '저장된 동일 OOF 행을 이용한 zero-fit composition 결과입니다.',
-        analysisChart2Title: 'Target × Fold delta',
-        analysisChart2Tip: 'C5/C6 효과의 fold별 부호 불안정성을 숨기지 않습니다.',
+        analysisChart2Title: 'Target × Fold delta + G1 MOS audit',
+        analysisChart2Tip: '기존 composition과 G1 fold-safe MOS 증분의 부호 불안정성을 함께 표시합니다.',
         analysisChart3Title: 'G2 2023-12 FiCR migration',
         analysisChart3Tip: 'C6 MOS가 아니라 C5 interaction에 대한 actual-weighted 이동입니다.',
         analysisChart4Title: 'Inference-safe condition slices',
@@ -5848,7 +5864,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         ['Lifecycle', run.terminal_state || 'not run', 'exploratory only'],
         ['Selected', run.selected_primary_candidate || 'none', 'primary frozen catalog'],
         ['Operational', run.operational_state || 'not run', 'zero-fit budget'],
-        ['Provenance', run.provenance_state || 'not run', 'submission blocked']
+        ['Provenance', run.provenance_state || 'not run', 'submission blocked'],
+        ['G1 MOS audit', run.g1_mos_fold_audit?.state || 'not run', `${{g1MosFold.length}} fold rows`]
       ].map(card => `<div class="card"><div class="label">${{esc(card[0])}}</div><div class="value">${{esc(card[1])}}</div><div class="sub">${{esc(card[2])}}</div></div>`).join('');
       renderBarChart(
         document.getElementById('analysisRegimeDistributionChart'),
@@ -5861,8 +5878,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       document.getElementById('analysisGenerationByRegimeChart').innerHTML = table(
         ['Candidate', 'Target/Fold', 'Total Δ', 'FiCR Δ', '1-nMAE Δ'],
-        targetFold.map(row => [
-          esc(row.candidate_id), esc(row.scope_value), num(row.official_score_delta, 6),
+        [...targetFold, ...g1MosFold].map(row => [
+          esc(row.candidate_id || row.contrast), esc(row.scope_value), num(row.official_score_delta, 6),
           num(row.official_ficr_delta, 6), num(row.official_one_minus_nmae_delta, 6)
         ])
       );
