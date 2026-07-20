@@ -1,0 +1,61 @@
+{
+  "version": "gbdt_v92_contract_v1",
+  "primary_targets": ["kpx_group_1"],
+  "fold_schema": "rolling_3fold_v3_frozen",
+  "fold_schema_fingerprint": "62acf769342a531958e093fe9aa7a734e1b5d29e61827a1f10eca3f1ddfbe61d",
+  "baseline_seed": 42,
+  "confirm_seed": 137,
+  "lambda_grid": [0.25, 0.5, 1.0],
+  "tie_atol": 1e-12,
+  "external_allowlist_hash": "75764f15ec3ddb83a8626560c1ea30d1107777b200ddec5879e7f6f4a9f83381",
+  "external_schema_hash": "0b3dee660dd2b321db829dc274e516252ad1e2d6bcb32c1cd08217eb6323a548",
+  "mos_contract_hash": "945a59206cbf110ea44d43e2366c61a3b073e0b2f45f71ec899855f7e86cc6a6",
+  "feature_counts": {"C5": 142, "C6": 148, "MOS": 6},
+  "chronology": {
+    "F1": "freeze_family_lambda_only",
+    "F2": "compare_c5_c6_with_f1_lambda",
+    "F3": "accept_reject_family_package_with_f1_lambda"
+  },
+  "replay_gate": {
+    "correlation_min": 0.999,
+    "score_abs_delta_max": 0.0005,
+    "mean_absolute_delta_capacity_max": 0.001,
+    "p99_absolute_delta_capacity_max": 0.005,
+    "max_absolute_delta_capacity_max": 0.02,
+    "volume_abs_shift_max": 0.005
+  },
+  "f1_opening_gate": {
+    "best_total_min": -0.001,
+    "best_ficr_min": -0.002,
+    "volume_abs_shift_max": 0.05,
+    "positive_total_or_mos_increment": true
+  },
+  "compatibility_gate": {
+    "causal_total_min": 0.0003,
+    "deployment_total_min": 0.0003,
+    "causal_ficr_min": 0.0,
+    "deployment_ficr_min": 0.0,
+    "total_form_abs_delta_max": 0.0003,
+    "ficr_form_abs_delta_max": 0.0006
+  },
+  "bootstrap": {
+    "seed": 92042,
+    "samples": 2000,
+    "block_key": "operational_day",
+    "fold_stratified": true
+  },
+  "budgets": {
+    "executed_run_ids": 7,
+    "generation_outer_fits": 17,
+    "mos_auxiliary_rebuild_fits": 20,
+    "seed137_unique_run_ids": 1,
+    "seed137_completed_fits": 2
+  },
+  "result_states": {
+    "predictive": ["PROMOTION_PASS", "PROMOTION_FAIL", "NOT_EVALUATED"],
+    "operational": ["BUDGET_PASS", "BUDGET_FAIL"],
+    "provenance": ["HOLD_KMA_PROVENANCE", "PASS"]
+  },
+  "submission_authorized_default": false,
+  "config_sha256": "1f2b6b0047b8dbce351086e6c41dd49606fe5845f4ba662bce0412412a99e900"
+}

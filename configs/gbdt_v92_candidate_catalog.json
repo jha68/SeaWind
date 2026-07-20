@@ -1,0 +1,16 @@
+{
+  "version": "gbdt_v92_candidate_catalog_v1",
+  "candidates": [
+    {"run_id": "v92_cat_g1_native_replay", "family": "catboost", "package": "Native", "seed": 42, "conditional": false, "allowed_folds": ["F1", "F2", "F3"]},
+    {"run_id": "v92_xgb_g1_native_replay", "family": "xgboost", "package": "Native", "seed": 42, "conditional": false, "allowed_folds": ["F1", "F2", "F3"]},
+    {"run_id": "v92_cat_g1_c5_interaction", "family": "catboost", "package": "C5", "seed": 42, "conditional": true, "allowed_folds": ["F1", "F2", "F3"]},
+    {"run_id": "v92_cat_g1_c6_full_mos", "family": "catboost", "package": "C6", "seed": 42, "conditional": true, "allowed_folds": ["F1", "F2", "F3"]},
+    {"run_id": "v92_xgb_g1_c5_interaction", "family": "xgboost", "package": "C5", "seed": 42, "conditional": true, "allowed_folds": ["F1", "F2", "F3"]},
+    {"run_id": "v92_xgb_g1_c6_full_mos", "family": "xgboost", "package": "C6", "seed": 42, "conditional": true, "allowed_folds": ["F1", "F2", "F3"]},
+    {"run_id": "v92_cat_g1_c5_interaction_seed137", "family": "catboost", "package": "C5", "seed": 137, "conditional": true, "allowed_folds": ["F2", "F3"]},
+    {"run_id": "v92_cat_g1_c6_full_mos_seed137", "family": "catboost", "package": "C6", "seed": 137, "conditional": true, "allowed_folds": ["F2", "F3"]},
+    {"run_id": "v92_xgb_g1_c5_interaction_seed137", "family": "xgboost", "package": "C5", "seed": 137, "conditional": true, "allowed_folds": ["F2", "F3"]},
+    {"run_id": "v92_xgb_g1_c6_full_mos_seed137", "family": "xgboost", "package": "C6", "seed": 137, "conditional": true, "allowed_folds": ["F2", "F3"]}
+  ],
+  "config_sha256": "fff70ed08fc8e5df120f2d2c69daf8d6792dd570ae607ad01b1c178561bacc45"
+}

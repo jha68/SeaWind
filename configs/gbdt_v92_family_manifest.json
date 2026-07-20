@@ -1,0 +1,42 @@
+{
+  "version": "gbdt_v92_family_manifest_v1",
+  "families": {
+    "catboost": {
+      "incumbent_run_id": "cat_g1_hardened_genw_a225_v3",
+      "feature_family": "spatial_full_hardened",
+      "objective": "MAE",
+      "weight_kind": "generation",
+      "alpha": 2.25,
+      "max_estimators": 900,
+      "learning_rate": 0.04,
+      "regularization_profile": "default",
+      "clip_policy": "capacity",
+      "portfolio_weight": 0.7,
+      "native_feature_hash": "e1cac4ff41042c86573c368343390611ef2627ca6be696abcf7528afa4207856",
+      "native_feature_count": 1310,
+      "oof_path": "open/cat_g1_hardened_genw_a225_v3_models/oof_predictions.csv",
+      "config_path": "open/cat_g1_hardened_genw_a225_v3_models/candidate_config.json",
+      "schema_path": "open/cat_g1_hardened_genw_a225_v3_models/feature_schema.csv",
+      "model_path": "open/cat_g1_hardened_genw_a225_v3_models/kpx_group_1.cbm"
+    },
+    "xgboost": {
+      "incumbent_run_id": "xgb_spatial_abs_genw_a225_v3",
+      "feature_family": "spatial_full",
+      "objective": "reg:absoluteerror",
+      "weight_kind": "generation",
+      "alpha": 2.25,
+      "max_estimators": 1000,
+      "learning_rate": 0.04,
+      "regularization_profile": "default",
+      "clip_policy": "capacity",
+      "portfolio_weight": 0.1,
+      "native_feature_hash": "b3106c18ce9286f6fcafa10072b2cb7d92ff77c2fb6898a3b3a45c264023be0f",
+      "native_feature_count": 1323,
+      "oof_path": "open/xgb_spatial_abs_genw_a225_v3_models/oof_predictions.csv",
+      "config_path": "open/xgb_spatial_abs_genw_a225_v3_models/candidate_config.json",
+      "schema_path": "open/xgb_spatial_abs_genw_a225_v3_models/feature_schema_kpx_group_1.csv",
+      "model_path": "open/xgb_spatial_abs_genw_a225_v3_models/kpx_group_1.json"
+    }
+  },
+  "config_sha256": "c1936f3663d92babfe29419a26b741ff67cd0178992b93d6c7053977eb2c7fea"
+}

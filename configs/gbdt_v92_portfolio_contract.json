@@ -1,0 +1,11 @@
+{
+  "version": "gbdt_v92_portfolio_contract_v1",
+  "anchor_run_id": "gbdt_weighted_ensemble_v3",
+  "anchor_oof_path": "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv",
+  "target": "kpx_group_1",
+  "family_weights": {"catboost": 0.7, "xgboost": 0.1},
+  "lambda_grid": [0.25, 0.5, 1.0],
+  "simultaneous_replacement_allowed": false,
+  "renormalization_allowed": false,
+  "config_sha256": "479194c38cd9155980dcce8153181b31412e08c304a3402789b88162c745a617"
+}

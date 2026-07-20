@@ -1,0 +1,74 @@
+{
+  "checkout_root": "/config/workspace/SeaWind/.worktrees/gbdt-v91-g1-mos-audit",
+  "config_sha256": "510cecd6594934967bbd603e7aa48ae505a2911120f96a32c4e81d34bcd62764",
+  "contract_sha256": "1f2b6b0047b8dbce351086e6c41dd49606fe5845f4ba662bce0412412a99e900",
+  "data_root": "/config/workspace/SeaWind",
+  "primary_targets": [
+    "kpx_group_1"
+  ],
+  "resolved_artifacts": {
+    "anchor_oof": {
+      "path": "/config/workspace/SeaWind/reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv",
+      "sha256": "decb7f5e9fc5ded3db820c409876bf2a855050b54f59449a2a3031c0e78c3eb1"
+    },
+    "cat_incumbent_config": {
+      "path": "/config/workspace/SeaWind/open/cat_g1_hardened_genw_a225_v3_models/candidate_config.json",
+      "sha256": "7e89f8f7a5dad55e8c997d3091453db1851fef40049a6ba9c6df46795c35d83c"
+    },
+    "cat_incumbent_model": {
+      "path": "/config/workspace/SeaWind/open/cat_g1_hardened_genw_a225_v3_models/kpx_group_1.cbm",
+      "sha256": "f51766dbc785f51e92083ccd506a55793428afdb375a9d52d88225ef903a274d"
+    },
+    "cat_incumbent_oof": {
+      "path": "/config/workspace/SeaWind/open/cat_g1_hardened_genw_a225_v3_models/oof_predictions.csv",
+      "sha256": "435644610a6057b62f244953b7fc26fee6b2798349e7aa7c1c6df391aa985ca4"
+    },
+    "cat_incumbent_schema": {
+      "path": "/config/workspace/SeaWind/open/cat_g1_hardened_genw_a225_v3_models/feature_schema.csv",
+      "sha256": "58a9d56a15b14ef2940760fd69cb17a40c88617ae32e1ce314a5e9fdd087b140"
+    },
+    "v91_mos_ledger": {
+      "path": "/config/workspace/SeaWind/.worktrees/gbdt-v91-g1-mos-audit/reports/artifacts/gbdt_v91_g1_mos_fold_audit/diagnostic_ledger.json",
+      "sha256": "d135da2fbb316e400c4405c428be83c85f6c06bd411abe0234547b98ef597308"
+    },
+    "v9_feature_manifest": {
+      "path": "/config/workspace/SeaWind/configs/gbdt_v9_feature_manifest.json",
+      "sha256": "133d93c083d7ccd81808ee2f95f575dacf490b25ee98e1538e09792c07939fe2"
+    },
+    "v9_final_schema": {
+      "path": "/config/workspace/SeaWind/configs/gbdt_v9_final_feature_schema.json",
+      "sha256": "3cde4d4e6c187d3614f1df901b2bedc262de187d5f29c28f3953b022d687e3cd"
+    },
+    "v9_integrity_audit": {
+      "path": "/config/workspace/SeaWind/reports/analysis_runs/gbdt_v9_integrity_audit.json",
+      "sha256": "b6bb2b258792671036ec4456cc5ac54f702c4fc8d6b207ae8fb9a414d7a0794e"
+    },
+    "v9_mos_contract": {
+      "path": "/config/workspace/SeaWind/configs/gbdt_v9_mos_contract.json",
+      "sha256": "0dd3f98e67cefb95d9315282b52521763ffbfa429f25417d14bbd9efa63a01e6"
+    },
+    "v9_source_inventory": {
+      "path": "/config/workspace/SeaWind/reports/analysis_runs/gbdt_v9_source_inventory.csv",
+      "sha256": "82ded5fab05ea6992d527fa531a95cd5365f2efc3a3c4def908fd91e86fec836"
+    },
+    "xgb_incumbent_config": {
+      "path": "/config/workspace/SeaWind/open/xgb_spatial_abs_genw_a225_v3_models/candidate_config.json",
+      "sha256": "147084ca9e4dd2e171e55311eca121c32fd5febc575540a9049c8fe7237dc165"
+    },
+    "xgb_incumbent_model": {
+      "path": "/config/workspace/SeaWind/open/xgb_spatial_abs_genw_a225_v3_models/kpx_group_1.json",
+      "sha256": "12ffd3dca20b38390c139db20ef99502db344e3d445f4aef4dc917c5408431c3"
+    },
+    "xgb_incumbent_oof": {
+      "path": "/config/workspace/SeaWind/open/xgb_spatial_abs_genw_a225_v3_models/oof_predictions.csv",
+      "sha256": "606581cc02686a572db5ae6fb21dc6e64301654980541d7160705b325132a8d0"
+    },
+    "xgb_incumbent_schema": {
+      "path": "/config/workspace/SeaWind/open/xgb_spatial_abs_genw_a225_v3_models/feature_schema_kpx_group_1.csv",
+      "sha256": "308274dc855fcbc76349bc73df89aa5873448e74a26a73e6eab939d8eb6a88b2"
+    }
+  },
+  "status": "PASS",
+  "teacher_blind": true,
+  "version": "gbdt_v92_integrity_audit_v1"
+}
