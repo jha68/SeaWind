@@ -14,3 +14,6 @@ open/*_models/
 
 # Submission candidates stay local; leaderboard CSVs are not source artifacts.
 *_submit.csv
+
+# Locally unpacked runtime libraries are environment-specific build aids.
+.deps-libgomp*
