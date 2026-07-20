@@ -59,6 +59,26 @@ reader-facing 분석 결과는
   lower bound는 generation `150/72`, MOS `36/12`이며 partial attempt는 제외되어
   budget 상태는 `FAIL_EXECUTION_BUDGET_OVERRUN`입니다.
 
+### GBDT V9.1 zero-fit composition repair (2026-07-20)
+
+- Run ID는 `gbdt_v91_composition_repair`이며, 저장된 V3/C5/C6 OOF 48,265행만
+  재조합해 신규 forecast·generation·MOS·detector fit을 모두 0회로 유지했습니다.
+- C5 external interaction은 target×fold 방향이 이질적이었습니다. G3는 세 fold 모두
+  양수였지만 G1/G2는 fold별 부호가 바뀌어 target-scoped transfer가 필요합니다.
+- F3의 C6-minus-C5 MOS 증분은 전체적으로 양수였고 G1/G2도 양수였으나 G3는
+  `-0.000613`이었습니다. 따라서 MOS는 전체 폐기보다 target-scoped 판단이 맞습니다.
+- primary P0~P3 중 P1(G1/G3 external, G2 incumbent)만 모든 frozen guard를
+  통과했습니다. pooled F2+F3 total delta는 `+0.001875`, FiCR delta는
+  `+0.003290`입니다. P2/P3는 G2 2023-12 FiCR guard를 통과하지 못했습니다.
+- S1 G3 MOS-off는 full prequential external 대비 G3 F3에서 `+0.000613`을 보였지만
+  결과를 본 뒤 추가한 sensitivity이므로 `EXPLORATORY_NEXT_LINEAGE`이며 primary
+  선택에 참여하지 않습니다.
+- 최종 상태는 `EXPLORATORY_REPAIR_FOUND / PASS_ZERO_FIT_BUDGET /
+  HOLD_KMA_PROVENANCE`입니다. final refit, test prediction, submission은 만들지
+  않았습니다. 상세 근거는
+  [`V9.1 report`](reports/gbdt_v91_composition_repair_report_ko.md)와
+  [`V9.1 closeout`](reports/analysis_runs/gbdt_v91_closeout.md)에 기록합니다.
+
 ### G3 Version A A0–A2 결과 (2026-07-18)
 
 - A0 native replay는 실제 Version A zero-block 경로로 재학습했으며 V3 LGB

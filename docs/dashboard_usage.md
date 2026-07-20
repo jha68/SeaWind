@@ -216,6 +216,30 @@ python scripts/colab_train.py --include-reports --merge-results -- v9-closeout
 selection, standalone gate, portfolio, confirmation/provenance evidence가 준비됐다는
 전제에서만 실행합니다.
 
+## GBDT V9.1 Zero-Fit Composition Repair
+
+V9.1 화면의 run ID는 `gbdt_v91_composition_repair`입니다. 새 모델을 학습한 run이
+아니라 V3/C5/C6의 canonical OOF 48,265행을 재조합한 분석 run이며, 다음 물리
+artifact를 closeout manifest와 sidecar SHA-256으로 검증한 뒤에만 게시합니다.
+
+- 상세 보고서: `reports/gbdt_v91_composition_repair_report_ko.md`
+- attribution: `reports/analysis_runs/gbdt_v91_attribution_metrics.csv`
+- FiCR migration: `reports/analysis_runs/gbdt_v91_ficr_migration.csv`
+- condition slices: `reports/analysis_runs/gbdt_v91_condition_slices.csv`
+- P0~P3 composition: `reports/analysis_runs/gbdt_v91_composition_metrics.csv`
+- S1 diagnostic sensitivity: `reports/analysis_runs/gbdt_v91_sensitivity_metrics.csv`
+- decision: `reports/analysis_runs/gbdt_v91_decision.json`
+- closeout: `reports/analysis_runs/gbdt_v91_closeout.md`
+- binding manifest: `reports/analysis_runs/gbdt_v91_closeout_manifest.json`
+- manifest sidecar: `reports/analysis_runs/gbdt_v91_closeout_manifest.sha256`
+
+화면에는 P0~P3 pooled delta, target×fold interaction, G2 2023-12 settlement migration,
+inference-safe condition slice, 세 독립 decision axis와 S1 sensitivity가 표시됩니다.
+S1은 `selection-ineligible` 표시를 유지하며 P1 선택 근거와 섞지 않습니다. lifecycle은
+`ANALYSIS_COMPLETE_EXPLORATORY_ONLY`이고 KMA provenance가 별도로 승인되지 않았으므로
+submission path나 test prediction을 노출하지 않습니다. artifact가 누락되거나 manifest
+hash가 다르면 숫자를 HTML에 하드코딩해 대체하지 않고 run을 게시하지 않습니다.
+
 ## 주요 파일
 
 - 서버: `serve_dashboard.py`

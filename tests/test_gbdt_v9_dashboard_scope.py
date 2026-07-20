@@ -2279,3 +2279,23 @@ def test_v9_dashboard_uses_canonical_markdown_report_file() -> None:
         "FAIL_EXECUTION_BUDGET_OVERRUN",
     ):
         assert token in report
+
+
+def test_v91_dashboard_uses_signed_physical_sources_without_submission() -> None:
+    report_path = ROOT / "reports" / "gbdt_v91_composition_repair_report_ko.md"
+    assert report_path.is_file()
+    report = report_path.read_text(encoding="utf-8")
+    run = report_results.load_gbdt_v91_dashboard_run()
+
+    assert run["run_id"] == "gbdt_v91_composition_repair"
+    assert run["report_markdown_ko"] == report
+    assert run["selected_primary_candidate"] == "P1"
+    assert run["terminal_state"] == "ANALYSIS_COMPLETE_EXPLORATORY_ONLY"
+    assert run["provenance_state"] == "HOLD_KMA_PROVENANCE"
+    assert run["target_fold_metrics"]
+    assert run["sensitivity_metrics"]
+    assert "submission_path" not in run
+
+    source = (ROOT / "report_results.py").read_text(encoding="utf-8")
+    assert "function renderGbdtV91CompositionRepair(run)" in source
+    assert "run.analysis_type === 'gbdt_v91_composition_repair'" in source

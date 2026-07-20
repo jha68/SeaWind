@@ -59,6 +59,7 @@ G3_VERSION_A_PUBLICATION_MANIFEST_NAME = (
 )
 G3_VERSION_A_REPORT_NAME = "gbdt_g3_version_a_report_ko.md"
 V9_ANALYSIS_TYPE = "gbdt_v9_fusion_lifecycle"
+V91_ANALYSIS_TYPE = "gbdt_v91_composition_repair"
 V9_SUMMARY_ARTIFACTS = {
     "integrity_audit": "gbdt_v9_integrity_audit.json",
     "source_inventory": "gbdt_v9_source_inventory.csv",
@@ -2303,6 +2304,113 @@ def load_gbdt_v9_dashboard_run() -> dict[str, Any]:
             "Unidentified and unselected F3 metric/migration rows remain sealed until terminal closeout.",
         ],
     } | report_payload
+
+
+def load_gbdt_v91_dashboard_run() -> dict[str, Any]:
+    """Load V9.1 only from its bounded CSV/JSON/Markdown closeout evidence."""
+
+    root = CONFIG_DIR.parent.resolve()
+    analysis = ANALYSIS_RUN_DIR
+    paths = {
+        "attribution": analysis / "gbdt_v91_attribution_metrics.csv",
+        "migration": analysis / "gbdt_v91_ficr_migration.csv",
+        "conditions": analysis / "gbdt_v91_condition_slices.csv",
+        "composition": analysis / "gbdt_v91_composition_metrics.csv",
+        "sensitivity": analysis / "gbdt_v91_sensitivity_metrics.csv",
+        "decision": analysis / "gbdt_v91_decision.json",
+        "closeout": analysis / "gbdt_v91_closeout.md",
+        "manifest": analysis / "gbdt_v91_closeout_manifest.json",
+        "manifest_sha256": analysis / "gbdt_v91_closeout_manifest.sha256",
+        "report": REPORT_DIR / "gbdt_v91_composition_repair_report_ko.md",
+    }
+    required = tuple(paths.values())
+    missing = [str(path) for path in required if not path.is_file()]
+    manifest_valid = not missing
+    manifest: dict[str, Any] = {}
+    if manifest_valid:
+        try:
+            manifest_digest = hashlib.sha256(paths["manifest"].read_bytes()).hexdigest()
+            if paths["manifest_sha256"].read_text(encoding="utf-8").strip() != manifest_digest:
+                raise ValueError("V9.1 manifest sidecar mismatch")
+            manifest = json.loads(paths["manifest"].read_text(encoding="utf-8"))
+            if manifest.get("version") != "gbdt_v91_closeout_manifest_v1":
+                raise ValueError("V9.1 manifest version mismatch")
+            for row in manifest.get("artifacts", []):
+                artifact = (root / row["path"]).resolve()
+                artifact.relative_to(root)
+                if hashlib.sha256(artifact.read_bytes()).hexdigest() != row["sha256"]:
+                    raise ValueError("V9.1 manifest artifact mismatch")
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+            manifest_valid = False
+    decision: dict[str, Any] = {}
+    report_text = ""
+    if manifest_valid:
+        decision = json.loads(paths["decision"].read_text(encoding="utf-8"))
+        report_text = paths["report"].read_text(encoding="utf-8")
+        if not report_text.startswith(
+            "# GBDT V9.1 Zero-Fit Composition Repair 결과 보고서"
+        ):
+            manifest_valid = False
+            report_text = ""
+    composition = _read_dashboard_csv(paths["composition"]) if manifest_valid else []
+    migration = _read_dashboard_csv(paths["migration"]) if manifest_valid else []
+    conditions = _read_dashboard_csv(paths["conditions"]) if manifest_valid else []
+    sensitivity = _read_dashboard_csv(paths["sensitivity"]) if manifest_valid else []
+    attribution = _read_dashboard_csv(paths["attribution"]) if manifest_valid else []
+    latest = (
+        datetime.fromtimestamp(
+            max(path.stat().st_mtime for path in required), timezone.utc
+        ).strftime("%Y-%m-%d %H:%M:%S UTC")
+        if manifest_valid
+        else "not run"
+    )
+    axes = decision.get("decision_axes", {}) if decision else {}
+    return {
+        "run_id": "gbdt_v91_composition_repair",
+        "run_name": "GBDT V9.1 Zero-Fit Composition Repair",
+        "run_type": "analysis",
+        "analysis_type": V91_ANALYSIS_TYPE,
+        "created_at_utc": latest if latest != "not run" else "2026-07-20 00:00:00 UTC",
+        "lifecycle_status": "COMPLETE" if manifest_valid else "NOT_RUN",
+        "terminal_state": (
+            manifest.get("terminal_state", "not run") if manifest_valid else "not run"
+        ),
+        "selected_primary_candidate": (
+            decision.get("screen", {}).get("selected_primary_candidate")
+            if decision
+            else None
+        ),
+        "predictive_state": decision.get("predictive_state", "not run"),
+        "operational_state": decision.get("operational_state", "not run"),
+        "provenance_state": decision.get("provenance_state", "not run"),
+        "decision_axes": axes,
+        "composition_metrics": composition,
+        "target_fold_metrics": [
+            row for row in composition if row.get("scope_type") == "target_fold"
+        ],
+        "attribution_metrics": attribution,
+        "ficr_migration": [
+            row
+            for row in migration
+            if row.get("scope_type") == "hard_cohort"
+            and row.get("scope_value") == "g2_2023_12"
+        ],
+        "condition_slices": conditions,
+        "sensitivity_metrics": sensitivity,
+        "artifact_status": {
+            "manifest": "available" if manifest_valid else "invalid_or_missing",
+            "missing": missing,
+        },
+        "artifact_sources": {key: str(path) for key, path in paths.items()},
+        "report_path": str(paths["report"]) if manifest_valid else None,
+        "report_ko_path": str(paths["report"]) if manifest_valid else None,
+        "report_markdown_ko": report_text,
+        "caveats": [
+            "P1-P3 and S1 are exploratory; no independent confirmation is claimed.",
+            "C6-minus-C5 evidence exists on F3 only.",
+            "KMA provenance remains HOLD and no submission artifact is exposed.",
+        ],
+    }
 
 
 def fmt(value: float | None, digits: int = 4) -> str:
@@ -5711,6 +5819,87 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderGbdtV91CompositionRepair(run) {{
+      showRunView('analysis');
+      const composition = run.composition_metrics || [];
+      const pooled = composition.filter(row => row.scope_type === 'pooled_confirmatory');
+      const targetFold = run.target_fold_metrics || [];
+      const migration = run.ficr_migration || [];
+      const conditions = (run.condition_slices || []).filter(row => row.support_state === 'SUPPORTED');
+      const sensitivity = run.sensitivity_metrics || [];
+      const axes = run.decision_axes || {{}};
+      setAnalysisSectionText({{
+        analysisChart1Title: 'P0–P3 pooled F2+F3 delta',
+        analysisChart1Tip: '저장된 동일 OOF 행을 이용한 zero-fit composition 결과입니다.',
+        analysisChart2Title: 'Target × Fold delta',
+        analysisChart2Tip: 'C5/C6 효과의 fold별 부호 불안정성을 숨기지 않습니다.',
+        analysisChart3Title: 'G2 2023-12 FiCR migration',
+        analysisChart3Tip: 'C6 MOS가 아니라 C5 interaction에 대한 actual-weighted 이동입니다.',
+        analysisChart4Title: 'Inference-safe condition slices',
+        analysisChart4Tip: '조건 slice는 descriptive이며 routing에는 사용하지 않습니다.',
+        analysisTable1Title: 'Three-axis V9.2 decision',
+        analysisTable1Tip: 'Interaction, MOS, G2 repair를 독립적으로 표시합니다.',
+        analysisTable2Title: 'S1 G3 MOS-off sensitivity',
+        analysisTable2Tip: 'Primary P0–P3 selection에 참여하지 않는 post-hoc sensitivity입니다.'
+      }});
+      document.getElementById('analysisNotice').innerHTML =
+        'V9.1은 forecast/model fit 0회입니다. C6-minus-C5는 F3에만 존재하며 모든 결과는 exploratory-only입니다.';
+      document.getElementById('analysisCards').innerHTML = [
+        ['Lifecycle', run.terminal_state || 'not run', 'exploratory only'],
+        ['Selected', run.selected_primary_candidate || 'none', 'primary frozen catalog'],
+        ['Operational', run.operational_state || 'not run', 'zero-fit budget'],
+        ['Provenance', run.provenance_state || 'not run', 'submission blocked']
+      ].map(card => `<div class="card"><div class="label">${{esc(card[0])}}</div><div class="value">${{esc(card[1])}}</div><div class="sub">${{esc(card[2])}}</div></div>`).join('');
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        pooled,
+        row => row.candidate_id,
+        row => Number(row.official_score_delta),
+        row => row.candidate_id === run.selected_primary_candidate ? '#0f766e' : '#2563eb',
+        value => num(value, 6),
+        'Official score delta vs P0'
+      );
+      document.getElementById('analysisGenerationByRegimeChart').innerHTML = table(
+        ['Candidate', 'Target/Fold', 'Total Δ', 'FiCR Δ', '1-nMAE Δ'],
+        targetFold.map(row => [
+          esc(row.candidate_id), esc(row.scope_value), num(row.official_score_delta, 6),
+          num(row.official_ficr_delta, 6), num(row.official_one_minus_nmae_delta, 6)
+        ])
+      );
+      document.getElementById('analysisCorrelationChart').innerHTML = table(
+        ['Migration', 'Rows', 'Actual mass', 'FiCR contribution'],
+        migration.map(row => [
+          esc(row.migration), num(row.row_count, 0), num(row.actual_generation_sum, 2),
+          num(row.ficr_delta_contribution, 6)
+        ])
+      );
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Condition', 'Value', 'Rows', 'Mass share', 'Total Δ', 'FiCR Δ'],
+        conditions.slice(0, 20).map(row => [
+          esc(row.condition_name), esc(row.condition_value), num(row.row_count, 0),
+          pct(row.actual_mass_fraction, 1), num(row.official_score_delta, 6),
+          num(row.official_ficr_delta, 6)
+        ])
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Axis', 'State'],
+        [
+          ['Interaction', axes.interaction_transfer_state || 'not run'],
+          ['MOS', axes.mos_transfer_state || 'not run'],
+          ['G2 repair', axes.g2_repair_state || 'not run'],
+          ['Recommendation', axes.v92_transfer_recommendation || 'not run']
+        ].map(row => [esc(row[0]), esc(row[1])])
+      );
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Candidate', 'Baseline', 'Scope', 'Total Δ', 'FiCR Δ', 'Selection eligible'],
+        sensitivity.filter(row => row.scope_type === 'all' || row.scope_value === 'kpx_group_3:F3').map(row => [
+          esc(row.candidate_id), esc(row.comparison_baseline), esc(row.scope_value),
+          num(row.official_score_delta, 6), num(row.official_ficr_delta, 6),
+          esc(row.selection_eligible)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderGbdtV9Lifecycle(run) {{
       showRunView('analysis');
       const status = run.lifecycle_status || 'NOT_RUN';
@@ -6130,7 +6319,9 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         renderGbdtV6CoreCloseout(run);
         return;
       }}
-      if (run.analysis_type === 'gbdt_v9_fusion_lifecycle') {{
+      if (run.analysis_type === 'gbdt_v91_composition_repair') {{
+        renderGbdtV91CompositionRepair(run);
+      }} else if (run.analysis_type === 'gbdt_v9_fusion_lifecycle') {{
         renderGbdtV9Lifecycle(run);
       }} else if (run.analysis_type === 'gbdt_v7_source_quality') {{
         renderGbdtV7SourceQuality(run);
@@ -6406,6 +6597,11 @@ def build_dashboard() -> None:
         run for run in analysis_runs if run.get("analysis_type") != V9_ANALYSIS_TYPE
     ]
     analysis_runs.append(load_gbdt_v9_dashboard_run())
+
+    analysis_runs = [
+        run for run in analysis_runs if run.get("analysis_type") != V91_ANALYSIS_TYPE
+    ]
+    analysis_runs.append(load_gbdt_v91_dashboard_run())
 
     if not any(
         run.get("analysis_type") == G3_VERSION_A_ANALYSIS_TYPE

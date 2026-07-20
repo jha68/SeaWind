@@ -1,0 +1,55 @@
+{
+  "version": "gbdt_v91_closeout_manifest_v1",
+  "run_id": "gbdt_v91_composition_repair",
+  "terminal_state": "ANALYSIS_COMPLETE_EXPLORATORY_ONLY",
+  "predictive_state": "EXPLORATORY_REPAIR_FOUND",
+  "operational_state": "PASS_ZERO_FIT_BUDGET",
+  "provenance_state": "HOLD_KMA_PROVENANCE",
+  "artifacts": [
+    {
+      "path": "reports/analysis_runs/gbdt_v91_attribution_metrics.csv",
+      "sha256": "dd205db6b6adc84220c47f943bf5f5b4ddc09278c81baf279e4f8d8f6e10906f",
+      "size_bytes": 65679
+    },
+    {
+      "path": "reports/analysis_runs/gbdt_v91_closeout.md",
+      "sha256": "338316b62da631ada9cd6317e7ce9d72cc311cbad3fc1cfb19d5e0822e949e7b",
+      "size_bytes": 2187
+    },
+    {
+      "path": "reports/analysis_runs/gbdt_v91_composition_metrics.csv",
+      "sha256": "67d64749812e1b587d23b16a5c99924c8ddf4e3cfe1d8074f3d5a700579600a9",
+      "size_bytes": 106263
+    },
+    {
+      "path": "reports/analysis_runs/gbdt_v91_condition_slices.csv",
+      "sha256": "d6f52d7792f7264319c0129477e86984dfec33bd9bcc6ef1c61458915f40b0e1",
+      "size_bytes": 27331
+    },
+    {
+      "path": "reports/analysis_runs/gbdt_v91_decision.json",
+      "sha256": "0d0d7c98b6504da0d4794cf1ea1986268fa9789c3eb9f6933d29100a1cad4f1e",
+      "size_bytes": 3511
+    },
+    {
+      "path": "reports/analysis_runs/gbdt_v91_ficr_migration.csv",
+      "sha256": "eca6a968f0c1cbb53fe29966073dee5cb6ff225465c06635e408c657d23e3051",
+      "size_bytes": 36266
+    },
+    {
+      "path": "reports/analysis_runs/gbdt_v91_integrity_audit.json",
+      "sha256": "e23ab82d44782cf3d24c0e07134847d880262e2060999be3e2597c04f5e99ef7",
+      "size_bytes": 10472
+    },
+    {
+      "path": "reports/analysis_runs/gbdt_v91_sensitivity_metrics.csv",
+      "sha256": "e2f88220debb2fc3eb7164517007eebd850f3728793e76f9cee3bdc16bfcea41",
+      "size_bytes": 58028
+    },
+    {
+      "path": "reports/gbdt_v91_composition_repair_report_ko.md",
+      "sha256": "8a0af70b1fee1fc108df56f4e07cd4d70ad8ebbcb66a4c05120cc7732f232461",
+      "size_bytes": 3516
+    }
+  ]
+}
