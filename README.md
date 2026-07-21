@@ -10,6 +10,7 @@
 - V3 backbone 검정: `train_gbdt_backbone_v3.py`
 - V3 Phase 1 sample weighting: `train_gbdt_weight_sweep_v3.py`
 - V3 Phase 1 최고 후보: `cat_spatial_mae_genw_a225_v3`
+- TabM V1 실험: `train_tabm_v1.py` (`PROMISING_ENSEMBLE_COMPONENT / HOLD_NO_PROMOTION`)
 
 업그레이드 기준과 결과는 `docs/gbdt_weighted_ensemble_upgrade_plan_v2.md` 및 `docs/gbdt_weighted_ensemble_upgrade_plan_v3.md`에 기록합니다.
 
@@ -27,6 +28,17 @@ G3 External Upgrade Version A의 실행 전·진행 중·완료 상태와 source
 attribution 표도 같은 대시보드에서 확인할 수 있습니다. 실험 계약은
 [`G3 Version A design`](docs/superpowers/specs/2026-07-18-g3-external-upgrade-version-a-design.md),
 상태와 artifact 표 설명은 [`dashboard_usage.md`](docs/dashboard_usage.md#g3-external-upgrade-version-a)에서 확인합니다.
+
+### TabM V1 Spatial Full 3-fold 검증 (2026-07-21)
+
+- G1의 V3 anchor에 TabM을 30% 섞은 동결 blend를 F1~F3에서 검증했습니다.
+- fold delta는 `+0.012050`, `+0.001784`, `-0.000321`이며 robust score는
+  `0.586244 → 0.591753`입니다.
+- pooled MAE는 `2236.34 → 2217.61 kWh`로 개선됐지만 F3 score가 소폭 음수라
+  V3를 incumbent로 유지하고 submission은 생성하지 않았습니다.
+- 대시보드 Run ID는 `tabm_v1_integrity_review`입니다. 상세 결과는
+  [`TabM V1 report`](reports/tabm_v1_smoke_report_ko.md)와
+  [`fold metrics`](reports/tabm_v1_integrity_fold_metrics.csv)에 있습니다.
 
 GBDT V9 Feature-Level Multi-NWP Fusion lifecycle도 같은 정적 대시보드에서
 확인할 수 있습니다. 이번 실행은 `CLOSED_NO_ENSEMBLE_GAIN`으로 완료되었으며,

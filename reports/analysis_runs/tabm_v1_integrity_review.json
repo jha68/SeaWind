@@ -1,0 +1,306 @@
+{
+  "run_id": "tabm_v1_integrity_review",
+  "run_name": "TabM V1 Spatial Full 3-Fold 검증",
+  "run_type": "analysis",
+  "analysis_type": "tabm_v1_integrity_review",
+  "created_at_utc": "2026-07-21 11:51:33 UTC",
+  "status": "PROMISING_ENSEMBLE_COMPONENT_HOLD_NO_PROMOTION",
+  "description": "TabM V1을 G1 rolling 3-fold에서 검증하고 V3 anchor와 동결 30% blend를 비교한 결과입니다. F3 score delta가 소폭 음수이므로 분석 후보로 유지하되 승격과 submission은 보류합니다.",
+  "summary": {
+    "target": "kpx_group_1",
+    "anchor_run_id": "gbdt_weighted_ensemble_v3",
+    "blend_weight": 0.3,
+    "positive_fold_count": 2,
+    "fold_count": 3,
+    "pooled_score_delta": 0.003618903808001228,
+    "mean_fold_score_delta": 0.004504164388130172,
+    "robust_score_delta": 0.0055091864622899,
+    "pooled_mae_delta_kwh": -18.736080159065384,
+    "pooled_volume_ratio": 0.006183331487869426,
+    "submission_created": false
+  },
+  "summary_cards": [
+    {
+      "label": "Decision",
+      "value": "HOLD",
+      "note": "promising component; no promotion"
+    },
+    {
+      "label": "Robust Δ",
+      "value": 0.0055091864622899,
+      "format": "number",
+      "note": "blend vs V3"
+    },
+    {
+      "label": "Pooled Score Δ",
+      "value": 0.003618903808001228,
+      "format": "number",
+      "note": "blend vs V3"
+    },
+    {
+      "label": "Positive Folds",
+      "value": "2 / 3",
+      "note": "F3 delta -0.000321"
+    },
+    {
+      "label": "Submission",
+      "value": "NOT CREATED",
+      "note": "V3 remains incumbent"
+    }
+  ],
+  "robust_metrics": [
+    {
+      "candidate": "V3",
+      "mean_score": 0.5934729414581218,
+      "score_std": 0.024095928746001152,
+      "robust_score": 0.5862441628343215,
+      "robust_delta_vs_v3": 0.0
+    },
+    {
+      "candidate": "TabM",
+      "mean_score": 0.6011326010685195,
+      "score_std": 0.019269354430405707,
+      "robust_score": 0.5953517947393978,
+      "robust_delta_vs_v3": 0.0091076319050763
+    },
+    {
+      "candidate": "V3 70% + TabM 30%",
+      "mean_score": 0.597977105846252,
+      "score_std": 0.020745855165468497,
+      "robust_score": 0.5917533492966114,
+      "robust_delta_vs_v3": 0.0055091864622899
+    }
+  ],
+  "fold_metrics": [
+    {
+      "fold_id": "G12-F1",
+      "candidate": "V3",
+      "official_score": 0.5742220794611643,
+      "one_minus_nmae": 0.8600155218272086,
+      "ficr": 0.28842863709512,
+      "mae_kwh": 2453.90455312395,
+      "score_delta_vs_v3": 0.0,
+      "volume_ratio_vs_v3": 0.0
+    },
+    {
+      "fold_id": "G12-F1",
+      "candidate": "TabM",
+      "official_score": 0.603902006341883,
+      "one_minus_nmae": 0.8592306709887022,
+      "ficr": 0.34857334169506377,
+      "mae_kwh": 2586.5914186233654,
+      "score_delta_vs_v3": 0.0296799268807187,
+      "volume_ratio_vs_v3": 0.08646949501658874
+    },
+    {
+      "fold_id": "G12-F1",
+      "candidate": "V3 70% + TabM 30%",
+      "official_score": 0.5862721426150856,
+      "one_minus_nmae": 0.8622565442214954,
+      "ficr": 0.3102877410086758,
+      "mae_kwh": 2448.268404271738,
+      "score_delta_vs_v3": 0.01205006315392132,
+      "volume_ratio_vs_v3": 0.025940848504976577
+    },
+    {
+      "fold_id": "G12-F2",
+      "candidate": "V3",
+      "official_score": 0.5787473168844262,
+      "one_minus_nmae": 0.857663410079093,
+      "ficr": 0.2998312236897594,
+      "mae_kwh": 2291.951681265969,
+      "score_delta_vs_v3": 0.0,
+      "volume_ratio_vs_v3": 0.0
+    },
+    {
+      "fold_id": "G12-F2",
+      "candidate": "TabM",
+      "official_score": 0.5762700402230746,
+      "one_minus_nmae": 0.8583196983118959,
+      "ficr": 0.2942203821342533,
+      "mae_kwh": 2279.185806856447,
+      "score_delta_vs_v3": -0.0024772766613516,
+      "volume_ratio_vs_v3": 0.001720021753384593
+    },
+    {
+      "fold_id": "G12-F2",
+      "candidate": "V3 70% + TabM 30%",
+      "official_score": 0.5805308506583584,
+      "one_minus_nmae": 0.8591730668380549,
+      "ficr": 0.30188863447866177,
+      "mae_kwh": 2266.764530219011,
+      "score_delta_vs_v3": 0.0017835337739322554,
+      "volume_ratio_vs_v3": 0.0005160065260154667
+    },
+    {
+      "fold_id": "G12-F3",
+      "candidate": "V3",
+      "official_score": 0.6274494280287748,
+      "one_minus_nmae": 0.881589847158581,
+      "ficr": 0.3733090088989687,
+      "mae_kwh": 2100.7212301211134,
+      "score_delta_vs_v3": 0.0,
+      "volume_ratio_vs_v3": 0.0
+    },
+    {
+      "fold_id": "G12-F3",
+      "candidate": "TabM",
+      "official_score": 0.6232257566406012,
+      "one_minus_nmae": 0.8797513537806507,
+      "ficr": 0.36670015950055157,
+      "mae_kwh": 2094.0153328123492,
+      "score_delta_vs_v3": -0.0042236713881736,
+      "volume_ratio_vs_v3": -0.006071946228284997
+    },
+    {
+      "fold_id": "G12-F3",
+      "candidate": "V3 70% + TabM 30%",
+      "official_score": 0.6271283242653117,
+      "one_minus_nmae": 0.8822905145358285,
+      "ficr": 0.371966133994795,
+      "mae_kwh": 2078.7455138526047,
+      "score_delta_vs_v3": -0.0003211037634630598,
+      "volume_ratio_vs_v3": -0.0018215838684856323
+    }
+  ],
+  "pooled_metrics": [
+    {
+      "candidate": "V3",
+      "official_score": 0.6005927543623579,
+      "one_minus_nmae": 0.8696741719245809,
+      "ficr": 0.33151133680013506,
+      "mae_kwh": 2236.3430342857314,
+      "volume_ratio_vs_v3": 0.0
+    },
+    {
+      "candidate": "TabM",
+      "official_score": 0.6061686952836132,
+      "one_minus_nmae": 0.8687526548818382,
+      "ficr": 0.3435847356853883,
+      "mae_kwh": 2262.6442360755173,
+      "volume_ratio_vs_v3": 0.020611104959564974
+    },
+    {
+      "candidate": "V3 70% + TabM 30%",
+      "official_score": 0.6042116581703592,
+      "one_minus_nmae": 0.8709984089459499,
+      "ficr": 0.33742490739476844,
+      "mae_kwh": 2217.606954126666,
+      "volume_ratio_vs_v3": 0.006183331487869426
+    }
+  ],
+  "preprocessing": [
+    {
+      "fold_id": "G12-F1",
+      "selected_feature_count": 1323,
+      "dropped_all_nonfinite_count": 3,
+      "modeled_feature_count": 1320,
+      "inner_input_dim": 2640,
+      "outer_input_dim": 2640,
+      "inner_all_nan_count": 0,
+      "outer_all_nan_count": 0,
+      "validation_only_missing_count": 0
+    },
+    {
+      "fold_id": "G12-F2",
+      "selected_feature_count": 1323,
+      "dropped_all_nonfinite_count": 3,
+      "modeled_feature_count": 1320,
+      "inner_input_dim": 2640,
+      "outer_input_dim": 2640,
+      "inner_all_nan_count": 0,
+      "outer_all_nan_count": 0,
+      "validation_only_missing_count": 0
+    },
+    {
+      "fold_id": "G12-F3",
+      "selected_feature_count": 1323,
+      "dropped_all_nonfinite_count": 1,
+      "modeled_feature_count": 1322,
+      "inner_input_dim": 2644,
+      "outer_input_dim": 2644,
+      "inner_all_nan_count": 2,
+      "outer_all_nan_count": 0,
+      "validation_only_missing_count": 0
+    }
+  ],
+  "integrity_checks": [
+    {
+      "check": "shared_feature_family_selector",
+      "status": "PASS",
+      "detail": "GBDT와 TabM이 공용 select_feature_frame 구현 사용"
+    },
+    {
+      "check": "label_feature_alignment",
+      "status": "PASS",
+      "detail": "길이·index·timestamp 단조 증가·중복 검증"
+    },
+    {
+      "check": "oof_key_fingerprint",
+      "status": "PASS",
+      "detail": "3/3 fold expected fingerprint 일치"
+    },
+    {
+      "check": "artifact_sha256",
+      "status": "PASS",
+      "detail": "OOF CSV와 preprocessor NPZ 3/3 일치"
+    },
+    {
+      "check": "inner_outer_input_dim",
+      "status": "PASS",
+      "detail": "3/3 fold 차원 일치"
+    },
+    {
+      "check": "focused_tests",
+      "status": "PASS",
+      "detail": "23 passed"
+    },
+    {
+      "check": "submission_guard",
+      "status": "PASS",
+      "detail": "test prediction·full refit·submission 미생성"
+    }
+  ],
+  "lineage": [
+    {
+      "fold_id": "G12-F1",
+      "baram_run_id": "hajunseo_tabm_g1f1_integrity_20260721b",
+      "source_id": "ea5351a8ea37-440aca8ff0bc",
+      "best_epoch": 1
+    },
+    {
+      "fold_id": "G12-F2",
+      "baram_run_id": "hajunseo_tabm_g1f2_integrity_20260721a",
+      "source_id": "ea5351a8ea37-440aca8ff0bc",
+      "best_epoch": 9
+    },
+    {
+      "fold_id": "G12-F3",
+      "baram_run_id": "hajunseo_tabm_g1f3_integrity_20260721a",
+      "source_id": "ea5351a8ea37-9347457939e2",
+      "best_epoch": 6
+    }
+  ],
+  "decision": {
+    "component_state": "PROMISING_ENSEMBLE_COMPONENT",
+    "promotion_state": "HOLD_NO_PROMOTION",
+    "incumbent_run_id": "gbdt_weighted_ensemble_v3",
+    "reason": "동결 30% blend의 F3 score delta가 -0.000321로 음수",
+    "next_action": "별도 meta-validation에서 calibration 또는 낮은 bounded weight 검증",
+    "submission_authorized": false
+  },
+  "artifacts": {
+    "report_path": "reports/tabm_v1_smoke_report_ko.md",
+    "report_ko_path": "reports/tabm_v1_smoke_report_ko.md",
+    "fold_metrics_path": "reports/tabm_v1_integrity_fold_metrics.csv",
+    "train_script_path": "train_tabm_v1.py",
+    "feature_selector_path": "feature_selection_gbdt.py",
+    "config_f1_path": "configs/tabm_v1_smoke.json",
+    "config_f2_path": "configs/tabm_v1_smoke_g1f2.json",
+    "config_f3_path": "configs/tabm_v1_smoke_g1f3.json",
+    "submission_path": null
+  },
+  "report_path": "reports/tabm_v1_smoke_report_ko.md",
+  "report_ko_path": "reports/tabm_v1_smoke_report_ko.md",
+  "report_markdown_ko": "## 판정\n\nTabM V1은 G1 rolling 3-fold에서 V3의 보조 모델로 검증했습니다. 동결한 `V3 70% + TabM 30%` blend의 fold delta는 F1 `+0.012050`, F2 `+0.001784`, F3 `-0.000321`입니다.\n\n3-fold robust score는 V3 `0.586244`에서 blend `0.591753`으로 `+0.005509` 개선됐고 pooled MAE는 `2236.34`에서 `2217.61 kWh`로 낮아졌습니다. 다만 F3 score가 소폭 음수이므로 현재 상태는 `PROMISING_ENSEMBLE_COMPONENT / HOLD_NO_PROMOTION`입니다.\n\nOOF key와 artifact hash는 세 fold 모두 일치했고 submission, test prediction, full-history refit은 생성하지 않았습니다. 상세 근거는 한국어 보고서와 fold metrics CSV에 고정했습니다."
+}

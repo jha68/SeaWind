@@ -234,6 +234,18 @@ hash가 다르면 숫자를 HTML에 하드코딩해 대체하지 않고 run을 �
 
 `report_results.build_dashboard()`는 source JSON을 읽어 manifest와 self-contained HTML을 함께 갱신합니다. `open/*_models/`는 렌더링에 필요하지 않습니다.
 
+## TabM V1 3-fold review
+
+- dashboard run: `tabm_v1_integrity_review`
+- source: `reports/analysis_runs/tabm_v1_integrity_review.json`
+- 상세 보고서: `reports/tabm_v1_smoke_report_ko.md`
+- canonical fold metrics: `reports/tabm_v1_integrity_fold_metrics.csv`
+
+이 화면은 G1의 V3 anchor, TabM standalone, 동결 30% blend를 fold별로 비교한다.
+Robust score와 pooled score, fold delta, preprocessing 차원 및 OOF/artifact 무결성
+gate를 함께 표시한다. 상태가 `HOLD_NO_PROMOTION`인 동안 test prediction,
+full-history refit, submission 경로는 비어 있어야 한다.
+
 ## 로컬 실행
 
 ```bash

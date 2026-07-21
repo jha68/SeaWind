@@ -6314,12 +6314,105 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderTabmV1Integrity(run) {{
+      showRunView('analysis');
+      const robustRows = run.robust_metrics || [];
+      const foldRows = run.fold_metrics || [];
+      const blendRows = foldRows.filter(row => row.candidate === 'V3 70% + TabM 30%');
+      const pooledRows = run.pooled_metrics || [];
+      const decision = run.decision || {{}};
+      setAnalysisSectionText({{
+        analysisChart1Title: '3-Fold Robust Score',
+        analysisChart1Tip: 'V3 계약과 같은 fold mean - 0.3 × fold std입니다. TabM standalone은 calibration guard 때문에 승격 대상이 아니며, 동결 30% blend를 핵심 비교로 봅니다.',
+        analysisChart2Title: '동결 30% Blend Fold Delta',
+        analysisChart2Tip: 'F1에서 정한 V3 70% + TabM 30% weight를 F2와 F3에서 바꾸지 않고 평가한 score delta입니다.',
+        analysisChart3Title: 'Pooled Official-style Score',
+        analysisChart3Tip: 'G1 F1~F3 OOF row를 합친 pooled score입니다. fold robust와 함께 방향성만 판단하며 hidden test 점수는 아닙니다.',
+        analysisChart4Title: '무결성 Gate',
+        analysisChart4Tip: 'feature-family 적용, label/OOF key 정렬, artifact hash, 입력 차원과 submission 차단을 확인합니다.',
+        analysisTable1Title: 'Fold별 V3 · TabM · Blend',
+        analysisTable1Tip: '공식 산식 score, 1-nMAE, FiCR, 전체 MAE, V3 대비 score와 prediction volume 변화를 비교합니다.',
+        analysisTable2Title: '전처리 Schema',
+        analysisTable2Tip: 'outer-train 전체 non-finite feature 제거 후 modeled feature와 고정 missing indicator 차원을 fold별로 표시합니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML =
+        `${{esc(run.description || '')}}<br><strong>현재 incumbent:</strong> ${{esc(decision.incumbent_run_id || 'gbdt_weighted_ensemble_v3')}} · <strong>다음 단계:</strong> ${{esc(decision.next_action || '별도 meta-validation')}}`;
+      document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
+      )).join('');
+
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        robustRows,
+        row => row.candidate,
+        row => row.robust_score,
+        row => row.candidate === 'V3 70% + TabM 30%' ? '#0f766e' : (row.candidate === 'TabM' ? '#2563eb' : '#64748b'),
+        value => num(value, 6),
+        'TabM V1 robust score comparison'
+      );
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        blendRows,
+        row => row.fold_id,
+        row => row.score_delta_vs_v3,
+        row => Number(row.score_delta_vs_v3) >= 0 ? '#0f766e' : '#b42318',
+        value => num(value, 6),
+        'frozen blend score delta by fold'
+      );
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        pooledRows,
+        row => row.candidate,
+        row => row.official_score,
+        row => row.candidate === 'V3 70% + TabM 30%' ? '#0f766e' : (row.candidate === 'TabM' ? '#2563eb' : '#64748b'),
+        value => num(value, 6),
+        'pooled official style score'
+      );
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Check', 'Status', 'Detail'],
+        (run.integrity_checks || []).map(row => [
+          esc(row.check),
+          row.status === 'PASS' ? '<span class="context-badge">PASS</span>' : esc(row.status),
+          esc(row.detail)
+        ])
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Fold', 'Candidate', 'Score', '1-nMAE', 'FiCR', 'MAE kWh', 'Score Δ', 'Volume Δ'],
+        foldRows.map(row => [
+          esc(row.fold_id),
+          esc(row.candidate),
+          num(row.official_score, 6),
+          num(row.one_minus_nmae, 6),
+          num(row.ficr, 6),
+          num(row.mae_kwh, 2),
+          num(row.score_delta_vs_v3, 6),
+          pct(row.volume_ratio_vs_v3, 3)
+        ])
+      );
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Fold', 'Selected', 'Dropped', 'Modeled', 'Inner dim', 'Outer dim', 'Inner all-NaN', 'Valid-only missing'],
+        (run.preprocessing || []).map(row => [
+          esc(row.fold_id),
+          num(row.selected_feature_count, 0),
+          num(row.dropped_all_nonfinite_count, 0),
+          num(row.modeled_feature_count, 0),
+          num(row.inner_input_dim, 0),
+          num(row.outer_input_dim, 0),
+          num(row.inner_all_nan_count, 0),
+          num(row.validation_only_missing_count, 0)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'gbdt_v6_core_closeout') {{
         renderGbdtV6CoreCloseout(run);
         return;
       }}
-      if (run.analysis_type === 'gbdt_v91_composition_repair') {{
+      if (run.analysis_type === 'tabm_v1_integrity_review') {{
+        renderTabmV1Integrity(run);
+      }} else if (run.analysis_type === 'gbdt_v91_composition_repair') {{
         renderGbdtV91CompositionRepair(run);
       }} else if (run.analysis_type === 'gbdt_v9_fusion_lifecycle') {{
         renderGbdtV9Lifecycle(run);
