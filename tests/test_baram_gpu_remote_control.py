@@ -33,6 +33,9 @@ RUN_ID = "hajunseo_20260720_190000"
 def make_context(tmp_path: Path) -> ControlContext:
     base = tmp_path / "baram2026"
     user_root = base / "workspaces" / "hajunseo"
+    remote_data = base / "shared_data/open"
+    (remote_data / "train").mkdir(parents=True)
+    (remote_data / "test").mkdir()
     layout = RemoteLayout.from_user_root(user_root)
     for path in (
         layout.tools,
@@ -152,6 +155,7 @@ def test_run_binds_source_id_not_mutable_current(tmp_path: Path, monkeypatch) ->
             "team_user": "hajunseo",
             "gpu_id": 0,
             "source_id": SOURCE_ID,
+            "remote_data": str(context.remote_base / "shared_data/open"),
             "argv": ["python", "train.py"],
             "env": {},
         },
@@ -160,6 +164,14 @@ def test_run_binds_source_id_not_mutable_current(tmp_path: Path, monkeypatch) ->
     assert result["state"] == "RUNNING"
     assert captured["request"]["source_id"] == SOURCE_ID
     assert (captured["run_code"] / "marker").read_text() == "old"
+    assert (captured["run_code"] / "open/train").is_symlink()
+    assert (captured["run_code"] / "open/test").is_symlink()
+    assert (captured["run_code"] / "open/train").resolve() == (
+        context.remote_base / "shared_data/open/train"
+    )
+    assert json.loads(
+        (captured["run_code"].parent / "run_meta.json").read_text()
+    )["remote_data"] == str(context.remote_base / "shared_data/open")
     assert captured["runtime"] == {
         "schema_version": 1,
         "remote_base": str(context.remote_base),
@@ -170,6 +182,16 @@ def test_run_binds_source_id_not_mutable_current(tmp_path: Path, monkeypatch) ->
         "lock_backend": "flock",
         "session_name": f"baram-{RUN_ID}",
     }
+
+
+def test_start_rejects_remote_data_outside_approved_base(tmp_path: Path) -> None:
+    context = make_context(tmp_path)
+    outside = tmp_path / "outside/open"
+    (outside / "train").mkdir(parents=True)
+    (outside / "test").mkdir()
+
+    with pytest.raises(ValueError, match="below remote_base"):
+        remote_control._approved_remote_data(str(outside), context)
 
 
 def test_reconcile_requires_lost_diagnosis(tmp_path: Path, monkeypatch) -> None:
@@ -709,6 +731,7 @@ def test_run_path_symlink_is_rejected_without_touching_target(tmp_path: Path) ->
                 "team_user": "hajunseo",
                 "gpu_id": 0,
                 "source_id": SOURCE_ID,
+                "remote_data": str(context.remote_base / "shared_data/open"),
                 "argv": ["python", "train.py"],
                 "env": {},
             },
@@ -882,6 +905,7 @@ def test_task3_loads_exact_runtime_written_before_detached_start(
             "team_user": "hajunseo",
             "gpu_id": 0,
             "source_id": SOURCE_ID,
+            "remote_data": str(context.remote_base / "shared_data/open"),
             "argv": ["python", "train.py"],
             "env": {},
         },
@@ -916,6 +940,7 @@ def test_start_fails_if_run_name_is_replaced_during_detach(
                 "team_user": "hajunseo",
                 "gpu_id": 0,
                 "source_id": SOURCE_ID,
+                "remote_data": str(context.remote_base / "shared_data/open"),
                 "argv": ["python", "train.py"],
                 "env": {},
             },

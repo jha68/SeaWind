@@ -1211,7 +1211,7 @@ Expected: dry-run performs no remote write; publish creates one content-addresse
 ```bash
 RUN_ID=hajunseo_smoke_success_$(date +%Y%m%d_%H%M%S)
 scripts/gpu/gpu-run --run-id "$RUN_ID" -- \
-  python -c 'from pathlib import Path; p=Path("outputs"); p.mkdir(exist_ok=True); (p/"metrics.json").write_text("{\"ok\":true}"); (p/"artifacts.request.json").write_text("{\"artifacts\":[{\"path\":\"outputs/metrics.json\",\"kind\":\"metrics\",\"pull_default\":true}]}")'
+  python -c 'import os; from pathlib import Path; p=Path(os.environ["OUTPUT_DIR"]); (p/"metrics.json").write_text("{\"ok\":true}"); (p/"artifacts.request.json").write_text("{\"artifacts\":[{\"path\":\"outputs/metrics.json\",\"kind\":\"metrics\",\"pull_default\":true}]}")'
 scripts/gpu/gpu-status "$RUN_ID" --json --wait --timeout 120
 
 FAIL_ID=hajunseo_smoke_failure_$(date +%Y%m%d_%H%M%S)

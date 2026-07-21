@@ -74,7 +74,16 @@ _ACTION_KEYS: dict[str, frozenset[str]] = {
     "cleanup-incoming": frozenset({"action", "incoming"}),
     "publish": frozenset({"action", "staging"}),
     "start": frozenset(
-        {"action", "run_id", "team_user", "gpu_id", "source_id", "argv", "env"}
+        {
+            "action",
+            "run_id",
+            "team_user",
+            "gpu_id",
+            "source_id",
+            "remote_data",
+            "argv",
+            "env",
+        }
     ),
     "status": frozenset({"action", "run_id"}),
     "log": frozenset({"action", "run_id", "cursor", "max_bytes"}),
@@ -908,11 +917,55 @@ def _starting_state(request: RunRequest, session_name: str, backend: str) -> dic
     }
 
 
+def _approved_remote_data(value: object, context: ControlContext) -> Path:
+    if not isinstance(value, str):
+        raise ValueError("remote_data must be an absolute path string")
+    remote_data = _canonical_existing_directory(Path(value), "remote_data")
+    try:
+        remote_data.relative_to(context.remote_base)
+    except ValueError as exc:
+        raise ValueError("remote_data must be below remote_base") from exc
+    for name in ("train", "test"):
+        _canonical_existing_directory(remote_data / name, f"remote_data/{name}")
+    return remote_data
+
+
+def _attach_remote_data(
+    code_directory: PinnedDirectory, remote_data: Path
+) -> None:
+    open_directory = code_directory.ensure_dir("open")
+    try:
+        targets = {
+            name: _canonical_existing_directory(
+                remote_data / name, f"remote_data/{name}"
+            )
+            for name in ("train", "test")
+        }
+        for name in targets:
+            try:
+                os.stat(name, dir_fd=open_directory.fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            raise ValueError(f"run snapshot open/{name} already exists")
+        for name, target in targets.items():
+            os.symlink(str(target), name, dir_fd=open_directory.fd)
+            if os.readlink(name, dir_fd=open_directory.fd) != str(target):
+                raise RuntimeError(f"run snapshot open/{name} link changed")
+        os.fsync(open_directory.fd)
+    finally:
+        open_directory.close()
+
+
 def _start(payload: Mapping[str, object], context: ControlContext) -> dict[str, object]:
-    request_payload = {key: payload[key] for key in payload if key != "action"}
+    request_payload = {
+        key: payload[key]
+        for key in payload
+        if key not in {"action", "remote_data"}
+    }
     request = RunRequest.from_dict(request_payload)
     if request.team_user != context.team_user:
         raise ValueError("start team_user does not match control context")
+    remote_data = _approved_remote_data(payload["remote_data"], context)
     session_name = f"baram-{request.run_id}"
     release_path = context.layout.releases / request.source_id
     _canonical_existing_directory(release_path, "immutable release")
@@ -954,6 +1007,7 @@ def _start(payload: Mapping[str, object], context: ControlContext) -> dict[str, 
                     raise ValueError(
                         "immutable release changed while the run snapshot was copied"
                     )
+            _attach_remote_data(code_directory, remote_data)
             request_dict = {
                 "run_id": request.run_id,
                 "team_user": request.team_user,
@@ -981,6 +1035,7 @@ def _start(payload: Mapping[str, object], context: ControlContext) -> dict[str, 
                 {
                     "schema_version": 1,
                     **request_dict,
+                    "remote_data": str(remote_data),
                     "session_name": session_name,
                     "created_at": utc_now(),
                 },

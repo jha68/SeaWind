@@ -246,6 +246,8 @@ def _run_command(
     source_id = client.current_source_id()
     if source_id is None:
         raise RuntimeError("no published current source exists")
+    if config.remote_data is None:
+        raise ValueError("REMOTE_DATA has not been approved")
     payload = {
         "run_id": args.run_id or _generated_run_id(config.team_user),
         "team_user": config.team_user,
@@ -261,6 +263,7 @@ def _run_command(
             "team_user": request.team_user,
             "gpu_id": request.gpu_id,
             "source_id": request.source_id,
+            "remote_data": config.remote_data.as_posix(),
             "argv": list(request.argv),
             "env": dict(request.env),
         }

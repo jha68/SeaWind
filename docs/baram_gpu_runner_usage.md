@@ -132,6 +132,9 @@ scripts/gpu/gpu-list --json
 
 release는 source ID별 immutable 디렉터리로 게시된다. `.git`, virtualenv, 원본 대회
 데이터, private key, 환경 파일, 대형 모델 산출물은 전송 대상에서 제외된다.
+각 run snapshot에는 승인된 `REMOTE_DATA/train`과 `REMOTE_DATA/test`가 각각
+`open/train`, `open/test`로 연결된다. 원본 데이터는 release나 run으로 복사하지
+않으며 학습 코드는 이 경로를 읽기 전용으로 취급한다.
 
 학습 명령은 shell 문자열이 아니라 `--` 뒤의 argv 배열로 전달한다.
 

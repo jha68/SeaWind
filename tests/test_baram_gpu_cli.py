@@ -152,6 +152,7 @@ def test_run_cli_writes_json_argv_not_shell(tmp_path: Path) -> None:
     assert exit_code == 0
     assert client.start_payload["argv"] == ["python", "train.py", "--name", "a b"]
     assert client.start_payload["source_id"] == SOURCE_ID
+    assert client.start_payload["remote_data"] == "/home/work/baram2026/data"
 
 
 def test_run_cli_rejects_shell_text_and_reserved_env(tmp_path: Path) -> None:
