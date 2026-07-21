@@ -1,7 +1,6 @@
 __pycache__/
 *.py[cod]
 .ipynb_checkpoints/
-.colab/
 .worktrees/
 .superpowers/
 
@@ -17,3 +16,12 @@ open/*_models/
 
 # Locally unpacked runtime libraries are environment-specific build aids.
 .deps-libgomp*
+
+# BARAM GPU local state and secrets
+gpu_results/
+id_container
+*.pem
+*.key
+.env
+.env.*
+!/scripts/gpu/baram.env.example
