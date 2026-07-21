@@ -301,6 +301,5 @@
     "submission_path": null
   },
   "report_path": "reports/tabm_v1_smoke_report_ko.md",
-  "report_ko_path": "reports/tabm_v1_smoke_report_ko.md",
-  "report_markdown_ko": "## 판정\n\nTabM V1은 G1 rolling 3-fold에서 V3의 보조 모델로 검증했습니다. 동결한 `V3 70% + TabM 30%` blend의 fold delta는 F1 `+0.012050`, F2 `+0.001784`, F3 `-0.000321`입니다.\n\n3-fold robust score는 V3 `0.586244`에서 blend `0.591753`으로 `+0.005509` 개선됐고 pooled MAE는 `2236.34`에서 `2217.61 kWh`로 낮아졌습니다. 다만 F3 score가 소폭 음수이므로 현재 상태는 `PROMISING_ENSEMBLE_COMPONENT / HOLD_NO_PROMOTION`입니다.\n\nOOF key와 artifact hash는 세 fold 모두 일치했고 submission, test prediction, full-history refit은 생성하지 않았습니다. 상세 근거는 한국어 보고서와 fold metrics CSV에 고정했습니다."
+  "report_ko_path": "reports/tabm_v1_smoke_report_ko.md"
 }

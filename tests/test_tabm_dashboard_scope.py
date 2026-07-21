@@ -6,12 +6,13 @@ from pathlib import Path
 
 import pandas as pd
 
-from report_results import build_dashboard_html
+from report_results import build_dashboard_html, hydrate_dashboard_analysis_report
 
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_PATH = ROOT / "reports/analysis_runs/tabm_v1_integrity_review.json"
 METRICS_PATH = ROOT / "reports/tabm_v1_integrity_fold_metrics.csv"
+REPORT_PATH = ROOT / "reports/tabm_v1_smoke_report_ko.md"
 
 
 def load_run() -> dict[str, object]:
@@ -72,7 +73,7 @@ def test_tabm_dashboard_metrics_match_canonical_csv() -> None:
 
 
 def test_tabm_dashboard_renderer_and_embedded_payload() -> None:
-    run = load_run()
+    run = hydrate_dashboard_analysis_report(load_run(), REPORT_PATH.relative_to(ROOT))
     html = build_dashboard_html({"runs": [run]})
     match = re.search(
         r'<script id="dashboard-data" type="application/json">(.*?)</script>',
@@ -83,6 +84,10 @@ def test_tabm_dashboard_renderer_and_embedded_payload() -> None:
     assert match is not None
     payload = json.loads(match.group(1))
     assert payload["runs"][0]["run_id"] == "tabm_v1_integrity_review"
+    assert payload["runs"][0]["report_markdown_ko"] == REPORT_PATH.read_text(
+        encoding="utf-8"
+    )
     assert "function renderTabmV1Integrity(run)" in html
     assert "renderTabmV1Integrity(run);" in html
     assert "동결 30% Blend Fold Delta" in html
+    assert "Feature와 preprocessing 계약" in html

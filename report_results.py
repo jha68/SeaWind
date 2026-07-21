@@ -60,6 +60,8 @@ G3_VERSION_A_PUBLICATION_MANIFEST_NAME = (
 G3_VERSION_A_REPORT_NAME = "gbdt_g3_version_a_report_ko.md"
 V9_ANALYSIS_TYPE = "gbdt_v9_fusion_lifecycle"
 V91_ANALYSIS_TYPE = "gbdt_v91_composition_repair"
+TABM_V1_ANALYSIS_TYPE = "tabm_v1_integrity_review"
+TABM_V1_REPORT_PATH = REPORT_DIR / "tabm_v1_smoke_report_ko.md"
 V9_SUMMARY_ARTIFACTS = {
     "integrity_audit": "gbdt_v9_integrity_audit.json",
     "source_inventory": "gbdt_v9_source_inventory.csv",
@@ -6623,6 +6625,24 @@ def analysis_report_path(run: dict[str, Any]) -> Path | None:
     return REPORT_DIR / f"{run['run_id']}_report_ko.md"
 
 
+def hydrate_dashboard_analysis_report(
+    run: dict[str, Any], ko_path: Path | None
+) -> dict[str, Any]:
+    """Bind selected dashboard runs to their canonical physical Markdown."""
+    if run.get("analysis_type") != TABM_V1_ANALYSIS_TYPE:
+        return run
+    if ko_path != TABM_V1_REPORT_PATH:
+        raise ValueError("TabM V1 dashboard report path is not canonical")
+    report_text = TABM_V1_REPORT_PATH.read_text(encoding="utf-8")
+    if not report_text.startswith(
+        "# TabM V1 Spatial Full 무결성 보강 및 3-fold 결과"
+    ):
+        raise ValueError("TabM V1 dashboard report heading is invalid")
+    hydrated = dict(run)
+    hydrated["report_markdown_ko"] = report_text
+    return hydrated
+
+
 def build_dashboard() -> None:
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     ANALYSIS_RUN_DIR.mkdir(parents=True, exist_ok=True)
@@ -6682,6 +6702,7 @@ def build_dashboard() -> None:
             en_path.unlink()
         run = json_safe(run)
         path.write_text(json.dumps(run, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+        run = hydrate_dashboard_analysis_report(run, ko_path)
         analysis_runs.append(run)
 
     # V9 is always rebuilt from its bounded summary allowlist. A generic JSON
@@ -6715,7 +6736,10 @@ def build_dashboard() -> None:
         compact.pop("report_markdown", None)
         if compact.get("run_type") == "prediction":
             compact.pop("report_markdown_ko", None)
-        elif len(compact.get("report_markdown_ko", "")) > 4_000:
+        elif (
+            compact.get("analysis_type") != TABM_V1_ANALYSIS_TYPE
+            and len(compact.get("report_markdown_ko", "")) > 4_000
+        ):
             compact.pop("report_markdown_ko", None)
         dashboard_runs.append(compact)
 
