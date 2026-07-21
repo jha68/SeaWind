@@ -191,30 +191,11 @@ run ID를 함께 사용합니다. 선택한 C0/C1 control은 F2/F3의 `OPEN_CONT
 게시하지 않으며 terminal closeout 전에는 unidentified 또는 sealed F3 row를 렌더링하지
 않습니다.
 
-Colab alias는 각각 단일 bounded command입니다. Alias 뒤에 임의 인자를 붙일 수 없고,
-prior gate artifact가 없거나 실패하면 다음 alias가 자체 입력 검증에서 중단됩니다.
-모든 V9 alias는 이전 report를 payload에 넣고 이번 결과를 local canonical path로 되돌리는
-`--include-reports --merge-results`가 필수입니다. `run all` alias와 gate를 넘는 implicit
-chaining은 없습니다.
-
-```bash
-python scripts/colab_train.py --include-reports --merge-results -- v9-phase0
-python scripts/colab_train.py --include-reports --merge-results -- v9-controls
-# controls 학습 뒤 surface decision을 명시적으로 생성하고 PASS를 확인
-python evaluate_gbdt_v9.py --stage surface --report-dir reports/analysis_runs
-python scripts/colab_train.py --include-reports --merge-results -- v9-source
-python scripts/colab_train.py --include-reports --merge-results -- v9-interaction
-# F2/F3 forward-selection 명령은 승인된 implementation plan 순서로 별도 실행
-python scripts/colab_train.py --include-reports --merge-results -- v9-mos
-python scripts/colab_train.py --include-reports --merge-results -- v9-compose
-python scripts/colab_train.py --include-reports --merge-results -- v9-confirmation
-python scripts/colab_train.py --include-reports --merge-results -- v9-closeout
-```
-
-각 alias는 성공한 이전 단계의 summary를 자동 생성하거나 재사용하지 않습니다. 특히
-`v9-mos`, `v9-compose`, `v9-confirmation`, `v9-closeout`은 각각 frozen forward
-selection, standalone gate, portfolio, confirmation/provenance evidence가 준비됐다는
-전제에서만 실행합니다.
+원격 GPU 실행은 BARAM runner만 사용합니다. 각 실행은 immutable source snapshot과
+고유 run ID를 가지며, GPU lock을 획득한 뒤 실행합니다. 상태 확인과 결과 회수는 각각
+`scripts/gpu/gpu-status`, `scripts/gpu/gpu-pull`을 사용합니다. V9 단계 순서와 gate는
+승인된 implementation plan을 그대로 따르며 자동 chaining하지 않습니다. 상세 절차는
+`docs/baram_gpu_runner_usage.md`를 참고합니다.
 
 ## GBDT V9.1 Zero-Fit Composition Repair
 
@@ -272,7 +253,7 @@ python train_gbdt_backbone_v3.py --skip-integrity-audit
 python train_gbdt_weight_sweep_v3.py
 ```
 
-원격 backend 전환은 `scripts/run_training.py`, Colab 전송은 `scripts/colab_train.py`를 사용합니다.
+로컬 CPU 실행은 `scripts/run_training.py`, 원격 GPU 실행은 `scripts/gpu/gpu-run`을 사용합니다.
 
 Phase 4 READY 제출 결과를 registry에 기록한 뒤 아래 명령으로 Phase 5 gate와 대시보드를 갱신합니다.
 

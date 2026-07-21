@@ -161,8 +161,8 @@ python scripts/run_training.py --backend local-cpu -- \
   python train_gbdt_backbone_v3.py --skip-integrity-audit
 ```
 
-Colab 실행은 `docs/colab_cli_training.md`, backend 전환은 `docs/training_backend_switch.md`를 참고합니다.
-BARAM 대회 GPU 서버의 안전한 배포·실행·복구 절차는 `docs/baram_gpu_runner_usage.md`를 참고합니다.
+로컬 CPU 실행은 `docs/training_backend_switch.md`, BARAM 대회 GPU 서버의 안전한
+배포·실행·복구 절차는 `docs/baram_gpu_runner_usage.md`를 참고합니다.
 
 ## 산출물 정책
 

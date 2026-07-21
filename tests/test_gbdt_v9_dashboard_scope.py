@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -837,15 +836,6 @@ def _v9_run(reports: Path) -> dict:
 
 def _write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")
-
-
-def _load_colab_train():
-    script = ROOT / "scripts" / "colab_train.py"
-    spec = importlib.util.spec_from_file_location("seawind_v9_colab_train", script)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def test_missing_v9_artifacts_render_not_run_without_legacy_fallback(
@@ -2091,116 +2081,6 @@ def test_v9_dashboard_completes_only_for_exact_tracked_closeout_states(
     assert run["terminal_state"] == terminal_state
 
 
-def test_v9_colab_aliases_are_explicit_single_commands() -> None:
-    module = _load_colab_train()
-    expected = {
-        "v9-phase0": [
-            "python",
-            "audit_gbdt_v9_sources.py",
-            "--root",
-            ".",
-            "--write-config",
-            "configs/gbdt_v9_feature_manifest.json",
-            "--report-dir",
-            "reports/analysis_runs",
-        ],
-        "v9-controls": [
-            "python",
-            "train_gbdt_v9.py",
-            "--candidates",
-            "C0",
-            "C1",
-            "--folds",
-            "F1",
-            "--output-root",
-            "reports/artifacts",
-        ],
-        "v9-source": [
-            "python",
-            "train_gbdt_v9.py",
-            "--candidates",
-            "C2",
-            "C3",
-            "C4",
-            "--folds",
-            "F1",
-            "--surface-control-from",
-            "reports/analysis_runs/gbdt_v9_surface_decision.json",
-            "--output-root",
-            "reports/artifacts",
-        ],
-        "v9-interaction": [
-            "python",
-            "train_gbdt_v9.py",
-            "--candidates",
-            "C5",
-            "--folds",
-            "F1",
-            "--surface-control-from",
-            "reports/analysis_runs/gbdt_v9_surface_decision.json",
-            "--output-root",
-            "reports/artifacts",
-        ],
-        "v9-mos": [
-            "python",
-            "mos_gbdt_v9.py",
-            "--forward-selection",
-            "reports/analysis_runs/gbdt_v9_forward_selection.json",
-            "--surface-control-from",
-            "reports/analysis_runs/gbdt_v9_surface_decision.json",
-            "--fold",
-            "F3",
-            "--output-root",
-            "reports/artifacts/gbdt_v9_c6_mos",
-        ],
-        "v9-compose": [
-            "python",
-            "compose_gbdt_v9.py",
-            "--selection",
-            "reports/analysis_runs/gbdt_v9_forward_selection.json",
-            "--report-dir",
-            "reports/analysis_runs",
-        ],
-        "v9-confirmation": [
-            "python",
-            "confirm_gbdt_v9.py",
-            "--seed",
-            "20260719",
-            "--report-dir",
-            "reports/analysis_runs",
-        ],
-        "v9-closeout": [
-            "python",
-            "closeout_gbdt_v9.py",
-            "--report-dir",
-            "reports/analysis_runs",
-        ],
-    }
-    assert set(module.V9_PHASE_COMMANDS) == set(expected)
-    assert "v9-run-all" not in module.V9_PHASE_COMMANDS
-    for alias, command in expected.items():
-        assert module.expand_command_alias([alias]) == command
-        assert "&&" not in command and ";" not in command
-        with pytest.raises(ValueError, match="trailing arguments"):
-            module.expand_command_alias([alias, "--unsafe-chain"])
-
-
-def test_v9_colab_aliases_require_report_round_trip_prerequisites() -> None:
-    module = _load_colab_train()
-    for alias in module.V9_PHASE_COMMANDS:
-        with pytest.raises(ValueError, match="--include-reports"):
-            module.validate_v9_phase_transfer(
-                alias, include_reports=False, merge_results=True
-            )
-        with pytest.raises(ValueError, match="--merge-results"):
-            module.validate_v9_phase_transfer(
-                alias, include_reports=True, merge_results=False
-            )
-        module.validate_v9_phase_transfer(
-            alias, include_reports=True, merge_results=True
-        )
-
-
 def test_v9_readme_and_dashboard_docs_link_frozen_sources() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     usage = (ROOT / "docs/dashboard_usage.md").read_text(encoding="utf-8")
@@ -2218,16 +2098,9 @@ def test_v9_readme_and_dashboard_docs_link_frozen_sources() -> None:
         "gbdt_v9_standalone_metrics.csv",
         "gbdt_v9_portfolio_metrics.csv",
         "gbdt_v9_ficr_migration.csv",
-        "v9-phase0",
-        "v9-controls",
-        "v9-source",
-        "v9-interaction",
-        "v9-mos",
-        "v9-compose",
-        "v9-confirmation",
-        "v9-closeout",
-        "--include-reports",
-        "--merge-results",
+        "docs/baram_gpu_runner_usage.md",
+        "scripts/gpu/gpu-status",
+        "scripts/gpu/gpu-pull",
     ):
         assert token in usage
 
