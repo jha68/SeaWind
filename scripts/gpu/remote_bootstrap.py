@@ -579,7 +579,8 @@ def _rename_noreplace_at(directory_fd: int, source: str, destination: str) -> No
     library = ctypes.CDLL(None, use_errno=True)
     renameat2 = getattr(library, "renameat2", None)
     if renameat2 is None:
-        raise OSError(errno.ENOSYS, "renameat2 is unavailable")
+        _rename_noreplace_fallback_at(directory_fd, source, destination)
+        return
     result = renameat2(
         directory_fd,
         os.fsencode(source),
@@ -593,7 +594,37 @@ def _rename_noreplace_at(directory_fd: int, source: str, destination: str) -> No
             raise FileNotFoundError(source)
         if error_number == errno.EEXIST:
             raise FileExistsError(destination)
+        if error_number in {
+            errno.EINVAL,
+            errno.ENOSYS,
+            getattr(errno, "EOPNOTSUPP", errno.EINVAL),
+        }:
+            _rename_noreplace_fallback_at(directory_fd, source, destination)
+            return
         raise OSError(error_number, os.strerror(error_number))
+
+
+def _rename_noreplace_fallback_at(
+    directory_fd: int, source: str, destination: str
+) -> None:
+    """Publish a non-empty directory on filesystems lacking renameat2 flags."""
+    try:
+        os.stat(destination, dir_fd=directory_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        raise FileExistsError(destination)
+    try:
+        os.rename(
+            source,
+            destination,
+            src_dir_fd=directory_fd,
+            dst_dir_fd=directory_fd,
+        )
+    except OSError as exc:
+        if exc.errno in {errno.EEXIST, errno.ENOTEMPTY}:
+            raise FileExistsError(destination) from exc
+        raise
 
 
 def _install_tools(payload: dict[str, object]) -> dict[str, object]:

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import base64
 from contextlib import contextmanager
+import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -459,6 +461,60 @@ def test_bootstrap_install_tools_is_content_addressed_and_idempotent(
     )
     assert second.returncode == 0, second.stderr
     assert json.loads(second.stdout)["status"] == "ALREADY_PRESENT"
+
+
+def test_bootstrap_tool_publish_falls_back_when_nfs_rejects_renameat2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "staging"
+    source.mkdir()
+    (source / "manifest").write_text("verified", encoding="utf-8")
+
+    class UnsupportedRenameat2:
+        @staticmethod
+        def renameat2(*_args: object) -> int:
+            ctypes.set_errno(errno.EINVAL)
+            return -1
+
+    monkeypatch.setattr(
+        remote_bootstrap.ctypes,
+        "CDLL",
+        lambda *_args, **_kwargs: UnsupportedRenameat2(),
+    )
+    directory_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        remote_bootstrap._rename_noreplace_at(
+            directory_fd, source.name, "published"
+        )
+    finally:
+        os.close(directory_fd)
+
+    assert not source.exists()
+    assert (tmp_path / "published/manifest").read_text(encoding="utf-8") == "verified"
+
+
+def test_bootstrap_tool_publish_fallback_never_replaces_existing_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "staging"
+    source.mkdir()
+    (source / "manifest").write_text("new", encoding="utf-8")
+    target = tmp_path / "published"
+    target.mkdir()
+    (target / "manifest").write_text("existing", encoding="utf-8")
+
+    monkeypatch.setattr(remote_bootstrap.ctypes, "CDLL", lambda *_a, **_k: object())
+    directory_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(FileExistsError):
+            remote_bootstrap._rename_noreplace_at(
+                directory_fd, source.name, target.name
+            )
+    finally:
+        os.close(directory_fd)
+
+    assert source.is_dir()
+    assert (target / "manifest").read_text(encoding="utf-8") == "existing"
 
 
 @pytest.mark.parametrize("kind", ["extra", "symlink"])
