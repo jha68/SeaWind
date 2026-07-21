@@ -608,11 +608,11 @@ def test_layout_is_exact_and_deployment_lock_is_personal(tmp_path: Path) -> None
     assert context.layout.locks == context.layout.user_root / "locks"
     assert context.remote_base / ".gpu-locks" != context.layout.locks
     with remote_control.deployment_lock(context.layout):
-        assert (context.layout.locks / "deployment.lock").is_dir()
+        assert (context.layout.locks / "deployment.flock").is_file()
         with pytest.raises(BlockingIOError):
             with remote_control.deployment_lock(context.layout):
                 pass
-    assert not (context.layout.locks / "deployment.lock").exists()
+    assert (context.layout.locks / "deployment.flock").read_bytes() == b""
 
 
 def test_publish_requires_frozen_metadata_names(tmp_path: Path) -> None:

@@ -40,6 +40,7 @@ from scripts.gpu.remote_state import (
     MAX_DEFAULT_ARTIFACT_BYTES,
     RUN_STATES,
     TERMINAL_STATES,
+    FlockLock,
     LockOwner,
     PinnedDirectory,
     RunRequest,
@@ -254,28 +255,10 @@ def deployment_lock(layout: RemoteLayout) -> Iterator[None]:
     _resolve_beneath(layout.locks, layout.user_root, "deployment locks")
     _canonical_existing_directory(layout.locks, "deployment locks")
     with PinnedDirectory.open_absolute(layout.locks) as parent:
-        try:
-            os.mkdir("deployment.lock", 0o700, dir_fd=parent.fd)
-        except FileExistsError as exc:
-            raise BlockingIOError(
-                errno.EWOULDBLOCK,
-                "deployment lock is already held",
-                str(layout.locks / "deployment.lock"),
-            ) from exc
-        lock = parent.open_dir("deployment.lock")
-        try:
+        with FlockLock(
+            layout.locks / "deployment.flock", directory=parent
+        ):
             yield None
-        finally:
-            try:
-                _remove_owned_directory_entry(
-                    parent,
-                    "deployment.lock",
-                    lock,
-                    expected_files=frozenset(),
-                    expected_json=None,
-                )
-            finally:
-                lock.close()
 
 
 def validate_staging_release(path: Path) -> SourceIdentity:
