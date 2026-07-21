@@ -23,6 +23,18 @@ def test_all_wrappers_are_executable_and_syntax_valid() -> None:
         subprocess.run(["bash", "-n", str(path)], check=True)
 
 
+def test_wrapper_resolves_the_persistent_repository_python() -> None:
+    completed = subprocess.run(
+        [str(ROOT / "scripts/gpu/gpu-check"), "--help"],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "usage:" in completed.stdout
+
+
 def test_docs_never_disable_host_key_checking() -> None:
     text = (ROOT / "docs/baram_gpu_runner_usage.md").read_text()
     assert "StrictHostKeyChecking no" not in text
