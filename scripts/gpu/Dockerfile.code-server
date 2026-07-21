@@ -1,4 +1,4 @@
-FROM lscr.io/linuxserver/code-server:4.127.0-ls350
+FROM lscr.io/linuxserver/code-server:4.129.0-ls352
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends openssh-client rsync \

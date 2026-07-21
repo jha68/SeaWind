@@ -9,7 +9,7 @@ ROOT = Path(__file__).parents[1]
 
 def test_code_server_image_is_pinned_and_installs_rsync() -> None:
     text = (ROOT / "scripts/gpu/Dockerfile.code-server").read_text()
-    assert "FROM lscr.io/linuxserver/code-server:4.127.0-ls350" in text
+    assert "FROM lscr.io/linuxserver/code-server:4.129.0-ls352" in text
     assert "openssh-client" in text
     assert "rsync" in text
     assert ":latest" not in text

@@ -20,8 +20,8 @@ Coolify 재배포는 현재 code-server 세션을 종료한다. Codex가 Task 7�
 
 ## 2. Coolify custom image
 
-이미지 정의는 `scripts/gpu/Dockerfile.code-server`다. 기준 이미지는
-`lscr.io/linuxserver/code-server:4.127.0-ls350`으로 고정하고 추가 패키지는
+이미지 정의는 `scripts/gpu/Dockerfile.code-server`다. 기준 이미지는 현재 운영 중인
+빌드와 같은 `lscr.io/linuxserver/code-server:4.129.0-ls352`로 고정하고 추가 패키지는
 `openssh-client`와 `rsync`뿐이다.
 
 Coolify에서 Dockerfile 경로를 `scripts/gpu/Dockerfile.code-server`로 지정한다.

@@ -6,7 +6,7 @@
 
 **Architecture:** 로컬 Python CLI가 설정·source manifest·transport를 담당하고, 검증된 Python control/runner 모듈을 개인 원격 workspace에 설치한다. Source는 content-addressed immutable release로 게시하고 run은 고정 `SOURCE_ID`를 참조한다. 실제 학습 runner가 NAS에서 검증된 lock을 학습 종료까지 보유하며 모든 상태와 artifact metadata를 atomic JSON으로 기록한다.
 
-**Tech Stack:** Python 3.10+ standard library, Bash, OpenSSH 9.6, rsync 또는 Python tarfile+SCP fallback, tmux/nohup, flock/atomic mkdir, pytest, LinuxServer code-server `4.127.0-ls350`.
+**Tech Stack:** Python 3.10+ standard library, Bash, OpenSSH 9.6, rsync 또는 Python tarfile+SCP fallback, tmux/nohup, flock/atomic mkdir, pytest, LinuxServer code-server `4.129.0-ls352`.
 
 ## Global Constraints
 
@@ -1040,7 +1040,7 @@ git commit -m "feat: add BARAM GPU control CLI"
 ```python
 def test_code_server_image_is_pinned_and_installs_rsync() -> None:
     text = (ROOT / "scripts/gpu/Dockerfile.code-server").read_text()
-    assert "FROM lscr.io/linuxserver/code-server:4.127.0-ls350" in text
+    assert "FROM lscr.io/linuxserver/code-server:4.129.0-ls352" in text
     assert "rsync" in text
     assert ":latest" not in text
 
@@ -1068,7 +1068,7 @@ Expected: Dockerfile and usage guide missing.
 - [ ] **Step 3: Add pinned image recipe**
 
 ```dockerfile
-FROM lscr.io/linuxserver/code-server:4.127.0-ls350
+FROM lscr.io/linuxserver/code-server:4.129.0-ls352
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends openssh-client rsync \
