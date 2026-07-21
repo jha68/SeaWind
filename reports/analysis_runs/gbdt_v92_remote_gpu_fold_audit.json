@@ -1,0 +1,37 @@
+{
+  "config_sha256": "52a89f0a5b07745a5ef0a438561749880435874f5c9364d8dabcceaf9204c9e7",
+  "device": "cuda:0",
+  "execution_ledger_state": "6_COMPLETED_0_RESERVED",
+  "feature_schema_sha256": "308274dc855fcbc76349bc73df89aa5873448e74a26a73e6eab939d8eb6a88b2",
+  "fold_id": "F3",
+  "gpu": "NVIDIA A100-SXM4-80GB",
+  "manifest_signature": "2fc3879ba08ce36f6c03c61afb6d8a1be0d8a74928a9153932014ac88093c635",
+  "model_sha256": "eb36d2d63f4ad268f07e9a8a410d9837aa26a66da16850b1f7fdd021e21f7cb7",
+  "observed_gpu_utilization_percent": 91,
+  "prediction_sha256": "e5b11771ed70541c3c6a0c2b53d75588deaf61300bc4606e3bfddb60b7b6b097",
+  "remote_host": "main1",
+  "remote_workdir": "/home/work/baram2026/seawind_v92_g1_replay",
+  "run_id": "v92_xgb_g1_native_replay",
+  "seed": 42,
+  "signed_incumbent_software_versions": {
+    "catboost": "1.2.10",
+    "lightgbm": "4.6.0",
+    "numpy": "2.0.2",
+    "pandas": "2.2.2",
+    "python": "3.12.13",
+    "scikit_learn": "1.6.1",
+    "xgboost": "3.3.0"
+  },
+  "software_versions": {
+    "catboost": "1.2",
+    "numpy": "1.26.4",
+    "pandas": "2.2.2",
+    "python": "3.10.12",
+    "scikit_learn": "1.5.1",
+    "xgboost": "2.1.1"
+  },
+  "ssh_alias": "baram-gpu",
+  "status": "PASS",
+  "submission_authorized": false,
+  "version": "gbdt_v92_remote_gpu_fold_audit_v1"
+}

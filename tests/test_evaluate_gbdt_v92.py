@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from evaluate_gbdt_v92 import classify_replay
+from evaluate_gbdt_v92 import _normalize_prediction, classify_replay
 from gbdt_v92 import load_v92_contract
 
 
@@ -58,3 +58,18 @@ def test_training_identity_is_mandatory() -> None:
         pd.DataFrame([_row(same_training_row_fingerprint=False)]), CONTRACT
     ) == "REPLAY_FAILED"
 
+
+def test_prediction_keys_normalize_cross_environment_datetime_precision() -> None:
+    frame = pd.DataFrame(
+        {
+            "target": ["kpx_group_1"],
+            "fold_id": ["G12-F3"],
+            "forecast_kst_dtm": pd.Series(
+                [pd.Timestamp("2024-01-01 00:00:00")], dtype="datetime64[ms]"
+            ),
+            "actual": [1.0],
+            "prediction": [1.0],
+        }
+    )
+    result = _normalize_prediction(frame, source="remote")
+    assert str(result["forecast_kst_dtm"].dtype) == "datetime64[ns]"

@@ -36,6 +36,12 @@ class SharedV92Inputs:
     external_lineage: Mapping[str, tuple[str, ...]]
 
 
+@lru_cache(maxsize=2)
+def materialize_native_v92_inputs(data_root_value: str) -> FeatureBundle:
+    data_root = Path(data_root_value).resolve()
+    return build_feature_bundle(data_root / "open")
+
+
 def _copy_base(base: BaseFeatureFrames) -> BaseFeatureFrames:
     return BaseFeatureFrames(
         train_df=base.train_df.copy(deep=True),
@@ -56,7 +62,7 @@ def materialize_shared_v92_inputs(data_root_value: str) -> SharedV92Inputs:
         target: materialize_v9_candidate_target_schema(gate.final_schema, "C0", target)
         for target in ("kpx_group_1", "kpx_group_2", "kpx_group_3")
     }
-    raw_native = build_feature_bundle(data_root / "open")
+    raw_native = materialize_native_v92_inputs(str(data_root))
     v9_native = trainer._prepare_native_v9_bundle(raw_native, native_schema)
     c5_candidate = gate.catalog.by_id("C5")
     v9_c5 = build_v9_bundle(
@@ -106,15 +112,15 @@ def _read_feature_schema(data_root: Path, spec: FamilySpec) -> tuple[str, ...]:
     return columns
 
 
-def _native_family_frames(shared: SharedV92Inputs, data_root: Path, spec: FamilySpec) -> tuple[pd.DataFrame, pd.DataFrame, tuple[str, ...]]:
+def _native_family_frames(native: FeatureBundle, data_root: Path, spec: FamilySpec) -> tuple[pd.DataFrame, pd.DataFrame, tuple[str, ...]]:
     expected = _read_feature_schema(data_root, spec)
-    selected_train = select_feature_frame(shared.native.x_train[TARGET], spec.feature_family)
+    selected_train = select_feature_frame(native.x_train[TARGET], spec.feature_family)
     missing_train = set(expected) - set(selected_train.columns)
-    missing_test = set(expected) - set(shared.native.x_test[TARGET].columns)
+    missing_test = set(expected) - set(native.x_test[TARGET].columns)
     if missing_train or missing_test:
         raise ValueError("V9.2 family-native bundle lacks incumbent columns")
     train = coerce_numeric_frame(selected_train.loc[:, list(expected)]).copy(deep=True)
-    test = coerce_numeric_frame(shared.native.x_test[TARGET].loc[:, list(expected)]).copy(deep=True)
+    test = coerce_numeric_frame(native.x_test[TARGET].loc[:, list(expected)]).copy(deep=True)
     if tuple(train.columns) != expected or tuple(test.columns) != expected:
         raise ValueError("V9.2 family-native feature order mismatch")
     return train, test, expected
@@ -164,12 +170,18 @@ def build_v92_bundle(
         raise ValueError("V9.2 package must be Native, C5, or C6")
     if fold_id not in {"F1", "F2", "F3"}:
         raise ValueError("V9.2 fold must be F1, F2, or F3")
-    shared = shared or materialize_shared_v92_inputs(str(data))
-    train, test, native_columns = _native_family_frames(shared, data, families[family])
+    if shared is None and package == "Native":
+        native = materialize_native_v92_inputs(str(data))
+    else:
+        shared = shared or materialize_shared_v92_inputs(str(data))
+        native = shared.native
+    train, test, native_columns = _native_family_frames(native, data, families[family])
     lineage: dict[str, tuple[str, ...]] = {column: ("NATIVE",) for column in native_columns}
     membership: dict[str, str] = {column: "native" for column in native_columns}
 
     if package in {"C5", "C6"}:
+        if shared is None:
+            raise AssertionError("V9.2 external package requires shared external inputs")
         external_train = shared.v9_c5.x_train[TARGET].loc[:, list(shared.external_columns)].copy(deep=True)
         external_test = shared.v9_c5.x_test[TARGET].loc[:, list(shared.external_columns)].copy(deep=True)
         collisions = set(train.columns).intersection(external_train.columns)
@@ -187,6 +199,8 @@ def build_v92_bundle(
     if package == "C6":
         store_root = mos_store_root or checkout / "reports/artifacts/gbdt_v92_mos_feature_store"
         mos = load_v92_mos_frame(store_root, fold_id)
+        if shared is None:
+            raise AssertionError("V9.2 MOS package requires shared inputs")
         keys = shared.native.base.train_df.loc[:, [FORECAST_TIME_COLUMN]].copy()
         keys[FORECAST_TIME_COLUMN] = pd.to_datetime(keys[FORECAST_TIME_COLUMN], errors="raise")
         if not keys[FORECAST_TIME_COLUMN].reset_index(drop=True).equals(
@@ -208,7 +222,7 @@ def build_v92_bundle(
     if added != expected_added or list(train.columns) != list(test.columns):
         raise ValueError("V9.2 package column-count/order mismatch")
     return FeatureBundle(
-        base=_copy_base(shared.native.base),
+        base=_copy_base(native.base),
         x_train={TARGET: train},
         x_test={TARGET: test},
         feature_columns={TARGET: list(train.columns)},
@@ -242,5 +256,5 @@ def family_bundle_fingerprint(bundle: FeatureBundle) -> str:
 
 __all__ = [
     "SharedV92Inputs", "build_v92_bundle", "family_bundle_fingerprint",
-    "load_v92_mos_frame", "materialize_shared_v92_inputs",
+    "load_v92_mos_frame", "materialize_native_v92_inputs", "materialize_shared_v92_inputs",
 ]

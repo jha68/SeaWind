@@ -82,7 +82,9 @@ def _normalize_prediction(frame: pd.DataFrame, *, source: str) -> pd.DataFrame:
     result = frame.loc[:, [column for column in [
         "target", "fold_id", "forecast_kst_dtm", "actual", "prediction", "prediction_raw"
     ] if column in frame.columns]].copy()
-    result["forecast_kst_dtm"] = pd.to_datetime(result["forecast_kst_dtm"], errors="raise")
+    result["forecast_kst_dtm"] = pd.to_datetime(
+        result["forecast_kst_dtm"], errors="raise"
+    ).astype("datetime64[ns]")
     result = result.loc[result["target"].eq(TARGET)].sort_values(
         ["target", "fold_id", "forecast_kst_dtm"]
     ).reset_index(drop=True)
@@ -102,6 +104,8 @@ def _parity_row(
     canonical_fold = "ALL" if fold_id == "ALL" else FOLD_ALIAS[fold_id]
     left = replay.copy() if fold_id == "ALL" else replay.loc[replay["fold_id"].eq(canonical_fold)].copy()
     right = incumbent.copy() if fold_id == "ALL" else incumbent.loc[incumbent["fold_id"].eq(canonical_fold)].copy()
+    left.reset_index(drop=True, inplace=True)
+    right.reset_index(drop=True, inplace=True)
     same_keys = left[keys].equals(right[keys])
     if not same_keys:
         raise ValueError("replay/incumbent OOF keys differ")

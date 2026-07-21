@@ -1,0 +1,50 @@
+{
+  "artifacts": {
+    "execution_ledger": "reports/artifacts/gbdt_v92_execution_ledger.json",
+    "remote_gpu_audit": "reports/analysis_runs/gbdt_v92_remote_gpu_fold_audit.json",
+    "replay_parity_csv": "reports/analysis_runs/gbdt_v92_replay_parity.csv"
+  },
+  "budget": {
+    "executed_run_ids": 2,
+    "generation_fit_budget": 17,
+    "generation_fits_completed": 6,
+    "mos_fits_new": 0,
+    "reserved_fits": 0
+  },
+  "config_sha256": "40b707a45d221b35b4c1260a7fd689e536058ded6f707855eb40686c5ff149f0",
+  "families": {
+    "catboost": {
+      "aggregate_max_absolute_delta_capacity_fraction": 0.2311915243,
+      "aggregate_mean_absolute_delta_capacity_fraction": 0.0283227346,
+      "aggregate_official_score_abs_delta": 0.0196590542,
+      "aggregate_p99_absolute_delta_capacity_fraction": 0.110430261,
+      "aggregate_prediction_correlation": 0.99313426,
+      "aggregate_volume_shift_abs": 0.0644628868,
+      "replay_execution_device": "CPU",
+      "replay_state": "REPLAY_FAILED",
+      "signed_incumbent_task_type": "GPU"
+    },
+    "xgboost": {
+      "aggregate_max_absolute_delta_capacity_fraction": 0.1557456255,
+      "aggregate_mean_absolute_delta_capacity_fraction": 0.0162303908,
+      "aggregate_official_score_abs_delta": 0.0011198369,
+      "aggregate_p99_absolute_delta_capacity_fraction": 0.0678399229,
+      "aggregate_prediction_correlation": 0.9966249217,
+      "aggregate_volume_shift_abs": 0.0033824502,
+      "fold_execution_devices": {
+        "F1": "CPU",
+        "F2": "CPU",
+        "F3": "cuda:0 NVIDIA A100-SXM4-80GB"
+      },
+      "replay_state": "REPLAY_FAILED"
+    }
+  },
+  "phase": "Phase 1",
+  "phase1_complete": true,
+  "phase2_authorized": false,
+  "predictive_state": "NOT_EVALUATED",
+  "root_cause": "Replay executions did not reproduce the signed incumbent accelerator/software environment; Cat signed incumbent is GPU while replay folds were CPU, and XGB F3 remote library versions differed from the signed environment.",
+  "state": "CLOSED_REPLAY_FAILED",
+  "submission_authorized": false,
+  "version": "gbdt_v92_phase1_summary_v1"
+}

@@ -36,8 +36,7 @@ from metrics_gbdt_v5 import summarize_official_metrics
 from train_gbdt_candidates_v2 import best_iteration, clip_kwh
 from validation_gbdt_v3 import canonical_sha256 as v3_canonical_sha256
 from validation_gbdt_v3 import fold_masks, rolling_fold_definitions
-from weights_gbdt_v3 import WeightPolicy
-from train_gbdt_weight_sweep_v3 import fit_fold_weights
+from weights_gbdt_v3 import WeightPolicy, fit_weight_policy
 
 
 TARGET = "kpx_group_1"
@@ -157,6 +156,19 @@ def _software_versions() -> dict[str, str]:
     }
 
 
+def _fit_fold_weights(
+    train_actual: pd.Series,
+    valid_actual: pd.Series,
+    policy: WeightPolicy,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    fitted = fit_weight_policy(train_actual, TARGET, policy)
+    return (
+        fitted.transform(train_actual, TARGET),
+        fitted.transform(valid_actual, TARGET),
+        fitted.normalization_mean,
+    )
+
+
 def _artifact_dir(root: Path, run_id: str, fold_id: str) -> Path:
     return root / ARTIFACT_ROOT / run_id / fold_id
 
@@ -255,10 +267,9 @@ def train_v92_fold(
 
     y_fit_kwh = labels.loc[train_mask, TARGET]
     y_valid_kwh = labels.loc[valid_mask, TARGET]
-    fit_weights, valid_weights, normalization_mean = fit_fold_weights(
+    fit_weights, valid_weights, normalization_mean = _fit_fold_weights(
         y_fit_kwh,
         y_valid_kwh,
-        TARGET,
         WeightPolicy(kind=family_spec.weight_kind, alpha=family_spec.alpha),
     )
     model = make_v92_model(family_spec, seed)
@@ -405,7 +416,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     if bool(args.run_ids) == bool(args.authorized_selection):
         parser.error("provide exactly one of --run-ids or --authorized-selection")
     run_ids = list(args.run_ids or _expand_authorized_selection(root, args.authorized_selection, args.folds, args.seed))
-    shared = materialize_shared_v92_inputs(str(args.data_root.resolve()))
     rows = []
     for run_id in run_ids:
         for fold_id in args.folds:
@@ -415,7 +425,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 fold_id,
                 args.seed,
                 data_root=args.data_root,
-                shared=shared,
+                shared=None,
             )
             rows.append({**asdict(artifact), "prediction_path": str(artifact.prediction_path), "model_path": str(artifact.model_path)})
             print(json.dumps(rows[-1], ensure_ascii=False, sort_keys=True), flush=True)
