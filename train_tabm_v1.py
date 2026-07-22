@@ -46,9 +46,7 @@ CONFIG_KEYS = frozenset(
 )
 WEIGHT_KEYS = frozenset({"kind", "alpha"})
 PREPROCESSING_KEYS = frozenset({"kind", "append_missing_indicators"})
-MODEL_KEYS = frozenset(
-    {"arch_type", "k", "n_blocks", "d_block", "dropout"}
-)
+MODEL_KEYS = frozenset({"arch_type", "k", "n_blocks", "d_block", "dropout"})
 TRAINING_KEYS = frozenset(
     {
         "seed",
@@ -166,9 +164,7 @@ class SmokeConfig:
             feature_family=payload["feature_family"],
             alpha=_finite_float(weight["alpha"], "alpha"),
             preprocessing_kind=preprocessing["kind"],
-            append_missing_indicators=preprocessing[
-                "append_missing_indicators"
-            ],
+            append_missing_indicators=preprocessing["append_missing_indicators"],
             arch_type=model["arch_type"],
             k=_positive_int(model["k"], "k"),
             n_blocks=_positive_int(model["n_blocks"], "n_blocks"),
@@ -182,9 +178,7 @@ class SmokeConfig:
             learning_rate=_finite_float(
                 training["learning_rate"], "learning_rate", minimum=1e-12
             ),
-            weight_decay=_finite_float(
-                training["weight_decay"], "weight_decay"
-            ),
+            weight_decay=_finite_float(training["weight_decay"], "weight_decay"),
             max_epochs=_positive_int(training["max_epochs"], "max_epochs"),
             min_epochs=_positive_int(training["min_epochs"], "min_epochs"),
             patience=_positive_int(training["patience"], "patience"),
@@ -223,12 +217,16 @@ class NumericPreprocessor:
         frame: pd.DataFrame,
         *,
         append_missing_indicators: bool,
+        missing_indicator_features: tuple[str, ...] | None = None,
     ) -> "NumericPreprocessor":
+        if append_missing_indicators and missing_indicator_features is not None:
+            raise ValueError(
+                "append_missing_indicators and missing_indicator_features "
+                "cannot both be set"
+            )
         values = _numeric_values(frame)
         missing = ~np.isfinite(values)
-        all_nan_feature_indices = np.flatnonzero(missing.all(axis=0)).astype(
-            np.int64
-        )
+        all_nan_feature_indices = np.flatnonzero(missing.all(axis=0)).astype(np.int64)
         finite_counts = (~missing).sum(axis=0)
         medians = np.zeros(values.shape[1], dtype=np.float64)
         for index in np.flatnonzero(finite_counts):
@@ -238,11 +236,25 @@ class NumericPreprocessor:
         means = imputed.mean(axis=0, dtype=np.float64)
         scales = imputed.std(axis=0, dtype=np.float64)
         scales = np.where(np.isfinite(scales) & (scales > 1e-12), scales, 1.0)
-        indicator_indices = (
-            np.arange(values.shape[1], dtype=np.int64)
-            if append_missing_indicators
-            else np.asarray([], dtype=np.int64)
-        )
+        if append_missing_indicators:
+            indicator_indices = np.arange(values.shape[1], dtype=np.int64)
+        elif missing_indicator_features is not None:
+            if len(set(missing_indicator_features)) != len(missing_indicator_features):
+                raise ValueError("missing indicator allowlist contains duplicates")
+            column_indices = {
+                str(column): index for index, column in enumerate(frame.columns)
+            }
+            unknown = sorted(set(missing_indicator_features) - set(column_indices))
+            if unknown:
+                raise ValueError(
+                    f"missing indicator allowlist contains unknown features: {unknown}"
+                )
+            indicator_indices = np.asarray(
+                [column_indices[name] for name in missing_indicator_features],
+                dtype=np.int64,
+            )
+        else:
+            indicator_indices = np.asarray([], dtype=np.int64)
         return cls(
             columns=tuple(str(column) for column in frame.columns),
             medians=medians.astype(np.float64),
@@ -284,12 +296,10 @@ class NumericPreprocessor:
         }
         if include_feature_lists:
             payload["missing_indicator_features"] = [
-                self.columns[index]
-                for index in self.missing_indicator_indices.tolist()
+                self.columns[index] for index in self.missing_indicator_indices.tolist()
             ]
             payload["all_nan_features"] = [
-                self.columns[index]
-                for index in self.all_nan_feature_indices.tolist()
+                self.columns[index] for index in self.all_nan_feature_indices.tolist()
             ]
         return payload
 
@@ -297,12 +307,10 @@ class NumericPreprocessor:
         return {
             "columns": list(self.columns),
             "missing_indicator_features": [
-                self.columns[index]
-                for index in self.missing_indicator_indices.tolist()
+                self.columns[index] for index in self.missing_indicator_indices.tolist()
             ],
             "all_nan_features": [
-                self.columns[index]
-                for index in self.all_nan_feature_indices.tolist()
+                self.columns[index] for index in self.all_nan_feature_indices.tolist()
             ],
             "output_feature_count": self.output_dim,
         }
@@ -537,9 +545,7 @@ def _prediction_diagnostics(
     for price in (4, 3, 0):
         mask = unit_price == float(price)
         result[f"valid_price_{price}_rows"] = int(mask.sum())
-        result[f"valid_price_{price}_actual_mass_kwh"] = float(
-            actual_eval[mask].sum()
-        )
+        result[f"valid_price_{price}_actual_mass_kwh"] = float(actual_eval[mask].sum())
     return result
 
 
@@ -568,8 +574,7 @@ def _seed_everything(seed: int, torch: Any) -> None:
 
 def _torch_state_to_cpu(model: Any) -> dict[str, Any]:
     return {
-        key: value.detach().cpu().clone()
-        for key, value in model.state_dict().items()
+        key: value.detach().cpu().clone() for key, value in model.state_dict().items()
     }
 
 
@@ -617,9 +622,7 @@ def _train_model(
     device = torch.device("cuda")
     x_fit_tensor = torch.as_tensor(x_fit, dtype=torch.float32, device=device)
     y_fit_tensor = torch.as_tensor(y_fit, dtype=torch.float32, device=device)
-    weight_tensor = torch.as_tensor(
-        weight_fit, dtype=torch.float32, device=device
-    )
+    weight_tensor = torch.as_tensor(weight_fit, dtype=torch.float32, device=device)
     x_valid_tensor = (
         torch.as_tensor(x_valid, dtype=torch.float32, device=device)
         if x_valid is not None
@@ -640,9 +643,7 @@ def _train_model(
         lr=config.learning_rate,
         weight_decay=config.weight_decay,
     )
-    amp_enabled = bool(
-        config.amp_bfloat16 and torch.cuda.is_bf16_supported()
-    )
+    amp_enabled = bool(config.amp_bfloat16 and torch.cuda.is_bf16_supported())
     max_epochs = fixed_epochs or config.max_epochs
     best_state = _torch_state_to_cpu(model)
     best_epoch = 0
@@ -668,25 +669,19 @@ def _train_model(
                 enabled=amp_enabled,
             ):
                 prediction = model(x_fit_tensor[indices]).squeeze(-1)
-                absolute_error = (
-                    prediction - y_fit_tensor[indices, None]
-                ).abs()
+                absolute_error = (prediction - y_fit_tensor[indices, None]).abs()
                 batch_weights = weight_tensor[indices, None]
                 loss = (absolute_error * batch_weights).sum() / (
                     batch_weights.sum() * prediction.shape[1]
                 )
             if not bool(torch.isfinite(loss).item()):
-                raise FloatingPointError(
-                    f"non-finite loss at epoch={epoch}"
-                )
+                raise FloatingPointError(f"non-finite loss at epoch={epoch}")
             loss.backward()
             gradient_norm = torch.nn.utils.clip_grad_norm_(
                 model.parameters(), config.gradient_clip_norm
             )
             if not bool(torch.isfinite(gradient_norm).item()):
-                raise FloatingPointError(
-                    f"non-finite gradient norm at epoch={epoch}"
-                )
+                raise FloatingPointError(f"non-finite gradient norm at epoch={epoch}")
             gradient_norms.append(float(gradient_norm.item()))
             optimizer.step()
             batch_weight = float(weight_tensor[indices].sum().item())
@@ -718,17 +713,11 @@ def _train_model(
                 0.0,
                 CAPACITY_KWH[target],
             )
-            metrics = official_group_metrics(
-                target, y_valid_kwh, prediction_kwh
-            )
+            metrics = official_group_metrics(target, y_valid_kwh, prediction_kwh)
             score = float(metrics["official_score"])
             row["valid_official_score"] = score
             row["valid_mae_kwh"] = float(metrics["mae"])
-            row.update(
-                _prediction_diagnostics(
-                    target, y_valid_kwh, prediction_raw_kwh
-                )
-            )
+            row.update(_prediction_diagnostics(target, y_valid_kwh, prediction_raw_kwh))
             if score > best_score:
                 best_score = score
                 best_epoch = epoch
@@ -849,9 +838,7 @@ def _prepare_data(config: SmokeConfig, data_dir: Path) -> dict[str, Any]:
         "inner_valid": inner_valid,
         "inner_boundary": inner_boundary,
         "selected_feature_count_before_drop": len(selected_columns),
-        "selected_feature_schema_hash_before_drop": canonical_sha256(
-            selected_columns
-        ),
+        "selected_feature_schema_hash_before_drop": canonical_sha256(selected_columns),
         "dropped_all_nonfinite_features": dropped_all_nonfinite,
         "inner_fit_missing_features": inner_fit_missing,
         "inner_valid_only_missing_features": sorted(
@@ -892,26 +879,20 @@ def run(
         features.loc[prepared["inner_fit"]],
         append_missing_indicators=config.append_missing_indicators,
     )
-    inner_x_fit = inner_preprocessor.transform(
-        features.loc[prepared["inner_fit"]]
-    )
-    inner_x_valid = inner_preprocessor.transform(
-        features.loc[prepared["inner_valid"]]
-    )
+    inner_x_fit = inner_preprocessor.transform(features.loc[prepared["inner_fit"]])
+    inner_x_valid = inner_preprocessor.transform(features.loc[prepared["inner_valid"]])
     inner_y_fit_kwh = labels.loc[prepared["inner_fit"], target].to_numpy(
         dtype=np.float64
     )
-    inner_y_valid_kwh = labels.loc[
-        prepared["inner_valid"], target
-    ].to_numpy(dtype=np.float64)
+    inner_y_valid_kwh = labels.loc[prepared["inner_valid"], target].to_numpy(
+        dtype=np.float64
+    )
     inner_y_fit_cf = inner_y_fit_kwh / CAPACITY_KWH[target]
     inner_label_mean = float(inner_y_fit_cf.mean())
     inner_label_std = float(inner_y_fit_cf.std())
     if not np.isfinite(inner_label_std) or inner_label_std <= 0:
         raise ValueError("inner label standard deviation is invalid")
-    inner_y_fit_scaled = (
-        inner_y_fit_cf - inner_label_mean
-    ) / inner_label_std
+    inner_y_fit_scaled = (inner_y_fit_cf - inner_label_mean) / inner_label_std
     policy = WeightPolicy(kind="generation", alpha=config.alpha)
     inner_weight_policy = fit_weight_policy(inner_y_fit_kwh, target, policy)
     inner_weights = inner_weight_policy.transform(inner_y_fit_kwh, target)
@@ -941,26 +922,20 @@ def run(
         features.loc[prepared["outer_train"]],
         append_missing_indicators=config.append_missing_indicators,
     )
-    outer_x_fit = outer_preprocessor.transform(
-        features.loc[prepared["outer_train"]]
-    )
-    outer_x_valid = outer_preprocessor.transform(
-        features.loc[prepared["outer_valid"]]
-    )
+    outer_x_fit = outer_preprocessor.transform(features.loc[prepared["outer_train"]])
+    outer_x_valid = outer_preprocessor.transform(features.loc[prepared["outer_valid"]])
     outer_y_fit_kwh = labels.loc[prepared["outer_train"], target].to_numpy(
         dtype=np.float64
     )
-    outer_y_valid_kwh = labels.loc[
-        prepared["outer_valid"], target
-    ].to_numpy(dtype=np.float64)
+    outer_y_valid_kwh = labels.loc[prepared["outer_valid"], target].to_numpy(
+        dtype=np.float64
+    )
     outer_y_fit_cf = outer_y_fit_kwh / CAPACITY_KWH[target]
     outer_label_mean = float(outer_y_fit_cf.mean())
     outer_label_std = float(outer_y_fit_cf.std())
     if not np.isfinite(outer_label_std) or outer_label_std <= 0:
         raise ValueError("outer label standard deviation is invalid")
-    outer_y_fit_scaled = (
-        outer_y_fit_cf - outer_label_mean
-    ) / outer_label_std
+    outer_y_fit_scaled = (outer_y_fit_cf - outer_label_mean) / outer_label_std
     outer_weight_policy = fit_weight_policy(outer_y_fit_kwh, target, policy)
     outer_weights = outer_weight_policy.transform(outer_y_fit_kwh, target)
 
@@ -980,9 +955,7 @@ def run(
     outer_x_valid_tensor = torch.as_tensor(
         outer_x_valid, dtype=torch.float32, device="cuda"
     )
-    amp_enabled = bool(
-        config.amp_bfloat16 and torch.cuda.is_bf16_supported()
-    )
+    amp_enabled = bool(config.amp_bfloat16 and torch.cuda.is_bf16_supported())
     outer_prediction_scaled = _predict(
         outer_model,
         outer_x_valid_tensor,
@@ -990,16 +963,10 @@ def run(
         amp_enabled=amp_enabled,
         torch=torch,
     )
-    outer_prediction_cf = (
-        outer_prediction_scaled * outer_label_std + outer_label_mean
-    )
+    outer_prediction_cf = outer_prediction_scaled * outer_label_std + outer_label_mean
     outer_prediction_raw = outer_prediction_cf * CAPACITY_KWH[target]
-    outer_prediction = np.clip(
-        outer_prediction_raw, 0.0, CAPACITY_KWH[target]
-    )
-    metrics = official_group_metrics(
-        target, outer_y_valid_kwh, outer_prediction
-    )
+    outer_prediction = np.clip(outer_prediction_raw, 0.0, CAPACITY_KWH[target])
+    metrics = official_group_metrics(target, outer_y_valid_kwh, outer_prediction)
 
     oof = pd.DataFrame(
         {
@@ -1019,8 +986,7 @@ def run(
     oof["is_official_eval"] = oof["actual"] >= 0.10 * CAPACITY_KWH[target]
     expected_keys = expected_oof_keys(labels)
     expected_keys = expected_keys.loc[
-        expected_keys["target"].eq(target)
-        & expected_keys["fold_id"].eq(config.fold_id)
+        expected_keys["target"].eq(target) & expected_keys["fold_id"].eq(config.fold_id)
     ].reset_index(drop=True)
     assert_oof_keys(oof, expected_keys)
     oof_key_hash = oof_key_fingerprint(oof)
@@ -1072,9 +1038,7 @@ def run(
     )
     outer_preprocessor.save(output_dir)
     source_hashes = _source_hashes(config_path)
-    config_hash = source_hashes.get(
-        "config", canonical_sha256(config.public_payload())
-    )
+    config_hash = source_hashes.get("config", canonical_sha256(config.public_payload()))
     feature_schema_hash = canonical_sha256(list(features.columns))
     inner_preprocessing_schema_hash = canonical_sha256(
         inner_preprocessor.schema_payload()
@@ -1105,12 +1069,8 @@ def run(
         "dropped_all_nonfinite_feature_count": len(
             prepared["dropped_all_nonfinite_features"]
         ),
-        "dropped_all_nonfinite_features": prepared[
-            "dropped_all_nonfinite_features"
-        ],
-        "inner_fit_missing_feature_count": len(
-            prepared["inner_fit_missing_features"]
-        ),
+        "dropped_all_nonfinite_features": prepared["dropped_all_nonfinite_features"],
+        "inner_fit_missing_feature_count": len(prepared["inner_fit_missing_features"]),
         "inner_valid_only_missing_feature_count": len(
             prepared["inner_valid_only_missing_features"]
         ),
@@ -1127,9 +1087,7 @@ def run(
             "outer_valid_only_missing_features"
         ],
         "indicator_schema": (
-            "all_modeled_features"
-            if config.append_missing_indicators
-            else "disabled"
+            "all_modeled_features" if config.append_missing_indicators else "disabled"
         ),
         "inner_preprocessing_schema_hash": inner_preprocessing_schema_hash,
         "outer_preprocessing_schema_hash": outer_preprocessing_schema_hash,
@@ -1147,9 +1105,7 @@ def run(
         "preprocessing_output_schema_hash": preprocessing_output_schema_hash,
         "inner_preprocessing_schema_hash": inner_preprocessing_schema_hash,
         "outer_preprocessing_schema_hash": outer_preprocessing_schema_hash,
-        "preprocessor_npz_sha256": file_sha256(
-            output_dir / "preprocessor.npz"
-        ),
+        "preprocessor_npz_sha256": file_sha256(output_dir / "preprocessor.npz"),
         "oof_key_fingerprint": oof_key_hash,
         "expected_oof_key_fingerprint": expected_oof_key_hash,
         "oof_prediction_sha256": oof_prediction_hash,
@@ -1185,9 +1141,7 @@ def run(
             "label_std": outer_label_std,
             "best_epoch": best_epoch,
             "feature_schema_hash": config_payload["feature_schema_hash"],
-            "preprocessing_output_schema_hash": (
-                preprocessing_output_schema_hash
-            ),
+            "preprocessing_output_schema_hash": (preprocessing_output_schema_hash),
             "oof_prediction_sha256": oof_prediction_hash,
         },
         output_dir / "model.pt",
@@ -1243,9 +1197,7 @@ def prepare_only(config: SmokeConfig, data_dir: Path) -> dict[str, Any]:
         "selected_feature_count_before_drop": prepared[
             "selected_feature_count_before_drop"
         ],
-        "dropped_all_nonfinite_features": prepared[
-            "dropped_all_nonfinite_features"
-        ],
+        "dropped_all_nonfinite_features": prepared["dropped_all_nonfinite_features"],
         "outer_train_rows": int(prepared["outer_train"].sum()),
         "outer_valid_rows": int(prepared["outer_valid"].sum()),
         "inner_fit_rows": int(prepared["inner_fit"].sum()),

@@ -30,9 +30,7 @@ def test_s1_configs_freeze_all_non_selector_axes() -> None:
 def test_s0_alpha_discovery_configs_change_only_alpha() -> None:
     expected = {"a000": 0.0, "a075": 0.75, "a150": 1.5}
     for suffix, alpha in expected.items():
-        config = TabMV2Config.from_path(
-            f"configs/tabm_v2_s0_alpha_g1f1_{suffix}.json"
-        )
+        config = TabMV2Config.from_path(f"configs/tabm_v2_s0_alpha_g1f1_{suffix}.json")
         assert config.epoch_selection_policy == "single_window_official"
         assert config.window_count == 1
         assert config.target == "kpx_group_1"
@@ -43,13 +41,9 @@ def test_s0_alpha_discovery_configs_change_only_alpha() -> None:
 
 
 def test_s0_alpha_a150_confirmation_configs_change_only_fold() -> None:
-    baseline = TabMV2Config.from_path(
-        "configs/tabm_v2_s0_alpha_g1f1_a150.json"
-    )
+    baseline = TabMV2Config.from_path("configs/tabm_v2_s0_alpha_g1f1_a150.json")
     for suffix, fold_id in (("g1f2", "G12-F2"), ("g1f3", "G12-F3")):
-        config = TabMV2Config.from_path(
-            f"configs/tabm_v2_s0_alpha_{suffix}_a150.json"
-        )
+        config = TabMV2Config.from_path(f"configs/tabm_v2_s0_alpha_{suffix}_a150.json")
         assert config.fold_id == fold_id
         assert config.target == baseline.target
         assert config.feature_family == baseline.feature_family
@@ -65,6 +59,24 @@ def test_s0_alpha_a150_confirmation_configs_change_only_fold() -> None:
         assert (
             config.shadow_correction_cap_fraction
             == baseline.shadow_correction_cap_fraction
+        )
+
+
+def test_compact_configs_freeze_domain_schema_and_empty_allowlist() -> None:
+    for suffix, fold_id in (
+        ("g1f1", "G12-F1"),
+        ("g1f2", "G12-F2"),
+        ("g1f3", "G12-F3"),
+    ):
+        config = TabMV2Config.from_path(f"configs/tabm_v2_compact_{suffix}.json")
+        assert config.fold_id == fold_id
+        assert config.feature_family == "neural_compact_v1"
+        assert config.alpha == pytest.approx(2.25)
+        assert config.epoch_selection_policy == "single_window_official"
+        assert config.missing_indicator_policy == "fixed_allowlist"
+        assert config.missing_indicator_features == ()
+        assert "earliest outer-train discovery window" in (
+            config.missing_indicator_allowlist_source
         )
 
 
@@ -170,5 +182,6 @@ def test_v2_artifact_manifest_includes_selector_evidence() -> None:
 
     assert entries["outputs/epoch_selection.csv"]["pull_default"] is True
     assert entries["outputs/prequential_windows.csv"]["pull_default"] is True
+    assert entries["outputs/feature_blocks.csv"]["pull_default"] is True
     assert entries["outputs/oof_predictions.csv"]["pull_default"] is False
     assert entries["outputs/model.pt"]["pull_default"] is False

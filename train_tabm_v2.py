@@ -10,6 +10,7 @@ from typing import Any, Mapping
 import numpy as np
 import pandas as pd
 
+from feature_selection_gbdt import feature_family_blocks
 from features_gbdt_v2 import CAPACITY_KWH, TARGET_COLS
 from train_tabm_v1 import (
     NumericPreprocessor,
@@ -55,7 +56,15 @@ CONFIG_KEYS = frozenset(
     }
 )
 WEIGHT_KEYS = frozenset({"kind", "alpha"})
-PREPROCESSING_KEYS = frozenset({"kind", "append_missing_indicators"})
+PREPROCESSING_SPATIAL_FULL_KEYS = frozenset({"kind", "append_missing_indicators"})
+PREPROCESSING_COMPACT_KEYS = frozenset(
+    {
+        "kind",
+        "missing_indicator_policy",
+        "missing_indicator_features",
+        "missing_indicator_allowlist_source",
+    }
+)
 MODEL_KEYS = frozenset({"arch_type", "k", "n_blocks", "d_block", "dropout"})
 TRAINING_KEYS = frozenset(
     {
@@ -136,6 +145,9 @@ class TabMV2Config:
     alpha: float
     preprocessing_kind: str
     append_missing_indicators: bool
+    missing_indicator_policy: str
+    missing_indicator_features: tuple[str, ...]
+    missing_indicator_allowlist_source: str
     arch_type: str
     k: int
     n_blocks: int
@@ -170,11 +182,16 @@ class TabMV2Config:
         if not isinstance(payload, dict):
             raise ValueError("config must be a JSON object")
         _require_exact_keys(payload, CONFIG_KEYS, "config")
+        preprocessing_keys = (
+            PREPROCESSING_COMPACT_KEYS
+            if payload["feature_family"] == "neural_compact_v1"
+            else PREPROCESSING_SPATIAL_FULL_KEYS
+        )
         sections = (
             (payload["weight_policy"], WEIGHT_KEYS, "weight_policy"),
             (
                 payload["preprocessing"],
-                PREPROCESSING_KEYS,
+                preprocessing_keys,
                 "preprocessing",
             ),
             (payload["model"], MODEL_KEYS, "model"),
@@ -200,14 +217,47 @@ class TabMV2Config:
         portfolio = payload["portfolio"]
         if payload["target"] not in TARGET_COLS:
             raise ValueError("target is invalid")
-        if payload["feature_family"] != "spatial_full":
-            raise ValueError("the S0/S1 ablation freezes spatial_full")
+        if payload["feature_family"] not in {
+            "spatial_full",
+            "neural_compact_v1",
+        }:
+            raise ValueError("unsupported TabM V2 feature family")
         if weight["kind"] != "generation":
             raise ValueError("the S0/S1 ablation freezes generation weighting")
         if preprocessing["kind"] != "standard":
             raise ValueError("the S0/S1 ablation freezes standard preprocessing")
-        if preprocessing["append_missing_indicators"] is not True:
-            raise ValueError("the S0/S1 ablation freezes all-feature indicators")
+        if payload["feature_family"] == "spatial_full":
+            if preprocessing["append_missing_indicators"] is not True:
+                raise ValueError(
+                    "the S0/S1 spatial-full ablation freezes all-feature indicators"
+                )
+            append_missing_indicators = True
+            missing_indicator_policy = "fixed_all_features"
+            missing_indicator_features: tuple[str, ...] = ()
+            missing_indicator_allowlist_source = "spatial_full_v1_contract"
+        else:
+            if preprocessing["missing_indicator_policy"] != "fixed_allowlist":
+                raise ValueError(
+                    "neural_compact_v1 requires fixed_allowlist indicators"
+                )
+            raw_indicator_features = preprocessing["missing_indicator_features"]
+            if not isinstance(raw_indicator_features, list) or any(
+                not isinstance(feature, str) or not feature
+                for feature in raw_indicator_features
+            ):
+                raise ValueError(
+                    "missing_indicator_features must be a list of non-empty strings"
+                )
+            missing_indicator_features = tuple(raw_indicator_features)
+            if len(set(missing_indicator_features)) != len(missing_indicator_features):
+                raise ValueError("missing_indicator_features contains duplicates")
+            missing_indicator_allowlist_source = str(
+                preprocessing["missing_indicator_allowlist_source"]
+            )
+            if not missing_indicator_allowlist_source:
+                raise ValueError("missing indicator allowlist source is required")
+            append_missing_indicators = False
+            missing_indicator_policy = "fixed_allowlist"
         if model["arch_type"] != "tabm":
             raise ValueError("arch_type must be tabm")
         if selection["policy"] not in SELECTION_POLICIES:
@@ -224,7 +274,10 @@ class TabMV2Config:
             feature_family=str(payload["feature_family"]),
             alpha=_finite_float(weight["alpha"], "alpha"),
             preprocessing_kind=str(preprocessing["kind"]),
-            append_missing_indicators=True,
+            append_missing_indicators=append_missing_indicators,
+            missing_indicator_policy=missing_indicator_policy,
+            missing_indicator_features=missing_indicator_features,
+            missing_indicator_allowlist_source=(missing_indicator_allowlist_source),
             arch_type=str(model["arch_type"]),
             k=_positive_int(model["k"], "k"),
             n_blocks=_positive_int(model["n_blocks"], "n_blocks"),
@@ -471,6 +524,7 @@ def artifact_request_payload_v2() -> dict[str, Any]:
         "prequential_windows.csv",
         "effective_config.json",
         "feature_schema.csv",
+        "feature_blocks.csv",
         "preprocessor.json",
     )
     entries = [
@@ -526,10 +580,7 @@ def _run_selection_window(
     tabm: Any,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     target = config.target
-    preprocessor = NumericPreprocessor.fit(
-        features.loc[window.fit_mask],
-        append_missing_indicators=config.append_missing_indicators,
-    )
+    preprocessor = _fit_numeric_preprocessor(features.loc[window.fit_mask], config)
     x_fit = preprocessor.transform(features.loc[window.fit_mask])
     x_valid = preprocessor.transform(features.loc[window.valid_mask])
     y_fit_kwh = labels.loc[window.fit_mask, target].to_numpy(dtype=np.float64)
@@ -613,6 +664,21 @@ def _json_scalar_mapping(row: pd.Series) -> dict[str, Any]:
     return result
 
 
+def _fit_numeric_preprocessor(
+    frame: pd.DataFrame, config: TabMV2Config
+) -> NumericPreprocessor:
+    allowlist = (
+        config.missing_indicator_features
+        if config.missing_indicator_policy == "fixed_allowlist"
+        else None
+    )
+    return NumericPreprocessor.fit(
+        frame,
+        append_missing_indicators=config.append_missing_indicators,
+        missing_indicator_features=allowlist,
+    )
+
+
 def run(
     config: TabMV2Config,
     data_dir: Path,
@@ -672,9 +738,8 @@ def run(
         flush=True,
     )
 
-    outer_preprocessor = NumericPreprocessor.fit(
-        features.loc[prepared["outer_train"]],
-        append_missing_indicators=config.append_missing_indicators,
+    outer_preprocessor = _fit_numeric_preprocessor(
+        features.loc[prepared["outer_train"]], config
     )
     outer_x_fit = outer_preprocessor.transform(features.loc[prepared["outer_train"]])
     outer_x_valid = outer_preprocessor.transform(features.loc[prepared["outer_valid"]])
@@ -793,6 +858,22 @@ def run(
     pd.Series(features.columns, name="feature").to_csv(
         output_dir / "feature_schema.csv", index=False
     )
+    feature_blocks = feature_family_blocks(
+        list(features.columns), config.feature_family
+    )
+    if list(feature_blocks) != list(features.columns):
+        raise ValueError("feature block contract does not match feature schema")
+    feature_block_frame = pd.DataFrame(
+        {
+            "feature": list(feature_blocks),
+            "block": list(feature_blocks.values()),
+        }
+    )
+    feature_block_frame.to_csv(output_dir / "feature_blocks.csv", index=False)
+    feature_block_counts = {
+        str(block): int(count)
+        for block, count in feature_block_frame["block"].value_counts().items()
+    }
     outer_preprocessor.save(output_dir)
 
     source_hashes = _v2_source_hashes(config_path)
@@ -818,6 +899,7 @@ def run(
         "fold_schema_version": FOLD_SCHEMA_VERSION,
         "fold_schema_fingerprint": fold_schema_fingerprint(),
         "feature_schema_hash": feature_schema_hash,
+        "feature_block_counts": feature_block_counts,
         "window_manifest": window_reports,
         "selected_epoch": selected_epoch,
         "selection_row": selected_row_payload,
@@ -854,7 +936,7 @@ def run(
     cuda_properties = torch.cuda.get_device_properties(0)
     summary = {
         "run_id": config.run_id,
-        "status": "V2_SELECTOR_ABLATION_COMPLETE_NO_SUBMISSION",
+        "status": "V2_EXPERIMENT_COMPLETE_NO_SUBMISSION",
         "created_at_utc": _utc_now(),
         "target": target,
         "fold_id": config.fold_id,
@@ -872,6 +954,19 @@ def run(
             "evaluation_location": "post_pull_zero_fit_evaluator",
         },
         "window_manifest": window_reports,
+        "feature_contract": {
+            "feature_family": config.feature_family,
+            "selected_feature_count": len(features.columns),
+            "feature_block_counts": feature_block_counts,
+            "missing_indicator_policy": config.missing_indicator_policy,
+            "missing_indicator_count": len(
+                outer_preprocessor.missing_indicator_indices
+            ),
+            "missing_indicator_allowlist_source": (
+                config.missing_indicator_allowlist_source
+            ),
+            "output_feature_count": outer_preprocessor.output_dim,
+        },
         "feature_schema_hash": feature_schema_hash,
         "fold_schema_version": FOLD_SCHEMA_VERSION,
         "fold_schema_fingerprint": fold_schema_fingerprint(),
@@ -903,12 +998,23 @@ def prepare_only(config: TabMV2Config, data_dir: Path) -> dict[str, Any]:
         window_count=config.window_count,
         valid_days=config.window_valid_days,
     )
+    feature_blocks = feature_family_blocks(
+        list(prepared["features"].columns), config.feature_family
+    )
     summary = {
         "run_id": config.run_id,
         "target": config.target,
         "fold_id": config.fold_id,
         "selection_policy": config.epoch_selection_policy,
         "feature_count": prepared["features"].shape[1],
+        "feature_block_counts": pd.Series(feature_blocks.values())
+        .value_counts()
+        .to_dict(),
+        "missing_indicator_policy": config.missing_indicator_policy,
+        "missing_indicator_features": list(config.missing_indicator_features),
+        "missing_indicator_allowlist_source": (
+            config.missing_indicator_allowlist_source
+        ),
         "outer_train_rows": int(prepared["outer_train"].sum()),
         "outer_valid_rows": int(prepared["outer_valid"].sum()),
         "windows": [window.manifest_row() for window in windows],

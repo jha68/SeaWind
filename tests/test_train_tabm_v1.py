@@ -71,9 +71,7 @@ def test_v11_confirmation_configs_freeze_g2_g3_learning_axes() -> None:
         "g3f3": ("kpx_group_3", "G3-F3"),
     }
     for suffix, (target, fold_id) in expected.items():
-        config = SmokeConfig.from_path(
-            Path(f"configs/tabm_v11_confirm_{suffix}.json")
-        )
+        config = SmokeConfig.from_path(Path(f"configs/tabm_v11_confirm_{suffix}.json"))
         assert (config.target, config.fold_id) == (target, fold_id)
         assert config.alpha == pytest.approx(2.25)
         assert config.seed == 42
@@ -83,9 +81,7 @@ def test_v11_confirmation_configs_freeze_g2_g3_learning_axes() -> None:
 
 
 def test_smoke_config_rejects_unknown_keys(tmp_path) -> None:
-    payload = json.loads(
-        open("configs/tabm_v1_smoke.json", encoding="utf-8").read()
-    )
+    payload = json.loads(open("configs/tabm_v1_smoke.json", encoding="utf-8").read())
     payload["unexpected"] = True
     path = tmp_path / "config.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
@@ -126,6 +122,27 @@ def test_numeric_preprocessor_is_fold_local_finite_and_schema_strict() -> None:
         preprocessor.transform(valid[["b", "a", "c", "d"]])
 
 
+def test_numeric_preprocessor_supports_fixed_indicator_allowlist() -> None:
+    frame = pd.DataFrame(
+        {
+            "always_present": [1.0, 2.0, 3.0],
+            "nullable": [1.0, float("nan"), 3.0],
+            "unlisted_nullable": [float("nan"), 2.0, 3.0],
+        }
+    )
+
+    preprocessor = NumericPreprocessor.fit(
+        frame,
+        append_missing_indicators=False,
+        missing_indicator_features=("nullable",),
+    )
+    transformed = preprocessor.transform(frame)
+
+    assert preprocessor.output_dim == 4
+    assert preprocessor.missing_indicator_indices.tolist() == [1]
+    assert transformed[:, -1].tolist() == [0.0, 1.0, 0.0]
+
+
 def test_numeric_preprocessor_rejects_non_numeric_features() -> None:
     frame = pd.DataFrame({"numeric": [1.0], "unexpected": ["bad"]})
 
@@ -135,11 +152,7 @@ def test_numeric_preprocessor_rejects_non_numeric_features() -> None:
 
 def test_label_feature_alignment_is_strict() -> None:
     labels = pd.DataFrame(
-        {
-            "forecast_kst_dtm": pd.date_range(
-                "2023-01-01", periods=2, freq="h"
-            )
-        },
+        {"forecast_kst_dtm": pd.date_range("2023-01-01", periods=2, freq="h")},
         index=[10, 11],
     )
     features = pd.DataFrame({"x": [1.0, 2.0]}, index=[10, 11])
@@ -149,9 +162,7 @@ def test_label_feature_alignment_is_strict() -> None:
     with pytest.raises(ValueError, match="index mismatch"):
         _assert_label_feature_alignment(labels, features.reset_index(drop=True))
     duplicated = labels.copy()
-    duplicated.loc[11, "forecast_kst_dtm"] = duplicated.loc[
-        10, "forecast_kst_dtm"
-    ]
+    duplicated.loc[11, "forecast_kst_dtm"] = duplicated.loc[10, "forecast_kst_dtm"]
     with pytest.raises(ValueError, match="duplicates"):
         _assert_label_feature_alignment(duplicated, features)
 

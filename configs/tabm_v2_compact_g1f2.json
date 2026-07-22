@@ -1,0 +1,42 @@
+{
+  "schema_version": 2,
+  "run_id": "tabm_neural_compact_v1_genw_a225_v2_s0_g1f2",
+  "target": "kpx_group_1",
+  "fold_id": "G12-F2",
+  "feature_family": "neural_compact_v1",
+  "weight_policy": {"kind": "generation", "alpha": 2.25},
+  "preprocessing": {
+    "kind": "standard",
+    "missing_indicator_policy": "fixed_allowlist",
+    "missing_indicator_features": [],
+    "missing_indicator_allowlist_source": "G12-F1 earliest outer-train discovery window 2022-01-01T01:00:00 through 2022-12-28T00:00:00; 8664 rows; no non-finite neural_compact_v1 feature observed"
+  },
+  "model": {"arch_type": "tabm", "k": 16, "n_blocks": 2, "d_block": 256, "dropout": 0.1},
+  "training": {
+    "seed": 42,
+    "batch_size": 512,
+    "eval_batch_size": 1024,
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "max_epochs": 80,
+    "min_epochs": 10,
+    "patience": 12,
+    "inner_valid_days": 60,
+    "gradient_clip_norm": 1.0,
+    "amp_bfloat16": true
+  },
+  "epoch_selection": {
+    "policy": "single_window_official",
+    "window_count": 1,
+    "window_valid_days": 60,
+    "robust_std_penalty": 0.3,
+    "primary_tolerance": 0.001
+  },
+  "portfolio": {
+    "anchor_run_id": "gbdt_weighted_ensemble_v3",
+    "blend_weight": 0.3,
+    "primary_correction_cap_fraction": 0.08,
+    "shadow_correction_cap_fraction": 0.06,
+    "clipping_order": ["capacity_clipped_tabm_prediction", "tabm_minus_v3_delta", "symmetric_capacity_fraction_delta_clip", "blend_weight_multiplication", "final_capacity_clip"]
+  }
+}
