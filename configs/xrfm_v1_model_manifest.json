@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "eligibility_cutoff_utc": "2026-07-05T23:59:59Z",
+  "pretrained_weights_used": false,
+  "package": {
+    "name": "xrfm",
+    "version": "0.4.5",
+    "wheel_filename": "xrfm-0.4.5-py3-none-any.whl",
+    "wheel_size_bytes": 59351,
+    "wheel_sha256": "a75ed05f6be72e76d22546fa6594e4aa2d27734763a7155111a89c4d27ccb604",
+    "wheel_url": "https://files.pythonhosted.org/packages/2f/76/c6797abf7dc6a8b69d20546886c5d16651bede59416c6dc614ffe0d05d89/xrfm-0.4.5-py3-none-any.whl",
+    "pypi_upload_timestamp_utc": "2026-05-16T01:10:19.592673Z",
+    "git_repository": "https://github.com/dmbeaglehole/xRFM",
+    "git_tag": "v0.4.5",
+    "git_tag_commit": "0cea9ba107c0a26dc1376a4c61c0d0bfa3e0ee1e",
+    "license": "MIT",
+    "license_url": "https://raw.githubusercontent.com/dmbeaglehole/xRFM/v0.4.5/LICENSE",
+    "license_snapshot_sha256": "5584d1ad66638737815ac554fb3d84c678442b2e5e7ddcef37add4860230902a"
+  },
+  "gpu_kernel": {
+    "name": "kermac",
+    "version": "0.1.4",
+    "extra": "cu12",
+    "wheel_filename": "kermac-0.1.4-py3-none-any.whl",
+    "wheel_size_bytes": 851904,
+    "wheel_sha256": "bec2b1c8f1277fe77ca40c5ad6f1a21483e55d8ea8c70183834ea96dc98b4c4c",
+    "wheel_url": "https://files.pythonhosted.org/packages/ee/b9/5df50ac67bff464ca321771920b411e6f818aa5a9a57991986f37af6f410/kermac-0.1.4-py3-none-any.whl",
+    "pypi_upload_timestamp_utc": "2025-10-09T22:18:42.674477Z",
+    "git_repository": "https://github.com/Kernel-Machines/kermac",
+    "git_commit": "201ab43e5adce7a2c81d54936e7dd2846e6de0a9",
+    "license": "MIT",
+    "license_url": "https://raw.githubusercontent.com/Kernel-Machines/kermac/201ab43e5adce7a2c81d54936e7dd2846e6de0a9/LICENSE",
+    "license_snapshot_sha256": "fae9f1209805d15b93e17a37b97a11b56d0ac729cbc2e9f1"
+  },
+  "gpu_jit_runtime": {
+    "name": "cuda-core",
+    "version": "0.4.0",
+    "extra": "cu12",
+    "pypi_upload_timestamp_utc": "2025-10-09T20:25:24.761335Z",
+    "reason": "Kermac 0.1.4 imports ProgramOptions/ObjectCode from the 0.4 API; 1.1.0 is API-incompatible"
+  },
+  "reference_only_hpo_source": {
+    "name": "pytabkit",
+    "version": "1.7.3",
+    "git_tag": "v1.7.3",
+    "git_tag_commit": "c126ea51187c5080b91f28d352481dbd3b2194b0",
+    "source_path": "pytabkit/models/alg_interfaces/xrfm_interfaces.py",
+    "source_sha256": "b4cc9c1051281561e3185918409a0ac85ad9c4ae205f59c87dffdd4b7431d471",
+    "license": "Apache-2.0",
+    "license_snapshot_sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+    "runtime_dependency": false
+  },
+  "runtime_contract": {
+    "python": "3.11",
+    "cuda_major": 12,
+    "torch_cuda_build": "12.x",
+    "environment_path": "/home/work/baram2026/.venv-xrfm",
+    "wheel_cache_path": "/home/work/baram2026/models/xrfm",
+    "jit_cache_path": "/home/work/baram2026/models/xrfm/kermac-jit-cache",
+    "allow_unpinned_pretrained_download": false
+  }
+}

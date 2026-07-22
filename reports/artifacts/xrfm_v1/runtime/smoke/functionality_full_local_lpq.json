@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "created_at_utc": "2026-07-22 04:41:07 UTC",
+  "status": "FUNCTIONALITY_SMOKE_COMPLETE_NO_SCORE",
+  "kind": "functionality",
+  "candidate_id": "full_local_lpq",
+  "target": "kpx_group_1",
+  "fold_id": "G12-F1",
+  "seed": 20260722,
+  "rows": {
+    "train": 5146,
+    "tune": 720,
+    "predict": 128
+  },
+  "rfm_iters": 1,
+  "output_features": 1307,
+  "actual_resolved_max_leaf_size": 1024,
+  "configured_max_leaf_size_at_construction": 730,
+  "memory_scaling_factor_at_construction": 1.402799042560478,
+  "leaf_count": 8,
+  "fit_wall_seconds": 4.667635705322027,
+  "predict_wall_seconds": 0.03325306996703148,
+  "cuda_peak_allocated_bytes": 260643840,
+  "cuda_peak_reserved_bytes": 274726912,
+  "host_peak_rss_bytes": 2408214528,
+  "prediction_finite": true,
+  "prediction_sha256": "f883ca9975b429c103f19fb729c72b832b0f2b2244e7aba951e28075714cef32",
+  "full_chunk_equivalence_rows": 128,
+  "full_chunk_max_abs_diff": 5.960464477539063e-08,
+  "full_chunk_equivalent_at_1e_7": true,
+  "train_key_sha256": "4dd92bf88b7345849b3ee51a27a40ec10c87d2490393a3b281b35401e180fe6c",
+  "tune_key_sha256": "30c6271a0474b65d941be18f62b3325ef492d324f0b7dbf2e14c6aefef3165b0",
+  "prediction_key_sha256": "4b11c68eff1a7a41734c79e44207dd32a88e6311d07ab7aae4d4258fb0499d85",
+  "semantic_catalog_sha256": "97269a7102762c5af81e41d5e54f3ac4e75dbe058fc93a91d242ed3a14038cf6",
+  "runtime_catalog_sha256": "bb701b5040dfd4719ac19d9c67e46f8ed745abe268ad0631c49563010e2b0fb3",
+  "packages": {
+    "torch": "2.7.1",
+    "xrfm": "0.4.5",
+    "kermac": "0.1.4",
+    "cuda-core": "0.4.0"
+  },
+  "torch_cuda": "12.6",
+  "gpu_name": "NVIDIA A100-SXM4-80GB",
+  "jit_cache_root": "/home/work/baram2026/models/xrfm/kermac-jit-cache",
+  "jit_cache_manifest": [
+    {
+      "path": "kermac/0.1.4/a872329b1d2c/cache.db",
+      "size_bytes": 1417216,
+      "sha256": "011cfb118660db2513be70434ce53fd9d9ec03a027d3ab94662dd4a0206b6466"
+    },
+    {
+      "path": "kermac/0.1.4/a872329b1d2c/instance.json",
+      "size_bytes": 48,
+      "sha256": "705fecb6379756da7d596da4cdd6fd2b64d3924fc073dca4f8e0b9d78bd09a72"
+    }
+  ],
+  "validation_labels_accessed_for_scoring": false,
+  "score_metric": null
+}

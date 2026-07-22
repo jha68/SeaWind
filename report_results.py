@@ -66,6 +66,8 @@ TABM_V11_ANALYSIS_TYPE = "tabm_v11_bounded_review"
 TABM_V11_REPORT_PATH = REPORT_DIR / "tabm_v11_bounded_report_ko.md"
 TABICL_V1_ANALYSIS_TYPE = "tabicl_v1_frozen_bounded_evaluation"
 TABICL_V1_REPORT_PATH = REPORT_DIR / "tabicl_v1_pilot_report_ko.md"
+XRFM_V1_ANALYSIS_TYPE = "xrfm_v1_frozen_bounded_confirmation"
+XRFM_V1_REPORT_PATH = REPORT_DIR / "xrfm_v1_report_ko.md"
 V9_SUMMARY_ARTIFACTS = {
     "integrity_audit": "gbdt_v9_integrity_audit.json",
     "source_inventory": "gbdt_v9_source_inventory.csv",
@@ -6504,22 +6506,24 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
     }}
     function renderTabiclV1Pilot(run) {{
       showRunView('analysis');
+      const modelFamily = run.analysis_type === 'xrfm_v1_frozen_bounded_confirmation' ? 'xRFM' : 'TabICL';
       const candidateRows = run.candidate_metrics || [];
       const primaryRows = run.results || [];
       const resourceRows = run.resource_metrics || [];
       const correctionRows = run.correction_diagnostics || [];
       const decision = run.decision || {{}};
+      const isXrfm = modelFamily === 'xRFM';
       setAnalysisSectionText({{
-        analysisChart1Title: 'V3 vs TabICL Candidate Score',
-        analysisChart1Tip: 'G1-F1과 독립 G3-F1에서 incumbent V3, standalone, unbounded, 사전 동결 bounded primary를 비교합니다.',
+        analysisChart1Title: `V3 vs ${{modelFamily}} Candidate Score`,
+        analysisChart1Tip: isXrfm ? 'G1-F1과 G3 F1/F2/F3에서 incumbent V3, standalone, 사전 동결 bounded primary를 비교합니다.' : 'G1-F1과 독립 G3-F1에서 incumbent V3, standalone, unbounded, 사전 동결 bounded primary를 비교합니다.',
         analysisChart2Title: 'Primary Bounded Delta',
         analysisChart2Tip: 'mean correction에 λ=.30, capacity cap=.08을 고정 적용한 V3 대비 official score delta입니다.',
         analysisChart3Title: 'Peak GPU Reserved Memory',
-        analysisChart3Tip: '단독 scale smoke와 pilot에서 측정한 CUDA reserved memory입니다. Full shadow는 estimator 1 진단값입니다.',
+        analysisChart3Tip: isXrfm ? 'score-blind scale smoke와 선택된 outer/confirmation fit에서 측정한 CUDA reserved memory입니다.' : '단독 scale smoke와 pilot에서 측정한 CUDA reserved memory입니다. Full shadow는 estimator 1 진단값입니다.',
         analysisChart4Title: '무결성·승격 Gate',
         analysisChart4Tip: 'feature 역할, 2단계 smoke, 명시적 offload, 재현성, 독립 G3 gate, submission 차단을 검증합니다.',
         analysisTable1Title: 'Target/Fold Candidate 비교',
-        analysisTable1Tip: 'Primary 판단에 사용한 mean 후보만 표시합니다. Full feature는 결과와 무관하게 diagnostic-only입니다.',
+        analysisTable1Tip: isXrfm ? '시간 분리 selection 뒤 target별로 고정한 xRFM 후보와 bounded correction을 표시합니다.' : 'Primary 판단에 사용한 mean 후보만 표시합니다. Full feature는 결과와 무관하게 diagnostic-only입니다.',
         analysisTable2Title: 'Correction·FiCR 진단',
         analysisTable2Tip: 'correction cap 적용률, V3 상관 및 FiCR 0원↔3·4원 경계 이동을 함께 표시합니다.'
       }});
@@ -6537,7 +6541,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         row => row.official_score,
         row => row.candidate === 'v3' ? '#64748b' : (row.selection_role === 'promotion_decision' ? '#0f766e' : '#2563eb'),
         value => num(value, 6),
-        'V3 and TabICL candidate official scores'
+        `V3 and ${{modelFamily}} candidate official scores`
       );
       renderBarChart(
         document.getElementById('analysisGenerationByRegimeChart'),
@@ -6546,7 +6550,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         row => row.bounded_delta_vs_v3,
         row => Number(row.bounded_delta_vs_v3) >= 0 ? '#0f766e' : '#b42318',
         value => num(value, 6),
-        'TabICL primary bounded score delta by target fold'
+        `${{modelFamily}} primary bounded score delta by target fold`
       );
       renderBarChart(
         document.getElementById('analysisCorrelationChart'),
@@ -6555,7 +6559,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         row => row.cuda_peak_reserved_gib,
         row => row.feature_role === 'diagnostic_only' ? '#b45309' : (row.stage === 'pilot' ? '#0f766e' : '#2563eb'),
         value => `${{num(value, 2)}} GiB`,
-        'TabICL peak CUDA reserved memory by run'
+        `${{modelFamily}} peak CUDA reserved memory by run`
       );
       document.getElementById('analysisPowerCurveChart').innerHTML = table(
         ['Check', 'Status', 'Detail'],
@@ -6598,7 +6602,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
         renderGbdtV6CoreCloseout(run);
         return;
       }}
-      if (run.analysis_type === 'tabicl_v1_frozen_bounded_evaluation') {{
+      if (run.analysis_type === 'tabicl_v1_frozen_bounded_evaluation' || run.analysis_type === 'xrfm_v1_frozen_bounded_confirmation') {{
         renderTabiclV1Pilot(run);
       }} else if (run.analysis_type === 'tabm_v11_bounded_review') {{
         renderTabmV11Bounded(run);
@@ -6824,6 +6828,7 @@ def hydrate_dashboard_analysis_report(
         TABM_V1_ANALYSIS_TYPE,
         TABM_V11_ANALYSIS_TYPE,
         TABICL_V1_ANALYSIS_TYPE,
+        XRFM_V1_ANALYSIS_TYPE,
     }:
         return run
     canonical_reports = {
@@ -6838,6 +6843,10 @@ def hydrate_dashboard_analysis_report(
         TABICL_V1_ANALYSIS_TYPE: (
             TABICL_V1_REPORT_PATH,
             "# TabICLv2 V1 Pilot 결과",
+        ),
+        XRFM_V1_ANALYSIS_TYPE: (
+            XRFM_V1_REPORT_PATH,
+            "# xRFM V1 실험 결과",
         ),
     }
     expected_path, expected_heading = canonical_reports[analysis_type]
@@ -6950,6 +6959,7 @@ def build_dashboard() -> None:
                 TABM_V1_ANALYSIS_TYPE,
                 TABM_V11_ANALYSIS_TYPE,
                 TABICL_V1_ANALYSIS_TYPE,
+                XRFM_V1_ANALYSIS_TYPE,
             }
             and len(compact.get("report_markdown_ko", "")) > 4_000
         ):

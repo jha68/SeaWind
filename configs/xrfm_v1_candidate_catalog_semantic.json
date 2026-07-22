@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "catalog_id": "xrfm_v1_semantic_20260722",
+  "random_catalog_seed": 20260722,
+  "model_manifest_path": "configs/xrfm_v1_model_manifest.json",
+  "selection_contract": {
+    "inner_window_protocol": "separate_fit_tune_score_v1",
+    "score_window_day_candidates": [60, 75, 90],
+    "w1_tune_days": 30,
+    "coverage": {
+      "minimum_score_rows": 1000,
+      "minimum_eligible_rows": 300,
+      "minimum_eligible_generation_mass_kwh": 1000000.0,
+      "minimum_low_wind_rows": 25,
+      "minimum_high_wind_rows": 5,
+      "minimum_high_disagreement_rows": 50
+    },
+    "w1_keep_top_k": 4,
+    "robust_std_penalty": 0.3,
+    "selection_tolerance": 0.001,
+    "tie_break_order": ["neural_compact_v1", "l2", "global", "lower_gpu_memory", "lower_wall_time"]
+  },
+  "preprocessing_contract": {
+    "continuous": "inf_to_nan_train_median_train_standard_scaler",
+    "binary": "inf_to_nan_train_mode_no_scaling",
+    "one_hot_member": "no_scaling_with_categorical_info",
+    "cyclic_encoded": "inf_to_nan_train_median_train_standard_scaler",
+    "categorical_raw": "train_one_hot_unknown_ignore_no_scaling",
+    "target": "fit_train_mean_standard_deviation",
+    "feature_importance_feedback_allowed": false
+  },
+  "shared_constructor": {
+    "n_trees": 1,
+    "n_tree_iters": 0,
+    "number_of_splits": null,
+    "split_method": "top_vector_agop_on_subset",
+    "refill_size": 256,
+    "overlap_fraction": 0.0,
+    "use_temperature_tuning": false,
+    "split_temperature": null,
+    "time_limit_s": null,
+    "tuning_metric": "mae",
+    "early_stop_multiplier": 1.1,
+    "get_agop_best_model": true,
+    "return_best_params": false,
+    "diag": true,
+    "rfm_iters": 5
+  },
+  "profiles": {
+    "l2_reference": {
+      "kernel": "l2",
+      "bandwidth": 10.0,
+      "reg": 0.001,
+      "exponent": 1.0,
+      "p_interp": 0.0,
+      "resolved_norm_p": 1.0,
+      "bandwidth_mode": "constant",
+      "diag": true
+    },
+    "lpq_reference": {
+      "kernel": "lpq_kermac",
+      "bandwidth": 14.829510171368248,
+      "reg": 0.0005460083693530931,
+      "exponent": 1.0692186455200101,
+      "p_interp": 0.32090110400491495,
+      "resolved_norm_p": 1.367907409759829,
+      "bandwidth_mode": "constant",
+      "diag": true
+    }
+  },
+  "structures": {
+    "global": {
+      "target_resolved_max_leaf_size": 60000
+    },
+    "local": {
+      "target_resolved_max_leaf_size": 1024
+    }
+  },
+  "candidates": [
+    {"candidate_id": "compact_global_l2", "feature_family": "neural_compact_v1", "structure": "global", "profile": "l2_reference"},
+    {"candidate_id": "compact_local_l2", "feature_family": "neural_compact_v1", "structure": "local", "profile": "l2_reference"},
+    {"candidate_id": "compact_global_lpq", "feature_family": "neural_compact_v1", "structure": "global", "profile": "lpq_reference"},
+    {"candidate_id": "compact_local_lpq", "feature_family": "neural_compact_v1", "structure": "local", "profile": "lpq_reference"},
+    {"candidate_id": "full_global_l2", "feature_family": "spatial_full", "structure": "global", "profile": "l2_reference"},
+    {"candidate_id": "full_local_l2", "feature_family": "spatial_full", "structure": "local", "profile": "l2_reference"},
+    {"candidate_id": "full_global_lpq", "feature_family": "spatial_full", "structure": "global", "profile": "lpq_reference"},
+    {"candidate_id": "full_local_lpq", "feature_family": "spatial_full", "structure": "local", "profile": "lpq_reference"}
+  ],
+  "outer_fit_contract": {
+    "train": "outer_train_before_final_tune_block",
+    "tune": "outer_train_final_resolved_score_window_days",
+    "score": "outer_validation_never_passed_to_fit",
+    "seeds": [42, 43, 44]
+  },
+  "test_refit_contract_not_authorized": {
+    "train": "full_train_before_final_tune_block",
+    "tune": "full_train_final_same_length_block_as_outer",
+    "predict": "test_only_without_labels",
+    "execute": false
+  },
+  "portfolio": {
+    "anchor_run_id": "gbdt_weighted_ensemble_v3",
+    "blend_weight": 0.3,
+    "primary_correction_cap_fraction": 0.08,
+    "shadow_correction_cap_fraction": 0.06
+  },
+  "expansion_gate": {
+    "bounded_official_delta_min_exclusive": 0.0,
+    "bounded_positive_seed_count_min": 2,
+    "ficr_delta_min": 0.0,
+    "require_integrity_pass": true
+  },
+  "confirmation_contract": {
+    "g2_reselect_candidates": false,
+    "g2_freeze_from_g1": ["feature_family", "structure", "kernel", "hyperparameters", "blend_weight", "correction_cap", "seed_averaging"]
+  },
+  "budget": {
+    "default_failure_closeout_fit_limit": 36,
+    "hard_project_fit_limit": 96,
+    "stop_priority": ["shadow_c006", "additional_hpo", "additional_seed", "later_fold"]
+  }
+}

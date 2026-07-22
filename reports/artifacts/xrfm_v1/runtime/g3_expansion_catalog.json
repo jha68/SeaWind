@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "catalog_type": "xrfm_v1_g3_confirmation_expansion",
+  "created_at_utc": "2026-07-22 04:55:16 UTC",
+  "base_runtime_catalog_sha256": "ab32d647ddeffafeffcda4aa2a7c45f8a88437e8f6f884389f5e533e9244289d",
+  "g3_f1_selection_sha256": "1c3874e09c53cf943e19c3d00c1042cf685fbedba933409ba64cc65a7ec647a1",
+  "g3_f1_gate_sha256": "033b8be49597408ad5f46b9324aabb674c06befabf7c0d36a47a3fa0bf726609",
+  "selected_candidate_id": "full_global_l2",
+  "selection_reopened": false,
+  "resolved_windows": {
+    "kpx_group_3:G3-F2": {
+      "score_days": 60,
+      "boundaries": {
+        "outer_train_end_exclusive": "2024-01-01 00:00:00",
+        "outer_fit_train_end_exclusive": "2023-11-02 00:00:00",
+        "outer_fit_tune_start": "2023-11-02 00:00:00",
+        "outer_fit_tune_end_exclusive": "2024-01-01 00:00:00"
+      },
+      "rows": {
+        "outer_train_fit": 7319,
+        "outer_tune": 1440,
+        "outer_score": 4368
+      },
+      "key_hashes": {
+        "outer_train_fit": "aea07a2df94f3e345ae1832b7f39786fb49b90711559d2d7cab69be55101f172",
+        "outer_tune": "da7aaea871229de2a45784c70e1581d23f5d0728fae1ac280da0a7dd55b58572",
+        "outer_score": "e84e056a0a915e70bc5965d13fe9b0fc3b2bbcd4da8ac17999177947c36a378f"
+      }
+    },
+    "kpx_group_3:G3-F3": {
+      "score_days": 60,
+      "boundaries": {
+        "outer_train_end_exclusive": "2024-07-01 00:00:00",
+        "outer_fit_train_end_exclusive": "2024-05-02 00:00:00",
+        "outer_fit_tune_start": "2024-05-02 00:00:00",
+        "outer_fit_tune_end_exclusive": "2024-07-01 00:00:00"
+      },
+      "rows": {
+        "outer_train_fit": 11687,
+        "outer_tune": 1440,
+        "outer_score": 4410
+      },
+      "key_hashes": {
+        "outer_train_fit": "56a837cb6f2b458002bfd1b7f312734efa0aeaa50373212f47209ec9ef32a1fd",
+        "outer_tune": "549bb8757f1f9ab30653d14effb0f76cb5f6f3c0cf284455b799ff136767471d",
+        "outer_score": "917196c319ceba4ed4d376d5a403dba5978bbc0cfc793af6ddbe83a9045881a3"
+      }
+    }
+  }
+}

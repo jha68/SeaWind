@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "stage": "w1",
+  "created_at_utc": "2026-07-22 04:45:52 UTC",
+  "semantic_catalog_sha256": "97269a7102762c5af81e41d5e54f3ac4e75dbe058fc93a91d242ed3a14038cf6",
+  "source_root": "results/inner_w1/kpx_group_1",
+  "ranked_candidates": [
+    {
+      "rank": 1,
+      "candidate_id": "compact_global_lpq",
+      "official_score": 0.5832262700744864,
+      "summary_sha256": "ed5ac1fe5378994a4747671a3f769770e09dfee3ade19c9429bb241990eb6aac"
+    },
+    {
+      "rank": 2,
+      "candidate_id": "full_global_lpq",
+      "official_score": 0.5787551830276084,
+      "summary_sha256": "f510966588ea9e3bfac7cd0387682d98c413bcdfeaf8d22c2ae046c2e294054d"
+    },
+    {
+      "rank": 3,
+      "candidate_id": "compact_local_lpq",
+      "official_score": 0.5671992351632504,
+      "summary_sha256": "43b1820a7758776e37e3a148c26762f987f73bdd53b2722293543e595df2f3e2"
+    },
+    {
+      "rank": 4,
+      "candidate_id": "full_global_l2",
+      "official_score": 0.5641990054379191,
+      "summary_sha256": "40257a127cd550e5d56440324a1af9ffac2eda56db1a02db96b68701b9f7c45c"
+    },
+    {
+      "rank": 5,
+      "candidate_id": "full_local_l2",
+      "official_score": 0.555036876591084,
+      "summary_sha256": "b7ec2ddc77339191aa950f7b0369b767af2fbceb3673f725c0ed7a4eecb42276"
+    },
+    {
+      "rank": 6,
+      "candidate_id": "full_local_lpq",
+      "official_score": 0.5419112627299767,
+      "summary_sha256": "479b1a09b91b626943841f8a4e65d6d4e399914ddfcd5d07607897fbe4bbe1d6"
+    },
+    {
+      "rank": 7,
+      "candidate_id": "compact_local_l2",
+      "official_score": 0.5298292325550479,
+      "summary_sha256": "063d39839d1ce5faa3a7da20c7d7142e3a58d4d5d80f07c33aabf924ff8270b2"
+    },
+    {
+      "rank": 8,
+      "candidate_id": "compact_global_l2",
+      "official_score": 0.5099406755746145,
+      "summary_sha256": "1be5ca0f940a504ea6e9b2ee7f723fe604bd03c9d69403fc1a1d24de31d1eb31"
+    }
+  ],
+  "kept_candidate_ids": [
+    "compact_global_lpq",
+    "full_global_lpq",
+    "compact_local_lpq",
+    "full_global_l2"
+  ],
+  "selection_sha256": "f93e34a11b15af640ef1f47e26096818d13cadfde528805f2c84f5d228ac6559"
+}

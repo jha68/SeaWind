@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "stage": "w2",
+  "created_at_utc": "2026-07-22 04:49:34 UTC",
+  "semantic_catalog_sha256": "97269a7102762c5af81e41d5e54f3ac4e75dbe058fc93a91d242ed3a14038cf6",
+  "w1_selection_sha256": "1266c86d18c56720ab2456e91582cb0095792a27bf3ba256dca4fcefb1e168a2",
+  "robust_std_penalty": 0.3,
+  "selection_tolerance": 0.001,
+  "candidate_rows": [
+    {
+      "candidate_id": "full_global_l2",
+      "w1_official_score": 0.524751402007438,
+      "w2_official_score": 0.5353682026898554,
+      "mean_official_score": 0.5300598023486467,
+      "std_official_score": 0.005308400341208719,
+      "robust_score": 0.528467282246284,
+      "w1_summary_sha256": "bb4bf95b0fda1b24eaecf242964687be24148cc541d6e3ac0252f2fc2153564d",
+      "w2_summary_sha256": "21f2c959ece75b3b80e1c09c6a543ebd265260c84c2af052176d5a13896659f1"
+    },
+    {
+      "candidate_id": "compact_local_lpq",
+      "w1_official_score": 0.5201835901107528,
+      "w2_official_score": 0.5321375182682369,
+      "mean_official_score": 0.5261605541894948,
+      "std_official_score": 0.005976964078742042,
+      "robust_score": 0.5243674649658722,
+      "w1_summary_sha256": "d87003ac98607fa2725244f8bcc715d5c60a04633405baba5d08943d8523ad93",
+      "w2_summary_sha256": "9077272a2c5934ea1cd4efbae3f82518a052e1833ce0942a4e4ef69552dcbc96"
+    },
+    {
+      "candidate_id": "full_local_l2",
+      "w1_official_score": 0.524751402007438,
+      "w2_official_score": 0.5149548768483484,
+      "mean_official_score": 0.5198531394278931,
+      "std_official_score": 0.004898262579544788,
+      "robust_score": 0.5183836606540297,
+      "w1_summary_sha256": "d3585635d154cff20c5e2ba55216342c9189c59bc2859608a435fc5127ab924d",
+      "w2_summary_sha256": "183c0d90a28dd5cf6d33944f851896563e53ec885177e881d8738095cbf4c7d5"
+    },
+    {
+      "candidate_id": "compact_global_lpq",
+      "w1_official_score": 0.5201835901107528,
+      "w2_official_score": 0.5134320917317359,
+      "mean_official_score": 0.5168078409212443,
+      "std_official_score": 0.003375749189508448,
+      "robust_score": 0.5157951161643918,
+      "w1_summary_sha256": "362584b10efad5b9d76dd4e2b42e82f1b43cc41d1f0eefd895d8835c82f152bf",
+      "w2_summary_sha256": "239e5feab5c5c99a530700f877e40fff1734d6041b8add6b29b654f4e3401097"
+    }
+  ],
+  "selected_candidate_id": "full_global_l2",
+  "selection_sha256": "475e64075e3b0d3ec2b0aa46148923228979f7e76f04d558524d6625b07ca625"
+}

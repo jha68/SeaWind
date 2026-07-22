@@ -1,0 +1,5 @@
+fold_id,target,candidate,seed,train_rows,tune_rows,score_rows,modeled_features,cuda_peak_allocated_bytes,cuda_peak_reserved_bytes,host_peak_rss_bytes,total_model_wall_seconds
+G12-F1,kpx_group_1,full_global_lpq,42,7224,1440,4344,1357,1410220032,1637875712,2355806208,4.9363152384758
+G3-F1,kpx_group_3,full_global_l2,42,2903,1440,4416,1330,401213952,549453824,2302697472,0.49527363665401936
+G3-F2,kpx_group_3,full_global_l2,42,7319,1440,4368,1343,1441424384,1541406720,2320642048,0.9196876678615808
+G3-F3,kpx_group_3,full_global_l2,42,11687,1440,4410,1349,3505398784,3651141632,2338525184,1.6425391901284456

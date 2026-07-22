@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "analysis_type": "xrfm_v1_frozen_bounded_outer_evaluation",
+  "status": "EVALUATION_COMPLETE_NO_SUBMISSION",
+  "created_at_utc": "2026-07-22 04:56:51 UTC",
+  "target": "kpx_group_3",
+  "fold_id": "G3-F3",
+  "rows": 4410,
+  "policy": {
+    "blend_weight": 0.3,
+    "primary_cap_fraction": 0.08,
+    "shadow_cap_fraction": 0.06
+  },
+  "primary_candidate": "xrfm_bounded_l030_c008",
+  "primary_result": {
+    "candidate": "xrfm_bounded_l030_c008",
+    "rows": 4410,
+    "official_eval_rows": 2159,
+    "mae": 1685.1715966122977,
+    "rmse": 2646.805414563456,
+    "normalized_mae": 0.08024626650534751,
+    "official_nmae": 0.13042941131851493,
+    "official_one_minus_nmae": 0.8695705886814851,
+    "official_ficr": 0.34075129035181145,
+    "official_score": 0.6051609395166483,
+    "score_delta_vs_v3": -0.002343856904580943,
+    "one_minus_nmae_delta_vs_v3": 0.001754067056347619,
+    "ficr_delta_vs_v3": -0.0064417808655096165
+  },
+  "positive_seed_count": 0,
+  "reproducibility": {
+    "pass": true,
+    "pairwise": [
+      {
+        "seed_left": 42,
+        "seed_right": 43,
+        "prediction_max_abs_diff_over_capacity": 0.0,
+        "tariff_band_flip_rows": 0,
+        "tariff_band_flip_actual_mass_kwh": 0.0,
+        "official_score_abs_diff": 0.0
+      },
+      {
+        "seed_left": 42,
+        "seed_right": 44,
+        "prediction_max_abs_diff_over_capacity": 0.0,
+        "tariff_band_flip_rows": 0,
+        "tariff_band_flip_actual_mass_kwh": 0.0,
+        "official_score_abs_diff": 0.0
+      },
+      {
+        "seed_left": 43,
+        "seed_right": 44,
+        "prediction_max_abs_diff_over_capacity": 0.0,
+        "tariff_band_flip_rows": 0,
+        "tariff_band_flip_actual_mass_kwh": 0.0,
+        "official_score_abs_diff": 0.0
+      }
+    ]
+  },
+  "diagnostics": {
+    "raw_residual_correlation_with_v3": 0.8333878331050993,
+    "raw_prediction_correlation_with_v3": 0.9648873320517138,
+    "primary_cap_row_count": 937,
+    "primary_cap_row_fraction": 0.2124716553287982,
+    "zero_to_three_or_four_actual_mass_kwh": 654530.2139999999,
+    "three_or_four_to_zero_actual_mass_kwh": 843809.557,
+    "net_zero_band_migration_actual_mass_kwh": -189279.3430000001
+  },
+  "promotion_gate_pass": false,
+  "promotion_gate": {
+    "bounded_official_delta_min_exclusive": 0.0,
+    "bounded_positive_seed_count_min": 2,
+    "ficr_delta_min": 0.0,
+    "require_integrity_pass": true
+  },
+  "input_sha256": {
+    "anchor": "decb7f5e9fc5ded3db820c409876bf2a855050b54f59449a2a3031c0e78c3eb1",
+    "runtime_catalog": "ab32d647ddeffafeffcda4aa2a7c45f8a88437e8f6f884389f5e533e9244289d",
+    "semantic_catalog": "97269a7102762c5af81e41d5e54f3ac4e75dbe058fc93a91d242ed3a14038cf6",
+    "seed_predictions": {
+      "42": "46ad4f5e2e62d383926a86348111ac56f081d15207d4bc32dd560a71450eb387",
+      "43": "f9bcfe3e7d2d2df3b0f9cb2f1a70dc2e8e07e0c331940c2f6f641a1f233f7fd8",
+      "44": "27a073f8f6e348484df7e221e8cfd81adbb7bc7faf15ecda00a0d49291a0b91d"
+    }
+  },
+  "evaluated_prediction_sha256": "70b852844b0847502a3f2fe4c9514b63a2dbf606989c6ff6aa89adf32475b75d",
+  "submission_created": false
+}

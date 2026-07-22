@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "analysis_type": "xrfm_v1_g3_three_fold_confirmation",
+  "status": "CLOSED_NO_PROMOTION_NO_SUBMISSION",
+  "created_at_utc": "2026-07-22 04:58:27 UTC",
+  "target": "kpx_group_3",
+  "folds": [
+    "G3-F1",
+    "G3-F2",
+    "G3-F3"
+  ],
+  "rows": 13194,
+  "primary_candidate": "xrfm_bounded_l030_c008",
+  "primary_pooled": {
+    "candidate": "xrfm_bounded_l030_c008",
+    "rows": 13194,
+    "official_eval_rows": 6877,
+    "mae": 2107.2296090352593,
+    "rmse": 3119.667137317238,
+    "normalized_mae": 0.10034426709691711,
+    "official_nmae": 0.14357299119880587,
+    "official_one_minus_nmae": 0.8564270088011942,
+    "official_ficr": 0.2859445042496999,
+    "official_score": 0.571185756525447,
+    "score_delta_vs_v3": -0.00037884962851553183,
+    "ficr_delta_vs_v3": -0.0020000670688755107,
+    "one_minus_nmae_delta_vs_v3": 0.0012423678118446135
+  },
+  "primary_robust": {
+    "candidate": "xrfm_bounded_l030_c008",
+    "mean_score": 0.5714604009831018,
+    "score_std": 0.02466285893952256,
+    "robust_score": 0.564061543301245,
+    "positive_fold_count": 1,
+    "ficr_nonnegative_fold_count": 1,
+    "minimum_score_delta": -0.002343856904580943,
+    "minimum_ficr_delta": -0.0064417808655096165,
+    "robust_delta_vs_v3": 0.00011285535511695866
+  },
+  "per_fold_frozen_gate": {
+    "G3-F1": true,
+    "G3-F2": false,
+    "G3-F3": false
+  },
+  "confirmation_pass": false,
+  "promotion_decision": "DO_NOT_PROMOTE",
+  "reason": "G3-F2 and G3-F3 both fail the pre-existing score and FiCR protection gate",
+  "fit_budget": {
+    "successful_artifact_fits": 41,
+    "discarded_completed_diagnostic_fits": 3,
+    "total_completed_fits": 44,
+    "hard_project_fit_limit": 96,
+    "within_hard_budget": true
+  },
+  "input_sha256": {
+    "results/evaluation/kpx_group_3": {
+      "summary": "033b8be49597408ad5f46b9324aabb674c06befabf7c0d36a47a3fa0bf726609",
+      "evaluated_predictions": "7267317c2c8f7844f008c1fc073b35bf450a7f95a4536066c57ccc734f89e214"
+    },
+    "results/evaluation/kpx_group_3_G3-F2": {
+      "summary": "28a32f41ed00c9ef8618fd6222251fdf294045b790fc36327b7f2bf83f386ce6",
+      "evaluated_predictions": "54819ae206dabc438c68c9c61737bbe305c7c0f8a9042c65493c8bf69d8665e4"
+    },
+    "results/evaluation/kpx_group_3_G3-F3": {
+      "summary": "cc96fec217e1ba0eb29e9dde8e40190c57be3d3f25fc90805bcf565ae5878626",
+      "evaluated_predictions": "750f30512184c4d2bd0fc48e13cae5a0ea85eac327f5a422e153df76526ae1bf"
+    }
+  },
+  "submission_created": false
+}
