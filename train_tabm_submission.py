@@ -55,25 +55,30 @@ def _prepare_final_data(config: SmokeConfig, data_dir: Path) -> dict[str, Any]:
     if not test_full.index.equals(bundle.base.test_df.index):
         raise ValueError("test feature index differs from test base frame")
 
+    timestamps = labels["forecast_kst_dtm"]
+    if not timestamps.is_monotonic_increasing or timestamps.duplicated().any():
+        raise ValueError("training timestamps must be sorted and unique")
+    full_train = labels[config.target].notna()
+    if not full_train.any():
+        raise ValueError("target has no labeled full-train rows")
+
     train_selected = select_feature_frame(train_full, config.feature_family).copy()
     test_selected = select_feature_frame(test_full, config.feature_family).copy()
     if tuple(train_selected.columns) != tuple(test_selected.columns):
         raise ValueError("selected train/test feature schemas differ")
     _numeric_values(train_selected)
     _numeric_values(test_selected)
-    dropped = _all_nonfinite_feature_names(train_selected)
+    dropped = _all_nonfinite_feature_names(train_selected.loc[full_train])
     train_features = train_selected.drop(columns=dropped).copy()
     test_features = test_selected.drop(columns=dropped).copy()
     if train_features.empty:
         raise ValueError("all selected features are non-finite in full train")
-    if _all_nonfinite_feature_names(train_features):
+    if _all_nonfinite_feature_names(train_features.loc[full_train]):
         raise ValueError("full-train feature schema still contains all-nonfinite columns")
 
-    timestamps = labels["forecast_kst_dtm"]
-    if not timestamps.is_monotonic_increasing or timestamps.duplicated().any():
-        raise ValueError("training timestamps must be sorted and unique")
-    full_train = pd.Series(True, index=labels.index)
-    train_end_exclusive = pd.Timestamp(timestamps.max()) + pd.Timedelta(hours=1)
+    train_end_exclusive = (
+        pd.Timestamp(timestamps.loc[full_train].max()) + pd.Timedelta(hours=1)
+    )
     inner_fit, inner_valid, inner_boundary = inner_temporal_masks(
         timestamps,
         full_train,
@@ -93,6 +98,7 @@ def _prepare_final_data(config: SmokeConfig, data_dir: Path) -> dict[str, Any]:
         "test_features": test_features,
         "inner_fit": inner_fit,
         "inner_valid": inner_valid,
+        "full_train": full_train,
         "inner_boundary": inner_boundary,
         "train_end_exclusive": train_end_exclusive,
         "test_keys": test_keys,
@@ -208,13 +214,16 @@ def run_final_fit(
         flush=True,
     )
 
+    final_train_features = train_features.loc[prepared["full_train"]]
     final_preprocessor = NumericPreprocessor.fit(
-        train_features,
+        final_train_features,
         append_missing_indicators=config.append_missing_indicators,
     )
-    final_x_fit = final_preprocessor.transform(train_features)
+    final_x_fit = final_preprocessor.transform(final_train_features)
     final_x_test = final_preprocessor.transform(test_features)
-    final_y_fit_kwh = labels[target].to_numpy(dtype=np.float64)
+    final_y_fit_kwh = labels.loc[prepared["full_train"], target].to_numpy(
+        dtype=np.float64
+    )
     final_y_fit_cf = final_y_fit_kwh / capacity
     final_label_mean = float(final_y_fit_cf.mean())
     final_label_std = float(final_y_fit_cf.std())
@@ -323,7 +332,8 @@ def run_final_fit(
         "selected_inner_official_score": selected_score,
         "inner_fit_rows": int(prepared["inner_fit"].sum()),
         "inner_valid_rows": int(prepared["inner_valid"].sum()),
-        "full_train_rows": len(labels),
+        "full_train_rows": int(prepared["full_train"].sum()),
+        "excluded_missing_label_rows": int((~prepared["full_train"]).sum()),
         "test_rows": len(test_predictions),
         "test_prediction_min": float(prediction.min()),
         "test_prediction_max": float(prediction.max()),
