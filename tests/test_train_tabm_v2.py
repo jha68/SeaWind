@@ -80,6 +80,26 @@ def test_compact_configs_freeze_domain_schema_and_empty_allowlist() -> None:
         )
 
 
+def test_seed_ensemble_configs_change_only_seed_and_fold() -> None:
+    for seed in (43, 44):
+        for suffix, fold_id in (
+            ("f1", "G12-F1"),
+            ("f2", "G12-F2"),
+            ("f3", "G12-F3"),
+        ):
+            config = TabMV2Config.from_path(
+                f"configs/tabm_v2_seed{seed}_g1{suffix}.json"
+            )
+            assert config.fold_id == fold_id
+            assert config.feature_family == "spatial_full"
+            assert config.alpha == pytest.approx(2.25)
+            assert config.seed == seed
+            assert config.epoch_selection_policy == "single_window_official"
+            assert config.missing_indicator_policy == "fixed_all_features"
+            assert config.blend_weight == pytest.approx(0.30)
+            assert config.primary_correction_cap_fraction == pytest.approx(0.08)
+
+
 def test_s1_config_rejects_posthoc_portfolio_change(tmp_path) -> None:
     payload = json.loads(open("configs/tabm_v2_s1_g1f1.json", encoding="utf-8").read())
     payload["portfolio"]["primary_correction_cap_fraction"] = 0.07
