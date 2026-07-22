@@ -253,11 +253,16 @@ full-history refit, submission 경로는 비어 있어야 한다.
 - 상세 보고서: `reports/tabm_v11_bounded_report_ko.md`
 - canonical fold metrics: `reports/tabm_v11_bounded_fold_metrics.csv`
 - zero-fit artifacts: `reports/artifacts/tabm_v11_bounded_g1/`
+- G2/G3 confirmation: `reports/artifacts/tabm_v11_bounded_g2/`,
+  `reports/artifacts/tabm_v11_bounded_g3/`
+- V2 selector/alpha/compact/seed evidence: `reports/artifacts/tabm_v2_*/`
 
 이 화면은 G1 V3/TabM 저장 OOF에 unbounded 30% blend, primary `c=.08`, shadow
 `c=.06`을 같은 clipping 계약으로 적용한 결과를 표시한다. Primary만 promotion decision
-역할을 가지며 shadow는 diagnostic-only다. 상태가 `G2_G3_CONFIRMATION_PENDING`인 동안
-기존 V3가 incumbent이고 submission 경로는 비어 있어야 한다.
+역할을 가지며 shadow는 diagnostic-only다. Frozen G2 confirmation 실패 후 상태는
+`CLOSED_NO_PROMOTION_G2_CONFIRMATION_FAILED`다. 기존 V3가 incumbent이고 submission
+경로는 비어 있어야 한다. Markdown 섹션에는 S0/S1, alpha, compact, seed 평균까지의
+V2 closeout이 함께 표시된다.
 
 S0/S1 selector 실험과 후속 alpha/compact/seed 순서는
 `docs/tabm_v2_execution_plan.md`에 고정한다.

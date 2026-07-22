@@ -6420,11 +6420,11 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       const primaryRows = foldRows.filter(row => row.candidate === primaryId);
       setAnalysisSectionText({{
         analysisChart1Title: 'G1 Robust Score',
-        analysisChart1Tip: '저장 OOF를 zero-fit으로 재조합한 retrospective 비교입니다. Primary c=.08과 shadow c=.06의 역할은 실행 전 계약으로 분리했습니다.',
+        analysisChart1Tip: '저장 OOF를 zero-fit으로 재조합한 G1 discovery입니다. Frozen G2 확인 실패로 현재 후보는 closeout됐습니다.',
         analysisChart2Title: 'Primary Bounded Fold Delta',
         analysisChart2Tip: 'λ=.30, c=.08을 세 fold에 동일하게 적용한 V3 대비 score delta입니다.',
         analysisChart3Title: 'Pooled Official-style Score',
-        analysisChart3Tip: 'G1 F1~F3 OOF pooled 결과이며 G2/G3 confirmation 전에는 승격 근거로 단독 사용하지 않습니다.',
+        analysisChart3Tip: 'G1 F1~F3 OOF pooled 결과입니다. G2 confirmation은 별도 artifact와 Markdown closeout에 기록했습니다.',
         analysisChart4Title: 'Zero-fit 무결성 Gate',
         analysisChart4Tip: '입력 bounds, clipping 순서, primary/shadow 역할과 submission 차단을 검증합니다.',
         analysisTable1Title: 'Fold별 Bounded Portfolio',
@@ -6434,7 +6434,7 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       }});
       document.getElementById('analysisChart4Legend').innerHTML = '';
       document.getElementById('analysisNotice').innerHTML =
-        `${{esc(run.description || '')}}<br><strong>현재 incumbent:</strong> ${{esc(decision.incumbent_run_id || 'gbdt_weighted_ensemble_v3')}} · <strong>다음 단계:</strong> ${{esc(decision.next_action || 'G2/G3 frozen confirmation')}}`;
+        `${{esc(run.description || '')}}<br><strong>현재 incumbent:</strong> ${{esc(decision.incumbent_run_id || 'gbdt_weighted_ensemble_v3')}} · <strong>판정:</strong> ${{esc(decision.next_action || 'closed without promotion')}}`;
       document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
         `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
       )).join('');

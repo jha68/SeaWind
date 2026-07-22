@@ -1,5 +1,21 @@
 # TabM V2 실행 계획
 
+## 실행 결과 및 terminal state
+
+- terminal state: `CLOSED_NO_PROMOTION_G2_CONFIRMATION_FAILED`
+- V1.1 primary는 G1 robust delta `+0.003851`, positive `3/3`이었으나 frozen G2에서
+  robust delta `-0.001238`, positive `1/3`, worst fold `-0.004158`로 실패했다.
+- S1 prequential selector는 S0보다 robust·positive-fold·worst-fold가 악화돼 미승격이다.
+- Alpha는 `2.25`를 유지한다. `1.5`는 3-fold positive `1/3`이었다.
+- `neural_compact_v1`은 425차원 계약을 구현했지만 robust delta `-0.001860`으로 탈락했다.
+- Seed 42/43/44 평균은 worst fold와 pooled를 개선했지만 robust가 seed42보다 낮아
+  shadow artifact로만 보존한다.
+- Calibration은 계속 보류하고 residual TabM은 forward V3 OOF를 전제로 한 V2.5
+  research track으로 남긴다. Submission은 생성하지 않았다.
+
+상세 수치와 lineage는 `reports/tabm_v11_bounded_report_ko.md`에 고정한다. 아래 내용은
+결과를 보기 전에 동결했던 실행 계약이다.
+
 ## 범위와 원칙
 
 TabM V2의 첫 변경 축은 epoch selector 하나다. Alpha, feature family, architecture,

@@ -25,11 +25,20 @@ def test_tabm_v11_dashboard_source_freezes_primary_and_shadow() -> None:
     assert run["analysis_type"] == "tabm_v11_bounded_review"
     assert run["decision"]["primary_candidate_id"] == ("bounded_l030_c008_primary")
     assert run["decision"]["shadow_candidate_id"] == ("bounded_l030_c006_shadow")
-    assert run["decision"]["promotion_state"] == ("G2_G3_CONFIRMATION_PENDING")
+    assert run["decision"]["promotion_state"] == (
+        "CLOSED_NO_PROMOTION_G2_CONFIRMATION_FAILED"
+    )
     assert run["decision"]["submission_authorized"] is False
     assert run["summary"]["positive_fold_count"] == 3
     assert run["summary"]["submission_created"] is False
     assert run["artifacts"]["submission_path"] is None
+    assert run["v2_closeout"]["v11_confirmation"]["g2"]["robust_delta"] < 0
+    assert run["v2_closeout"]["selector_ablation"]["selected_policy"] == (
+        "single_window_official"
+    )
+    assert run["v2_closeout"]["alpha_sweep"]["selected_alpha"] == 2.25
+    assert run["v2_closeout"]["compact"]["feature_count"] == 425
+    assert run["v2_closeout"]["seed_ensemble"]["positive_folds"] == 3
 
 
 def test_tabm_v11_dashboard_metrics_match_canonical_csv() -> None:

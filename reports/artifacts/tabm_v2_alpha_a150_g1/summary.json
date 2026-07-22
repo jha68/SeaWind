@@ -1,0 +1,73 @@
+{
+  "run_id": "tabm_v11_bounded_portfolio_kpx_group_1",
+  "analysis_type": "tabm_v11_bounded_review",
+  "status": "RETROSPECTIVE_PORTFOLIO_CANDIDATE_NO_SUBMISSION",
+  "created_at_utc": "2026-07-22 02:10:30 UTC",
+  "target": "kpx_group_1",
+  "anchor_run_id": "gbdt_weighted_ensemble_v3",
+  "contract": {
+    "schema_version": 1,
+    "primary": {
+      "candidate_id": "bounded_l030_c008_primary",
+      "blend_weight": 0.3,
+      "correction_cap_fraction": 0.08
+    },
+    "shadow": {
+      "candidate_id": "bounded_l030_c006_shadow",
+      "blend_weight": 0.3,
+      "correction_cap_fraction": 0.06
+    },
+    "clipping_order": [
+      "capacity_clipped_tabm_prediction",
+      "tabm_minus_v3_delta",
+      "symmetric_capacity_fraction_delta_clip",
+      "blend_weight_multiplication",
+      "final_capacity_clip"
+    ],
+    "robust_std_penalty": 0.3,
+    "selection_role": {
+      "primary": "promotion_decision",
+      "shadow": "diagnostic_only"
+    }
+  },
+  "primary_result": {
+    "robust_score": 0.5886299925709572,
+    "robust_delta_vs_v3": 0.002385829736635703,
+    "positive_fold_count": 1,
+    "fold_count": 3,
+    "minimum_fold_delta": -0.0005430861369465356,
+    "pooled_score": 0.6021031079547725,
+    "pooled_score_delta_vs_v3": 0.0015103535924145817,
+    "pooled_mae_delta_vs_v3_kwh": -17.04133059670812,
+    "pooled_volume_ratio_vs_v3": 0.0016763407630449034
+  },
+  "shadow_result": {
+    "robust_score": 0.5874003182594667,
+    "robust_delta_vs_v3": 0.0011561554251452444,
+    "positive_fold_count": 1,
+    "minimum_fold_delta": -0.0013474497718259926
+  },
+  "input_sha256": {
+    "evaluator_source": "5247e72ebc8289be5ed3b045878dc3490b806b675b0d192a5e7834badfe67e47",
+    "contract": "32d43b470c9756f7fc8a389542c82b4247e5970cfc69be8d17a14afafd3ac94e",
+    "anchor_oof": "decb7f5e9fc5ded3db820c409876bf2a855050b54f59449a2a3031c0e78c3eb1",
+    "tabm_oof": {
+      "/config/gpu/results/hajunseo_tabm_v2a150_g1f1_20260722b/outputs/oof_predictions.csv": "4856de6c041384ee5feb5495deb576a1c40585f451c1b69c14120f4a0650a81e",
+      "/config/gpu/results/hajunseo_tabm_v2a150_g1f2_20260722b/outputs/oof_predictions.csv": "ac5d454ee539564d7f675f4e05a4ebb16d197fcf783f973d396e1bc6e429d63d",
+      "/config/gpu/results/hajunseo_tabm_v2a150_g1f3_20260722a/outputs/oof_predictions.csv": "1511205c0e23d298dc3c00b294ed73ffa5388ed03ef97b655cfe8f31da523a0f"
+    }
+  },
+  "prediction_sha256": {
+    "bounded_l030_c008_primary": "9fc309fabd75e8844845ebf8a1dda17a82fbda87bf3df5ac996165be7f0639e5",
+    "bounded_l030_c006_shadow": "066f2c97425e293eb89a1dd5e103a89dae02cfeda60fcfd00621fe001f66249c"
+  },
+  "git_commit": "7610837ba07b9f2bffe93edd669d7e22995e6b32",
+  "artifacts": {
+    "fold_metrics": "fold_metrics.csv",
+    "robust_metrics": "robust_metrics.csv",
+    "pooled_metrics": "pooled_metrics.csv",
+    "correction_diagnostics": "correction_diagnostics.csv",
+    "ficr_transitions": "ficr_transitions.csv"
+  },
+  "submission_created": false
+}

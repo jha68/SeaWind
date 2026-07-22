@@ -1,0 +1,3 @@
+target,fold_id,candidate,raw_delta_mean_kwh,raw_delta_abs_mean_kwh,bounded_row_count,bounded_row_fraction,final_zero_count,final_capacity_count
+kpx_group_1,G12-F1,bounded_l030_c008_primary,361.75759447949423,1060.3883832172896,889,0.2046500920810313,11,0
+kpx_group_1,G12-F1,bounded_l030_c006_shadow,361.75759447949423,1060.3883832172896,1420,0.3268876611418048,11,0

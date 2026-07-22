@@ -42,17 +42,20 @@ attribution 표도 같은 대시보드에서 확인할 수 있습니다. 실험 
   [`TabM V1 report`](reports/tabm_v1_smoke_report_ko.md)와
   [`fold metrics`](reports/tabm_v1_integrity_fold_metrics.csv)에 있습니다.
 
-### TabM V1.1 Bounded Correction (2026-07-22)
+### TabM V1.1/V2 Bounded Portfolio Closeout (2026-07-22)
 
 - 저장된 G1 OOF만 zero-fit 재조합해 primary `λ=.30, c=.08`과 shadow
   `λ=.30, c=.06`을 평가했습니다.
-- Primary robust는 `0.590095`로 V3 대비 `+0.003851`이며 세 fold가 모두 양수입니다.
-  F3 delta도 `+0.000934`로 전환됐습니다.
-- 이 결과는 G1 retrospective이므로 G2/G3에서 모든 축을 고정한 confirmation이 끝날
-  때까지 V3를 incumbent로 유지하고 submission을 만들지 않습니다.
+- G1 primary robust delta는 `+0.003851`, positive fold는 `3/3`이었지만 frozen G2에서
+  robust delta `-0.001238`, positive `1/3`, worst fold `-0.004158`로 확인에 실패했습니다.
+- S1 selector, alpha 1.5, 425-feature compact family는 모두 미승격입니다. Seed
+  42/43/44 평균은 worst fold를 `+0.001305`로 개선했지만 robust가 seed42보다 낮아
+  stability shadow로만 보존합니다.
+- V3를 incumbent로 유지하며 submission은 생성하지 않았습니다. Calibration은 보류하고
+  residual TabM은 forward V3 OOF가 필요한 V2.5 연구로 분리합니다.
 - 대시보드 Run ID는 `tabm_v11_bounded_review`입니다. 상세 결과는
   [`V1.1 report`](reports/tabm_v11_bounded_report_ko.md),
-  [`fold metrics`](reports/tabm_v11_bounded_fold_metrics.csv), 실행 순서는
+  [`fold metrics`](reports/tabm_v11_bounded_fold_metrics.csv), 실행 계약과 closeout은
   [`TabM V2 plan`](docs/tabm_v2_execution_plan.md)에 있습니다.
 
 GBDT V9 Feature-Level Multi-NWP Fusion lifecycle도 같은 정적 대시보드에서

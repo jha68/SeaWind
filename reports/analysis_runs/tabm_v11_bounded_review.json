@@ -1,11 +1,11 @@
 {
   "run_id": "tabm_v11_bounded_review",
-  "run_name": "TabM V1.1 Bounded Correction G1 Retrospective",
+  "run_name": "TabM V1.1/V2 Bounded Portfolio Closeout",
   "run_type": "analysis",
   "analysis_type": "tabm_v11_bounded_review",
-  "created_at_utc": "2026-07-22 01:43:27 UTC",
-  "status": "RETROSPECTIVE_STABLE_PORTFOLIO_CANDIDATE_G2_G3_CONFIRMATION_PENDING",
-  "description": "저장된 G1 OOF를 zero-fit으로 재조합한 V1.1 결과입니다. λ=.30, c=.08 primary는 3/3 fold 양수이지만 G1을 본 뒤 고정한 retrospective candidate이므로 G2/G3 확인 전 승격하지 않습니다.",
+  "created_at_utc": "2026-07-22 02:39:03 UTC",
+  "status": "CLOSED_NO_PROMOTION_G2_CONFIRMATION_FAILED",
+  "description": "λ=.30, c=.08 bounded 정책은 G1에서 3/3 양수였지만 frozen G2 확인에서 robust delta가 -0.001238, positive fold가 1/3이어서 승격하지 않습니다. S1 selector, 낮은 alpha, compact family와 seed average도 incumbent 교체 gate를 통과하지 못했습니다.",
   "summary": {
     "target": "kpx_group_1",
     "anchor_run_id": "gbdt_weighted_ensemble_v3",
@@ -25,8 +25,8 @@
   "summary_cards": [
     {
       "label": "Decision",
-      "value": "CONFIRMATION PENDING",
-      "note": "G1 retrospective; G2/G3 frozen confirmation required"
+      "value": "CLOSED / NO PROMOTION",
+      "note": "G2 frozen confirmation failed; V3 remains incumbent"
     },
     {
       "label": "Primary Robust Δ",
@@ -35,15 +35,16 @@
       "note": "λ=.30, c=.08 vs V3"
     },
     {
-      "label": "Positive Folds",
-      "value": "3 / 3",
-      "note": "minimum fold Δ 0.000875"
+      "label": "G2 Robust Δ",
+      "value": -0.0012383774806417058,
+      "format": "number",
+      "note": "positive folds 1 / 3; confirmation failed"
     },
     {
-      "label": "F3 Δ",
-      "value": 0.0009339383275065449,
+      "label": "Seed Avg Worst Δ",
+      "value": 0.0013052233124536405,
       "format": "number",
-      "note": "unbounded 음수에서 bounded 양수로 전환"
+      "note": "3/3 positive, but robust below seed42"
     },
     {
       "label": "Submission",
@@ -75,6 +76,61 @@
       "primary": "promotion_decision",
       "shadow": "diagnostic_only"
     }
+  },
+  "v2_closeout": {
+    "v11_confirmation": {
+      "g1": {
+        "robust_delta": 0.003851156669261946,
+        "positive_folds": 3,
+        "minimum_fold_delta": 0.0008754159583314047
+      },
+      "g2": {
+        "robust_delta": -0.0012383774806417058,
+        "positive_folds": 1,
+        "minimum_fold_delta": -0.0041577368862464326
+      },
+      "g3": {
+        "robust_delta": 0.0024708169523346424,
+        "positive_folds": 2,
+        "minimum_fold_delta": -0.0002753661975365418
+      }
+    },
+    "selector_ablation": {
+      "selected_policy": "single_window_official",
+      "s0_robust_delta": 0.003851156669261946,
+      "s0_positive_folds": 3,
+      "s1_robust_delta": 0.002565309987396347,
+      "s1_positive_folds": 2,
+      "s1_minimum_fold_delta": -0.004564430935716346
+    },
+    "alpha_sweep": {
+      "selected_alpha": 2.25,
+      "alpha_1_5_robust_delta": 0.002385829736635703,
+      "alpha_1_5_positive_folds": 1,
+      "alpha_1_5_minimum_fold_delta": -0.0005430861369465356
+    },
+    "compact": {
+      "feature_count": 425,
+      "missing_indicator_count": 0,
+      "robust_delta": -0.0018596833400553736,
+      "positive_folds": 1,
+      "minimum_fold_delta": -0.005521365736524286
+    },
+    "seed_ensemble": {
+      "seeds": [
+        42,
+        43,
+        44
+      ],
+      "robust_delta": 0.0027140425054974493,
+      "positive_folds": 3,
+      "minimum_fold_delta": 0.0013052233124536405,
+      "pooled_score_delta": 0.0035379883872014295,
+      "pooled_mae_delta_kwh": -18.570300898025835,
+      "promotion_state": "SHADOW_ONLY_ROBUST_BELOW_SEED42"
+    },
+    "calibration_state": "HOLD_NO_TRANSFER_EVIDENCE",
+    "residual_tabm_state": "DEFERRED_TO_V2_5_FORWARD_OOF_RESEARCH"
   },
   "robust_metrics": [
     {
@@ -756,13 +812,13 @@
     }
   ],
   "decision": {
-    "component_state": "STABLE_PORTFOLIO_CANDIDATE",
-    "promotion_state": "G2_G3_CONFIRMATION_PENDING",
+    "component_state": "RESEARCH_COMPONENT_CLOSED",
+    "promotion_state": "CLOSED_NO_PROMOTION_G2_CONFIRMATION_FAILED",
     "incumbent_run_id": "gbdt_weighted_ensemble_v3",
     "primary_candidate_id": "bounded_l030_c008_primary",
     "shadow_candidate_id": "bounded_l030_c006_shadow",
-    "reason": "G1에서 정책을 고정했으므로 독립 target 확인이 필요",
-    "next_action": "λ=.30, c=.08과 모든 학습 축을 고정해 G2/G3 확인",
+    "reason": "frozen G2에서 robust delta -0.001238, positive fold 1/3, worst fold -0.004158",
+    "next_action": "V3 incumbent 유지; residual TabM은 forward V3 OOF를 구축하는 별도 V2.5에서만 재개",
     "submission_authorized": false
   },
   "integrity_checks": [
@@ -790,6 +846,16 @@
       "check": "submission_guard",
       "status": "PASS",
       "detail": "test prediction·submission 미생성"
+    },
+    {
+      "check": "g2_g3_confirmation",
+      "status": "FAIL_CLOSED",
+      "detail": "G2 primary robust delta -0.001238; promotion closed"
+    },
+    {
+      "check": "seed_aggregation_order",
+      "status": "PASS",
+      "detail": "seed별 capacity clip → 평균 → V3 delta → c=.08 → λ=.30 → final clip"
     }
   ],
   "input_sha256": {
@@ -813,6 +879,12 @@
     "evaluator_path": "evaluate_tabm_v11_bounded.py",
     "contract_path": "configs/tabm_v11_bounded_contract.json",
     "artifact_dir": "reports/artifacts/tabm_v11_bounded_g1",
+    "g2_artifact_dir": "reports/artifacts/tabm_v11_bounded_g2",
+    "g3_artifact_dir": "reports/artifacts/tabm_v11_bounded_g3",
+    "selector_artifact_dir": "reports/artifacts/tabm_v2_s1_g1_bounded",
+    "alpha_artifact_dir": "reports/artifacts/tabm_v2_alpha_a150_g1",
+    "compact_artifact_dir": "reports/artifacts/tabm_v2_compact_g1_bounded",
+    "seed_ensemble_artifact_dir": "reports/artifacts/tabm_v2_seed_ensemble_g1_bounded",
     "submission_path": null
   },
   "report_path": "reports/tabm_v11_bounded_report_ko.md",

@@ -1,0 +1,13 @@
+target,fold_id,candidate,transition,row_count,actual_mass_kwh
+kpx_group_1,G12-F1,bounded_l030_c008_primary,4_to_3,77,775196.337
+kpx_group_1,G12-F1,bounded_l030_c008_primary,4_to_0,4,43259.305
+kpx_group_1,G12-F1,bounded_l030_c008_primary,3_to_4,80,772462.801
+kpx_group_1,G12-F1,bounded_l030_c008_primary,3_to_0,63,762888.1900000001
+kpx_group_1,G12-F1,bounded_l030_c008_primary,0_to_4,6,71852.968
+kpx_group_1,G12-F1,bounded_l030_c008_primary,0_to_3,80,738691.322
+kpx_group_1,G12-F1,bounded_l030_c006_shadow,4_to_3,69,654559.136
+kpx_group_1,G12-F1,bounded_l030_c006_shadow,4_to_0,0,0.0
+kpx_group_1,G12-F1,bounded_l030_c006_shadow,3_to_4,72,691078.612
+kpx_group_1,G12-F1,bounded_l030_c006_shadow,3_to_0,61,740065.3260000001
+kpx_group_1,G12-F1,bounded_l030_c006_shadow,0_to_4,0,0.0
+kpx_group_1,G12-F1,bounded_l030_c006_shadow,0_to_3,77,732457.702
