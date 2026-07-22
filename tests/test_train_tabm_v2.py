@@ -42,6 +42,32 @@ def test_s0_alpha_discovery_configs_change_only_alpha() -> None:
         assert config.primary_correction_cap_fraction == pytest.approx(0.08)
 
 
+def test_s0_alpha_a150_confirmation_configs_change_only_fold() -> None:
+    baseline = TabMV2Config.from_path(
+        "configs/tabm_v2_s0_alpha_g1f1_a150.json"
+    )
+    for suffix, fold_id in (("g1f2", "G12-F2"), ("g1f3", "G12-F3")):
+        config = TabMV2Config.from_path(
+            f"configs/tabm_v2_s0_alpha_{suffix}_a150.json"
+        )
+        assert config.fold_id == fold_id
+        assert config.target == baseline.target
+        assert config.feature_family == baseline.feature_family
+        assert config.alpha == baseline.alpha
+        assert config.seed == baseline.seed
+        assert config.epoch_selection_policy == baseline.epoch_selection_policy
+        assert config.window_count == baseline.window_count
+        assert config.blend_weight == baseline.blend_weight
+        assert (
+            config.primary_correction_cap_fraction
+            == baseline.primary_correction_cap_fraction
+        )
+        assert (
+            config.shadow_correction_cap_fraction
+            == baseline.shadow_correction_cap_fraction
+        )
+
+
 def test_s1_config_rejects_posthoc_portfolio_change(tmp_path) -> None:
     payload = json.loads(open("configs/tabm_v2_s1_g1f1.json", encoding="utf-8").read())
     payload["portfolio"]["primary_correction_cap_fraction"] = 0.07
