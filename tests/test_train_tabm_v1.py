@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -58,6 +59,27 @@ def test_smoke_config_loads_frozen_contract(tmp_path) -> None:
     assert config.alpha == pytest.approx(2.25)
     assert config.k == 16
     assert config.max_epochs == 80
+
+
+def test_v11_confirmation_configs_freeze_g2_g3_learning_axes() -> None:
+    expected = {
+        "g2f1": ("kpx_group_2", "G12-F1"),
+        "g2f2": ("kpx_group_2", "G12-F2"),
+        "g2f3": ("kpx_group_2", "G12-F3"),
+        "g3f1": ("kpx_group_3", "G3-F1"),
+        "g3f2": ("kpx_group_3", "G3-F2"),
+        "g3f3": ("kpx_group_3", "G3-F3"),
+    }
+    for suffix, (target, fold_id) in expected.items():
+        config = SmokeConfig.from_path(
+            Path(f"configs/tabm_v11_confirm_{suffix}.json")
+        )
+        assert (config.target, config.fold_id) == (target, fold_id)
+        assert config.alpha == pytest.approx(2.25)
+        assert config.seed == 42
+        assert config.feature_family == "spatial_full"
+        assert config.k == 16
+        assert config.inner_valid_days == 60
 
 
 def test_smoke_config_rejects_unknown_keys(tmp_path) -> None:

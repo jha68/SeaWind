@@ -62,6 +62,8 @@ V9_ANALYSIS_TYPE = "gbdt_v9_fusion_lifecycle"
 V91_ANALYSIS_TYPE = "gbdt_v91_composition_repair"
 TABM_V1_ANALYSIS_TYPE = "tabm_v1_integrity_review"
 TABM_V1_REPORT_PATH = REPORT_DIR / "tabm_v1_smoke_report_ko.md"
+TABM_V11_ANALYSIS_TYPE = "tabm_v11_bounded_review"
+TABM_V11_REPORT_PATH = REPORT_DIR / "tabm_v11_bounded_report_ko.md"
 V9_SUMMARY_ARTIFACTS = {
     "integrity_audit": "gbdt_v9_integrity_audit.json",
     "source_inventory": "gbdt_v9_source_inventory.csv",
@@ -6407,12 +6409,105 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderTabmV11Bounded(run) {{
+      showRunView('analysis');
+      const robustRows = run.robust_metrics || [];
+      const foldRows = run.fold_metrics || [];
+      const pooledRows = run.pooled_metrics || [];
+      const correctionRows = run.correction_diagnostics || [];
+      const decision = run.decision || {{}};
+      const primaryId = decision.primary_candidate_id || 'bounded_l030_c008_primary';
+      const primaryRows = foldRows.filter(row => row.candidate === primaryId);
+      setAnalysisSectionText({{
+        analysisChart1Title: 'G1 Robust Score',
+        analysisChart1Tip: '저장 OOF를 zero-fit으로 재조합한 retrospective 비교입니다. Primary c=.08과 shadow c=.06의 역할은 실행 전 계약으로 분리했습니다.',
+        analysisChart2Title: 'Primary Bounded Fold Delta',
+        analysisChart2Tip: 'λ=.30, c=.08을 세 fold에 동일하게 적용한 V3 대비 score delta입니다.',
+        analysisChart3Title: 'Pooled Official-style Score',
+        analysisChart3Tip: 'G1 F1~F3 OOF pooled 결과이며 G2/G3 confirmation 전에는 승격 근거로 단독 사용하지 않습니다.',
+        analysisChart4Title: 'Zero-fit 무결성 Gate',
+        analysisChart4Tip: '입력 bounds, clipping 순서, primary/shadow 역할과 submission 차단을 검증합니다.',
+        analysisTable1Title: 'Fold별 Bounded Portfolio',
+        analysisTable1Tip: 'V3, TabM, unbounded, primary c=.08, shadow c=.06을 같은 공식 산식으로 비교합니다.',
+        analysisTable2Title: 'Correction Bound 적용률',
+        analysisTable2Tip: 'TabM−V3 raw delta가 target capacity 기준 c를 넘어서 제한된 row 비율입니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML =
+        `${{esc(run.description || '')}}<br><strong>현재 incumbent:</strong> ${{esc(decision.incumbent_run_id || 'gbdt_weighted_ensemble_v3')}} · <strong>다음 단계:</strong> ${{esc(decision.next_action || 'G2/G3 frozen confirmation')}}`;
+      document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
+      )).join('');
+
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        robustRows,
+        row => row.candidate_label || row.candidate,
+        row => row.robust_score,
+        row => row.candidate === primaryId ? '#0f766e' : (row.candidate === 'v3' ? '#64748b' : '#2563eb'),
+        value => num(value, 6),
+        'TabM V1.1 bounded robust score comparison'
+      );
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        primaryRows,
+        row => row.fold_id,
+        row => row.score_delta_vs_v3,
+        row => Number(row.score_delta_vs_v3) >= 0 ? '#0f766e' : '#b42318',
+        value => num(value, 6),
+        'primary bounded score delta by fold'
+      );
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        pooledRows,
+        row => row.candidate_label || row.candidate,
+        row => row.official_score,
+        row => row.candidate === primaryId ? '#0f766e' : (row.candidate === 'v3' ? '#64748b' : '#2563eb'),
+        value => num(value, 6),
+        'pooled official style score'
+      );
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Check', 'Status', 'Detail'],
+        (run.integrity_checks || []).map(row => [
+          esc(row.check),
+          row.status === 'PASS' ? '<span class="context-badge">PASS</span>' : esc(row.status),
+          esc(row.detail)
+        ])
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Fold', 'Candidate', 'Score', '1-nMAE', 'FiCR', 'MAE kWh', 'Score Δ', 'Volume Δ'],
+        foldRows.map(row => [
+          esc(row.fold_id),
+          esc(row.candidate_label || row.candidate),
+          num(row.official_score, 6),
+          num(row.official_one_minus_nmae, 6),
+          num(row.official_ficr, 6),
+          num(row.mae_kwh, 2),
+          num(row.score_delta_vs_v3, 6),
+          pct(row.volume_ratio_vs_v3, 3)
+        ])
+      );
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Fold', 'Candidate', 'Bounded rows', 'Bounded %', 'Mean raw Δ', 'Mean |raw Δ|'],
+        correctionRows.map(row => [
+          esc(row.fold_id),
+          esc(row.candidate),
+          num(row.bounded_row_count, 0),
+          pct(row.bounded_row_fraction, 3),
+          num(row.raw_delta_mean_kwh, 2),
+          num(row.raw_delta_abs_mean_kwh, 2)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'gbdt_v6_core_closeout') {{
         renderGbdtV6CoreCloseout(run);
         return;
       }}
-      if (run.analysis_type === 'tabm_v1_integrity_review') {{
+      if (run.analysis_type === 'tabm_v11_bounded_review') {{
+        renderTabmV11Bounded(run);
+      }} else if (run.analysis_type === 'tabm_v1_integrity_review') {{
         renderTabmV1Integrity(run);
       }} else if (run.analysis_type === 'gbdt_v91_composition_repair') {{
         renderGbdtV91CompositionRepair(run);
@@ -6629,15 +6724,25 @@ def hydrate_dashboard_analysis_report(
     run: dict[str, Any], ko_path: Path | None
 ) -> dict[str, Any]:
     """Bind selected dashboard runs to their canonical physical Markdown."""
-    if run.get("analysis_type") != TABM_V1_ANALYSIS_TYPE:
+    analysis_type = run.get("analysis_type")
+    if analysis_type not in {TABM_V1_ANALYSIS_TYPE, TABM_V11_ANALYSIS_TYPE}:
         return run
-    if ko_path != TABM_V1_REPORT_PATH:
-        raise ValueError("TabM V1 dashboard report path is not canonical")
-    report_text = TABM_V1_REPORT_PATH.read_text(encoding="utf-8")
-    if not report_text.startswith(
-        "# TabM V1 Spatial Full 무결성 보강 및 3-fold 결과"
-    ):
-        raise ValueError("TabM V1 dashboard report heading is invalid")
+    expected_path, expected_heading = (
+        (
+            TABM_V1_REPORT_PATH,
+            "# TabM V1 Spatial Full 무결성 보강 및 3-fold 결과",
+        )
+        if analysis_type == TABM_V1_ANALYSIS_TYPE
+        else (
+            TABM_V11_REPORT_PATH,
+            "# TabM V1.1 Bounded Correction G1 Retrospective",
+        )
+    )
+    if ko_path != expected_path:
+        raise ValueError("TabM dashboard report path is not canonical")
+    report_text = expected_path.read_text(encoding="utf-8")
+    if not report_text.startswith(expected_heading):
+        raise ValueError("TabM dashboard report heading is invalid")
     hydrated = dict(run)
     hydrated["report_markdown_ko"] = report_text
     return hydrated
@@ -6737,7 +6842,8 @@ def build_dashboard() -> None:
         if compact.get("run_type") == "prediction":
             compact.pop("report_markdown_ko", None)
         elif (
-            compact.get("analysis_type") != TABM_V1_ANALYSIS_TYPE
+            compact.get("analysis_type")
+            not in {TABM_V1_ANALYSIS_TYPE, TABM_V11_ANALYSIS_TYPE}
             and len(compact.get("report_markdown_ko", "")) > 4_000
         ):
             compact.pop("report_markdown_ko", None)

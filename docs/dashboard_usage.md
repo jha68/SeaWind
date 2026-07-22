@@ -246,6 +246,22 @@ Robust score와 pooled score, fold delta, preprocessing 차원 및 OOF/artifact 
 gate를 함께 표시한다. 상태가 `HOLD_NO_PROMOTION`인 동안 test prediction,
 full-history refit, submission 경로는 비어 있어야 한다.
 
+## TabM V1.1 bounded correction
+
+- dashboard run: `tabm_v11_bounded_review`
+- source: `reports/analysis_runs/tabm_v11_bounded_review.json`
+- 상세 보고서: `reports/tabm_v11_bounded_report_ko.md`
+- canonical fold metrics: `reports/tabm_v11_bounded_fold_metrics.csv`
+- zero-fit artifacts: `reports/artifacts/tabm_v11_bounded_g1/`
+
+이 화면은 G1 V3/TabM 저장 OOF에 unbounded 30% blend, primary `c=.08`, shadow
+`c=.06`을 같은 clipping 계약으로 적용한 결과를 표시한다. Primary만 promotion decision
+역할을 가지며 shadow는 diagnostic-only다. 상태가 `G2_G3_CONFIRMATION_PENDING`인 동안
+기존 V3가 incumbent이고 submission 경로는 비어 있어야 한다.
+
+S0/S1 selector 실험과 후속 alpha/compact/seed 순서는
+`docs/tabm_v2_execution_plan.md`에 고정한다.
+
 ## 로컬 실행
 
 ```bash

@@ -1,0 +1,820 @@
+{
+  "run_id": "tabm_v11_bounded_review",
+  "run_name": "TabM V1.1 Bounded Correction G1 Retrospective",
+  "run_type": "analysis",
+  "analysis_type": "tabm_v11_bounded_review",
+  "created_at_utc": "2026-07-22 01:43:27 UTC",
+  "status": "RETROSPECTIVE_STABLE_PORTFOLIO_CANDIDATE_G2_G3_CONFIRMATION_PENDING",
+  "description": "저장된 G1 OOF를 zero-fit으로 재조합한 V1.1 결과입니다. λ=.30, c=.08 primary는 3/3 fold 양수이지만 G1을 본 뒤 고정한 retrospective candidate이므로 G2/G3 확인 전 승격하지 않습니다.",
+  "summary": {
+    "target": "kpx_group_1",
+    "anchor_run_id": "gbdt_weighted_ensemble_v3",
+    "primary_candidate_id": "bounded_l030_c008_primary",
+    "shadow_candidate_id": "bounded_l030_c006_shadow",
+    "robust_score": 0.5900953195035834,
+    "robust_delta_vs_v3": 0.003851156669261946,
+    "positive_fold_count": 3,
+    "fold_count": 3,
+    "minimum_fold_delta": 0.0008754159583314047,
+    "pooled_score": 0.6035126696482869,
+    "pooled_score_delta_vs_v3": 0.0029199152859289423,
+    "pooled_mae_delta_vs_v3_kwh": -16.844363752795743,
+    "pooled_volume_ratio_vs_v3": 0.005496509016175821,
+    "submission_created": false
+  },
+  "summary_cards": [
+    {
+      "label": "Decision",
+      "value": "CONFIRMATION PENDING",
+      "note": "G1 retrospective; G2/G3 frozen confirmation required"
+    },
+    {
+      "label": "Primary Robust Δ",
+      "value": 0.003851156669261946,
+      "format": "number",
+      "note": "λ=.30, c=.08 vs V3"
+    },
+    {
+      "label": "Positive Folds",
+      "value": "3 / 3",
+      "note": "minimum fold Δ 0.000875"
+    },
+    {
+      "label": "F3 Δ",
+      "value": 0.0009339383275065449,
+      "format": "number",
+      "note": "unbounded 음수에서 bounded 양수로 전환"
+    },
+    {
+      "label": "Submission",
+      "value": "NOT CREATED",
+      "note": "V3 remains incumbent"
+    }
+  ],
+  "contract": {
+    "schema_version": 1,
+    "primary": {
+      "candidate_id": "bounded_l030_c008_primary",
+      "blend_weight": 0.3,
+      "correction_cap_fraction": 0.08
+    },
+    "shadow": {
+      "candidate_id": "bounded_l030_c006_shadow",
+      "blend_weight": 0.3,
+      "correction_cap_fraction": 0.06
+    },
+    "clipping_order": [
+      "capacity_clipped_tabm_prediction",
+      "tabm_minus_v3_delta",
+      "symmetric_capacity_fraction_delta_clip",
+      "blend_weight_multiplication",
+      "final_capacity_clip"
+    ],
+    "robust_std_penalty": 0.3,
+    "selection_role": {
+      "primary": "promotion_decision",
+      "shadow": "diagnostic_only"
+    }
+  },
+  "robust_metrics": [
+    {
+      "candidate": "v3",
+      "mean_score": 0.593472941458122,
+      "score_std": 0.024095928746001,
+      "robust_score": 0.586244162834322,
+      "positive_fold_count": 0,
+      "fold_count": 3,
+      "minimum_fold_delta": 0.0,
+      "robust_delta_vs_v3": 0.0,
+      "candidate_label": "V3"
+    },
+    {
+      "candidate": "tabm",
+      "mean_score": 0.60113260106852,
+      "score_std": 0.019269354430406,
+      "robust_score": 0.595351794739398,
+      "positive_fold_count": 1,
+      "fold_count": 3,
+      "minimum_fold_delta": -0.004223671388174,
+      "robust_delta_vs_v3": 0.009107631905076,
+      "candidate_label": "TabM V1"
+    },
+    {
+      "candidate": "unbounded_l030",
+      "mean_score": 0.597977105846252,
+      "score_std": 0.020745855165468,
+      "robust_score": 0.591753349296611,
+      "positive_fold_count": 2,
+      "fold_count": 3,
+      "minimum_fold_delta": -0.000321103763463,
+      "robust_delta_vs_v3": 0.00550918646229,
+      "candidate_label": "Unbounded λ=.30"
+    },
+    {
+      "candidate": "bounded_l030_c008_primary",
+      "mean_score": 0.596803146283315,
+      "score_std": 0.022359422599106,
+      "robust_score": 0.590095319503583,
+      "positive_fold_count": 3,
+      "fold_count": 3,
+      "minimum_fold_delta": 0.000875415958331,
+      "robust_delta_vs_v3": 0.003851156669262,
+      "candidate_label": "Primary bounded λ=.30, c=.08"
+    },
+    {
+      "candidate": "bounded_l030_c006_shadow",
+      "mean_score": 0.595616855413493,
+      "score_std": 0.022614391620585,
+      "robust_score": 0.588832537927318,
+      "positive_fold_count": 3,
+      "fold_count": 3,
+      "minimum_fold_delta": 0.000102111008271,
+      "robust_delta_vs_v3": 0.002588375092997,
+      "candidate_label": "Shadow bounded λ=.30, c=.06"
+    }
+  ],
+  "fold_metrics": [
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "v3",
+      "official_score": 0.574222079461164,
+      "official_one_minus_nmae": 0.860015521827209,
+      "official_ficr": 0.28842863709512,
+      "mae_kwh": 2453.90455312395,
+      "official_eval_rows": 2857,
+      "score_delta_vs_v3": 0.0,
+      "volume_ratio_vs_v3": 0.0,
+      "candidate_label": "V3"
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "tabm",
+      "official_score": 0.603902006341883,
+      "official_one_minus_nmae": 0.859230670988702,
+      "official_ficr": 0.348573341695064,
+      "mae_kwh": 2586.5914186233654,
+      "official_eval_rows": 2857,
+      "score_delta_vs_v3": 0.029679926880719,
+      "volume_ratio_vs_v3": 0.086469495016589,
+      "candidate_label": "TabM V1"
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "unbounded_l030",
+      "official_score": 0.586272142615086,
+      "official_one_minus_nmae": 0.862256544221496,
+      "official_ficr": 0.310287741008676,
+      "mae_kwh": 2448.268404271738,
+      "official_eval_rows": 2857,
+      "score_delta_vs_v3": 0.012050063153921,
+      "volume_ratio_vs_v3": 0.025940848504977,
+      "candidate_label": "Unbounded λ=.30"
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c008_primary",
+      "official_score": 0.582403339650907,
+      "official_one_minus_nmae": 0.861764808197318,
+      "official_ficr": 0.303041871104496,
+      "mae_kwh": 2451.2215090243567,
+      "official_eval_rows": 2857,
+      "score_delta_vs_v3": 0.008181260189742,
+      "volume_ratio_vs_v3": 0.020270252426712,
+      "candidate_label": "Primary bounded λ=.30, c=.08"
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c006_shadow",
+      "official_score": 0.580415487166298,
+      "official_one_minus_nmae": 0.861573605751055,
+      "official_ficr": 0.299257368581541,
+      "mae_kwh": 2449.8309229190895,
+      "official_eval_rows": 2857,
+      "score_delta_vs_v3": 0.006193407705134,
+      "volume_ratio_vs_v3": 0.016783974995359,
+      "candidate_label": "Shadow bounded λ=.30, c=.06"
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "v3",
+      "official_score": 0.578747316884426,
+      "official_one_minus_nmae": 0.857663410079093,
+      "official_ficr": 0.299831223689759,
+      "mae_kwh": 2291.951681265969,
+      "official_eval_rows": 2652,
+      "score_delta_vs_v3": 0.0,
+      "volume_ratio_vs_v3": 0.0,
+      "candidate_label": "V3"
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "tabm",
+      "official_score": 0.576270040223075,
+      "official_one_minus_nmae": 0.858319698311896,
+      "official_ficr": 0.294220382134253,
+      "mae_kwh": 2279.185806856447,
+      "official_eval_rows": 2652,
+      "score_delta_vs_v3": -0.002477276661352,
+      "volume_ratio_vs_v3": 0.001720021753385,
+      "candidate_label": "TabM V1"
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "unbounded_l030",
+      "official_score": 0.580530850658358,
+      "official_one_minus_nmae": 0.859173066838055,
+      "official_ficr": 0.301888634478662,
+      "mae_kwh": 2266.764530219011,
+      "official_eval_rows": 2652,
+      "score_delta_vs_v3": 0.001783533773932,
+      "volume_ratio_vs_v3": 0.000516006526015,
+      "candidate_label": "Unbounded λ=.30"
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c008_primary",
+      "official_score": 0.579622732842758,
+      "official_one_minus_nmae": 0.859250406932668,
+      "official_ficr": 0.299995058752847,
+      "mae_kwh": 2266.115172037768,
+      "official_eval_rows": 2652,
+      "score_delta_vs_v3": 0.000875415958331,
+      "volume_ratio_vs_v3": 0.000146479877674,
+      "candidate_label": "Primary bounded λ=.30, c=.08"
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c006_shadow",
+      "official_score": 0.578849427892698,
+      "official_one_minus_nmae": 0.859063756686392,
+      "official_ficr": 0.298635099099003,
+      "mae_kwh": 2268.96985030888,
+      "official_eval_rows": 2652,
+      "score_delta_vs_v3": 0.000102111008271,
+      "volume_ratio_vs_v3": 6.4025358159e-05,
+      "candidate_label": "Shadow bounded λ=.30, c=.06"
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "v3",
+      "official_score": 0.627449428028775,
+      "official_one_minus_nmae": 0.881589847158581,
+      "official_ficr": 0.373309008898969,
+      "mae_kwh": 2100.7212301211134,
+      "official_eval_rows": 4989,
+      "score_delta_vs_v3": 0.0,
+      "volume_ratio_vs_v3": 0.0,
+      "candidate_label": "V3"
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "tabm",
+      "official_score": 0.623225756640601,
+      "official_one_minus_nmae": 0.879751353780651,
+      "official_ficr": 0.366700159500552,
+      "mae_kwh": 2094.0153328123492,
+      "official_eval_rows": 4989,
+      "score_delta_vs_v3": -0.004223671388174,
+      "volume_ratio_vs_v3": -0.006071946228285,
+      "candidate_label": "TabM V1"
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "unbounded_l030",
+      "official_score": 0.627128324265312,
+      "official_one_minus_nmae": 0.882290514535828,
+      "official_ficr": 0.371966133994795,
+      "mae_kwh": 2078.7455138526047,
+      "official_eval_rows": 4989,
+      "score_delta_vs_v3": -0.000321103763463,
+      "volume_ratio_vs_v3": -0.001821583868486,
+      "candidate_label": "Unbounded λ=.30"
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c008_primary",
+      "official_score": 0.628383366356281,
+      "official_one_minus_nmae": 0.882681807678517,
+      "official_ficr": 0.374084925034045,
+      "mae_kwh": 2081.3894621087443,
+      "official_eval_rows": 4989,
+      "score_delta_vs_v3": 0.000933938327507,
+      "volume_ratio_vs_v3": 5.6071032459e-05,
+      "candidate_label": "Primary bounded λ=.30, c=.08"
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c006_shadow",
+      "official_score": 0.627585651181485,
+      "official_one_minus_nmae": 0.88261513464703,
+      "official_ficr": 0.372556167715939,
+      "mae_kwh": 2084.006227540172,
+      "official_eval_rows": 4989,
+      "score_delta_vs_v3": 0.00013622315271,
+      "volume_ratio_vs_v3": 0.000477054945704,
+      "candidate_label": "Shadow bounded λ=.30, c=.06"
+    }
+  ],
+  "pooled_metrics": [
+    {
+      "target": "kpx_group_1",
+      "candidate": "v3",
+      "official_score": 0.600592754362358,
+      "official_one_minus_nmae": 0.869674171924581,
+      "official_ficr": 0.331511336800135,
+      "mae_kwh": 2236.3430342857314,
+      "official_eval_rows": 10498,
+      "score_delta_vs_v3": 0.0,
+      "mae_delta_vs_v3_kwh": 0.0,
+      "volume_ratio_vs_v3": 0.0,
+      "candidate_label": "V3"
+    },
+    {
+      "target": "kpx_group_1",
+      "candidate": "tabm",
+      "official_score": 0.606168695283613,
+      "official_one_minus_nmae": 0.868752654881838,
+      "official_ficr": 0.343584735685388,
+      "mae_kwh": 2262.6442360755173,
+      "official_eval_rows": 10498,
+      "score_delta_vs_v3": 0.005575940921255,
+      "mae_delta_vs_v3_kwh": 26.301201789785864,
+      "volume_ratio_vs_v3": 0.020611104959565,
+      "candidate_label": "TabM V1"
+    },
+    {
+      "target": "kpx_group_1",
+      "candidate": "unbounded_l030",
+      "official_score": 0.604211658170359,
+      "official_one_minus_nmae": 0.87099840894595,
+      "official_ficr": 0.337424907394768,
+      "mae_kwh": 2217.606954126666,
+      "official_eval_rows": 10498,
+      "score_delta_vs_v3": 0.003618903808001,
+      "mae_delta_vs_v3_kwh": -18.736080159065295,
+      "volume_ratio_vs_v3": 0.006183331487869,
+      "candidate_label": "Unbounded λ=.30"
+    },
+    {
+      "target": "kpx_group_1",
+      "candidate": "bounded_l030_c008_primary",
+      "official_score": 0.603512669648287,
+      "official_one_minus_nmae": 0.871070077606524,
+      "official_ficr": 0.335955261690049,
+      "mae_kwh": 2219.4986705329356,
+      "official_eval_rows": 10498,
+      "score_delta_vs_v3": 0.002919915285929,
+      "mae_delta_vs_v3_kwh": -16.844363752795743,
+      "volume_ratio_vs_v3": 0.005496509016176,
+      "candidate_label": "Primary bounded λ=.30, c=.08"
+    },
+    {
+      "target": "kpx_group_1",
+      "candidate": "bounded_l030_c006_shadow",
+      "official_score": 0.602392499902662,
+      "official_one_minus_nmae": 0.870939205669376,
+      "official_ficr": 0.333845794135948,
+      "mae_kwh": 2221.182557394995,
+      "official_eval_rows": 10498,
+      "score_delta_vs_v3": 0.001799745540304,
+      "mae_delta_vs_v3_kwh": -15.16047689073639,
+      "volume_ratio_vs_v3": 0.004748884630239,
+      "candidate_label": "Shadow bounded λ=.30, c=.06"
+    }
+  ],
+  "correction_diagnostics": [
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c008_primary",
+      "raw_delta_mean_kwh": 628.4700098251894,
+      "raw_delta_abs_mean_kwh": 1132.5205285028167,
+      "bounded_row_count": 995,
+      "bounded_row_fraction": 0.229051565377532,
+      "final_zero_count": 8,
+      "final_capacity_count": 0
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c006_shadow",
+      "raw_delta_mean_kwh": 628.4700098251894,
+      "raw_delta_abs_mean_kwh": 1132.5205285028167,
+      "bounded_row_count": 1539,
+      "bounded_row_fraction": 0.354281767955801,
+      "final_zero_count": 8,
+      "final_capacity_count": 0
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c008_primary",
+      "raw_delta_mean_kwh": 11.053303388066299,
+      "raw_delta_abs_mean_kwh": 721.7447209912269,
+      "bounded_row_count": 420,
+      "bounded_row_fraction": 0.095173351461591,
+      "final_zero_count": 0,
+      "final_capacity_count": 0
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c006_shadow",
+      "raw_delta_mean_kwh": 11.053303388066299,
+      "raw_delta_abs_mean_kwh": 721.7447209912269,
+      "bounded_row_count": 754,
+      "bounded_row_fraction": 0.170858826195332,
+      "final_zero_count": 0,
+      "final_capacity_count": 0
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c008_primary",
+      "raw_delta_mean_kwh": -40.015609319449986,
+      "raw_delta_abs_mean_kwh": 739.7451387668267,
+      "bounded_row_count": 766,
+      "bounded_row_fraction": 0.087263613579403,
+      "final_zero_count": 13,
+      "final_capacity_count": 0
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c006_shadow",
+      "raw_delta_mean_kwh": -40.015609319449986,
+      "raw_delta_abs_mean_kwh": 739.7451387668267,
+      "bounded_row_count": 1443,
+      "bounded_row_fraction": 0.164388243335612,
+      "final_zero_count": 13,
+      "final_capacity_count": 0
+    }
+  ],
+  "ficr_transitions": [
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "4_to_3",
+      "row_count": 68,
+      "actual_mass_kwh": 640370.7800000001
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "4_to_0",
+      "row_count": 8,
+      "actual_mass_kwh": 71809.579
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "3_to_4",
+      "row_count": 95,
+      "actual_mass_kwh": 1061725.9610000001
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "3_to_0",
+      "row_count": 61,
+      "actual_mass_kwh": 630810.6299999998
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "0_to_4",
+      "row_count": 8,
+      "actual_mass_kwh": 128158.041
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "0_to_3",
+      "row_count": 95,
+      "actual_mass_kwh": 1023514.297
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "4_to_3",
+      "row_count": 64,
+      "actual_mass_kwh": 595766.401
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "4_to_0",
+      "row_count": 0,
+      "actual_mass_kwh": 0.0
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "3_to_4",
+      "row_count": 86,
+      "actual_mass_kwh": 939092.8460000001
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "3_to_0",
+      "row_count": 55,
+      "actual_mass_kwh": 587826.124
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "0_to_4",
+      "row_count": 0,
+      "actual_mass_kwh": 0.0
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "0_to_3",
+      "row_count": 85,
+      "actual_mass_kwh": 924137.9349999999
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "4_to_3",
+      "row_count": 40,
+      "actual_mass_kwh": 445219.38800000004
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "4_to_0",
+      "row_count": 2,
+      "actual_mass_kwh": 37864.547999999995
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "3_to_4",
+      "row_count": 60,
+      "actual_mass_kwh": 544306.486
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "3_to_0",
+      "row_count": 63,
+      "actual_mass_kwh": 687983.4959999999
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "0_to_4",
+      "row_count": 7,
+      "actual_mass_kwh": 63247.389
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "0_to_3",
+      "row_count": 60,
+      "actual_mass_kwh": 627281.6199999999
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "4_to_3",
+      "row_count": 36,
+      "actual_mass_kwh": 387844.042
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "4_to_0",
+      "row_count": 0,
+      "actual_mass_kwh": 0.0
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "3_to_4",
+      "row_count": 57,
+      "actual_mass_kwh": 510809.81200000003
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "3_to_0",
+      "row_count": 60,
+      "actual_mass_kwh": 662195.6859999999
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "0_to_4",
+      "row_count": 0,
+      "actual_mass_kwh": 0.0
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F2",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "0_to_3",
+      "row_count": 58,
+      "actual_mass_kwh": 576154.355
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "4_to_3",
+      "row_count": 116,
+      "actual_mass_kwh": 1273538.9039999999
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "4_to_0",
+      "row_count": 7,
+      "actual_mass_kwh": 73530.695
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "3_to_4",
+      "row_count": 146,
+      "actual_mass_kwh": 1474330.9279999998
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "3_to_0",
+      "row_count": 116,
+      "actual_mass_kwh": 1382533.2650000001
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "0_to_4",
+      "row_count": 4,
+      "actual_mass_kwh": 26178.315000000002
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c008_primary",
+      "transition": "0_to_3",
+      "row_count": 128,
+      "actual_mass_kwh": 1434181.1970000002
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "4_to_3",
+      "row_count": 111,
+      "actual_mass_kwh": 1245625.01
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "4_to_0",
+      "row_count": 0,
+      "actual_mass_kwh": 0.0
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "3_to_4",
+      "row_count": 140,
+      "actual_mass_kwh": 1407149.559
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "3_to_0",
+      "row_count": 113,
+      "actual_mass_kwh": 1348718.4009999998
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "0_to_4",
+      "row_count": 0,
+      "actual_mass_kwh": 0.0
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F3",
+      "candidate": "bounded_l030_c006_shadow",
+      "transition": "0_to_3",
+      "row_count": 112,
+      "actual_mass_kwh": 1241083.576
+    }
+  ],
+  "decision": {
+    "component_state": "STABLE_PORTFOLIO_CANDIDATE",
+    "promotion_state": "G2_G3_CONFIRMATION_PENDING",
+    "incumbent_run_id": "gbdt_weighted_ensemble_v3",
+    "primary_candidate_id": "bounded_l030_c008_primary",
+    "shadow_candidate_id": "bounded_l030_c006_shadow",
+    "reason": "G1에서 정책을 고정했으므로 독립 target 확인이 필요",
+    "next_action": "λ=.30, c=.08과 모든 학습 축을 고정해 G2/G3 확인",
+    "submission_authorized": false
+  },
+  "integrity_checks": [
+    {
+      "check": "zero_fit_recomposition",
+      "status": "PASS",
+      "detail": "저장된 V3/TabM OOF만 사용; 신규 model fit 0회"
+    },
+    {
+      "check": "primary_shadow_role",
+      "status": "PASS",
+      "detail": "c=.08만 판정, c=.06은 diagnostic shadow"
+    },
+    {
+      "check": "clipping_order",
+      "status": "PASS",
+      "detail": "TabM clip → delta → cap → λ → final clip"
+    },
+    {
+      "check": "input_prediction_bounds",
+      "status": "PASS",
+      "detail": "V3와 TabM 입력 prediction 모두 target capacity 범위"
+    },
+    {
+      "check": "submission_guard",
+      "status": "PASS",
+      "detail": "test prediction·submission 미생성"
+    }
+  ],
+  "input_sha256": {
+    "evaluator_source": "5247e72ebc8289be5ed3b045878dc3490b806b675b0d192a5e7834badfe67e47",
+    "contract": "32d43b470c9756f7fc8a389542c82b4247e5970cfc69be8d17a14afafd3ac94e",
+    "anchor_oof": "decb7f5e9fc5ded3db820c409876bf2a855050b54f59449a2a3031c0e78c3eb1",
+    "tabm_oof": {
+      "/config/gpu/results/hajunseo_tabm_g1f1_integrity_20260721b/outputs/oof_predictions.csv": "4de4e7e71e8e20772230683801582e902368cc9339e3a36b0cdc56638b81a9f6",
+      "/config/gpu/results/hajunseo_tabm_g1f2_integrity_20260721a/outputs/oof_predictions.csv": "803d26989e761bfa35654ef505924523d12ce7c3d2cac1bfc89878757a15a757",
+      "/config/gpu/results/hajunseo_tabm_g1f3_integrity_20260721a/outputs/oof_predictions.csv": "1849d7b65affdd8667acfc2241f3f43ca3626e6c308462a7edfff04f19eabf5d"
+    }
+  },
+  "prediction_sha256": {
+    "bounded_l030_c008_primary": "296848f79008de4532488aab9a62cd42008ebf9dfd5a3796009b734583e0cf48",
+    "bounded_l030_c006_shadow": "cf2edf3f3fc7f9fe20b149ed95c10842f4aaa2aee8678798d160afa84ea39bc4"
+  },
+  "artifacts": {
+    "report_path": "reports/tabm_v11_bounded_report_ko.md",
+    "report_ko_path": "reports/tabm_v11_bounded_report_ko.md",
+    "fold_metrics_path": "reports/tabm_v11_bounded_fold_metrics.csv",
+    "evaluator_path": "evaluate_tabm_v11_bounded.py",
+    "contract_path": "configs/tabm_v11_bounded_contract.json",
+    "artifact_dir": "reports/artifacts/tabm_v11_bounded_g1",
+    "submission_path": null
+  },
+  "report_path": "reports/tabm_v11_bounded_report_ko.md",
+  "report_ko_path": "reports/tabm_v11_bounded_report_ko.md"
+}

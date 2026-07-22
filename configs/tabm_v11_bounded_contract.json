@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "run_id": "tabm_v11_bounded_portfolio",
+  "anchor_run_id": "gbdt_weighted_ensemble_v3",
+  "primary": {
+    "candidate_id": "bounded_l030_c008_primary",
+    "blend_weight": 0.3,
+    "correction_cap_fraction": 0.08
+  },
+  "shadow": {
+    "candidate_id": "bounded_l030_c006_shadow",
+    "blend_weight": 0.3,
+    "correction_cap_fraction": 0.06
+  },
+  "clipping_order": [
+    "capacity_clipped_tabm_prediction",
+    "tabm_minus_v3_delta",
+    "symmetric_capacity_fraction_delta_clip",
+    "blend_weight_multiplication",
+    "final_capacity_clip"
+  ],
+  "robust_std_penalty": 0.3,
+  "selection_role": {
+    "primary": "promotion_decision",
+    "shadow": "diagnostic_only"
+  }
+}

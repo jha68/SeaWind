@@ -11,6 +11,8 @@
 - V3 Phase 1 sample weighting: `train_gbdt_weight_sweep_v3.py`
 - V3 Phase 1 최고 후보: `cat_spatial_mae_genw_a225_v3`
 - TabM V1 실험: `train_tabm_v1.py` (`PROMISING_ENSEMBLE_COMPONENT / HOLD_NO_PROMOTION`)
+- TabM V1.1 bounded 평가: `evaluate_tabm_v11_bounded.py`
+- TabM V2 epoch selector: `train_tabm_v2.py`
 
 업그레이드 기준과 결과는 `docs/gbdt_weighted_ensemble_upgrade_plan_v2.md` 및 `docs/gbdt_weighted_ensemble_upgrade_plan_v3.md`에 기록합니다.
 
@@ -39,6 +41,19 @@ attribution 표도 같은 대시보드에서 확인할 수 있습니다. 실험 
 - 대시보드 Run ID는 `tabm_v1_integrity_review`입니다. 상세 결과는
   [`TabM V1 report`](reports/tabm_v1_smoke_report_ko.md)와
   [`fold metrics`](reports/tabm_v1_integrity_fold_metrics.csv)에 있습니다.
+
+### TabM V1.1 Bounded Correction (2026-07-22)
+
+- 저장된 G1 OOF만 zero-fit 재조합해 primary `λ=.30, c=.08`과 shadow
+  `λ=.30, c=.06`을 평가했습니다.
+- Primary robust는 `0.590095`로 V3 대비 `+0.003851`이며 세 fold가 모두 양수입니다.
+  F3 delta도 `+0.000934`로 전환됐습니다.
+- 이 결과는 G1 retrospective이므로 G2/G3에서 모든 축을 고정한 confirmation이 끝날
+  때까지 V3를 incumbent로 유지하고 submission을 만들지 않습니다.
+- 대시보드 Run ID는 `tabm_v11_bounded_review`입니다. 상세 결과는
+  [`V1.1 report`](reports/tabm_v11_bounded_report_ko.md),
+  [`fold metrics`](reports/tabm_v11_bounded_fold_metrics.csv), 실행 순서는
+  [`TabM V2 plan`](docs/tabm_v2_execution_plan.md)에 있습니다.
 
 GBDT V9 Feature-Level Multi-NWP Fusion lifecycle도 같은 정적 대시보드에서
 확인할 수 있습니다. 이번 실행은 `CLOSED_NO_ENSEMBLE_GAIN`으로 완료되었으며,

@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "run_id": "tabm_spatial_full_genw_a225_v11confirm_g2f2",
+  "target": "kpx_group_2",
+  "fold_id": "G12-F2",
+  "feature_family": "spatial_full",
+  "weight_policy": {"kind": "generation", "alpha": 2.25},
+  "preprocessing": {"kind": "standard", "append_missing_indicators": true},
+  "model": {"arch_type": "tabm", "k": 16, "n_blocks": 2, "d_block": 256, "dropout": 0.1},
+  "training": {
+    "seed": 42,
+    "batch_size": 512,
+    "eval_batch_size": 1024,
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "max_epochs": 80,
+    "min_epochs": 10,
+    "patience": 12,
+    "inner_valid_days": 60,
+    "gradient_clip_norm": 1.0,
+    "amp_bfloat16": true
+  }
+}
