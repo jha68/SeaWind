@@ -267,6 +267,22 @@ V2 closeout이 함께 표시된다.
 S0/S1 selector 실험과 후속 alpha/compact/seed 순서는
 `docs/tabm_v2_execution_plan.md`에 고정한다.
 
+## TabICLv2 V1 compact primary pilot
+
+- dashboard run: `tabicl_v1_pilot`
+- source: `reports/analysis_runs/tabicl_v1_pilot.json`
+- 상세 보고서: `reports/tabicl_v1_pilot_report_ko.md`
+- frozen model manifest: `configs/tabicl_v1_model_manifest.json`
+- primary configs: `configs/tabicl_v1_compact_g1f1_pilot.json`,
+  `configs/tabicl_v1_compact_g3f1_pilot.json`
+
+전용 화면은 G1-F1과 독립 G3-F1의 V3/standalone/unbounded/bounded score, primary
+bounded delta, scale/pilot peak GPU memory, feature·재현성·submission gate를 표시한다.
+126-feature compact family만 primary이며 1,315-feature full 결과는 estimator 1
+`diagnostic_only` scale 결과로만 노출한다. 상태는
+`CLOSED_NO_PROMOTION_NO_SUBMISSION`이고 V3가 incumbent다. test prediction,
+full-history refit, submission 경로는 비어 있어야 한다.
+
 ## 로컬 실행
 
 ```bash

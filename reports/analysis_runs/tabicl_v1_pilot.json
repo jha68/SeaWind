@@ -1,0 +1,387 @@
+{
+  "run_id": "tabicl_v1_pilot",
+  "run_name": "TabICLv2 V1 Compact Primary Pilot",
+  "run_type": "analysis",
+  "analysis_type": "tabicl_v1_frozen_bounded_evaluation",
+  "status": "CLOSED_NO_PROMOTION_NO_SUBMISSION",
+  "lifecycle_status": "COMPLETE",
+  "created_at_utc": "2026-07-22 02:55:14 UTC",
+  "description": "126-feature compact primary의 G1-F1 및 독립 G3-F1 pilot은 모두 V3를 이기지 못해 종료했습니다. 1,315-feature full은 estimator 1 scale diagnostic으로만 보존하며 submission은 생성하지 않았습니다.",
+  "summary_cards": [
+    {
+      "label": "Decision",
+      "value": "CLOSED",
+      "note": "NO_PROMOTION / NO_SUBMISSION"
+    },
+    {
+      "label": "G1 bounded Δ",
+      "value": -0.0069572440046041795,
+      "format": "number",
+      "digits": 6,
+      "note": "G12-F1 vs V3"
+    },
+    {
+      "label": "G3 bounded Δ",
+      "value": -0.0018463114232095679,
+      "format": "number",
+      "digits": 6,
+      "note": "independent G3-F1 vs V3"
+    },
+    {
+      "label": "Reproducibility",
+      "value": "PASS",
+      "note": "same-machine repeated prediction diff = 0"
+    },
+    {
+      "label": "Submission",
+      "value": "NOT CREATED",
+      "note": "V3 remains incumbent"
+    }
+  ],
+  "primary_contract": {
+    "feature_family": "tabicl_compact_v1",
+    "feature_count": 126,
+    "output_type": "mean",
+    "blend_weight": 0.3,
+    "correction_cap_fraction": 0.08,
+    "offload_mode": "gpu",
+    "n_estimators": 8,
+    "norm_methods": [
+      "none",
+      "power"
+    ]
+  },
+  "results": [
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "v3_score": 0.5742220794611643,
+      "standalone_mean_score": 0.556263751606248,
+      "standalone_delta_vs_v3": -0.0179583278549163,
+      "bounded_mean_score": 0.5672648354565601,
+      "bounded_delta_vs_v3": -0.0069572440046041795,
+      "cap_row_fraction": 0.23756906077348067,
+      "residual_correlation_with_v3": 0.897078,
+      "gate_passed": false
+    },
+    {
+      "target": "kpx_group_3",
+      "fold_id": "G3-F1",
+      "v3_score": 0.5449386133501294,
+      "standalone_mean_score": 0.5011781959757443,
+      "standalone_delta_vs_v3": -0.043760417374385,
+      "bounded_mean_score": 0.5430923019269198,
+      "bounded_delta_vs_v3": -0.0018463114232095679,
+      "cap_row_fraction": 0.2644927536231884,
+      "residual_correlation_with_v3": 0.885329,
+      "gate_passed": false
+    }
+  ],
+  "candidate_metrics": [
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "v3",
+      "candidate_label": "V3 incumbent",
+      "output_type": "anchor",
+      "variant": "anchor",
+      "selection_role": "incumbent",
+      "official_score": 0.5742220794611643,
+      "score_delta_vs_v3": 0.0,
+      "n_estimators": null
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "tabicl_mean_standalone",
+      "candidate_label": "TabICL standalone",
+      "output_type": "mean",
+      "variant": "standalone",
+      "selection_role": "diagnostic_only",
+      "official_score": 0.556263751606248,
+      "score_delta_vs_v3": -0.017958327854916356,
+      "n_estimators": 8
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "tabicl_mean_unbounded_l030",
+      "candidate_label": "Unbounded λ=.30",
+      "output_type": "mean",
+      "variant": "unbounded",
+      "selection_role": "diagnostic_only",
+      "official_score": 0.5644735571527598,
+      "score_delta_vs_v3": -0.009748522308404506,
+      "n_estimators": 8
+    },
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "candidate": "tabicl_mean_bounded_l030_c008",
+      "candidate_label": "Bounded λ=.30 c=.08",
+      "output_type": "mean",
+      "variant": "bounded_primary",
+      "selection_role": "promotion_decision",
+      "official_score": 0.5672648354565601,
+      "score_delta_vs_v3": -0.0069572440046041795,
+      "n_estimators": 8
+    },
+    {
+      "target": "kpx_group_3",
+      "fold_id": "G3-F1",
+      "candidate": "v3",
+      "candidate_label": "V3 incumbent",
+      "output_type": "anchor",
+      "variant": "anchor",
+      "selection_role": "incumbent",
+      "official_score": 0.5449386133501294,
+      "score_delta_vs_v3": 0.0,
+      "n_estimators": null
+    },
+    {
+      "target": "kpx_group_3",
+      "fold_id": "G3-F1",
+      "candidate": "tabicl_mean_standalone",
+      "candidate_label": "TabICL standalone",
+      "output_type": "mean",
+      "variant": "standalone",
+      "selection_role": "diagnostic_only",
+      "official_score": 0.5011781959757443,
+      "score_delta_vs_v3": -0.043760417374385074,
+      "n_estimators": 8
+    },
+    {
+      "target": "kpx_group_3",
+      "fold_id": "G3-F1",
+      "candidate": "tabicl_mean_unbounded_l030",
+      "candidate_label": "Unbounded λ=.30",
+      "output_type": "mean",
+      "variant": "unbounded",
+      "selection_role": "diagnostic_only",
+      "official_score": 0.5383283280387432,
+      "score_delta_vs_v3": -0.006610285311386188,
+      "n_estimators": 8
+    },
+    {
+      "target": "kpx_group_3",
+      "fold_id": "G3-F1",
+      "candidate": "tabicl_mean_bounded_l030_c008",
+      "candidate_label": "Bounded λ=.30 c=.08",
+      "output_type": "mean",
+      "variant": "bounded_primary",
+      "selection_role": "promotion_decision",
+      "official_score": 0.5430923019269198,
+      "score_delta_vs_v3": -0.0018463114232095679,
+      "n_estimators": 8
+    }
+  ],
+  "resource_metrics": [
+    {
+      "run_id": "hajunseo_tabicl_compact_scale_20260722a",
+      "label": "G1 compact scale",
+      "target": "kpx_group_1",
+      "stage": "scale",
+      "feature_role": "primary",
+      "feature_count": 126,
+      "n_estimators": 1,
+      "configured_offload_mode": "auto",
+      "cuda_peak_allocated_bytes": 5657118208,
+      "cuda_peak_reserved_bytes": 7532969984,
+      "cuda_peak_reserved_gib": 7.015625,
+      "peak_host_rss_bytes": 3956662272,
+      "total_model_wall_seconds": 1.5981065854430199
+    },
+    {
+      "run_id": "hajunseo_tabicl_compact_g1f1_pilot_20260722a",
+      "label": "G1 compact pilot",
+      "target": "kpx_group_1",
+      "stage": "pilot",
+      "feature_role": "primary",
+      "feature_count": 126,
+      "n_estimators": 8,
+      "configured_offload_mode": "gpu",
+      "cuda_peak_allocated_bytes": 5657118208,
+      "cuda_peak_reserved_bytes": 7532969984,
+      "cuda_peak_reserved_gib": 7.015625,
+      "peak_host_rss_bytes": 4088754176,
+      "total_model_wall_seconds": 3.5929637886583805
+    },
+    {
+      "run_id": "hajunseo_tabicl_compact_g3f1_scale_20260722a",
+      "label": "G3 compact scale",
+      "target": "kpx_group_3",
+      "stage": "scale",
+      "feature_role": "primary",
+      "feature_count": 126,
+      "n_estimators": 1,
+      "configured_offload_mode": "auto",
+      "cuda_peak_allocated_bytes": 3804745216,
+      "cuda_peak_reserved_bytes": 5555355648,
+      "cuda_peak_reserved_gib": 5.173828125,
+      "peak_host_rss_bytes": 4069859328,
+      "total_model_wall_seconds": 1.133574342355132
+    },
+    {
+      "run_id": "hajunseo_tabicl_compact_g3f1_pilot_20260722a",
+      "label": "G3 compact pilot",
+      "target": "kpx_group_3",
+      "stage": "pilot",
+      "feature_role": "primary",
+      "feature_count": 126,
+      "n_estimators": 8,
+      "configured_offload_mode": "gpu",
+      "cuda_peak_allocated_bytes": 3804745216,
+      "cuda_peak_reserved_bytes": 5681184768,
+      "cuda_peak_reserved_gib": 5.291015625,
+      "peak_host_rss_bytes": 4035399680,
+      "total_model_wall_seconds": 3.1257673893123865
+    },
+    {
+      "run_id": "hajunseo_tabicl_full_g1f1_scale_20260722a",
+      "label": "G1 full shadow scale",
+      "target": "kpx_group_1",
+      "stage": "scale",
+      "feature_role": "diagnostic_only",
+      "feature_count": 1315,
+      "n_estimators": 1,
+      "configured_offload_mode": "auto",
+      "cuda_peak_allocated_bytes": 51697096704,
+      "cuda_peak_reserved_bytes": 66171437056,
+      "cuda_peak_reserved_gib": 61.626953125,
+      "peak_host_rss_bytes": 4081102848,
+      "total_model_wall_seconds": 4.958811914548278
+    }
+  ],
+  "correction_diagnostics": [
+    {
+      "target": "kpx_group_1",
+      "fold_id": "G12-F1",
+      "output_type": "mean",
+      "prediction_correlation_with_v3": 0.9627901431079304,
+      "residual_correlation_with_v3": 0.8970782196773898,
+      "raw_delta_mean_kwh": -393.60930757751055,
+      "raw_delta_abs_mean_kwh": 1154.2681375020093,
+      "primary_cap_row_count": 1032,
+      "primary_cap_row_fraction": 0.23756906077348067,
+      "transition_0_to_4": 3,
+      "transition_0_to_3": 65,
+      "transition_4_to_0": 6,
+      "transition_3_to_0": 84
+    },
+    {
+      "target": "kpx_group_3",
+      "fold_id": "G3-F1",
+      "output_type": "mean",
+      "prediction_correlation_with_v3": 0.9565418680822845,
+      "residual_correlation_with_v3": 0.8853292744522314,
+      "raw_delta_mean_kwh": -701.2940818042656,
+      "raw_delta_abs_mean_kwh": 1219.4632272638776,
+      "primary_cap_row_count": 1168,
+      "primary_cap_row_fraction": 0.2644927536231884,
+      "transition_0_to_4": 5,
+      "transition_0_to_3": 61,
+      "transition_4_to_0": 7,
+      "transition_3_to_0": 46
+    }
+  ],
+  "integrity_checks": [
+    {
+      "check": "compact_feature_contract",
+      "status": "PASS",
+      "detail": "frozen tabicl_compact_v1: 126 physics/schema features"
+    },
+    {
+      "check": "non_finite_contract",
+      "status": "PASS",
+      "detail": "±inf→NaN; outer-train all-nonfinite/constant columns removed; schema reused on validation"
+    },
+    {
+      "check": "two_stage_smoke",
+      "status": "PASS",
+      "detail": "full train context with 128-row functionality smoke and full-fold scale smoke completed"
+    },
+    {
+      "check": "explicit_pilot_offload",
+      "status": "PASS",
+      "detail": "both n_estimators=8 pilots froze offload_mode=gpu after scale measurement"
+    },
+    {
+      "check": "reproducibility",
+      "status": "PASS",
+      "detail": "source hashes matched; repeated mean/median prediction and official-score diffs were exactly zero"
+    },
+    {
+      "check": "independent_g3_gate",
+      "status": "PASS",
+      "detail": "G3-F1 pilot executed independently despite the failed G1 gate"
+    },
+    {
+      "check": "shadow_role",
+      "status": "PASS",
+      "detail": "spatial_full remained non-promotable diagnostic; no estimator-8 full run"
+    },
+    {
+      "check": "submission_guard",
+      "status": "PASS",
+      "detail": "V3 remains incumbent and no test prediction, refit, or submission artifact was created"
+    }
+  ],
+  "shadow_full": {
+    "feature_role": "diagnostic_only",
+    "selected_feature_count": 1323,
+    "modeled_feature_count": 1315,
+    "scale_n_estimators": 1,
+    "bounded_delta_vs_v3": -0.008124369422036981,
+    "peak_cuda_allocated_bytes": 51697096704,
+    "peak_cuda_reserved_bytes": 66171437056,
+    "pilot_n_estimators_8_executed": false,
+    "non_promotable_diagnostic": true
+  },
+  "reproducibility": {
+    "status": "PASS",
+    "exact_identity_passed": true,
+    "source_file_match": true,
+    "mean_max_abs_diff_capacity": 0.0,
+    "median_max_abs_diff_capacity": 0.0,
+    "mean_official_score_abs_diff": 0.0,
+    "median_official_score_abs_diff": 0.0
+  },
+  "model_evidence": {
+    "package": "tabicl==2.1.1",
+    "license": "BSD-3-Clause",
+    "checkpoint_commit": "d700cf089377a49ad3cf4d74e3e151c84dfe28b8",
+    "checkpoint_sha256": "0db9cb538f114e79026bf08f45f41ad8dd7ad2de2aaca9a5ca8cd3bd9748ae7a",
+    "wheel_sha256": "cb4405cc93335c688bc9bcb703c7944032fcf542b43ebb66820f1a5acb5651b1"
+  },
+  "decision": {
+    "incumbent_run_id": "gbdt_weighted_ensemble_v3",
+    "primary_candidate_id": "tabicl_mean_bounded_l030_c008",
+    "terminal_state": "CLOSED_NO_PROMOTION_NO_SUBMISSION",
+    "promotion_state": "CLOSED_NO_PROMOTION",
+    "next_action": "retain V3; do not expand TabICLv2 V1",
+    "g1_g2_closed": true,
+    "g3_f1_independent_pilot_executed": true,
+    "g3_f2_f3_closed": true,
+    "tri_blend_evaluated": false,
+    "tri_blend_non_promotable_diagnostic": true,
+    "submission_authorized": false
+  },
+  "artifacts": {
+    "report_path": "reports/tabicl_v1_pilot_report_ko.md",
+    "report_ko_path": "reports/tabicl_v1_pilot_report_ko.md",
+    "model_manifest_path": "configs/tabicl_v1_model_manifest.json",
+    "primary_config_path": "configs/tabicl_v1_compact_g1f1_pilot.json",
+    "independent_g3_config_path": "configs/tabicl_v1_compact_g3f1_pilot.json",
+    "trainer_path": "train_tabicl_v1.py",
+    "evaluator_path": "evaluate_tabicl_v1.py",
+    "submission_path": null
+  },
+  "submission": {
+    "eligible": false,
+    "created": false,
+    "reason": "Both frozen primary pilots were below the V3 incumbent."
+  },
+  "report_path": "reports/tabicl_v1_pilot_report_ko.md",
+  "submission_path": null,
+  "report_ko_path": "reports/tabicl_v1_pilot_report_ko.md"
+}

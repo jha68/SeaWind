@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "eligibility_cutoff_utc": "2026-07-05T23:59:59Z",
+  "package": {
+    "name": "tabicl",
+    "version": "2.1.1",
+    "wheel_filename": "tabicl-2.1.1-py3-none-any.whl",
+    "wheel_size_bytes": 252909,
+    "wheel_sha256": "cb4405cc93335c688bc9bcb703c7944032fcf542b43ebb66820f1a5acb5651b1",
+    "wheel_url": "https://files.pythonhosted.org/packages/60/d3/f6eadcef58322b1b0253df1c17d9230db9934274f52e0d952458f6c6ab41/tabicl-2.1.1-py3-none-any.whl",
+    "pypi_upload_timestamp_utc": "2026-04-29T15:57:47.775663Z",
+    "git_repository": "https://github.com/soda-inria/tabicl",
+    "git_tag": "v2.1.1",
+    "git_tag_commit": "59a957cd644be4e1f2e1582757203ecbd630afa2",
+    "license": "BSD-3-Clause",
+    "license_url": "https://raw.githubusercontent.com/soda-inria/tabicl/v2.1.1/LICENSE",
+    "license_snapshot_sha256": "c959a1db8bc4b2f41c315a9b077c822372a4a84e1a83636bdb962715aaae6874"
+  },
+  "checkpoint": {
+    "repository": "jingang/TabICL",
+    "repository_url": "https://huggingface.co/jingang/TabICL",
+    "commit": "d700cf089377a49ad3cf4d74e3e151c84dfe28b8",
+    "filename": "tabicl-regressor-v2-20260212.ckpt",
+    "file_size_bytes": 114324594,
+    "sha256": "0db9cb538f114e79026bf08f45f41ad8dd7ad2de2aaca9a5ca8cd3bd9748ae7a",
+    "download_url": "https://huggingface.co/jingang/TabICL/resolve/d700cf089377a49ad3cf4d74e3e151c84dfe28b8/tabicl-regressor-v2-20260212.ckpt?download=true",
+    "license": "BSD-3-Clause",
+    "model_card_url": "https://huggingface.co/jingang/TabICL/raw/d700cf089377a49ad3cf4d74e3e151c84dfe28b8/README.md",
+    "model_card_snapshot_sha256": "f867f249d3c734f8f9386af9ca0ae3bd426852d6d1a003e807e82f8989deff5f"
+  },
+  "runtime": {
+    "allow_auto_download": false,
+    "resolved_checkpoint_absolute_path": "/home/work/baram2026/models/tabicl/tabicl-regressor-v2-20260212.ckpt",
+    "resolved_wheel_absolute_path": "/home/work/baram2026/models/tabicl/tabicl-2.1.1-py3-none-any.whl"
+  }
+}

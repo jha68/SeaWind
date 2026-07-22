@@ -64,6 +64,8 @@ TABM_V1_ANALYSIS_TYPE = "tabm_v1_integrity_review"
 TABM_V1_REPORT_PATH = REPORT_DIR / "tabm_v1_smoke_report_ko.md"
 TABM_V11_ANALYSIS_TYPE = "tabm_v11_bounded_review"
 TABM_V11_REPORT_PATH = REPORT_DIR / "tabm_v11_bounded_report_ko.md"
+TABICL_V1_ANALYSIS_TYPE = "tabicl_v1_frozen_bounded_evaluation"
+TABICL_V1_REPORT_PATH = REPORT_DIR / "tabicl_v1_pilot_report_ko.md"
 V9_SUMMARY_ARTIFACTS = {
     "integrity_audit": "gbdt_v9_integrity_audit.json",
     "source_inventory": "gbdt_v9_source_inventory.csv",
@@ -6500,12 +6502,105 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderTabiclV1Pilot(run) {{
+      showRunView('analysis');
+      const candidateRows = run.candidate_metrics || [];
+      const primaryRows = run.results || [];
+      const resourceRows = run.resource_metrics || [];
+      const correctionRows = run.correction_diagnostics || [];
+      const decision = run.decision || {{}};
+      setAnalysisSectionText({{
+        analysisChart1Title: 'V3 vs TabICL Candidate Score',
+        analysisChart1Tip: 'G1-F1과 독립 G3-F1에서 incumbent V3, standalone, unbounded, 사전 동결 bounded primary를 비교합니다.',
+        analysisChart2Title: 'Primary Bounded Delta',
+        analysisChart2Tip: 'mean correction에 λ=.30, capacity cap=.08을 고정 적용한 V3 대비 official score delta입니다.',
+        analysisChart3Title: 'Peak GPU Reserved Memory',
+        analysisChart3Tip: '단독 scale smoke와 pilot에서 측정한 CUDA reserved memory입니다. Full shadow는 estimator 1 진단값입니다.',
+        analysisChart4Title: '무결성·승격 Gate',
+        analysisChart4Tip: 'feature 역할, 2단계 smoke, 명시적 offload, 재현성, 독립 G3 gate, submission 차단을 검증합니다.',
+        analysisTable1Title: 'Target/Fold Candidate 비교',
+        analysisTable1Tip: 'Primary 판단에 사용한 mean 후보만 표시합니다. Full feature는 결과와 무관하게 diagnostic-only입니다.',
+        analysisTable2Title: 'Correction·FiCR 진단',
+        analysisTable2Tip: 'correction cap 적용률, V3 상관 및 FiCR 0원↔3·4원 경계 이동을 함께 표시합니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML =
+        `${{esc(run.description || '')}}<br><strong>현재 incumbent:</strong> ${{esc(decision.incumbent_run_id || 'gbdt_weighted_ensemble_v3')}} · <strong>판정:</strong> ${{esc(decision.terminal_state || run.status || 'CLOSED_NO_PROMOTION_NO_SUBMISSION')}}`;
+      document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
+      )).join('');
+
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        candidateRows,
+        row => `${{row.fold_id}} · ${{row.candidate_label || row.candidate}}`,
+        row => row.official_score,
+        row => row.candidate === 'v3' ? '#64748b' : (row.selection_role === 'promotion_decision' ? '#0f766e' : '#2563eb'),
+        value => num(value, 6),
+        'V3 and TabICL candidate official scores'
+      );
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        primaryRows,
+        row => row.fold_id,
+        row => row.bounded_delta_vs_v3,
+        row => Number(row.bounded_delta_vs_v3) >= 0 ? '#0f766e' : '#b42318',
+        value => num(value, 6),
+        'TabICL primary bounded score delta by target fold'
+      );
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        resourceRows,
+        row => row.label || row.run_id,
+        row => row.cuda_peak_reserved_gib,
+        row => row.feature_role === 'diagnostic_only' ? '#b45309' : (row.stage === 'pilot' ? '#0f766e' : '#2563eb'),
+        value => `${{num(value, 2)}} GiB`,
+        'TabICL peak CUDA reserved memory by run'
+      );
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Check', 'Status', 'Detail'],
+        (run.integrity_checks || []).map(row => [
+          esc(row.check),
+          row.status === 'PASS' ? '<span class="context-badge">PASS</span>' : esc(row.status),
+          esc(row.detail)
+        ])
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Target', 'Fold', 'Candidate', 'Score', 'Score Δ', 'Role', 'Estimators'],
+        candidateRows.map(row => [
+          esc(row.target),
+          esc(row.fold_id),
+          esc(row.candidate_label || row.candidate),
+          num(row.official_score, 6),
+          num(row.score_delta_vs_v3, 6),
+          esc(row.selection_role),
+          row.n_estimators == null ? '—' : num(row.n_estimators, 0)
+        ])
+      );
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Target', 'Fold', 'Cap %', 'Pred corr', 'Residual corr', '0→4', '0→3', '4→0', '3→0'],
+        correctionRows.map(row => [
+          esc(row.target),
+          esc(row.fold_id),
+          pct(row.primary_cap_row_fraction, 3),
+          num(row.prediction_correlation_with_v3, 6),
+          num(row.residual_correlation_with_v3, 6),
+          num(row.transition_0_to_4, 0),
+          num(row.transition_0_to_3, 0),
+          num(row.transition_4_to_0, 0),
+          num(row.transition_3_to_0, 0)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderAnalysis(run) {{
       if (run.analysis_type === 'gbdt_v6_core_closeout') {{
         renderGbdtV6CoreCloseout(run);
         return;
       }}
-      if (run.analysis_type === 'tabm_v11_bounded_review') {{
+      if (run.analysis_type === 'tabicl_v1_frozen_bounded_evaluation') {{
+        renderTabiclV1Pilot(run);
+      }} else if (run.analysis_type === 'tabm_v11_bounded_review') {{
         renderTabmV11Bounded(run);
       }} else if (run.analysis_type === 'tabm_v1_integrity_review') {{
         renderTabmV1Integrity(run);
@@ -6725,24 +6820,32 @@ def hydrate_dashboard_analysis_report(
 ) -> dict[str, Any]:
     """Bind selected dashboard runs to their canonical physical Markdown."""
     analysis_type = run.get("analysis_type")
-    if analysis_type not in {TABM_V1_ANALYSIS_TYPE, TABM_V11_ANALYSIS_TYPE}:
+    if analysis_type not in {
+        TABM_V1_ANALYSIS_TYPE,
+        TABM_V11_ANALYSIS_TYPE,
+        TABICL_V1_ANALYSIS_TYPE,
+    }:
         return run
-    expected_path, expected_heading = (
-        (
+    canonical_reports = {
+        TABM_V1_ANALYSIS_TYPE: (
             TABM_V1_REPORT_PATH,
             "# TabM V1 Spatial Full 무결성 보강 및 3-fold 결과",
-        )
-        if analysis_type == TABM_V1_ANALYSIS_TYPE
-        else (
+        ),
+        TABM_V11_ANALYSIS_TYPE: (
             TABM_V11_REPORT_PATH,
             "# TabM V1.1 Bounded Correction G1 Retrospective",
-        )
-    )
+        ),
+        TABICL_V1_ANALYSIS_TYPE: (
+            TABICL_V1_REPORT_PATH,
+            "# TabICLv2 V1 Pilot 결과",
+        ),
+    }
+    expected_path, expected_heading = canonical_reports[analysis_type]
     if ko_path != expected_path:
-        raise ValueError("TabM dashboard report path is not canonical")
+        raise ValueError("dashboard analysis report path is not canonical")
     report_text = expected_path.read_text(encoding="utf-8")
     if not report_text.startswith(expected_heading):
-        raise ValueError("TabM dashboard report heading is invalid")
+        raise ValueError("dashboard analysis report heading is invalid")
     hydrated = dict(run)
     hydrated["report_markdown_ko"] = report_text
     return hydrated
@@ -6843,7 +6946,11 @@ def build_dashboard() -> None:
             compact.pop("report_markdown_ko", None)
         elif (
             compact.get("analysis_type")
-            not in {TABM_V1_ANALYSIS_TYPE, TABM_V11_ANALYSIS_TYPE}
+            not in {
+                TABM_V1_ANALYSIS_TYPE,
+                TABM_V11_ANALYSIS_TYPE,
+                TABICL_V1_ANALYSIS_TYPE,
+            }
             and len(compact.get("report_markdown_ko", "")) > 4_000
         ):
             compact.pop("report_markdown_ko", None)

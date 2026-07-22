@@ -13,6 +13,7 @@
 - TabM V1 실험: `train_tabm_v1.py` (`PROMISING_ENSEMBLE_COMPONENT / HOLD_NO_PROMOTION`)
 - TabM V1.1 bounded 평가: `evaluate_tabm_v11_bounded.py`
 - TabM V2 epoch selector: `train_tabm_v2.py`
+- TabICLv2 V1 compact primary: `train_tabicl_v1.py` (`CLOSED_NO_PROMOTION_NO_SUBMISSION`)
 
 업그레이드 기준과 결과는 `docs/gbdt_weighted_ensemble_upgrade_plan_v2.md` 및 `docs/gbdt_weighted_ensemble_upgrade_plan_v3.md`에 기록합니다.
 
@@ -57,6 +58,19 @@ attribution 표도 같은 대시보드에서 확인할 수 있습니다. 실험 
   [`V1.1 report`](reports/tabm_v11_bounded_report_ko.md),
   [`fold metrics`](reports/tabm_v11_bounded_fold_metrics.csv), 실행 계약과 closeout은
   [`TabM V2 plan`](docs/tabm_v2_execution_plan.md)에 있습니다.
+
+### TabICLv2 V1 Compact Primary Pilot (2026-07-22)
+
+- 사전 동결한 126-feature `tabicl_compact_v1`을 primary로, 1,315-feature
+  `spatial_full`을 `diagnostic_only` shadow로 실행했습니다.
+- Mean bounded correction `λ=.30, c=.08`의 V3 대비 score delta는 G1-F1
+  `-0.006957`, 독립 G3-F1 `-0.001846`으로 모두 음수였습니다.
+- Full shadow의 estimator 1 scale smoke는 peak CUDA reserved `61.63 GiB`였고,
+  estimator 8 pilot으로 승격하지 않았습니다.
+- 상태는 `CLOSED_NO_PROMOTION_NO_SUBMISSION`입니다. V3를 incumbent로 유지하며 test
+  prediction, full-history refit, submission을 생성하지 않았습니다.
+- 대시보드 Run ID는 `tabicl_v1_pilot`입니다. 상세 계약·재현성·Correction/FiCR 진단은
+  [`TabICLv2 V1 report`](reports/tabicl_v1_pilot_report_ko.md)에 있습니다.
 
 GBDT V9 Feature-Level Multi-NWP Fusion lifecycle도 같은 정적 대시보드에서
 확인할 수 있습니다. 이번 실행은 `CLOSED_NO_ENSEMBLE_GAIN`으로 완료되었으며,

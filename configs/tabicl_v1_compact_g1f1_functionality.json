@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "run_id": "tabicl_v1_compact_g1f1_functionality",
+  "target": "kpx_group_1",
+  "fold_id": "G12-F1",
+  "role": "primary_compact",
+  "stage": "functionality_smoke",
+  "feature_family": "tabicl_compact_v1",
+  "validation_limit": 128,
+  "model": {
+    "package_version": "2.1.1",
+    "model_manifest_path": "configs/tabicl_v1_model_manifest.json",
+    "checkpoint_path": "/home/work/baram2026/models/tabicl/tabicl-regressor-v2-20260212.ckpt",
+    "n_estimators": 1,
+    "norm_methods": ["none"],
+    "feat_shuffle_method": "latin",
+    "outlier_threshold": 4.0,
+    "batch_size": 1,
+    "kv_cache": false,
+    "device": "cuda:0",
+    "use_amp": true,
+    "use_fa3": false,
+    "offload_mode": "auto",
+    "disk_offload_dir": "/tmp/tabicl/tabicl_v1_compact_g1f1_functionality",
+    "random_state": 42,
+    "output_types": ["mean", "median"]
+  },
+  "reproducibility": {
+    "max_abs_diff_capacity_tolerance": 0.00001,
+    "mean_abs_diff_capacity_tolerance": 0.000001,
+    "official_score_abs_diff_tolerance": 0.0000001,
+    "prediction_round_decimals": 7,
+    "allow_tf32": false,
+    "deterministic_algorithms": false,
+    "cudnn_benchmark": false
+  },
+  "portfolio": {
+    "anchor_run_id": "gbdt_weighted_ensemble_v3",
+    "blend_weight": 0.3,
+    "primary_correction_cap_fraction": 0.08,
+    "shadow_correction_cap_fraction": 0.06,
+    "robust_std_penalty": 0.3,
+    "tri_blend_promotable": false
+  }
+}
