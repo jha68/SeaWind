@@ -109,7 +109,25 @@ def build_submission(
         raise ValueError("submission keys differ from sample")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    result.to_csv(output_path, index=False)
+    anchor_text = pd.read_csv(
+        anchor_path,
+        dtype=str,
+        keep_default_na=False,
+        encoding="utf-8-sig",
+    )
+    if list(anchor_text.columns) != list(anchor.columns):
+        raise ValueError("text-preserving anchor read changed the schema")
+    result_text = anchor_text.copy()
+    result_text[TARGET] = [repr(float(value)) for value in result[TARGET]]
+    result_text.to_csv(output_path, index=False, encoding="utf-8-sig")
+    persisted = _read_submission_frame(output_path, "persisted candidate")
+    for target in ("kpx_group_2", "kpx_group_3"):
+        if not np.array_equal(
+            persisted[target].to_numpy(), anchor[target].to_numpy()
+        ):
+            raise ValueError(
+                f"persisted {target} must be bit-identical to the V3 anchor"
+            )
     anchor_g1 = anchor[TARGET].to_numpy(dtype=np.float64)
     candidate_g1 = result[TARGET].to_numpy(dtype=np.float64)
     movement = candidate_g1 - anchor_g1

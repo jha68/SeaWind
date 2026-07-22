@@ -1,0 +1,41 @@
+{
+  "run_id": "gbdt_v3_tabm_g1_bounded_l030_c008_s42",
+  "status": "SUBMISSION_READY_SCORE_PENDING",
+  "created_at_utc": "2026-07-22T06:54:44.434797+00:00",
+  "submission_path": "open/gbdt_v3_tabm_g1_bounded_l030_c008_s42_submit.csv",
+  "submission_sha256": "3d5473910efda82f571e122c74aed636f8e2941199b13f498ec4a60647003baa",
+  "anchor_path": "open/gbdt_weighted_ensemble_v3_submit.csv",
+  "anchor_sha256": "c7641f336288953b7ad1ea432368e0feea60a535524500bf556074f74e7e14c9",
+  "tabm_prediction_path": "/config/gpu/results/hajunseo_tabm_g1_full_refit_20260722b/outputs/tabm_test_predictions.csv",
+  "tabm_prediction_sha256": "7c383fa724b3f6cc5796d50f42ff71a843bdd03e3180d45cea50023977a3ffe2",
+  "row_count": 8760,
+  "policy": {
+    "target_scope": [
+      "kpx_group_1"
+    ],
+    "anchor": "gbdt_weighted_ensemble_v3",
+    "blend_weight": 0.3,
+    "correction_cap_fraction": 0.08,
+    "formula": "clip(V3 + 0.30 * clip(TabM - V3, -0.08C, +0.08C), 0, C)",
+    "unchanged_targets": [
+      "kpx_group_2",
+      "kpx_group_3"
+    ]
+  },
+  "test_diagnostics": {
+    "g1_changed_rows": 8737,
+    "g1_mean_delta_kwh": -7.960708502357039,
+    "g1_mean_abs_delta_kwh": 239.4414913031346,
+    "g1_max_abs_delta_kwh": 518.4000000000015,
+    "g1_volume_delta_fraction": -0.0010137629262021441,
+    "g1_prediction_correlation": 0.9989032703749793
+  },
+  "validation_evidence": {
+    "robust_delta_vs_v3": 0.0038511567,
+    "positive_folds": "3/3",
+    "minimum_fold_delta": 0.000875416,
+    "pooled_score_delta_vs_v3": 0.002919915,
+    "pooled_mae_delta_kwh": -16.844
+  },
+  "actual_score": null
+}

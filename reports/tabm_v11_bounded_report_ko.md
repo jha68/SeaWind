@@ -2,7 +2,7 @@
 
 ## 결론
 
-- 상태: `CLOSED_NO_PROMOTION / G2_CONFIRMATION_FAILED / NO_SUBMISSION`
+- 상태: `GLOBAL_NO_PROMOTION / G1_TARGET_SCOPED_SUBMISSION_READY`
 - Primary: `λ=0.30`, `c=0.08`
 - Shadow: `λ=0.30`, `c=0.06` (`diagnostic_only`)
 - G1 primary robust: `0.590095` (V3 대비 `+0.003851`, positive `3/3`)
@@ -10,6 +10,8 @@
 - G3 primary robust delta: `+0.002471` (positive `2/3`, worst `-0.000275`)
 
 저장된 G1 V3·TabM OOF만 재조합한 zero-fit discovery에서는 primary가 세 fold 모두 양수였다. 그러나 λ, c, clipping 순서, architecture, alpha, seed와 epoch policy를 고정한 G2 확인에서 robust와 worst-fold gate가 모두 실패했다. 따라서 V1.1 bounded 후보는 승격하지 않으며 V3가 incumbent로 남는다. G3는 평균적으로 개선됐지만 3/3 양수 조건을 만족하지 못해 G2 실패를 뒤집지 않는다.
+
+이후 사용자 승인에 따라 전 target 승격과 분리된 G1 전용 실점수 확인 후보를 생성했다. G1만 primary correction을 적용하고 G2·G3는 V3 값을 그대로 유지하므로, 이 제출은 global 정책 재승격이 아니라 target-scoped score trial이다.
 
 ## 동결 정책
 
@@ -124,9 +126,9 @@ F3에서 unbounded는 score delta `-0.000321`, FiCR `0.371966`이었고, primary
 - seed average: 안정성 shadow만 유지
 - calibration: bias 전이성 근거가 없어 계속 보류
 - residual TabM: expanding forward V3 OOF를 먼저 만드는 별도 V2.5 research track으로 분리
-- submission: 생성하지 않음
+- submission: closeout 당시 미생성; 후속 G1 target-scoped score trial 생성
 
-현재 운영 모델과 제출 후보는 계속 `gbdt_weighted_ensemble_v3`다. 이 closeout 결과를 본 뒤 λ, c 또는 fold 판정 규칙을 재조정하지 않는다.
+현재 운영 incumbent는 계속 `gbdt_weighted_ensemble_v3`다. G1 bounded 후보는 실점수 확인용 challenger이며, 이 closeout 결과를 본 뒤 λ, c 또는 fold 판정 규칙을 재조정하지 않았다.
 
 ## 무결성
 
@@ -137,4 +139,23 @@ F3에서 unbounded는 score delta `-0.000321`, FiCR `0.371966`이었고, primary
 - V2 추가 GPU run: S1 3개, alpha 5개, compact canonical 3개, seed 6개
 - canonical compact source: `8dd4c980bad2-e4397d246735`
 - canonical seed source: `fbcfe6d66b9b-c782aec102aa`
-- submission 생성: `false`
+- closeout 시점 submission 생성: `false`
+
+## 후속 G1 target-scoped 제출 후보
+
+- Run: `gbdt_v3_tabm_g1_bounded_l030_c008_s42`
+- Final epoch policy: 전체 학습 구간의 마지막 60일 official-best S0
+- Selected epoch: `9` (inner official `0.694413`)
+- Full refit: G1 label이 존재하는 `26,200`행, missing-label `104`행 제외
+- Test prediction: `8,760`행
+- G1 정책: `clip(V3 + .30 × clip(TabM - V3, -.08C, +.08C), 0, C)`
+- G2/G3: V3 anchor와 persisted numeric value가 bit-identical
+- G1 평균 이동: `-7.961 kWh`
+- G1 평균 절대 이동: `239.441 kWh`
+- G1 최대 절대 이동: `518.400 kWh`
+- G1 volume delta: `-0.101376%`
+- G1 correlation with V3: `0.998903`
+- 제출 파일: `open/gbdt_v3_tabm_g1_bounded_l030_c008_s42_submit.csv`
+- 제출 SHA-256: `3d5473910efda82f571e122c74aed636f8e2941199b13f498ec4a60647003baa`
+- TabM test prediction SHA-256: `7c383fa724b3f6cc5796d50f42ff71a843bdd03e3180d45cea50023977a3ffe2`
+- 상태: `SUBMISSION_READY_SCORE_PENDING`

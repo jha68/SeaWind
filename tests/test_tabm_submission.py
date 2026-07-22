@@ -41,9 +41,14 @@ def test_build_submission_changes_only_g1(tmp_path: Path) -> None:
     )
     sample = keys.copy()
     anchor = keys.copy()
-    for index, target in enumerate(TARGET_COLS, start=1):
+    anchor_values = {
+        "kpx_group_1": [1000.1234567890123, 19057.591246076357],
+        "kpx_group_2": [2000.1234567890123, 19057.591246076357],
+        "kpx_group_3": [3000.1234567890123, 18315.963001919597],
+    }
+    for target in TARGET_COLS:
         sample[target] = 0.0
-        anchor[target] = np.array([1000.0, 2000.0]) * index
+        anchor[target] = anchor_values[target]
     tabm = keys.copy()
     tabm["target"] = "kpx_group_1"
     tabm["prediction_raw"] = [3000.0, 4000.0]
@@ -65,8 +70,9 @@ def test_build_submission_changes_only_g1(tmp_path: Path) -> None:
         manifest_path=manifest_path,
     )
     result = pd.read_csv(output_path)
-    assert np.array_equal(result["kpx_group_2"], anchor["kpx_group_2"])
-    assert np.array_equal(result["kpx_group_3"], anchor["kpx_group_3"])
-    assert not np.array_equal(result["kpx_group_1"], anchor["kpx_group_1"])
+    persisted_anchor = pd.read_csv(anchor_path)
+    assert np.array_equal(result["kpx_group_2"], persisted_anchor["kpx_group_2"])
+    assert np.array_equal(result["kpx_group_3"], persisted_anchor["kpx_group_3"])
+    assert not np.array_equal(result["kpx_group_1"], persisted_anchor["kpx_group_1"])
     assert manifest["status"] == "SUBMISSION_READY_SCORE_PENDING"
     assert manifest["row_count"] == 2

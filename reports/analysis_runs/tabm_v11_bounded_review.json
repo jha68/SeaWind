@@ -4,8 +4,8 @@
   "run_type": "analysis",
   "analysis_type": "tabm_v11_bounded_review",
   "created_at_utc": "2026-07-22 02:39:03 UTC",
-  "status": "CLOSED_NO_PROMOTION_G2_CONFIRMATION_FAILED",
-  "description": "λ=.30, c=.08 bounded 정책은 G1에서 3/3 양수였지만 frozen G2 확인에서 robust delta가 -0.001238, positive fold가 1/3이어서 승격하지 않습니다. S1 selector, 낮은 alpha, compact family와 seed average도 incumbent 교체 gate를 통과하지 못했습니다.",
+  "status": "G1_TARGET_SCOPED_SUBMISSION_READY_GLOBAL_NO_PROMOTION",
+  "description": "Global bounded 정책은 frozen G2 확인 실패로 승격하지 않습니다. 다만 G1은 λ=.30, c=.08에서 3/3 양수였으므로 사용자 승인에 따라 G1만 교체하고 G2/G3는 V3를 유지한 target-scoped 실점수 확인 제출을 생성했습니다.",
   "summary": {
     "target": "kpx_group_1",
     "anchor_run_id": "gbdt_weighted_ensemble_v3",
@@ -20,7 +20,10 @@
     "pooled_score_delta_vs_v3": 0.0029199152859289423,
     "pooled_mae_delta_vs_v3_kwh": -16.844363752795743,
     "pooled_volume_ratio_vs_v3": 0.005496509016175821,
-    "submission_created": false
+    "submission_created": false,
+    "target_scoped_submission_created": true,
+    "submission_scope": "kpx_group_1_only",
+    "submission_sha256": "3d5473910efda82f571e122c74aed636f8e2941199b13f498ec4a60647003baa"
   },
   "summary_cards": [
     {
@@ -48,8 +51,8 @@
     },
     {
       "label": "Submission",
-      "value": "NOT CREATED",
-      "note": "V3 remains incumbent"
+      "value": "READY / SCORE PENDING",
+      "note": "G1 only; G2/G3 remain bit-identical to V3"
     }
   ],
   "contract": {
@@ -812,14 +815,18 @@
     }
   ],
   "decision": {
-    "component_state": "RESEARCH_COMPONENT_CLOSED",
+    "component_state": "G1_TARGET_SCOPED_SCORE_TRIAL",
     "promotion_state": "CLOSED_NO_PROMOTION_G2_CONFIRMATION_FAILED",
     "incumbent_run_id": "gbdt_weighted_ensemble_v3",
     "primary_candidate_id": "bounded_l030_c008_primary",
     "shadow_candidate_id": "bounded_l030_c006_shadow",
     "reason": "frozen G2에서 robust delta -0.001238, positive fold 1/3, worst fold -0.004158",
-    "next_action": "V3 incumbent 유지; residual TabM은 forward V3 OOF를 구축하는 별도 V2.5에서만 재개",
-    "submission_authorized": false
+    "next_action": "G1 target-scoped 제출의 실제 점수 기록 후 incumbent 대비 판정",
+    "submission_authorized": false,
+    "target_scoped_submission_authorized": true,
+    "submission_scope": [
+      "kpx_group_1"
+    ]
   },
   "integrity_checks": [
     {
@@ -845,7 +852,7 @@
     {
       "check": "submission_guard",
       "status": "PASS",
-      "detail": "test prediction·submission 미생성"
+      "detail": "사용자 승인 후 G1만 변경; G2/G3 persisted numeric values는 V3와 bit-identical"
     },
     {
       "check": "g2_g3_confirmation",
@@ -885,7 +892,21 @@
     "alpha_artifact_dir": "reports/artifacts/tabm_v2_alpha_a150_g1",
     "compact_artifact_dir": "reports/artifacts/tabm_v2_compact_g1_bounded",
     "seed_ensemble_artifact_dir": "reports/artifacts/tabm_v2_seed_ensemble_g1_bounded",
-    "submission_path": null
+    "submission_path": null,
+    "target_scoped_submission_path": "open/gbdt_v3_tabm_g1_bounded_l030_c008_s42_submit.csv",
+    "submission_manifest_path": "reports/submissions/gbdt_v3_tabm_g1_bounded_l030_c008_s42.json",
+    "tabm_test_prediction_path": "/config/gpu/results/hajunseo_tabm_g1_full_refit_20260722b/outputs/tabm_test_predictions.csv"
+  },
+  "submission": {
+    "eligible": true,
+    "created": true,
+    "status": "SUBMISSION_READY_SCORE_PENDING",
+    "target_scope": [
+      "kpx_group_1"
+    ],
+    "path": "open/gbdt_v3_tabm_g1_bounded_l030_c008_s42_submit.csv",
+    "sha256": "3d5473910efda82f571e122c74aed636f8e2941199b13f498ec4a60647003baa",
+    "actual_score": null
   },
   "report_path": "reports/tabm_v11_bounded_report_ko.md",
   "report_ko_path": "reports/tabm_v11_bounded_report_ko.md"
