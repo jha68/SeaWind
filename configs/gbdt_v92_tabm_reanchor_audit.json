@@ -1,0 +1,55 @@
+{
+  "version": "gbdt_v92_tabm_reanchor_audit_v1",
+  "created_date": "2026-07-23",
+  "anchor_run_id": "gbdt_v92_lb_cat_blend_basic075_c6025",
+  "candidate_run_id": "gbdt_v92_lb_cat_blend_basic075_c6025_tabm_g1_bounded_l030_c008",
+  "target": "kpx_group_1",
+  "available_folds": ["F1", "F2"],
+  "unavailable_fold": {
+    "fold": "F3",
+    "reason": "v92_cat_g1_c6_full_mos did not pass the original F1+F2 gate, so its F3 OOF was never generated"
+  },
+  "composition": {
+    "cat_slot_weight": 0.7,
+    "basic_restore_weight": 0.75,
+    "cat_c6_slot_weight": 0.25,
+    "basic_restore": "clip(v3 + 0.70 * (basic_cat - incumbent_cat), 0, capacity)",
+    "cat_c6_slot": "clip(v3 + 0.70 * (cat_c6 - incumbent_cat), 0, capacity)",
+    "v92_anchor": "0.75 * basic_restore + 0.25 * cat_c6_slot"
+  },
+  "tabm_correction": {
+    "reference_run": "gbdt_v92_lb_cat_blend_basic075_c6025",
+    "source_run": "gbdt_v3_tabm_g1_bounded_l030_c008_s42",
+    "lambda": 0.3,
+    "cap_ratio": 0.08,
+    "formula": "clip(v92 + 0.30 * clip(clip(tabm, 0, capacity) - v92, -0.08 * capacity, 0.08 * capacity), 0, capacity)",
+    "changed_targets": ["kpx_group_1"],
+    "unchanged_targets": ["kpx_group_2", "kpx_group_3"]
+  },
+  "inputs": {
+    "v3_oof": "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv",
+    "incumbent_cat_oof": "open/cat_group3_target_composed_v3_models/oof_predictions.csv",
+    "basic_cat_oof": "open/cat_spatial_mae_genw_a225_v3_models/oof_predictions.csv",
+    "tabm": {
+      "F1": "/config/gpu/results/hajunseo_tabm_g1f1_integrity_20260721b/outputs/oof_predictions.csv",
+      "F2": "/config/gpu/results/hajunseo_tabm_g1f2_integrity_20260721a/outputs/oof_predictions.csv"
+    },
+    "cat_c6": {
+      "F1": "/config/gpu/results/hajunseo_v92_phase3_f2_gpu1_20260721_02/outputs/v92_bundle/reports/artifacts/gbdt_v92_generation/v92_cat_g1_c6_full_mos/F1/predictions.parquet",
+      "F2": "/config/gpu/results/hajunseo_v92_phase3_f2_gpu1_20260721_02/outputs/v92_bundle/reports/artifacts/gbdt_v92_generation/v92_cat_g1_c6_full_mos/F2/predictions.parquet"
+    }
+  },
+  "bootstrap": {
+    "replicates": 5000,
+    "seed": 20260723,
+    "sampling_unit": "calendar_day",
+    "paired_candidate_anchor": true,
+    "cross_fold_blocks_forbidden": true
+  },
+  "diagnostic_gates": {
+    "each_available_fold_total_delta_strictly_greater_than": 0.0,
+    "each_available_fold_bootstrap_q10_min": -0.0002,
+    "signed_mass_shift_max": 0.05,
+    "absolute_correction_mass_max": 0.1
+  }
+}

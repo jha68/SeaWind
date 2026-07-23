@@ -1,0 +1,53 @@
+{
+  "correction_diagnostics": {
+    "absolute_correction_mass": 0.029621302493931367,
+    "final_clipping_rate": 0.0,
+    "max_absolute_correction_kwh": 518.4000000000015,
+    "mean_absolute_correction_kwh": 234.093667611797,
+    "negative_correction_rate": 0.5514840182648402,
+    "positive_correction_rate": 0.4469178082191781,
+    "signed_mass_shift": 0.0024291222706296703
+  },
+  "formula": "clip(v92 + 0.30 * clip(clip(tabm,0,C) - v92, -0.08*C, +0.08*C), 0, C)",
+  "integrity": {
+    "finite_and_capacity_bounds": true,
+    "g2_g3_exact_parity": true,
+    "unique_keys": true,
+    "v3_tabm_reproduction_max_abs_error": 3.637978807091713e-12
+  },
+  "output_path": "/config/workspace/SeaWind/open/gbdt_v92_lb_cat_blend_basic075_c6025_tabm_g1_bounded_l030_c008_s42_submit.csv",
+  "output_sha256": "5ce09cf7f33074150ca47687ca7e69fb82eb3cf39aec51908b1cd86c3be66589",
+  "promotion_eligible": false,
+  "promotion_hold_reason": "V9.2 Cat C6 F3 OOF is unavailable",
+  "rows": 8760,
+  "run_id": "gbdt_v92_lb_cat_blend_basic075_c6025_tabm_g1_bounded_l030_c008_s42",
+  "sources": {
+    "tabm_seed42_full_refit": {
+      "path": "/config/gpu/results/hajunseo_tabm_g1_full_refit_20260722b/outputs/tabm_test_predictions.csv",
+      "sha256": "7c383fa724b3f6cc5796d50f42ff71a843bdd03e3180d45cea50023977a3ffe2"
+    },
+    "v3_submission": {
+      "path": "/config/workspace/SeaWind/open/gbdt_weighted_ensemble_v3_submit.csv",
+      "sha256": "c7641f336288953b7ad1ea432368e0feea60a535524500bf556074f74e7e14c9"
+    },
+    "v3_tabm_submission": {
+      "path": "/config/workspace/SeaWind/open/gbdt_v3_tabm_g1_bounded_l030_c008_s42_submit.csv",
+      "sha256": "3d5473910efda82f571e122c74aed636f8e2941199b13f498ec4a60647003baa"
+    },
+    "v92_submission": {
+      "actual_score": 0.6303187985,
+      "path": "/config/workspace/SeaWind/.worktrees/gbdt-v91-g1-mos-audit/reports/submissions/gbdt_v92_lb_cat_blend_basic075_c6025_submit.csv",
+      "sha256": "ff7abf5967b40b20165bcf2257ade268f8debeccf817379af70b6c7cab6d32f0"
+    }
+  },
+  "status": "CSV_READY_NOT_SUBMITTED",
+  "target_scope": [
+    "kpx_group_1"
+  ],
+  "unchanged_targets": [
+    "kpx_group_2",
+    "kpx_group_3"
+  ],
+  "user_requested_score_probe": true,
+  "version": "gbdt_v92_tabm_reanchor_submission_v1"
+}
