@@ -283,6 +283,21 @@ bounded delta, scale/pilot peak GPU memory, feature·재현성·submission gate�
 `CLOSED_NO_PROMOTION_NO_SUBMISSION`이고 V3가 incumbent다. test prediction,
 full-history refit, submission 경로는 비어 있어야 한다.
 
+## V9.2 + TabM G1 재기준 보정
+
+- dashboard run: `gbdt_v92_tabm_reanchor_review`
+- source:
+  `reports/analysis_runs/gbdt_v92_tabm_reanchor_review.json`
+- 상세 보고서: `reports/gbdt_v92_tabm_reanchor_audit_ko.md`
+- 집계 artifact:
+  `reports/artifacts/gbdt_v92_tabm_reanchor_audit/`
+
+전용 화면은 V9.2 Basic75/C6-25 anchor 대비 F1/F2 portfolio·G1 Total Δ,
+5,000회 paired day-block bootstrap, 월별 안정성, V3 대비 절대 위치와 제출
+무결성을 표시한다. Cat C6 F3 OOF가 원래 생성되지 않았으므로 상태는
+`PROMISING_F1_F2_NO_F3_CONFIRMATION_SUBMISSION_READY_SCORE_PENDING`이며,
+실제 점수 probe 결과가 기록되기 전에는 promotion으로 표시하지 않는다.
+
 ## 로컬 실행
 
 ```bash

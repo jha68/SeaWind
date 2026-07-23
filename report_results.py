@@ -64,6 +64,8 @@ TABM_V1_ANALYSIS_TYPE = "tabm_v1_integrity_review"
 TABM_V1_REPORT_PATH = REPORT_DIR / "tabm_v1_smoke_report_ko.md"
 TABM_V11_ANALYSIS_TYPE = "tabm_v11_bounded_review"
 TABM_V11_REPORT_PATH = REPORT_DIR / "tabm_v11_bounded_report_ko.md"
+V92_TABM_ANALYSIS_TYPE = "gbdt_v92_tabm_reanchor_validation"
+V92_TABM_REPORT_PATH = REPORT_DIR / "gbdt_v92_tabm_reanchor_audit_ko.md"
 TABICL_V1_ANALYSIS_TYPE = "tabicl_v1_frozen_bounded_evaluation"
 TABICL_V1_REPORT_PATH = REPORT_DIR / "tabicl_v1_pilot_report_ko.md"
 XRFM_V1_ANALYSIS_TYPE = "xrfm_v1_frozen_bounded_confirmation"
@@ -6504,6 +6506,100 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       );
       renderMarkdownReport(run, 'analysisMarkdownReport');
     }}
+    function renderV92TabmReanchor(run) {{
+      showRunView('analysis');
+      const foldRows = run.fold_metrics || [];
+      const portfolioRows = foldRows.filter(row => row.scope === 'portfolio');
+      const g1Rows = foldRows.filter(row => row.scope === 'g1');
+      const portfolioBootstrap = (run.bootstrap || []).filter(row => row.scope === 'portfolio');
+      const decision = run.decision || {{}};
+      const submission = run.submission || {{}};
+      setAnalysisSectionText({{
+        analysisChart1Title: 'V9.2 대비 Portfolio Δ',
+        analysisChart1Tip: 'V9.2 Basic75/C6-25를 anchor로 두고 G1에만 TabM λ=.30, c=.08 재보정을 적용한 official-style Total Δ입니다.',
+        analysisChart2Title: 'V9.2 대비 G1 Δ',
+        analysisChart2Tip: '동일 correction의 G1 target score 증분입니다. F1/F2 모두 양수인지 확인합니다.',
+        analysisChart3Title: 'Day-block Bootstrap P(Δ>0)',
+        analysisChart3Tip: '각 fold 안에서 날짜 block을 paired sampling한 5,000회 bootstrap 양수 확률입니다.',
+        analysisChart4Title: '무결성·Confirmation Gate',
+        analysisChart4Tip: 'OOF 방향, bootstrap, 제출 schema, untouched target parity와 F3 가용성을 분리해 표시합니다.',
+        analysisTable1Title: 'Fold·Scope 상세',
+        analysisTable1Tip: 'V9.2 대비 Total/FiCR/1-nMAE 증분과 V3 대비 절대 위치, bootstrap 하위 10%를 함께 봅니다.',
+        analysisTable2Title: 'G1 월별 안정성',
+        analysisTable2Tip: 'F1/F2의 12개 calendar month에서 V9.2 대비 G1 Total Δ를 표시합니다.'
+      }});
+      document.getElementById('analysisChart4Legend').innerHTML = '';
+      document.getElementById('analysisNotice').innerHTML =
+        `${{esc(run.description || '')}}<br><strong>Anchor:</strong> ${{esc(run.anchor_run_id || 'gbdt_v92_lb_cat_blend_basic075_c6025')}} · <strong>Submission:</strong> ${{esc(submission.status || 'not ready')}} · <strong>판정:</strong> ${{esc(decision.validation_state || run.status || '')}}`;
+      document.getElementById('analysisCards').innerHTML = (run.summary_cards || []).map(card => (
+        `<div class="card"><div class="label">${{esc(card.label)}}</div><div class="value">${{cardValue(card)}}</div><div class="sub">${{esc(card.note || '')}}</div></div>`
+      )).join('');
+
+      renderBarChart(
+        document.getElementById('analysisRegimeDistributionChart'),
+        portfolioRows,
+        row => row.fold,
+        row => row.total_delta,
+        row => Number(row.total_delta) >= 0 ? '#0f766e' : '#b42318',
+        value => num(value, 6),
+        'portfolio Total Δ vs V9.2'
+      );
+      renderBarChart(
+        document.getElementById('analysisGenerationByRegimeChart'),
+        g1Rows,
+        row => row.fold,
+        row => row.total_delta,
+        row => Number(row.total_delta) >= 0 ? '#2563eb' : '#b42318',
+        value => num(value, 6),
+        'G1 Total Δ vs V9.2'
+      );
+      renderBarChart(
+        document.getElementById('analysisCorrelationChart'),
+        portfolioBootstrap,
+        row => row.fold,
+        row => row.positive_probability,
+        row => Number(row.q10) >= 0 ? '#0f766e' : '#b45309',
+        value => pct(value, 1),
+        'paired day-block bootstrap positive probability'
+      );
+      document.getElementById('analysisPowerCurveChart').innerHTML = table(
+        ['Check', 'Status', 'Detail'],
+        (run.integrity_checks || []).map(row => [
+          esc(row.check),
+          row.status === 'PASS' ? '<span class="context-badge">PASS</span>' : esc(row.status),
+          esc(row.detail)
+        ])
+      );
+      document.getElementById('analysisGroupRelationSummary').innerHTML = table(
+        ['Fold', 'Scope', 'Anchor', 'Candidate', 'Total Δ', 'FiCR Δ', '1-nMAE Δ', 'vs V3', 'Bootstrap q10', 'P(Δ>0)'],
+        foldRows.map(row => [
+          esc(row.fold),
+          esc(row.scope),
+          num(row.anchor_score, 6),
+          num(row.candidate_score, 6),
+          num(row.total_delta, 6),
+          num(row.ficr_delta, 6),
+          num(row.one_minus_nmae_delta, 6),
+          num(row.candidate_delta_vs_v3, 6),
+          num(row.bootstrap_q10, 6),
+          pct(row.bootstrap_positive_probability, 1)
+        ])
+      );
+      document.getElementById('analysisRegimeSummary').innerHTML = table(
+        ['Fold', 'Month', 'Anchor', 'Candidate', 'Total Δ', 'FiCR Δ', '1-nMAE Δ', 'Rows'],
+        (run.monthly_metrics || []).map(row => [
+          esc(row.fold),
+          esc(row.year_month),
+          num(row.anchor_score, 6),
+          num(row.candidate_score, 6),
+          num(row.total_delta, 6),
+          num(row.ficr_delta, 6),
+          num(row.one_minus_nmae_delta, 6),
+          num(row.official_eval_rows, 0)
+        ])
+      );
+      renderMarkdownReport(run, 'analysisMarkdownReport');
+    }}
     function renderTabiclV1Pilot(run) {{
       showRunView('analysis');
       const modelFamily = run.analysis_type === 'xrfm_v1_frozen_bounded_confirmation' ? 'xRFM' : 'TabICL';
@@ -6604,6 +6700,8 @@ def build_dashboard_html(data: dict[str, Any]) -> str:
       }}
       if (run.analysis_type === 'tabicl_v1_frozen_bounded_evaluation' || run.analysis_type === 'xrfm_v1_frozen_bounded_confirmation') {{
         renderTabiclV1Pilot(run);
+      }} else if (run.analysis_type === 'gbdt_v92_tabm_reanchor_validation') {{
+        renderV92TabmReanchor(run);
       }} else if (run.analysis_type === 'tabm_v11_bounded_review') {{
         renderTabmV11Bounded(run);
       }} else if (run.analysis_type === 'tabm_v1_integrity_review') {{
@@ -6827,6 +6925,7 @@ def hydrate_dashboard_analysis_report(
     if analysis_type not in {
         TABM_V1_ANALYSIS_TYPE,
         TABM_V11_ANALYSIS_TYPE,
+        V92_TABM_ANALYSIS_TYPE,
         TABICL_V1_ANALYSIS_TYPE,
         XRFM_V1_ANALYSIS_TYPE,
     }:
@@ -6839,6 +6938,10 @@ def hydrate_dashboard_analysis_report(
         TABM_V11_ANALYSIS_TYPE: (
             TABM_V11_REPORT_PATH,
             "# TabM V1.1 Bounded Correction G1 Retrospective",
+        ),
+        V92_TABM_ANALYSIS_TYPE: (
+            V92_TABM_REPORT_PATH,
+            "# V9.2 + TabM G1 재기준 보정 검증",
         ),
         TABICL_V1_ANALYSIS_TYPE: (
             TABICL_V1_REPORT_PATH,
@@ -6958,6 +7061,7 @@ def build_dashboard() -> None:
             not in {
                 TABM_V1_ANALYSIS_TYPE,
                 TABM_V11_ANALYSIS_TYPE,
+                V92_TABM_ANALYSIS_TYPE,
                 TABICL_V1_ANALYSIS_TYPE,
                 XRFM_V1_ANALYSIS_TYPE,
             }

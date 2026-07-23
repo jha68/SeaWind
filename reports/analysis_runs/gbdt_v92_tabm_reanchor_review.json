@@ -7,7 +7,8 @@
     "report_ko_path": "reports/gbdt_v92_tabm_reanchor_audit_ko.md",
     "submission_manifest": "reports/submissions/gbdt_v92_lb_cat_blend_basic075_c6025_tabm_g1_bounded_l030_c008_s42_manifest.json",
     "submission_path": "/config/workspace/SeaWind/open/gbdt_v92_lb_cat_blend_basic075_c6025_tabm_g1_bounded_l030_c008_s42_submit.csv",
-    "validation_summary": "reports/artifacts/gbdt_v92_tabm_reanchor_audit/summary.json"
+    "validation_summary": "reports/artifacts/gbdt_v92_tabm_reanchor_audit/summary.json",
+    "report_path": "reports/gbdt_v92_tabm_reanchor_audit_ko.md"
   },
   "bootstrap": [
     {
@@ -384,5 +385,6 @@
       "note": "G1 only; G2/G3 exact parity",
       "value": "READY / SCORE PENDING"
     }
-  ]
+  ],
+  "report_path": "reports/gbdt_v92_tabm_reanchor_audit_ko.md"
 }
