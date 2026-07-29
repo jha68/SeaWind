@@ -195,10 +195,11 @@ G1 small residual adapter의 첫 lineage는 G1 primary다. G2는 conditional sha
 - month×6시간×부호 router
 - G2 전용 대규모 neural discovery
 - 대형 Transformer·spectral·graph operator
-- Public score 기반 correction grid
+- historical OOF error-atlas 기반 고자유도 correction discovery
 
 Tier 4는 앞 단계가 닫히거나 명시적인 미해결 오류가 확인된 경우에만 별도
-cycle로 연다.
+cycle로 연다. Leaderboard evidence는 조사할 오류 축의 우선순위에만 사용하고
+동일 lineage의 cap·weight·router coefficient를 선택하는 데 사용하지 않는다.
 
 ## 7. 검증 Track
 
@@ -434,13 +435,14 @@ stage_id
 expected_artifact_ids
 sealed_artifact_ids
 unavailable_artifact_ids
+not_eligible_policy_ids
 batch_sealed_at
 metrics_released_at
 ```
 
 한 batch의 모든 contract-frozen 후보가 `PREDICTIONS_SEALED`,
-`TECHNICAL_FAILED`, `CANCELLED`, 또는 `UNAVAILABLE`로 종결되기 전에는 해당
-batch의 어떤 metric도 공개하지 않는다.
+`TECHNICAL_FAILED`, `CANCELLED`, `UNAVAILABLE`, 또는 `NOT_ELIGIBLE`로
+종결되기 전에는 해당 batch의 어떤 metric도 공개하지 않는다.
 
 F3 batch에는 최소 다음 policy를 포함한다.
 
@@ -451,7 +453,11 @@ F3 batch에는 최소 다음 policy를 포함한다.
 - pre-F3 frozen best-single baseline
 - cycle parent control
 
-Unavailable 후보는 사유와 상태를 확정한 뒤에만 batch를 닫는다.
+`expected_artifact_ids`에는 contract상 생성해야 하는 artifact만 넣는다. F1
+survivor가 없어 F2/F3 진입 자격이 처음부터 없는 policy는
+`not_eligible_policy_ids`에 기록한다. `UNAVAILABLE`은 진입 자격은 있었지만
+artifact나 실행 조건을 확보하지 못한 경우에만 사용한다. Unavailable 또는
+not-eligible policy는 사유와 상태를 확정한 뒤에만 batch를 닫는다.
 
 F2 이후 순서:
 
@@ -467,15 +473,23 @@ F2 evaluation batch seal
 `label_access_manifest_hash`를 Cycle Registry와 Execution Run Registry에
 저장한다.
 
-### 10.6 Stage 4 — Confirmed portfolio construction
+### 10.6 Stage 4 — Machine decision and portfolio construction
 
-F3까지 nested prediction이 완성된 policy만 대상으로 제출 역할을 배정한다.
-재학습·재선택·재튜닝하지 않는다.
+F3와 dual-protocol audit가 끝난 policy에 모든 gate matrix를 기계적으로
+적용한다.
+
+- `CYCLE_APPROVED`, `BOUNDED_UPSIDE`, `ORTHOGONAL_DIVERSITY` 판정
+- promotion 결과와 Submission A·B·C 역할 봉인
+- `decision_record.json`과 decision hash 생성
+- next-parent selection rule 실행 결과 봉인
+
+이 단계 뒤에는 재학습·재선택·재튜닝하지 않는다. OOF promotion은 Stage 4에서
+완료된다.
 
 ### 10.7 Stage 5 — Locked full refit
 
-동결된 policy로 전체 이력을 refit하고 독립 replay, test prediction, lineage,
-hash 감사를 수행한다.
+Stage 4에서 승인·봉인된 policy만 전체 이력으로 refit하고 독립 replay, test
+prediction, lineage, hash 감사를 수행한다.
 
 ### 10.8 Stage 6 — Limited leaderboard probe
 
@@ -484,12 +498,15 @@ hash 감사를 수행한다.
 - Submission C: `Orthogonal diversity`
 
 같은 lineage의 미세 cap·weight 차이는 제출하지 않는다.
+Leaderboard 결과로 Stage 4 promotion, 제출 역할, next-parent selection을
+변경할 수 없다.
 
 ### 10.9 Stage 7 — Cycle close
 
-- OOF promotion 판정
+- Stage 4에서 봉인된 promotion 결과 적용
+- next cycle parent 등록
 - Submission champion registry 갱신
-- 다음 cycle parent 동결
+- 다음 가설 backlog와 leaderboard evidence 기록
 - cycle root manifest 봉인
 
 ## 11. Promotion과 제출 자격
@@ -703,6 +720,7 @@ aligned values + missing mask
 Ablation:
 
 ```text
+B0 = cycle-parent exact identity
 B1 = Bayesian Ridge(parent + local component state)
 B2 = B1 + source-head prediction
 B3 = B2 + frozen 64d embedding
@@ -731,9 +749,38 @@ bounded_delta
     × tanh(mu / 0.04)
 ```
 
-G1/G2는 exact identity다. Strictly-prior G3 row가
-`minimum_adapter_rows`보다 적으면 exact identity를 사용하고 fold는 평가에
-그대로 포함한다. Minimum은 calibration 후 봉인한다.
+G1/G2는 exact identity다. Support 부족과 technical failure를 분리한다.
+
+```text
+strictly-prior G1/G2 source rows 또는 source days
+  < frozen source minimum
+→ B0 exact identity
+→ fold를 평가에 포함
+
+strictly-prior G3 adapter rows
+  < minimum_adapter_rows
+→ B0 exact identity
+→ fold를 평가에 포함
+```
+
+Source minimum과 `minimum_adapter_rows`는 historical calibration 뒤 Tier 1
+결과를 보기 전에 봉인한다.
+
+다음은 support 부족이 아니라 technical failure다.
+
+- feature·missing-mask schema mismatch
+- non-finite embedding 또는 source-head prediction
+- optimizer failure
+- checkpoint integrity failure
+- adapter scaling·fit chronology 위반
+
+Technical failure는 `TECHNICAL_FAILED`로 종결하고 identity prediction으로
+조용히 대체하지 않는다.
+
+Embedding standardization, source-head scaling, component-state scaling,
+Bayesian Ridge fitting은 모두 해당 validation보다 strictly-prior인 G3 adapter
+row만 사용한다. Source encoder input preprocessing은 해당 validation보다
+strictly-prior인 G1/G2 source row만 사용한다.
 
 신규 lineage의 gate는 기존 Exp140 `+0.0010`을 자동 상속하지 않는다.
 
@@ -771,17 +818,37 @@ variant로 분류한다.
 
 ## 15. Cycle 1 Combination과 Parent 선택
 
-Cycle 1 candidate set:
+Nested construction 단계에서는 아직 `Cycle-approved`라는 이름을 사용하지
+않는다.
 
 ```text
-P0 = cycle parent
-P1 = Cycle-approved G1 survivor
-P2 = Cycle-approved G3 survivor
-P3 = Cycle-approved phase survivor
-P4 = 사전 규칙으로 허용된 combined policy
+P0_control   = frozen cycle parent
+P1_candidate = F1에서 선택·봉인된 G1 policy
+P2_candidate = F1에서 선택·봉인된 G3 policy
+P3_candidate = F1에서 선택·봉인된 phase policy
+P4_candidate = F1에서 subset·순서를 봉인한 combination policy
 ```
 
-P4는 별도 combination lineage이며 F2/F3 nested confirmation을 통과해야 한다.
+F2용 P4는 F1에서 선택·봉인된 axis policy를 사용한다. F3용 P4는 동일한 module
+subset과 순서를 유지하면서 F1+F2의 사전 갱신 규칙으로 동결된 axis policy를
+사용한다.
+
+P4가 사용하는 module subset은 F1에서 하나만 허용한다. 가능한 G1+G3,
+G1+phase, G3+phase, 전체 조합을 F2/F3 결과 뒤 사후 비교하지 않는다. F2/F3
+결과 뒤 component 추가·교체, module 순서 변경, 새로운 subset 탐색을 금지한다.
+필수 module이 technical failure이면 다른 subset으로 대체하지 않는다.
+
+F3와 dual-protocol gate가 끝난 뒤에만 다음 승인 이름을 부여한다.
+
+```text
+P1 = gate를 통과한 G1 Cycle-approved policy
+P2 = gate를 통과한 G3 Cycle-approved policy
+P3 = gate를 통과한 phase Cycle-approved policy
+P4 = gate를 통과한 combined Cycle-approved policy
+```
+
+P4 candidate는 별도 combination lineage이며 F2/F3 nested confirmation을
+통과해야 한다.
 
 Parent 선택 규칙은 F2 전에 봉인한다.
 
@@ -790,6 +857,15 @@ Parent 선택 규칙은 F2 전에 봉인한다.
 2. P4가 실패하면 Cycle-approved individual 중 pre-F3 frozen rule의 최고 policy를
    고른다.
 3. 모두 실패하면 기존 parent를 유지한다.
+
+Cycle contract의 `parent_selection_rule_hash`는 다음 정렬 순서를 봉인한다.
+
+1. primary: frozen nested promotion metric
+2. secondary: `dual_selection_delta`
+3. tertiary: worst-target delta
+4. tie-break 1: module 수와 router 단계가 더 단순한 policy
+5. tie-break 2: mean absolute effective correction이 작은 policy
+6. tie-break 3: 사전 axis priority `G3 → phase → G1`
 
 Phase composition:
 
@@ -802,14 +878,17 @@ q
 
 amplitude_corrected
   = V9.3
-    + frozen_G1_correction
-    + frozen_G3_correction
+    + Σ frozen correction_a
+      for a in selected_subset ∩ {G1, G3}
 
-combined
+combined, if phase in selected_subset
   = phase_reconstruct(
       amplitude_corrected,
       frozen_q
     )
+
+combined, if phase not in selected_subset
+  = amplitude_corrected
 ```
 
 `q`는 원래 V9.3 profile로 만들고 shift 대상은 amplitude-corrected profile이다.
@@ -937,9 +1016,11 @@ anchor_prediction
 phase_mix_prediction
 phase_weight
 preclip_prediction
+  = (1 - phase_weight) × anchor_prediction
+    + phase_weight × phase_mix_prediction
 effective_correction = preclip_prediction - anchor_prediction
-final_prediction
-clipping_delta
+final_prediction = clip(preclip_prediction, 0, capacity)
+clipping_delta = final_prediction - preclip_prediction
 ```
 
 Combination core에는 최종 prediction을 저장하고 component artifact ID, frozen
@@ -964,6 +1045,7 @@ metric_schema_version
 cohort_schema_version
 operational_day_schema_version
 pre_f3_selection_rule_hash
+parent_selection_rule_hash
 combination_policy_hash
 label_access_manifest_hash
 status
@@ -1052,6 +1134,7 @@ stage_id
 expected_artifact_ids
 sealed_artifact_ids
 unavailable_artifact_ids
+not_eligible_policy_ids
 batch_status
 batch_sealed_at
 metrics_released_at
@@ -1096,6 +1179,9 @@ status
 
 F2 artifact, F3 artifact, Canonical·Recent artifact, seed aggregate, identity
 evidence가 서로 다른 설정으로 섞이면 policy hash가 일치하지 않는다.
+Policy `status`는 최소 `CONSTRUCTION_CANDIDATE`, `NOT_ELIGIBLE`, `SEALED`,
+`EVALUATED`, `DECIDED`를 구분한다. `NOT_ELIGIBLE`은 실행 실패가 아니라 F1
+selection 결과 다음 stage 진입 대상이 아니었음을 뜻한다.
 
 ### 19.9 Decision Registry
 
@@ -1153,7 +1239,7 @@ Runtime 실패는 `TECHNICAL_FAILED`와 null decision outcome을 갖는다.
 
 Canonical hash:
 
-1. `(protocol_id,target,fold_id,timestamp)` stable sort
+1. `(protocol_id,target,fold_id,forecast_kst_dtm)` stable sort
 2. timestamp를 `YYYY-MM-DDTHH:MM:SS+09:00`으로 정규화
 3. schema-version column order
 4. dtype 고정
@@ -1284,6 +1370,8 @@ Hard failure:
 - actual·capacity·mask parity 실패
 - non-finite prediction
 - validation label 접근
+- source feature·missing-mask schema mismatch
+- optimizer·checkpoint integrity failure
 - scorer migration parity 실패
 - non-target identity 실패
 - submission lineage 실패
@@ -1371,6 +1459,9 @@ Embargo·governance:
 - PREDICTIONS_SEALED 전 evaluator 호출 실패
 - F2 signed label-access manifest 없이는 F3 training label 승격 실패
 - unavailable artifact 종결 전 batch close 실패
+- F1 survivor가 없는 policy는 `NOT_ELIGIBLE`이고 `UNAVAILABLE`이 아님
+- Stage 4 decision hash가 없으면 full refit·leaderboard probe 실행 실패
+- Leaderboard evidence로 Stage 4 decision이나 next-parent selection 변경 실패
 
 Hash·immutability:
 
@@ -1423,3 +1514,5 @@ lineage를 만든다.
 5. Full refit과 submission이 승인된 OOF policy를 exact하게 따른다.
 6. V9.3 대비 실제 제출점수를 높이는 후보를 최대 세 개의 서로 다른 가설로
    leaderboard에 전달한다.
+7. OOF promotion과 next-parent selection이 leaderboard probe 전에 기계적으로
+   봉인된다.
