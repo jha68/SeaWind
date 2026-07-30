@@ -19,6 +19,7 @@ open/*_models/
 
 # BARAM GPU local state and secrets
 gpu_results/
+reports/portfolio/
 id_container
 *.pem
 *.key
