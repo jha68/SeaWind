@@ -1,0 +1,32 @@
+{
+  "calibration_id": "PORTFOLIO_GATE_CALIBRATION_V1",
+  "historical_roles": [
+    "failed_base",
+    "c1_target_limited",
+    "tabm_g1_bounded",
+    "residual_tabr_g1",
+    "historical_phase",
+    "historical_g3_adapter",
+    "historical_router",
+    "null_replay",
+    "seed_replay"
+  ],
+  "minimum_evidence_contract": {
+    "required": [
+      "null_replay",
+      "seed_replay",
+      "paired_bootstrap"
+    ],
+    "minimum_failure_roles": 1,
+    "minimum_stable_roles": 1
+  },
+  "frozen_structural_limits": {
+    "bounded_upside_margin": 0.0005,
+    "worst_target_regression_limit": 0.001,
+    "worst_cohort_regression_limit": 0.002,
+    "specialist_volume_auto_limit": 0.05,
+    "specialist_volume_reject_limit": 0.1,
+    "combination_volume_limit": 0.05
+  },
+  "new_tier1_results_allowed": false
+}

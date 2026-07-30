@@ -1,0 +1,37 @@
+{
+  "cohort_schema_version": "PORTFOLIO_COHORT_SCHEMA_V1",
+  "hard_gate_eligibility": {
+    "minimum_official_rows": 120,
+    "minimum_operational_days": 15,
+    "minimum_distinct_bootstrap_day_blocks": 15
+  },
+  "dimensions": {
+    "month": {
+      "values": "1..12",
+      "merge_rule": "adjacent_predeclared_season"
+    },
+    "wind_bin": {
+      "boundaries": [
+        0,
+        4,
+        8,
+        12,
+        16,
+        100
+      ],
+      "merge_rule": "nearest_adjacent_bin"
+    },
+    "capacity_factor_bin": {
+      "boundaries": [
+        0,
+        0.1,
+        0.3,
+        0.6,
+        1.0
+      ],
+      "merge_rule": "nearest_adjacent_bin"
+    }
+  },
+  "bootstrap_block": "operational_day_id",
+  "below_minimum_policy": "MERGE_BY_FROZEN_RULE_OR_DIAGNOSTIC_ONLY"
+}
