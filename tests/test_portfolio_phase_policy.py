@@ -14,6 +14,7 @@ from seawind_portfolio.phase_policy import (
     assert_phase_stage_chronology,
     build_phase_f1_selection_contract,
     seal_phase_policy,
+    verify_phase_f3_training_grant,
 )
 from seawind_portfolio.policies import PolicyArtifactPart
 
@@ -82,6 +83,14 @@ def test_f2_and_f3_training_labels_are_strictly_prior() -> None:
             pd.Timestamp("2024-07-01"),
             None,
         )
+
+
+def test_f3_training_grant_must_match_frozen_contract_hash() -> None:
+    access = manifest()
+    verify_phase_f3_training_grant(access, "f3-contract")
+
+    with pytest.raises(ValueError, match="contract"):
+        verify_phase_f3_training_grant(access, "different-contract")
 
 
 def test_phase_metric_stays_behind_shared_batch_barrier() -> None:

@@ -58,6 +58,21 @@ class PhaseF1SelectionContract:
     status: str
 
 
+def verify_phase_f3_training_grant(
+    manifest: LabelAccessManifest,
+    frozen_f3_contract_hash: str,
+) -> None:
+    if not manifest.verify():
+        raise ValueError("F3 label-access manifest signature is invalid")
+    if (
+        manifest.training_stage_id != "F3"
+        or manifest.granted_stage_ids != ("F1", "F2")
+    ):
+        raise ValueError("F3 label-access stage grant is invalid")
+    if manifest.target_contract_hash != frozen_f3_contract_hash:
+        raise ValueError("F3 label-access manifest targets a different contract")
+
+
 def build_phase_f1_selection_contract(
     metrics: Mapping[str, object],
     *,

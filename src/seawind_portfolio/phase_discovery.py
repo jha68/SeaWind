@@ -250,6 +250,130 @@ def fill_phase_identity_rows(
     return complete, evidence
 
 
+def build_stability_history(
+    training_features: pd.DataFrame,
+    authorized_action_labels: pd.DataFrame,
+    *,
+    target: str,
+    validation_start: pd.Timestamp,
+) -> pd.DataFrame:
+    """Join only eligible action labels strictly before a stability window."""
+
+    cutoff = pd.Timestamp(validation_start)
+    action = authorized_action_labels.loc[
+        authorized_action_labels["target"].eq(target)
+        & authorized_action_labels["status"].eq("ELIGIBLE")
+        & authorized_action_labels["action_label"].notna()
+    ].copy()
+    action = action.loc[
+        pd.to_datetime(
+            action["operational_day_id"],
+            errors="raise",
+        ).lt(cutoff)
+    ]
+    features = training_features.loc[
+        training_features["target"].eq(target)
+        & pd.to_datetime(
+            training_features["operational_day_id"],
+            errors="raise",
+        ).lt(cutoff)
+    ].copy()
+    return features.merge(
+        action.loc[:, [*DAY_KEY, "action_label"]],
+        on=list(DAY_KEY),
+        how="inner",
+        validate="one_to_one",
+    )
+
+
+def run_phase_stability_protocol(
+    stability_profiles: pd.DataFrame,
+    stability_features: pd.DataFrame,
+    training_features: pd.DataFrame,
+    authorized_action_labels: pd.DataFrame,
+    config: PhaseDiscoveryConfig,
+    *,
+    target_scope: tuple[str, ...],
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Apply the frozen phase policy to Canonical and Recent windows."""
+
+    if not target_scope:
+        raise ValueError("phase stability requires a frozen target scope")
+    profiles = stability_profiles.loc[
+        stability_profiles["target"].isin(target_scope)
+    ].copy()
+    if profiles.empty:
+        raise ValueError("phase stability has no eligible profiles")
+    protocols = set(profiles["protocol_id"].astype(str))
+    if not protocols.issubset({"canonical", "recent"}):
+        raise ValueError("phase stability accepts canonical/recent protocols only")
+    feature_lookup = _day_lookup(
+        stability_features.loc[
+            stability_features["target"].isin(target_scope)
+        ]
+    )
+    predictions: list[pd.DataFrame] = []
+    diagnostics: list[dict[str, object]] = []
+    for (protocol_id, target, fold_id), group in profiles.groupby(
+        ["protocol_id", "target", "fold_id"],
+        sort=True,
+    ):
+        validation_start = pd.Timestamp(group["operational_day_id"].min())
+        history = build_stability_history(
+            training_features,
+            authorized_action_labels,
+            target=str(target),
+            validation_start=validation_start,
+        )
+        fit = fit_phase_classifier(
+            history,
+            config,
+            validation_start=validation_start,
+        )
+        for profile in group.sort_values(
+            "operational_day_id",
+            kind="mergesort",
+        ).itertuples(index=False):
+            key = tuple(str(getattr(profile, name)) for name in DAY_KEY)
+            if key not in feature_lookup:
+                raise ValueError(
+                    f"phase stability feature missing for day key: {key}"
+                )
+            probability = predict_shift_probabilities(
+                fit,
+                feature_lookup[key].to_frame().T,
+                config,
+            )[0]
+            fallback = fit.fallback_reason if fit.is_identity else "NONE"
+            prediction, diagnostic = build_phase_day_prediction(
+                PhaseDayRequest(
+                    protocol_id=profile.protocol_id,
+                    target=profile.target,
+                    fold_id=profile.fold_id,
+                    operational_day_id=profile.operational_day_id,
+                    timestamps=tuple(profile.timestamps),
+                    anchor_prediction=np.asarray(
+                        profile.anchor_prediction_profile,
+                        dtype=np.float64,
+                    ),
+                    capacity=np.asarray(
+                        profile.capacity_profile,
+                        dtype=np.float64,
+                    ),
+                    shift_probability=probability,
+                    source_day_count=fit.source_day_count,
+                    action_class_count=len(fit.model_classes),
+                    fallback_reason=fallback,
+                ),
+                config,
+            )
+            diagnostic["stage_id"] = "STABILITY"
+            diagnostic["training_cutoff"] = validation_start.isoformat()
+            diagnostics.append(diagnostic)
+            predictions.append(prediction)
+    return pd.concat(predictions, ignore_index=True), pd.DataFrame(diagnostics)
+
+
 def run_phase_confirmation_stage(
     profiles: pd.DataFrame,
     features: pd.DataFrame,

@@ -101,6 +101,38 @@ def audit_phase_prediction(
         matching = diagnostics.copy()
         for column, value in zip(group_columns, group_key, strict=True):
             matching = matching.loc[matching[column] == value]
+        if matching.empty:
+            anchor = group["anchor_prediction"].to_numpy(dtype=np.float64)
+            exact_boundary_identity = (
+                np.array_equal(
+                    group["phase_mix_prediction"].to_numpy(dtype=np.float64),
+                    anchor,
+                )
+                and np.array_equal(
+                    group["preclip_prediction"].to_numpy(dtype=np.float64),
+                    anchor,
+                )
+                and np.array_equal(
+                    group["final_prediction"].to_numpy(dtype=np.float64),
+                    anchor,
+                )
+                and np.count_nonzero(
+                    group["effective_correction"].to_numpy(dtype=np.float64)
+                )
+                == 0
+                and np.count_nonzero(
+                    group["clipping_delta"].to_numpy(dtype=np.float64)
+                )
+                == 0
+            )
+            if not exact_boundary_identity:
+                raise ValueError(
+                    "phase diagnostics missing for a non-identity day: "
+                    f"{group_key}"
+                )
+            formula_delta.append(0.0)
+            correction_delta.append(0.0)
+            continue
         if len(matching) != 1:
             raise ValueError(
                 f"phase diagnostics do not map one-to-one to day: {group_key}"
@@ -244,4 +276,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

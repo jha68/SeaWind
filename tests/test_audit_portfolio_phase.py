@@ -85,6 +85,40 @@ def test_independent_audit_detects_prediction_and_identity_tampering() -> None:
     assert not result.identity_parity
 
 
+def test_missing_day_diagnostic_is_allowed_only_for_exact_identity_boundary() -> None:
+    prediction, diagnostics = prediction_fixture()
+    boundary = prediction.iloc[[0]].copy()
+    boundary["forecast_kst_dtm"] = pd.Timestamp(
+        "2024-01-01 00:00",
+        tz="Asia/Seoul",
+    )
+    boundary["phase_mix_prediction"] = boundary["anchor_prediction"]
+    boundary["preclip_prediction"] = boundary["anchor_prediction"]
+    boundary["effective_correction"] = 0.0
+    boundary["final_prediction"] = boundary["anchor_prediction"]
+    boundary["clipping_delta"] = 0.0
+
+    result = audit_phase_prediction(
+        pd.concat([boundary, prediction], ignore_index=True),
+        diagnostics,
+        feature_count=43,
+        expected_target_scope=("G1",),
+        numeric_tolerance=1e-12,
+    )
+    assert result.passed
+
+    tampered = boundary.copy()
+    tampered["preclip_prediction"] += 1.0
+    with pytest.raises(ValueError, match="diagnostics"):
+        audit_phase_prediction(
+            pd.concat([tampered, prediction], ignore_index=True),
+            diagnostics,
+            feature_count=43,
+            expected_target_scope=("G1",),
+            numeric_tolerance=1e-12,
+        )
+
+
 def test_combination_uses_q_from_original_parent_on_amplitude_profile() -> None:
     original = np.linspace(10.0, 90.0, 24)
     amplitude = original + 5.0
@@ -107,4 +141,3 @@ def test_auditor_does_not_import_phase_training_or_prediction_math() -> None:
     assert "from seawind_portfolio.phase_model" not in source
     assert "from seawind_portfolio.phase_prediction" not in source
     assert "from seawind_portfolio.scoring" not in source
-
