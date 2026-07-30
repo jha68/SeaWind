@@ -46,8 +46,8 @@ def test_operational_profile_is_0100_to_next_0000_and_uses_cf() -> None:
 
     assert len(profiles) == 1
     timestamps = profiles.loc[0, "timestamps"]
-    assert timestamps[0].hour == 1
-    assert timestamps[-1].hour == 0
+    assert pd.Timestamp(timestamps[0]).hour == 1
+    assert pd.Timestamp(timestamps[-1]).hour == 0
     assert profiles.loc[0, "operational_day_id"] == "2024-01-01"
     assert profiles.loc[0, "anchor_cf_profile"][0] == 0.1
     assert diagnostics.loc[0, "fallback_reason"] == "NONE"
@@ -120,3 +120,15 @@ def test_profile_grouping_keeps_targets_and_folds_separate() -> None:
     assert len(profiles) == 2
     assert set(profiles["target"]) == {"kpx_group_1", "kpx_group_2"}
     assert len(diagnostics) == 2
+
+
+def test_profile_timestamp_timezone_survives_parquet_round_trip(tmp_path) -> None:
+    profiles, _ = build_complete_profiles(hourly_rows())
+    path = tmp_path / "profiles.parquet"
+
+    profiles.to_parquet(path, index=False)
+    restored = pd.read_parquet(path)
+    timestamps = tuple(restored.loc[0, "timestamps"])
+
+    assert str(timestamps[0]) == "2024-01-01T01:00:00+09:00"
+    assert str(timestamps[-1]) == "2024-01-02T00:00:00+09:00"

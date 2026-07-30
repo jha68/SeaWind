@@ -52,6 +52,7 @@ def test_align_phase_rows_builds_label_free_exact_join() -> None:
     assert "actual" not in aligned
     assert "is_official_eval" not in aligned
     assert aligned["protocol_id"].eq("nested").all()
+    assert str(aligned["forecast_kst_dtm"].dt.tz) == "Asia/Seoul"
 
 
 def test_align_phase_rows_rejects_missing_gefs_key() -> None:

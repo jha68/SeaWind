@@ -217,7 +217,10 @@ def build_complete_profiles(
         profiles.append(
             {
                 **dict(zip(group_columns, group_key, strict=True)),
-                "timestamps": tuple(group["forecast_kst_dtm"]),
+                "timestamps": tuple(
+                    value.isoformat()
+                    for value in group["forecast_kst_dtm"]
+                ),
                 "anchor_prediction_profile": anchor,
                 "capacity_profile": capacity,
                 "anchor_cf_profile": anchor / capacity,
@@ -270,4 +273,3 @@ def build_phase_day_features(profiles: pd.DataFrame) -> pd.DataFrame:
         )
         rows.append(row)
     return pd.DataFrame(rows)
-

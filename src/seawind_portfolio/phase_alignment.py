@@ -10,9 +10,9 @@ import pandas as pd
 
 def _normalized_timestamp(series: pd.Series) -> pd.Series:
     values = pd.to_datetime(series, errors="raise")
-    if values.dt.tz is not None:
-        values = values.dt.tz_convert("Asia/Seoul").dt.tz_localize(None)
-    return values
+    if values.dt.tz is None:
+        return values.dt.tz_localize("Asia/Seoul")
+    return values.dt.tz_convert("Asia/Seoul")
 
 
 def align_phase_rows(

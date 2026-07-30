@@ -45,6 +45,10 @@ def main() -> None:
     contract_root = phase_root / "contracts"
     for root in (feature_root, diagnostic_root, contract_root):
         root.mkdir(parents=True, exist_ok=True)
+    profiles.to_parquet(
+        feature_root / "phase_complete_profiles.parquet",
+        index=False,
+    )
     features.to_parquet(feature_root / "phase_day_features.parquet", index=False)
     diagnostics.to_parquet(
         diagnostic_root / "profile_completeness.parquet", index=False
