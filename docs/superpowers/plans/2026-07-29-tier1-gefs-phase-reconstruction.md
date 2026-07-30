@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 팀원 prediction이나 model artifact 없이 frozen cycle parent와 현재 GEFS/GFS 입력만 사용해 target별 timing phase specialist를 만들고, F1 discovery에서 policy를 동결한 뒤 F2·F3 nested confirmation과 Canonical·Recent stability audit용 sealed prediction을 생성한다.
+**Goal:** 팀원 prediction이나 model artifact 없이 frozen cycle parent와 검증된 현재 GEFS 입력만 사용해 target별 timing phase specialist를 만들고, F1 discovery에서 policy를 동결한 뒤 F2·F3 nested confirmation과 Canonical·Recent stability audit용 sealed prediction을 생성한다.
 
 **Architecture:** 시간별 parent CF와 target-local GEFS 10m wind-speed profile을 `01:00…다음 날 00:00`의 24행 운영일로 묶고 43개 day feature를 만든다. Strictly-prior day에서 shift action label과 multinomial logistic regression을 학습하고, 다섯 shifted parent profile의 확률가중 평균을 원본과 50:50으로 섞는다. Label 부족, class 부족, profile 불완전은 exact identity이며 evaluation fold를 제거하지 않는다.
 
@@ -12,7 +12,8 @@
 
 1. Cycle 0 foundation과 gate calibration이 완료돼야 한다.
 2. Team Exp117 OOF, classifier, feature bundle, submission을 읽지 않는다.
-3. 이 lineage는 `EXP117_INSPIRED_PHASE_RECONSTRUCTION`, `NEW_EXPERIMENTAL_LINEAGE`다.
+3. 이 lineage는 `EXP117_INSPIRED_GEFS_PHASE_RECONSTRUCTION`,
+   `NEW_EXPERIMENTAL_LINEAGE`다.
 4. 첫 lineage는 target별 독립 classifier다.
 5. Action은 `(-2, -1, 0, +1, +2)` hour/row로 고정한다.
 6. Classifier는 multinomial logistic regression, L2, `C=0.25`, `lbfgs`다.
@@ -22,7 +23,9 @@
 10. Action label의 day score는 최소 official row/day 조건을 만족할 때만 계산한다. 최소값은 calibration artifact에서 읽는다.
 11. Standardization과 classifier fit은 validation day보다 strictly-prior인 day만 사용한다.
 12. Prior source day 60일 미만, action class 2개 미만, incomplete profile이면 exact identity다.
-13. 운영일은 KST `01:00`부터 다음 날 `00:00`까지 24개 unique timestamp다.
+13. 운영일은 Cycle 0 official-key parity를 통과해 봉인된
+    `KST_0100_TO_NEXT_0000_V1`을 사용한다. Phase plan 자체가 경계를 가정해
+    재정의하지 않는다.
 14. Parent와 GEFS profile 모두 24행이고 finite여야 한다.
 15. Shift는 하루 경계를 넘지 않는다. Shift로 비는 edge row는 해당 row의 원래 anchor 값을 사용한다.
 16. F1에서 target policy를 선택하고 F2/F3에는 선택된 target scope만 전달한다.
@@ -34,6 +37,16 @@
 22. Final prediction은 authorized capacity로 clip한다.
 23. Small Canonical·Recent Stage 1 screen은 명백한 failure를 제거하는 용도이며
     positive screen 결과만으로 F1 survivor나 promotion을 만들지 않는다.
+24. Positive shift는 profile delay, negative shift는 profile advance다. Action
+    label, q column, diagnostics가 같은 부호 계약을 사용한다.
+25. GEFS source가 없으면 이 hypothesis는 `UNAVAILABLE`다. Raw/deterministic
+    GFS를 같은 lineage나 semantic ID로 대체하지 않는다.
+26. GFS phase가 필요하면 `GFS_PHASE_RECONSTRUCTION` 별도 shadow hypothesis로
+    다음 cycle backlog에 등록하고 별도 hypothesis ID, feature schema hash,
+    source manifest, gate ID, F1 selection을 사용한다.
+27. Evaluator가 생성한 strictly-prior action label은 signed stage
+    training-label manifest로만 Phase Model Trainer에 전달한다. 현재 validation
+    actual과 `is_official`은 Phase Prediction Writer에 전달하지 않는다.
 
 ---
 
@@ -72,7 +85,7 @@ class PhaseConfig:
     logistic_c: float
     solver: str
     prior_source_days: int
-    ge_fs_columns: Mapping[str, str]
+    gefs_columns: Mapping[str, str]
     edge_policy: str
 
 def load_phase_config(path: Path, gate_calibration: Path) -> PhaseConfig: ...
@@ -83,10 +96,15 @@ def load_phase_config(path: Path, gate_calibration: Path) -> PhaseConfig: ...
 ```python
 def test_phase_contract_has_no_team_artifact_dependency(config):
     serialized = json.dumps(config.raw, ensure_ascii=False).lower()
-    assert "exp117" not in serialized
-    assert "team" not in serialized
-    assert "compact_day_bundle" not in serialized
+    forbidden_inputs = (
+        "exp117_oof", "exp117_model", "team_prediction",
+        "compact_day_bundle", "external_submission",
+    )
+    assert all(token not in serialized for token in forbidden_inputs)
 ```
+
+Lineage 이름의 `EXP117_INSPIRED` 표시는 허용하지만 Exp117 artifact path/hash를
+필수 input으로 선언하는 것은 금지한다.
 
 - [ ] **Step 2: frozen hyperparameter test 작성**
 
@@ -98,6 +116,11 @@ def test_phase_v1_is_frozen(config):
     assert config.solver == "lbfgs"
     assert config.prior_source_days == 60
     assert config.edge_policy == "ANCHOR_IDENTITY_FILL"
+
+
+def test_shift_sign_contract(config):
+    assert config.positive_shift_semantics == "PROFILE_DELAY"
+    assert config.negative_shift_semantics == "PROFILE_ADVANCE"
 ```
 
 - [ ] **Step 3: 실패 확인**
@@ -122,14 +145,17 @@ Target별 GEFS mean 10m wind speed semantic ID를 고정한다.
 }
 ```
 
-Column이 현재 feature bundle에 없으면 raw GFS `10u`,`10v`를 target-local
-spatial aggregation해 같은 semantic ID를 만든다. 두 경로의 parity를
-feature manifest에 기록한다.
+세 target의 GEFS column과 issue/cutoff provenance를 source manifest로
+검증한다. 하나라도 없거나 cutoff를 증명할 수 없으면
+`EXP117_INSPIRED_GEFS_PHASE_RECONSTRUCTION`을 `UNAVAILABLE`로 종결한다.
+Raw GFS `10u`,`10v` fallback은 이 config와 loader에서 명시적으로 금지한다.
 
 - [ ] **Step 5: strict config loader 구현**
 
-Gate calibration hash, fold schema, operational-day schema, parent policy hash가
-일치하지 않으면 contract freeze를 거부한다.
+Gate calibration hash, fold schema, parent policy hash가 일치하지 않거나 Cycle
+0의 `operational_day_contract_audit.json`이 exact parity PASS가 아니면 contract
+freeze를 거부한다. Operational-day schema는 audit가 봉인한 exact version만
+읽는다.
 
 - [ ] **Step 6: 테스트 통과**
 
@@ -180,6 +206,11 @@ def test_operational_day_is_01_to_next_00():
     assert profile.timestamps[-1].hour == 0
     assert profile.operational_date == date(2024, 1, 1)
 ```
+
+이 테스트는 local profile assembly 회귀다. 운영일 정의 자체의 official
+submission-key parity는 Cycle 0
+`tests/test_portfolio_operational_days.py`와
+`operational_day_contract_audit.json`을 source of truth로 사용한다.
 
 - [ ] **Step 2: incomplete/duplicate profile test 작성**
 
@@ -291,6 +322,14 @@ def test_shift_never_crosses_operational_day():
     shifted = shift_profile(anchor, 2)
     assert np.array_equal(shifted[:2], anchor[:2])
     assert np.array_equal(shifted[2:], anchor[:-2])
+
+
+def test_positive_shift_delays_profile():
+    anchor = np.arange(24, dtype=float)
+    delayed = shift_profile(anchor, 2)
+    advanced = shift_profile(anchor, -2)
+    assert np.array_equal(delayed[2:], anchor[:-2])
+    assert np.array_equal(advanced[:-2], anchor[2:])
 ```
 
 - [ ] **Step 2: action label tolerance test 작성**
@@ -395,9 +434,10 @@ F1 discovery로 넘기는지 검사한다.
 
 - [ ] **Step 4: F1 target selection test 작성**
 
-F1에서 G1/G2/G3 독립 policy를 평가한 뒤 사전 rule로 survivor target scope
-하나를 선택한다. Tie는 target 수가 적은 policy, absolute correction이 작은
-policy, axis priority 순으로 고른다.
+F1에서 G1/G2/G3 단독 policy를 각각 평가하고 사전 동결된 per-target gate로
+적용 여부를 판정한다. Gate를 통과한 target들의 union만
+`P3_candidate.target_scope`로 고정한다. 가능한 7개 target subset을 만들거나
+사후 비교하는 API는 두지 않는다. 통과 target이 없으면 `NOT_ELIGIBLE`이다.
 
 - [ ] **Step 5: 실패 확인**
 
@@ -426,11 +466,12 @@ clipping_delta
 Sidecar:
 
 ```text
-q_shift_minus2 ... q_shift_plus2
+q_advance_2h, q_advance_1h, q_identity, q_delay_1h, q_delay_2h
 entropy
 fallback_reason
 source_day_count
 action_class_count
+shift_sign_contract = POSITIVE_DELAY_NEGATIVE_ADVANCE
 ```
 
 - [ ] **Step 7: Stage 1 screen 실행**
@@ -498,8 +539,9 @@ manifest가 허용한 F1+F2 day만 사용하는지 검사한다.
 
 - [ ] **Step 2: batch barrier test 작성**
 
-Phase artifact가 먼저 끝나도 F2/F3 batch의 다른 expected policy가 끝나기 전에
-phase metric을 읽을 수 없어야 한다.
+Phase artifact가 먼저 끝나도 F2/F3 batch의 다른 expected prediction slot이
+artifact 또는 terminal status로 종결되기 전에 phase metric을 읽을 수 없어야
+한다.
 
 - [ ] **Step 3: dual-policy equality test 작성**
 

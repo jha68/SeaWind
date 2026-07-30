@@ -4,7 +4,7 @@
 
 **Goal:** 승인된 설계 4의 scorer, artifact lineage, label embargo, stage batch seal, policy registry, gate calibration, reconstructed parent 계약을 구현해 세 Tier 1 실험을 같은 조건에서 안전하게 실행할 수 있는 Cycle 0 기반을 만든다.
 
-**Architecture:** 기존 GBDT·TabM 학습 코드는 prediction provider로 유지하고, 새 `seawind_portfolio` 패키지가 label 없는 prediction, authorized capacity context, restricted labels, canonical hash, 정규화 registry, batch-level metric release, machine decision을 관리한다. 현재 브랜치에 exact V9.3 OOF가 없으므로 leaderboard의 V9.3 제출은 immutable external benchmark로만 등록하고, 연구 parent는 현재 동결 코드·데이터로 다시 만든 별도 `RECONSTRUCTED` lineage로 등록한다.
+**Architecture:** 기존 GBDT·TabM 학습 코드는 prediction provider로 유지하고, 새 `seawind_portfolio` 패키지가 label 없는 prediction, authorized capacity context, restricted labels, canonical hash, 정규화 registry, batch-level metric release와 gate 계산용 순수 함수를 제공한다. Foundation은 Stage 4 decision, full-refit, submission을 실행하지 않고 policy seal·refit parity·submission parity만 검증한다. 실제 orchestration은 Cycle 1 Closeout의 단일 CLI가 담당한다. 현재 브랜치에 exact V9.3 OOF가 없으므로 leaderboard의 V9.3 제출은 immutable external benchmark로만 등록하고, 연구 parent는 현재 동결 코드·데이터로 다시 만든 별도 `RECONSTRUCTED` lineage로 등록한다.
 
 **Tech Stack:** Python 3.10+, NumPy, pandas, PyArrow, scikit-learn 1.5 이상 1.7 미만, PyTorch 2.7.1, pytest, Ruff, JSON/Parquet
 
@@ -15,27 +15,30 @@
 3. 팀원 Exp117·Exp140 prediction, model, embedding, compact bundle, submission은 필수 입력이 아니다.
 4. `gbdt_v93_g3_xgb_c5_relaxed_probe_on_v92_tabm`의 실제 Total `0.6322882665`는 immutable leaderboard benchmark다. Exact OOF가 없으면 OOF parent로 가장하지 않는다.
 5. 새 연구 parent는 `RECONSTRUCTED_EXACT_POLICY` 또는 `RECONSTRUCTED_APPROXIMATION` 중 하나로 등록하고 기존 run ID를 재사용하지 않는다.
-6. Model Runner는 `actual`, `is_official`, restricted label path를 읽을 수 없다.
-7. Runner가 clipping에 사용하는 capacity source of truth는 `inference_context/authorized/`다.
-8. Evaluator는 prediction batch 전체가 닫히기 전에 개별 metric을 공개하지 않는다.
-9. F2 label은 signed label-access manifest가 발급된 뒤에만 F3 training 입력으로 승격된다.
-10. F3 metric은 F3 batch가 release될 때까지 selection 코드에 보이지 않는다.
-11. 모든 registry record는 immutable per-record JSON으로 저장한다. 여러 단위가 섞인 평면 CSV 하나를 만들지 않는다.
-12. File SHA-256과 canonical content hash를 분리한다.
-13. Numeric equality tolerance와 experimental non-degradation tolerance를 분리한다.
-14. Threshold는 historical calibration 뒤 Tier 1 결과를 보기 전에 한 번 봉인한다.
-15. Stage 4 machine decision과 next-parent result는 leaderboard probe 전에 봉인한다.
-16. Full refit은 승인된 candidate policy의 component, scope, cap, seed aggregation, preprocessing, phase ordering을 바꿀 수 없다.
-17. Runtime artifact는 Git에 넣지 않는다. Config, schema, code, tests, empty directory marker만 commit한다.
-18. 각 task는 테스트를 먼저 작성하고 실패를 확인한 뒤 최소 구현을 추가한다.
-19. Stage 1 screen은 contract에 봉인된 small Canonical 1개와 small Recent 1개를
+6. Model Trainer는 signed stage training-label manifest가 허용한 과거
+   `actual`만 읽을 수 있고 현재 validation restricted label은 읽을 수 없다.
+7. Prediction Writer/Normalizer는 model output과 authorized context만 사용하며
+   prediction artifact에 `actual`, `is_official`을 남길 수 없다.
+8. Prediction Writer가 clipping에 사용하는 capacity source of truth는 `inference_context/authorized/`다.
+9. Evaluator는 prediction batch 전체가 닫히기 전에 개별 metric을 공개하지 않는다.
+10. F2 label은 signed label-access manifest가 발급된 뒤에만 F3 training 입력으로 승격된다.
+11. F3 metric은 F3 batch가 release될 때까지 selection 코드에 보이지 않는다.
+12. 모든 registry record는 immutable per-record JSON으로 저장한다. 여러 단위가 섞인 평면 CSV 하나를 만들지 않는다.
+13. File SHA-256과 canonical content hash를 분리한다.
+14. Numeric equality tolerance와 experimental non-degradation tolerance를 분리한다.
+15. Threshold는 historical calibration 뒤 Tier 1 결과를 보기 전에 한 번 봉인한다.
+16. Stage 4 machine decision과 next-parent result는 leaderboard probe 전에 봉인한다.
+17. Full refit은 승인된 candidate policy의 component, scope, cap, seed aggregation, preprocessing, phase ordering을 바꿀 수 없다.
+18. Runtime artifact는 Git에 넣지 않는다. Config, schema, code, tests, empty directory marker만 commit한다.
+19. 각 task는 테스트를 먼저 작성하고 실패를 확인한 뒤 최소 구현을 추가한다.
+20. Stage 1 screen은 contract에 봉인된 small Canonical 1개와 small Recent 1개를
     함께 사용하고 명백한 실패를 제거하는 용도로만 쓴다.
-20. Exact replay 여부는 model family가 아니라 동일 data/code/config/environment/
+21. Exact replay 여부는 model family가 아니라 동일 data/code/config/environment/
     device와 deterministic execution contract가 모두 성립하는지로 결정한다.
-21. Exact V9.3 OOF가 없으면 candidate-vs-V9.3 OOF delta는
+22. Exact V9.3 OOF가 없으면 candidate-vs-V9.3 OOF delta는
     `UNAVAILABLE_EXACT_ANCHOR`로 기록한다. Reconstructed parent delta를 V9.3
     delta라고 이름 바꾸지 않는다.
-22. Restricted label의 논리 root는
+23. Restricted label의 논리 root는
     `evaluation_labels/restricted/`, authorized capacity의 논리 root는
     `inference_context/authorized/`로 고정한다.
 
@@ -62,6 +65,7 @@ reports/portfolio/
       hypotheses/
       runs/
       attempts/
+      attempt_outputs/
       prediction_artifacts/
       evaluation_batches/
       evaluations/
@@ -155,8 +159,9 @@ portfolio = [
 - [ ] **Step 4: enum과 record 구현**
 
 `contracts.py`에 승인 설계의 Cycle, Hypothesis, Execution Run, Attempt,
-Prediction Artifact, Evaluation Batch, Evaluation, Candidate Policy, Decision
-record를 frozen dataclass로 구현한다. 다음 구분을 강제한다.
+Attempt Output, Expected Prediction Slot, Prediction Artifact, Evaluation Batch,
+Evaluation, Candidate Policy, Decision record를 frozen dataclass로 구현한다.
+다음 구분을 강제한다.
 
 ```python
 ExecutionStatus = {
@@ -176,6 +181,23 @@ PolicyStatus = {
 ```
 
 `NOT_ELIGIBLE`은 policy status이며 runtime failure로 사용하지 않는다.
+`AttemptRecord`는 단일 output field를 갖지 않는다. 한 attempt의 여러 출력은
+다음 별도 record로 연결한다.
+
+```python
+@dataclass(frozen=True)
+class AttemptOutputRecord:
+    attempt_id: str
+    artifact_id: str
+    output_role: Literal[
+        "PREDICTION", "CHECKPOINT", "DIAGNOSTIC",
+        "SEED_AGGREGATE", "LOG_BUNDLE",
+    ]
+```
+
+`ExpectedPredictionSlot`은 artifact ID를 사전 예약하지 않고
+`candidate_policy_id`, `protocol_id`, `fold_id`, `target_scope`,
+`seed_or_aggregate`로 생성 의무를 표현한다.
 
 - [ ] **Step 5: strict JSON I/O 구현**
 
@@ -335,11 +357,14 @@ git commit -m "feat: canonicalize portfolio predictions"
 **Files:**
 
 - Create: `src/seawind_portfolio/context.py`
+- Create: `src/seawind_portfolio/operational_days.py`
 - Create: `src/seawind_portfolio/scoring.py`
 - Create: `src/seawind_portfolio/migration.py`
 - Create: `configs/portfolio_metric_schema_v1.json`
 - Create: `configs/portfolio_capacity_schema_v1.json`
+- Create: `configs/portfolio_operational_day_schema_v1.json`
 - Test: `tests/test_portfolio_context.py`
+- Test: `tests/test_portfolio_operational_days.py`
 - Test: `tests/test_portfolio_scoring.py`
 - Test: `tests/test_portfolio_migration.py`
 
@@ -348,6 +373,11 @@ git commit -m "feat: canonicalize portfolio predictions"
 ```python
 def join_authorized_context(prediction: pd.DataFrame, context: pd.DataFrame) -> pd.DataFrame: ...
 def join_restricted_labels(frame: pd.DataFrame, labels: pd.DataFrame) -> pd.DataFrame: ...
+def map_operational_day(keys: pd.DataFrame, schema: OperationalDaySchema) -> pd.DataFrame: ...
+def audit_operational_day_submission_parity(
+    mapped: pd.DataFrame,
+    official_keys: pd.DataFrame,
+) -> OperationalDayAudit: ...
 def score_official(frame: pd.DataFrame) -> OfficialMetrics: ...
 def score_by_target(frame: pd.DataFrame) -> dict[str, OfficialMetrics]: ...
 def ficr_transition_matrix(parent: pd.DataFrame, candidate: pd.DataFrame) -> pd.DataFrame: ...
@@ -379,7 +409,17 @@ def test_duplicate_capacity_in_label_must_match_authorized_context():
 actual-weighted FiCR를 고정한다. 기존 `metrics_gbdt_v5.py`와
 `validation_gbdt_v2.py`의 결과 parity도 포함한다.
 
-- [ ] **Step 3: 3×3 transition parity 테스트 작성**
+- [ ] **Step 3: 운영일 key parity 테스트 작성**
+
+`forecast_kst_dtm → operational_day_id → operational_hour_index 0..23 →
+submission row key`를 왕복해 official key와 exact parity인지 검사한다.
+`01:00`은 index 0, 다음 날 `00:00`은 index 23이어야 한다. 중복·누락·순서
+불일치가 0건일 때만
+`operational_day_schema_version=KST_0100_TO_NEXT_0000_V1`을 봉인한다.
+Parity가 깨지면 Phase contract freeze를 막고 저장소 official key에 맞는 새
+schema version을 먼저 설계한다.
+
+- [ ] **Step 4: 3×3 transition parity 테스트 작성**
 
 ```python
 def test_migration_reconstructs_direct_ficr_delta():
@@ -395,49 +435,58 @@ def test_migration_reconstructs_direct_ficr_delta():
     ) <= 1e-12
 ```
 
-- [ ] **Step 4: 실패 확인**
+- [ ] **Step 5: 실패 확인**
 
 Run:
 
 ```bash
 uv run --extra portfolio pytest \
   tests/test_portfolio_context.py \
+  tests/test_portfolio_operational_days.py \
   tests/test_portfolio_scoring.py \
   tests/test_portfolio_migration.py -q
 ```
 
 Expected: imports fail.
 
-- [ ] **Step 5: context join 구현**
+- [ ] **Step 6: context join 구현**
 
 Prediction, context, restricted label은 exact key set으로 one-to-one join한다.
 Duplicate, missing, extra, capacity non-positive, capacity hash mismatch를
 hard failure로 처리한다.
 
-- [ ] **Step 6: scorer와 migration 구현**
+- [ ] **Step 7: 운영일 schema audit 구현**
+
+Official train/evaluation key와 sample submission key를 모두 검사하고
+`operational_day_contract_audit.json`에 source key hash, mapped key hash,
+duplicate/missing count, parity result와 schema version을 기록한다.
+
+- [ ] **Step 8: scorer와 migration 구현**
 
 공식 Total 식을 새 module에서 독립 구현하되 기존 scorer와 regression parity를
 검사한다. Migration은 각 transition의 row count, actual sum, capacity sum과
 6%·8% 진입·이탈을 함께 저장한다.
 
-- [ ] **Step 7: 테스트 통과**
+- [ ] **Step 9: 테스트 통과**
 
 Run:
 
 ```bash
 uv run --extra portfolio pytest \
   tests/test_portfolio_context.py \
+  tests/test_portfolio_operational_days.py \
   tests/test_portfolio_scoring.py \
   tests/test_portfolio_migration.py -q
 ```
 
 Expected: all tests pass.
 
-- [ ] **Step 8: 커밋**
+- [ ] **Step 10: 커밋**
 
 ```bash
 git add src/seawind_portfolio configs/portfolio_*_schema_v1.json \
-  tests/test_portfolio_context.py tests/test_portfolio_scoring.py \
+  tests/test_portfolio_context.py tests/test_portfolio_operational_days.py \
+  tests/test_portfolio_scoring.py \
   tests/test_portfolio_migration.py
 git commit -m "feat: implement authorized portfolio scoring"
 ```
@@ -469,6 +518,8 @@ def retry_attempt(run: ExecutionRunRecord, attempt: AttemptRecord) -> AttemptRec
 
 한 hypothesis가 F1/F2/F3, Canonical/Recent, 세 seed의 artifact를 갖더라도
 Execution Run과 Prediction Artifact record가 별도로 생성되는지 검사한다.
+한 attempt가 prediction, checkpoint, diagnostic을 만들면 세
+`AttemptOutputRecord`가 같은 `attempt_id`에 연결되는지 검사한다.
 
 - [ ] **Step 2: attempt 재시도 테스트 작성**
 
@@ -496,6 +547,12 @@ Expected: imports fail.
 각 record를 `registries/<record_type>/<record_id>.json`에 저장한다. Record
 content hash를 ID와 함께 cycle root manifest에 넣고 update 대신 successor
 record를 만든다.
+
+Prediction Artifact에는 label-free identity evidence인 `identity_mode`,
+`identity_max_abs_delta`, `identity_row_count`, `identity_content_parity`만
+저장한다. Restricted actual이 필요한 `identity_score_delta`,
+`identity_audit_result`, `identity_evidence_hash`는 Evaluation/Audit record에
+저장해 prediction seal immutability와 label embargo를 분리한다.
 
 - [ ] **Step 6: 상태 전이 구현**
 
@@ -529,7 +586,7 @@ git commit -m "feat: normalize portfolio registries"
 
 - Create: `src/seawind_portfolio/access.py`
 - Create: `src/seawind_portfolio/batches.py`
-- Create: `portfolio_runner.py`
+- Create: `portfolio_prediction_writer.py`
 - Create: `portfolio_evaluator.py`
 - Test: `tests/test_portfolio_embargo.py`
 - Test: `tests/test_portfolio_batches.py`
@@ -537,11 +594,15 @@ git commit -m "feat: normalize portfolio registries"
 **Interfaces:**
 
 ```python
-class RunnerAccess:
+class TrainerAccess:
+    def authorize_training_labels(self, manifest: LabelAccessManifest) -> None: ...
+
+class PredictionWriterAccess:
     def authorize_prediction_roots(self, roots: RuntimeRoots) -> None: ...
 
 class EvaluationBatch:
-    def register_expected(self, artifact_ids: Sequence[str]) -> None: ...
+    def register_expected(self, slots: Sequence[ExpectedPredictionSlot]) -> None: ...
+    def bind_artifact(self, slot: ExpectedPredictionSlot, artifact_id: str) -> None: ...
     def mark_not_eligible(self, policy_id: str, reason: str) -> None: ...
     def seal(self) -> None: ...
     def release_metrics(self) -> None: ...
@@ -552,18 +613,36 @@ def issue_label_access_manifest(
 ) -> LabelAccessManifest: ...
 ```
 
-- [ ] **Step 1: Runner label deny test 작성**
+- [ ] **Step 1: Trainer·Writer label access test 작성**
 
 ```python
-def test_runner_cannot_open_restricted_labels(runtime):
+def test_trainer_cannot_open_current_validation_labels(runtime):
     with pytest.raises(PermissionError, match="restricted"):
-        runtime.runner.open(runtime.restricted_labels / "f3.parquet")
+        runtime.trainer.open(runtime.restricted_labels / "f3.parquet")
+
+
+def test_trainer_can_open_only_manifest_authorized_history(runtime):
+    manifest = runtime.signed_training_manifest(stage="F3", grants=("F1", "F2"))
+    assert runtime.trainer.open_training_actual("F2", manifest).exists()
+
+
+def test_prediction_writer_strips_provider_label_columns(runtime):
+    out = runtime.writer.normalize(raw_prediction_with_actual())
+    assert "actual" not in out.columns
+    assert "is_official" not in out.columns
+
+
+def test_prediction_artifact_with_label_columns_is_rejected(runtime):
+    with pytest.raises(ValueError, match="actual|is_official"):
+        runtime.writer.seal(prediction_artifact_with_actual())
 ```
 
 - [ ] **Step 2: batch seal test 작성**
 
-개별 artifact가 sealed여도 expected artifact가 하나 남으면 release가 실패하고,
+개별 artifact가 sealed여도 expected prediction slot이 하나 남으면 release가 실패하고,
 `NOT_ELIGIBLE`은 `UNAVAILABLE`과 별도로 batch close에 반영되는지 검사한다.
+Contract freeze 당시 artifact ID는 필요하지 않고, 각 slot이 생성 뒤 실제
+artifact ID 또는 terminal status에 연결되는지 검사한다.
 
 - [ ] **Step 3: F2→F3 label promotion test 작성**
 
@@ -581,16 +660,23 @@ uv run --extra portfolio pytest \
 
 Expected: imports fail.
 
-- [ ] **Step 5: access policy 구현**
+- [ ] **Step 5: process별 access policy 구현**
 
-Runner entry point는 authorized context와 authorized training label만 인자로
-받는다. Restricted path token, `actual`, `is_official` column을 발견하면
-즉시 종료한다. Evaluator entry point는 sealed prediction만 받으며 batch
-manifest를 확인한다.
+Model Trainer는 signed stage training-label manifest가 허용한 과거 label과
+authorized inference context만 mount한다. Manifest에 없는 period의 actual이나
+현재 validation restricted path 접근은 즉시 실패한다.
+
+Prediction Writer/Normalizer는 model output과 authorized context만 받아
+clipping·schema normalization을 수행한다. 입력 provider 파일에 label이
+섞여 있으면 prediction column만 명시적으로 추출하며 output에 `actual`,
+`is_official`이 남으면 실패한다. Evaluator는 sealed prediction, authorized
+context, restricted label을 join하고 batch manifest를 확인한다. Selection
+process에는 restricted label root를 mount하지 않는다.
 
 - [ ] **Step 6: batch state machine 구현**
 
-Batch는 모든 expected artifact가 `PREDICTIONS_SEALED`,
+Batch는 모든 expected prediction slot이 실제 artifact의
+`PREDICTIONS_SEALED` 또는
 `TECHNICAL_FAILED`, `CANCELLED`, `UNAVAILABLE` 중 하나로 종결되고,
 contract상 비진입 policy가 `not_eligible_policy_ids`에 기록된 경우에만
 `BATCH_SEALED`가 된다. 그 전에는 metric 파일을 만들지 않는다.
@@ -610,7 +696,7 @@ Expected: all tests pass.
 
 ```bash
 git add src/seawind_portfolio/access.py src/seawind_portfolio/batches.py \
-  portfolio_runner.py portfolio_evaluator.py \
+  portfolio_prediction_writer.py portfolio_evaluator.py \
   tests/test_portfolio_embargo.py tests/test_portfolio_batches.py
 git commit -m "feat: enforce portfolio label embargo"
 ```
@@ -902,7 +988,7 @@ git commit -m "feat: initialize reconstructed portfolio parent"
 
 ---
 
-### Task 8: Candidate Policy, machine decision, full-refit guard 구현
+### Task 8: Candidate Policy seal과 순수 governance guard 구현
 
 **Files:**
 
@@ -911,7 +997,6 @@ git commit -m "feat: initialize reconstructed portfolio parent"
 - Create: `src/seawind_portfolio/refit.py`
 - Create: `src/seawind_portfolio/replay.py`
 - Create: `src/seawind_portfolio/submissions.py`
-- Create: `decide_portfolio_cycle.py`
 - Test: `tests/test_portfolio_policies.py`
 - Test: `tests/test_portfolio_decisions.py`
 - Test: `tests/test_portfolio_refit.py`
@@ -922,9 +1007,27 @@ git commit -m "feat: initialize reconstructed portfolio parent"
 
 ```python
 def seal_candidate_policy(parts: PolicyParts) -> CandidatePolicyRecord: ...
-def decide_cycle(cycle: CycleRecord, policies: Sequence[CandidatePolicyRecord]) -> DecisionRecord: ...
+def calculate_nested_evidence(
+    f2: EvaluationRecord,
+    f3: EvaluationRecord,
+) -> NestedEvidence: ...
+def decide_candidate_policy(
+    policy: CandidatePolicyRecord,
+    gates: GateCalibration,
+) -> PolicyDecision: ...
+def assign_submission_roles(
+    decisions: Sequence[PolicyDecision],
+) -> SubmissionPortfolio: ...
+def choose_next_parent(
+    decisions: Sequence[PolicyDecision],
+    rule: ParentSelectionRule,
+) -> str: ...
 def assert_full_refit_parity(policy: CandidatePolicyRecord, refit: FullRefitManifest) -> None: ...
-def build_submission(test_artifact: Path, sample_submission: Path) -> SubmissionManifest: ...
+def assert_submission_parity(
+    test_artifact: Path,
+    submission: Path,
+    sample_submission: Path,
+) -> None: ...
 ```
 
 - [ ] **Step 1: policy completeness test 작성**
@@ -934,9 +1037,11 @@ frozen policy hash를 공유하지 않으면 seal을 실패시킨다.
 
 - [ ] **Step 2: pre-leaderboard decision test 작성**
 
-Stage 4 decision hash가 없으면 full refit·submission·leaderboard evidence
-record를 만들 수 없고, leaderboard evidence를 추가해도 decision hash와
-next-parent selection이 변하지 않는지 검사한다.
+Pure authorization guard는 Stage 4 decision hash가 없으면
+full refit·submission·leaderboard evidence를 거부한다. Foundation은
+`DecisionRecord`를 계산하거나 쓰지 않고 Closeout에서 전달한 signed
+decision을 검증한다. Leaderboard evidence가 decision input에 들어가면
+검증을 실패시킨다.
 
 - [ ] **Step 3: parent tie-break test 작성**
 
@@ -976,11 +1081,12 @@ uv run --extra portfolio pytest \
 
 Expected: imports fail.
 
-- [ ] **Step 8: policy와 decision 구현**
+- [ ] **Step 8: policy와 pure governance 함수 구현**
 
-Decision은 자동 gate matrix 결과를 사용하고 기본
-`manual_override=false`다. 수동 override는 더 보수적인 HOLD·REJECT만
-허용한다.
+Nested evidence, gate input/outcome, role assignment, parent tie-break는 side
+effect 없는 순수 함수로 구현한다. Registry write, Stage 4 decision record
+생성, CLI orchestration은 구현하지 않는다. `manual_override=false`
+validation과 더 보수적인 HOLD·REJECT만 허용하는 검사는 제공한다.
 
 - [ ] **Step 9: replay·refit·submission guard 구현**
 
@@ -1010,11 +1116,11 @@ Expected: all tests pass.
 - [ ] **Step 11: 커밋**
 
 ```bash
-git add src/seawind_portfolio decide_portfolio_cycle.py \
+git add src/seawind_portfolio \
   tests/test_portfolio_policies.py tests/test_portfolio_decisions.py \
   tests/test_portfolio_refit.py tests/test_portfolio_replay.py \
   tests/test_portfolio_submissions.py
-git commit -m "feat: govern portfolio policy decisions"
+git commit -m "feat: add portfolio governance guards"
 ```
 
 ---
@@ -1030,8 +1136,9 @@ git commit -m "feat: govern portfolio policy decisions"
 - [ ] **Step 1: synthetic F1→F2→F3 integration test 작성**
 
 두 individual policy, 하나의 `NOT_ELIGIBLE` policy, P4 combination, parent
-control을 사용해 batch seal, F2 label access, F3 release, machine decision,
-full-refit guard까지 통과시킨다.
+control을 사용해 slot registration/binding, batch seal, F2 label access,
+F3 release, pure gate calculation, policy seal·full-refit parity guard까지
+통과시킨다. Stage 4 decision CLI는 Cycle 1 Closeout 통합 테스트에서만 실행한다.
 
 - [ ] **Step 2: tamper scenarios 추가**
 
@@ -1132,9 +1239,14 @@ git commit -m "test: verify portfolio cycle foundation"
 1. Gate calibration artifact가 sealed 상태다.
 2. Cycle contract와 parent policy hash가 고정됐다.
 3. Authorized context와 restricted labels의 row key가 일치한다.
-4. Model Runner가 restricted label path를 읽지 못한다.
-5. F1/F2/F3 evaluation batch skeleton과 expected policy 규칙이 등록됐다.
+4. Trainer가 signed manifest 밖의 restricted label을 읽지 못하고 Prediction
+   Writer가 label column을 출력하지 않는다.
+5. F1/F2/F3 evaluation batch skeleton과 expected prediction slot 규칙이 등록됐다.
 6. Parent가 `EXACT_IMPORTED`, `RECONSTRUCTED_EXACT_POLICY`,
    `RECONSTRUCTED_APPROXIMATION` 중 정확한 lineage type으로 등록됐다.
 7. Synthetic cycle, scorer parity, migration parity, decision immutability test가
    통과했다.
+8. Official key와 운영일 mapping parity가 확인됐다. 01:00 경계가 맞으면
+   `KST_0100_TO_NEXT_0000_V1`을 봉인하고, 맞지 않으면 official key에 맞는 새
+   operational-day schema와 Phase contract를 먼저 승인한 뒤에만 Phase F1을
+   연다.

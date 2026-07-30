@@ -371,6 +371,20 @@ Tier 1 결과를 본 뒤 바꿀 수 없다.
 
 ## 10. Stage Funnel과 Batch Seal
 
+구현 책임은 다음처럼 분리한다.
+
+- Cycle 0 Foundation: contract/dataclass, registry, scorer, gate 계산 순수 함수,
+  policy seal 검증, refit parity 검증, submission parity 검증
+- Tier 1 Axis Plans: 실제 prediction 생성, axis policy seal, axis별 audit/refit
+  adapter
+- Cycle 1 Closeout: F2/F3 batch orchestration, P4 조합, Stage 4 decision 실행,
+  승인 policy full-refit 호출, role별 submission 생성, leaderboard/cycle close
+
+Stage 4 decision, full-refit orchestration, submission build를 수행하는 governance
+CLI는 각각 `build_portfolio_stage4_decision.py`,
+`full_refit_portfolio_cycle.py`, `build_portfolio_submissions.py` 하나만 둔다.
+Foundation은 별도 `decide_portfolio_cycle.py`를 제공하지 않는다.
+
 ### 10.1 Stage 0 — Integrity
 
 - chronology
@@ -432,12 +446,24 @@ F3 결과 후 component, weight, cap, target scope, router 단계, seed, protoco
 ```text
 evaluation_batch_id
 stage_id
-expected_artifact_ids
-sealed_artifact_ids
-unavailable_artifact_ids
+expected_prediction_slots
+produced_artifact_ids
+terminal_slot_statuses
+unavailable_policy_ids
 not_eligible_policy_ids
 batch_sealed_at
 metrics_released_at
+```
+
+`ExpectedPredictionSlot`은 artifact ID를 사전 생성하지 않고 다음 contract key로
+생성 의무를 표현한다.
+
+```text
+candidate_policy_id
+protocol_id
+fold_id
+target_scope
+seed_or_aggregate
 ```
 
 한 batch의 모든 contract-frozen 후보가 `PREDICTIONS_SEALED`,
@@ -453,8 +479,9 @@ F3 batch에는 최소 다음 policy를 포함한다.
 - pre-F3 frozen best-single baseline
 - cycle parent control
 
-`expected_artifact_ids`에는 contract상 생성해야 하는 artifact만 넣는다. F1
-survivor가 없어 F2/F3 진입 자격이 처음부터 없는 policy는
+`expected_prediction_slots`에는 contract상 생성해야 하는 slot만 넣고, 생성
+뒤 실제 artifact ID 또는 terminal status를 연결한다. Artifact ID는 사전
+예약하지 않는다. F1 survivor가 없어 F2/F3 진입 자격이 처음부터 없는 policy는
 `not_eligible_policy_ids`에 기록한다. `UNAVAILABLE`은 진입 자격은 있었지만
 artifact나 실행 조건을 확보하지 못한 경우에만 사용한다. Unavailable 또는
 not-eligible policy는 사유와 상태를 확정한 뒤에만 batch를 닫는다.
@@ -628,6 +655,12 @@ capacity-weighted mass, net migration을 보고한다.
 ### 14.1 GEFS timing phase reconstruction
 
 첫 lineage는 target별 독립 classifier다.
+Lineage ID는 `EXP117_INSPIRED_GEFS_PHASE_RECONSTRUCTION`으로 고정한다.
+GEFS source를 확인하지 못하면 이 hypothesis는 `UNAVAILABLE`이며 단일 GFS를
+같은 semantic ID로 대체하지 않는다. GFS phase를 시도하려면
+`GFS_PHASE_RECONSTRUCTION` shadow hypothesis를 별도 hypothesis ID, feature
+schema hash, source manifest, gate ID, F1 selection으로 다음 cycle backlog에
+등록한다.
 
 입력:
 
@@ -653,6 +686,18 @@ shift ∈ {-2, -1, 0, +1, +2시간}
 
 운영일은 `01:00`부터 다음 날 `00:00`까지 정확히 24개 timestamp다. Parent와
 GEFS profile이 모두 완전해야 한다. 누락·중복·비유한 값이 있으면 identity다.
+Cycle 0에서
+`forecast_kst_dtm → operational_day_id → operational_hour_index 0..23 →
+submission row key` parity를 official key와 먼저 검증한다. Exact parity일
+때만 `KST_0100_TO_NEXT_0000_V1`을 봉인하며, 불일치하면 Phase contract를
+동결하지 않고 official key에 맞는 새 schema version을 설계한다.
+
+Shift 부호는 모든 label, probability column, diagnostics에 동일하게 적용한다.
+
+```text
+positive shift = profile delay
+negative shift = profile advance
+```
 
 Action label:
 
@@ -675,6 +720,10 @@ phase_weight = 0.5
 ```
 
 첫 lineage에서 설정을 바꾸지 않는다.
+
+Target scope는 7개 subset을 탐색하지 않는다. F1에서 각 target 단독 policy를
+평가하고 사전 동결한 target gate를 통과한 target들의 union만
+`P3_candidate` scope로 봉인한다.
 
 Fallback:
 
@@ -699,6 +748,27 @@ Source input:
 - missing indicator
 
 Grid 번호나 group prefix가 아니라 semantic role로 정렬한다.
+
+첫 compact schema는 다음으로 고정한다.
+
+```text
+feature_schema_version = G3_COMPACT_STATIC_66_V2
+
+33 calendar/weather/cross-source values
++ group_id one-hot 3
++ normalized latitude 1
++ normalized longitude 1
++ normalized capacity 1
++ 27 weather/cross-source missing indicators
+= 66 inputs
+```
+
+이 version은 이전 33-value+33-mask compact schema의 hash를 재사용하지 않는다.
+
+Group static은 `inference_context/authorized`에서만 읽는다. Source head는
+`Linear → Sigmoid`로 `[0,1]` CF를 출력한다. G1/G2 group-balanced loss는
+`w_i = N / (2 × N_group(i))`와
+`Σ(w_i × SmoothL1_i) / Σw_i`로 고정한다.
 
 Source encoder:
 
@@ -763,8 +833,22 @@ strictly-prior G3 adapter rows
 → fold를 평가에 포함
 ```
 
-Source minimum과 `minimum_adapter_rows`는 historical calibration 뒤 Tier 1
-결과를 보기 전에 봉인한다.
+Support minimum은 score에 맞추지 않고 architecture로 정한다.
+
+```text
+minimum_source_complete_days_per_group = 60
+
+minimum_source_rows_per_group
+  = max(minimum_source_complete_days_per_group × 24,
+        20 × source_input_dimension)
+
+minimum_adapter_rows
+  = max(500, 5 × Bayesian design dimension)
+```
+
+Schema freeze 시 계산한 정수값을 contract에 저장한다. Historical calibration은
+threshold별 fallback 비율 sensitivity만 보고하며 score로 minimum을 선택하지
+않는다. Source group은 complete-day와 eligible-row 기준을 모두 통과해야 한다.
 
 다음은 support 부족이 아니라 technical failure다.
 
@@ -783,6 +867,11 @@ row만 사용한다. Source encoder input preprocessing은 해당 validation보�
 strictly-prior인 G1/G2 source row만 사용한다.
 
 신규 lineage의 gate는 기존 Exp140 `+0.0010`을 자동 상속하지 않는다.
+
+Full refit은 Option A로 고정한다. 모든 pre-test eligible G1/G2 source history로
+seed별 final encoder를 학습해 고정한 뒤, 같은 encoder로 historical G3 adapter
+row와 test G3를 모두 encode한다. G3 label은 encoder fit에 사용하지 않고,
+historical G3 parent/component state는 leakage-safe OOF만 사용한다.
 
 ### 14.3 G1 static diversity graft
 
@@ -804,6 +893,35 @@ w ∈ {0.10, 0.20, 0.30}
 
 모든 alternative는 동일 row·fold·cutoff, label-blind OOF, 완성 prediction,
 prediction hash를 가져야 한다.
+
+Provider는 stage별로 materialize한다.
+
+```text
+inventory
+  → code/config/source availability만 확인
+
+SCREEN/F1
+  → contract 등록 provider 전체 prediction 생성
+  → provider×weight survivor 하나 동결
+
+F2
+  → F1 survivor provider·weight만 생성
+
+F2 batch release
+  → F3 contract와 signed label-access manifest 발급
+
+F3
+  → 같은 survivor provider·weight만 생성
+
+Dual protocol
+  → F3 전에 봉인된 같은 policy만 생성
+```
+
+기존 F2/F3 OOF를 import하려면 동일 fold/cutoff, validation-label blindness,
+완전한 key coverage, source config/model hash, stage별 training cutoff 증거가
+모두 필요하다. 하나라도 없으면 stage별로 재생성한다. G1 individual의
+comparison parent는 항상 frozen cycle parent다. `BS_F2`, `BS_F3`는 P4
+combination gain 평가에만 사용한다.
 
 다음 diversity 진단을 필수로 한다.
 
@@ -923,9 +1041,16 @@ metrics/released/
 registries/
 ```
 
-동일 OS 사용자의 디렉터리 권한만으로 embargo를 주장하지 않는다. Model Runner와
-Evaluator를 별도 프로세스·컨테이너로 실행하고, 현재 validation label 경로를
-Runner에 mount하지 않는다.
+동일 OS 사용자의 디렉터리 권한만으로 embargo를 주장하지 않는다. Model
+Trainer, Prediction Writer/Normalizer, Evaluator를 별도 역할로 실행한다.
+
+- Model Trainer는 signed stage training-label manifest가 허용한 과거
+  `actual`만 읽는다. 현재 validation restricted label은 mount하지 않는다.
+- Prediction Writer/Normalizer는 model output과 authorized context만 읽고
+  prediction artifact에 `actual`, `is_official`을 남기지 않는다.
+- Evaluator만 sealed prediction, authorized context, restricted label을
+  join한다.
+- Selection process는 restricted label root를 읽을 수 없다.
 
 ### 17.2 Authorized inference context
 
@@ -940,7 +1065,7 @@ capacity
 inference-available static metadata
 ```
 
-Runner는 authorized context를 이용해 clipping한다. Capacity source of truth는
+Prediction Writer는 authorized context를 이용해 clipping한다. Capacity source of truth는
 `inference_context/authorized`다.
 
 Registry:
@@ -973,7 +1098,10 @@ sealed prediction
 + restricted evaluation label
 ```
 
-Runner가 actual·is_official을 읽으려 하면 실패한다.
+Trainer가 signed stage manifest에 없는 actual을 읽거나 현재 validation
+restricted label을 열면 실패한다. Provider raw output에 label column이 함께
+있을 수는 있지만 Prediction Writer는 명시된 prediction column만 추출하며
+sealed artifact에 `actual`·`is_official`이 남으면 실패한다.
 
 ## 18. Prediction Schema
 
@@ -1098,11 +1226,21 @@ environment_hash
 exit_code
 failure_category
 log_hash
-produced_artifact_id
 ```
 
 같은 config·seed·feature·library·device contract의 runtime 재시도만 같은
 `run_id` 아래 새 attempt가 된다. 계약이 바뀌면 새 run이다.
+
+한 attempt의 복수 output은 별도 Attempt Output Registry로 연결한다.
+
+```text
+attempt_id
+artifact_id
+output_role
+```
+
+`output_role`은 `PREDICTION`, `CHECKPOINT`, `DIAGNOSTIC`,
+`SEED_AGGREGATE`, `LOG_BUNDLE` 중 하나다.
 
 ### 19.5 Prediction Artifact Registry
 
@@ -1119,9 +1257,8 @@ file_sha256
 parent_prediction_hash
 identity_mode
 identity_max_abs_delta
-identity_score_delta
 identity_row_count
-identity_audit_result
+identity_content_parity
 sealed_at
 ```
 
@@ -1131,14 +1268,20 @@ sealed_at
 evaluation_batch_id
 cycle_id
 stage_id
-expected_artifact_ids
-sealed_artifact_ids
-unavailable_artifact_ids
+expected_prediction_slots
+produced_artifact_ids
+terminal_slot_statuses
+unavailable_policy_ids
 not_eligible_policy_ids
 batch_status
 batch_sealed_at
 metrics_released_at
 ```
+
+각 `ExpectedPredictionSlot`은 `candidate_policy_id`, `protocol_id`, `fold_id`,
+`target_scope`, `seed_or_aggregate`를 가진다. Contract freeze 시 artifact ID를
+요구하지 않으며 batch close 전에 actual artifact ID 또는 terminal status와
+결합한다.
 
 ### 19.7 Evaluation Registry
 
@@ -1153,6 +1296,9 @@ cohort_schema_version
 operational_day_schema_version
 metrics_hash
 audit_report_hash
+identity_score_delta
+identity_audit_result
+identity_evidence_hash
 ```
 
 ### 19.8 Candidate Policy Registry
@@ -1453,12 +1599,14 @@ Integration:
 
 Embargo·governance:
 
-- Runner가 current validation label을 열 수 없음
+- Trainer가 signed manifest 밖의 current validation label을 열 수 없음
+- Prediction Writer output에 actual·is_official이 남으면 실패
+- Selection process가 restricted evaluation label을 열 수 없음
 - 개별 artifact가 sealed여도 batch 미완료면 metric release 실패
 - F3 batch release 전 selection이 F3 metric을 읽을 수 없음
 - PREDICTIONS_SEALED 전 evaluator 호출 실패
 - F2 signed label-access manifest 없이는 F3 training label 승격 실패
-- unavailable artifact 종결 전 batch close 실패
+- expected prediction slot이 artifact 또는 terminal status로 종결되기 전 batch close 실패
 - F1 survivor가 없는 policy는 `NOT_ELIGIBLE`이고 `UNAVAILABLE`이 아님
 - Stage 4 decision hash가 없으면 full refit·leaderboard probe 실행 실패
 - Leaderboard evidence로 Stage 4 decision이나 next-parent selection 변경 실패

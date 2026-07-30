@@ -38,6 +38,12 @@
     `EXTERNAL_PREDICTION_GRAFT` 신규 hypothesis로 추가한다.
 20. Stage 1 small Canonical·Recent screen은 명백한 failure만 제거하고 positive
     result를 F1 selection이나 promotion evidence로 사용하지 않는다.
+21. Provider inventory는 code/config/source availability만 확인하며 F2/F3
+    prediction을 미리 생성하지 않는다.
+22. SCREEN/F1은 등록 provider 전체를 만들지만 F2/F3와 dual protocol은 F1에서
+    동결된 provider×weight survivor 하나만 만든다.
+23. G1 individual confirmation의 comparison baseline은 모든 stage에서 frozen
+    cycle parent다. `BS_F2`, `BS_F3`는 P4 combination 전용이다.
 
 ---
 
@@ -165,7 +171,7 @@ git commit -m "feat: inventory G1 prediction providers"
 
 ---
 
-### Task 2: OOF/test provider normalization과 sealing 구현
+### Task 2: SCREEN/F1 provider normalization과 sealing 구현
 
 **Files:**
 
@@ -209,7 +215,25 @@ def test_missing_provider_row_is_not_parent_filled():
         )
 ```
 
-- [ ] **Step 4: failure 확인**
+- [ ] **Step 4: stage-scoped materialization test 작성**
+
+Inventory request는 prediction을 만들 수 없고, SCREEN/F1 request는 등록
+provider 전체를 허용하지만 F2/F3/dual request는 frozen survivor policy ID가
+없거나 다른 provider·weight를 요구하면 실패해야 한다.
+
+기존 F2/F3 artifact import는 다음 증거가 모두 있어야 한다.
+
+```text
+same fold schema and cutoff
+validation-label-blind training
+complete key coverage
+source config hash and model hash
+stage-specific training cutoff
+```
+
+하나라도 없으면 import하지 않고 해당 stage에서 재생성한다.
+
+- [ ] **Step 5: failure 확인**
 
 Run:
 
@@ -220,14 +244,14 @@ uv run --extra portfolio pytest \
 
 Expected: import fails.
 
-- [ ] **Step 5: normalization 구현**
+- [ ] **Step 6: normalization 구현**
 
 Provider raw output을 `[0, capacity]`로 clip하고 base prediction schema의
 `model_raw_prediction`, `preclip_prediction`, `final_prediction`,
 `clipping_delta`를 만든다. Raw clipping violations는 integrity diagnostics에
 남긴다.
 
-- [ ] **Step 6: provider materialization 실행**
+- [ ] **Step 7: SCREEN/F1 provider materialization 실행**
 
 Run:
 
@@ -235,13 +259,15 @@ Run:
 uv run --extra portfolio python materialize_portfolio_g1_providers.py \
   --cycle-root reports/portfolio/cycle_001 \
   --config configs/portfolio_t1_g1_graft_v1.json \
-  --inventory reports/portfolio/cycle_001/g1_graft/provider_inventory.json
+  --inventory reports/portfolio/cycle_001/g1_graft/provider_inventory.json \
+  --stage F1
 ```
 
-Expected: contract-frozen provider는 F1/F2/F3와 dual protocol artifact를
-생성하거나 명시적인 status로 종결한다.
+Expected: contract에 등록된 provider 전체의 F1 artifact만 생성하거나
+명시적인 status로 종결한다. SCREEN은 별도 invocation으로 같은 stage-scoped
+경로를 사용한다. F2/F3와 dual protocol artifact는 생성하지 않는다.
 
-- [ ] **Step 7: 테스트 통과**
+- [ ] **Step 8: 테스트 통과**
 
 Run:
 
@@ -252,7 +278,7 @@ uv run --extra portfolio pytest \
 
 Expected: all tests pass.
 
-- [ ] **Step 8: 커밋**
+- [ ] **Step 9: 커밋**
 
 ```bash
 git add materialize_portfolio_g1_providers.py \
@@ -297,8 +323,8 @@ Spearman, sign overlap, magnitude overlap을 계산한다. Frozen overlap thresh
 
 - [ ] **Step 3: label access test 작성**
 
-Runner-side prediction correlation은 계산할 수 있지만 residual correlation은
-Evaluator role이 아니면 실패해야 한다.
+Prediction Writer-side prediction correlation은 계산할 수 있지만 residual
+correlation은 Evaluator role이 아니면 실패해야 한다.
 
 - [ ] **Step 4: 실패 확인**
 
@@ -484,9 +510,9 @@ git commit -m "feat: discover static G1 graft"
 
 - [ ] **Step 1: nested baseline test 작성**
 
-F2 comparison baseline은 F1에서 선택된 frozen single policy, F3 baseline은
-F1+F2 rule로 F3 전에 봉인한 policy여야 한다. F3 best observed provider를
-baseline으로 쓰지 못하게 한다.
+F2와 F3의 G1 individual comparison baseline은 항상 frozen cycle parent여야
+한다. `BS_F2`, `BS_F3` 또는 F3 best observed provider를 G1 individual
+baseline으로 전달하면 실패한다.
 
 - [ ] **Step 2: batch seal test 작성**
 
@@ -512,6 +538,8 @@ Expected: tests fail until confirmation path exists.
 
 - [ ] **Step 5: F2 prediction 실행**
 
+F1 survivor provider와 weight만 stage별로 materialize한 뒤 graft를 만든다.
+
 ```bash
 uv run --extra portfolio python run_portfolio_g1_graft.py \
   --cycle-root reports/portfolio/cycle_001 \
@@ -522,7 +550,8 @@ uv run --extra portfolio python run_portfolio_g1_graft.py \
 
 - [ ] **Step 6: F3 prediction 실행**
 
-Signed F2 label-access manifest 발급 뒤 실행한다.
+F2 batch release → F3 contract freeze → signed F2 label-access manifest 발급
+뒤 같은 survivor provider와 weight만 stage별로 materialize해 실행한다.
 
 ```bash
 uv run --extra portfolio python run_portfolio_g1_graft.py \
@@ -535,8 +564,12 @@ uv run --extra portfolio python run_portfolio_g1_graft.py \
 
 - [ ] **Step 7: Canonical·Recent prediction과 diagnostics 실행**
 
-Provider/weight를 바꾸지 않고 dual protocol prediction, correlation,
-10/20/30% diagnostic table, monthly/cohort/migration table을 만든다.
+Provider/weight를 바꾸지 않고 selected policy의 dual protocol prediction,
+correlation, monthly/cohort/migration table을 만든다. 선택되지 않은
+10/20/30% weight 진단을 추가로 만들면 각각
+`DIAGNOSTIC_WEIGHT_SWEEP` 별도 lineage와 artifact를 사용한다. 이 artifact는
+selected `P1_candidate`의 `dual_protocol_artifact_ids`에 섞지 않고 selection,
+promotion, submission input으로 사용할 수 없다.
 
 - [ ] **Step 8: policy seal 구현**
 

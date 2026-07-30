@@ -39,6 +39,13 @@
 24. Public score 기반 cap, weight, coefficient, protocol weighting grid를 금지한다.
 25. Submission A/B/C는 다른 역할·가설이어야 한다.
 26. 같은 lineage의 미세 weight 차이를 여러 submission으로 만들지 않는다.
+27. Foundation의 `decisions.py`, `refit.py`, `submissions.py`는 순수
+    계산·parity validator로만 재사용한다. Registry write와 orchestration은 이
+    계획의 CLI만 담당한다.
+28. Stage 4 decision, full refit, submission build의 실행 CLI는 각각
+    `build_portfolio_stage4_decision.py`,
+    `full_refit_portfolio_cycle.py`, `build_portfolio_submissions.py` 하나다.
+    `decide_portfolio_cycle.py`나 동등한 두 번째 decision CLI를 만들지 않는다.
 
 ---
 
@@ -99,8 +106,8 @@ subset list를 생성하지 않는지 검사한다.
 
 - [ ] **Step 3: not-eligible test 작성**
 
-Eligible axis가 0~1개면 P4 policy를 `NOT_ELIGIBLE`로 등록하고 expected artifact
-list에 넣지 않는지 검사한다.
+Eligible axis가 0~1개면 P4 policy를 `NOT_ELIGIBLE`로 등록하고 expected
+prediction slot list에 넣지 않는지 검사한다.
 
 - [ ] **Step 4: best-single F2 freeze test 작성**
 
@@ -122,8 +129,8 @@ Expected: import fails.
 - [ ] **Step 6: contract loader/freezer 구현**
 
 Subset, order, axis policy hash, phase q source, parent selection sort key,
-combination gate ID를 signed contract로 저장한다. F2 batch expected artifacts를
-contract에서 파생한다.
+combination gate ID를 signed contract로 저장한다. F2 batch expected prediction
+slots를 contract에서 파생하고 artifact ID는 prediction 생성 뒤 결합한다.
 
 - [ ] **Step 7: F1 combination freeze 실행**
 
@@ -135,7 +142,7 @@ uv run --extra portfolio python freeze_portfolio_cycle1_combination.py \
   --config configs/portfolio_cycle1_combination_v1.json
 ```
 
-Expected: `P4_candidate` 또는 `NOT_ELIGIBLE`, BS_F2, F2 expected policy list가
+Expected: `P4_candidate` 또는 `NOT_ELIGIBLE`, BS_F2, F2 expected slot/policy list가
 봉인된다.
 
 - [ ] **Step 8: 테스트 통과**
@@ -332,7 +339,7 @@ uv run --extra portfolio python freeze_portfolio_f3_contract.py \
   --combination-policy-id P4_candidate
 ```
 
-Expected: BS_F3, F3 expected/not-eligible policy list, signed label-access manifest,
+Expected: BS_F3, F3 expected prediction slot/not-eligible policy list, signed label-access manifest,
 pre-F3 selection rule hash 생성.
 
 - [ ] **Step 8: 테스트 통과**
@@ -370,7 +377,7 @@ F3 batch에는 eligible individual, P4 if eligible, BS_F3, P0 control이 정확�
 
 - [ ] **Step 2: no-partial-release test 작성**
 
-P1 metric이 준비돼도 P2/P3/P4/BS/P0 중 expected artifact 하나가 종결되지
+P1 metric이 준비돼도 P2/P3/P4/BS/P0 중 expected prediction slot 하나가 종결되지
 않으면 어떤 F3 metric도 release되지 않아야 한다.
 
 - [ ] **Step 3: unavailable closure test 작성**
@@ -443,7 +450,7 @@ git commit -m "feat: release complete F3 portfolio batch"
 
 **Files:**
 
-- Modify: `src/seawind_portfolio/decisions.py`
+- Reuse: `src/seawind_portfolio/decisions.py`
 - Create: `build_portfolio_stage4_decision.py`
 - Test: `tests/test_portfolio_stage4_decision.py`
 
@@ -520,11 +527,13 @@ uv run --extra portfolio pytest \
 
 Expected: import fails.
 
-- [ ] **Step 8: machine decision 구현**
+- [ ] **Step 8: machine decision orchestration 구현**
 
-각 policy에 gate matrix와 evidence artifact ID를 만들고
+Foundation의 side-effect-free gate/outcome/parent-ranking 함수를 호출해 각
+policy에 gate matrix와 evidence artifact ID를 만들고
 `manual_override=false`로 decision record를 생성한다. Conservative override만
-허용하고 integrity/replay failure를 승인할 수 없게 한다.
+허용하고 integrity/replay failure를 승인할 수 없게 한다. 이 CLI만 Decision
+Registry와 submission-role manifest를 쓴다.
 
 - [ ] **Step 9: Stage 4 실행**
 
@@ -549,8 +558,7 @@ uv run --extra portfolio pytest \
 - [ ] **Step 11: 커밋**
 
 ```bash
-git add src/seawind_portfolio/decisions.py \
-  build_portfolio_stage4_decision.py \
+git add build_portfolio_stage4_decision.py \
   tests/test_portfolio_stage4_decision.py
 git commit -m "feat: seal Stage 4 portfolio decision"
 ```
@@ -561,6 +569,8 @@ git commit -m "feat: seal Stage 4 portfolio decision"
 
 **Files:**
 
+- Reuse: `src/seawind_portfolio/refit.py`
+- Reuse: `src/seawind_portfolio/submissions.py`
 - Create: `full_refit_portfolio_cycle.py`
 - Create: `build_portfolio_submissions.py`
 - Test: `tests/test_portfolio_full_refit_cycle.py`
@@ -600,8 +610,10 @@ Expected: imports fail.
 
 - [ ] **Step 6: full refit orchestrator 구현**
 
-Submission role에 배정된 policy만 해당 axis refit runner를 호출하고 P4는
-component test artifacts를 frozen order로 합성한다.
+Submission role에 배정된 policy만 해당 axis plan의 refit adapter를 호출한다.
+Foundation의 refit parity validator를 통과한 adapter output만 등록하고 P4는
+component test artifacts를 frozen order로 합성한다. 이 CLI는 새로운 model
+selection이나 axis refit 구현을 복제하지 않는다.
 
 - [ ] **Step 7: full refit 실행**
 
@@ -621,7 +633,8 @@ uv run --extra portfolio python build_portfolio_submissions.py \
 ```
 
 Expected: 최대 세 CSV와 각 submission manifest. Role이 비어 있으면 그 CSV는
-만들지 않는다.
+만들지 않는다. Builder는 Foundation의 submission parity validator를 호출하며
+CSV와 manifest를 실제로 쓰는 유일한 governance CLI다.
 
 - [ ] **Step 9: 테스트 통과**
 
