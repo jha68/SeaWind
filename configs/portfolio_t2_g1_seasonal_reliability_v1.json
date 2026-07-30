@@ -1,0 +1,60 @@
+{
+  "hypothesis_id": "T2_E_G1_SEASONAL_RELIABILITY_SHRINKAGE",
+  "lineage_id": "G1_SEASONAL_RELIABILITY_SHRINKAGE_V1",
+  "lineage_type": "NEW_RELIABILITY_SPECIALIST_ON_LOCAL_RESEARCH_COMPONENT",
+  "primary_target": "kpx_group_1",
+  "identity_targets": [
+    "kpx_group_2",
+    "kpx_group_3"
+  ],
+  "team_artifact_dependency": "FORBIDDEN",
+  "base_component_lineage": "T2_B_G1_SMALL_RESIDUAL_ADAPTER_V1",
+  "base_component_variant": "R2_BAYESIAN_RIDGE",
+  "base_component_status": "REJECTED_COMPONENT_NOT_PARENT",
+  "base_correction_cap_cf": 0.025,
+  "season_order": [
+    "DJF",
+    "MAM",
+    "JJA",
+    "SON"
+  ],
+  "season_months": {
+    "DJF": [
+      12,
+      1,
+      2
+    ],
+    "MAM": [
+      3,
+      4,
+      5
+    ],
+    "JJA": [
+      6,
+      7,
+      8
+    ],
+    "SON": [
+      9,
+      10,
+      11
+    ]
+  },
+  "prior_reliability": 0.5,
+  "prior_equivalent_rows": 168,
+  "minimum_season_official_rows": 168,
+  "minimum_season_operational_days": 7,
+  "insufficient_support_policy": "EXACT_IDENTITY_Q_ZERO",
+  "reliability_bounds": [
+    0.0,
+    1.0
+  ],
+  "reliability_formula": "RIDGE_CLOSED_FORM_ZERO_TO_ONE",
+  "screen_complete_days": 30,
+  "minimum_discovery_days": 30,
+  "seed_aggregation_contract": "DETERMINISTIC_CLOSED_FORM",
+  "f2_f3_policy_update": "REFIT_SAME_FORMULA_ON_AUTHORIZED_PRIOR_OOF_ONLY",
+  "dual_protocol_role": "POST_FREEZE_STABILITY_GUARD",
+  "independent_confirmation_count": 0,
+  "same_lineage_cap_or_weight_grid": "FORBIDDEN"
+}
