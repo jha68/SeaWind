@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import pandas as pd
@@ -115,6 +115,15 @@ def initialize_cycle(
         original_run_id=str(config["immutable_benchmark_id"]),
     )
     parent = materialize_parent(request)
+    source_parent_policy_id = config.get("source_parent_policy_id")
+    if source_parent_policy_id is not None:
+        parent = replace(
+            parent,
+            policy=replace(
+                parent.policy,
+                parent_policy_id=str(source_parent_policy_id),
+            ),
+        )
     cycle_contract_hash = _hash(config)
     cycle = CycleRecord(
         cycle_id=str(config["cycle_id"]),
@@ -192,4 +201,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

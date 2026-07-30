@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from initialize_portfolio_cycle2 import initialize_cycle2
 from seawind_portfolio.residual_contract import (
     RESIDUAL_SCHEMA_VERSION,
     load_residual_adapter_config,
@@ -131,3 +132,35 @@ def test_residual_contract_rejects_cap_or_variant_search(
 
     with pytest.raises(ValueError, match="variant|cap"):
         load_residual_adapter_config(path)
+
+
+def test_cycle2_initialization_inherits_sealed_cycle1_parent(
+    tmp_path: Path,
+) -> None:
+    initialized = initialize_cycle2(
+        blueprint=Path("configs/portfolio_cycle2_blueprint.json"),
+        gate_calibration=Path(
+            "reports/portfolio/calibration_v1/gate_calibration.json"
+        ),
+        previous_cycle_close=Path(
+            "reports/portfolio/cycle_001/cycle_close_record.json"
+        ),
+        output_root=tmp_path / "cycle_002",
+        data_root=Path("/config/workspace/SeaWind/open"),
+        local_artifact_root=Path.cwd(),
+    )
+
+    assert initialized.cycle.cycle_id == "cycle_002"
+    assert initialized.cycle.eligible_hypothesis_ids == (
+        "T2_B_G1_SMALL_RESIDUAL_ADAPTER",
+    )
+    assert initialized.parent.oof_path == (
+        Path.cwd()
+        / "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv"
+    )
+    assert initialized.parent.test_path == Path(
+        "/config/workspace/SeaWind/open/gbdt_weighted_ensemble_v3_submit.csv"
+    )
+    assert initialized.parent.policy.parent_policy_id == (
+        "parent_cycle_001_reconstructed_approximation_5b0b1ab9811f"
+    )
