@@ -19,7 +19,7 @@
 5. Alternative는 동일 `protocol_id,target,fold_id,forecast_kst_dtm` key, 동일
    cutoff, validation-label-blind OOF, full row coverage를 가져야 한다.
 6. Partial merge와 missing row의 parent fill을 금지한다.
-7. V9.3/cycle parent는 alternative가 아니라 `w=0` identity control이다.
+7. Frozen cycle parent는 alternative가 아니라 `w=0` identity control이다.
 8. Weight grid는 `0.10,0.20,0.30`으로 고정한다.
 9. Graft formula는 `(1-w)×parent + w×alternative`이며 authorized capacity로
    final clip한다.
@@ -36,14 +36,20 @@
 18. Router는 static graft가 Cycle-approved인 뒤 Tier 2에서만 연다.
 19. External team prediction이 나중에 생기면 기존 lineage를 바꾸지 않고
     `EXTERNAL_PREDICTION_GRAFT` 신규 hypothesis로 추가한다.
-20. Stage 1 small Canonical·Recent screen은 명백한 failure만 제거하고 positive
-    result를 F1 selection이나 promotion evidence로 사용하지 않는다.
+20. Stage 1 score screen은 target별 F1의 첫 30 complete operational days만
+    사용하고 나머지 F1 day를 discovery로 보존한다. F2·F3·Canonical·Recent
+    label은 screen reject에 사용하지 않는다.
 21. Provider inventory는 code/config/source availability만 확인하며 F2/F3
     prediction을 미리 생성하지 않는다.
-22. SCREEN/F1은 등록 provider 전체를 만들지만 F2/F3와 dual protocol은 F1에서
-    동결된 provider×weight survivor 하나만 만든다.
+22. F1_SCREEN/F1_DISCOVERY는 등록 provider 전체를 만들지만 F2/F3와 dual
+    protocol은 F1 discovery에서 동결된 provider×weight survivor 하나만 만든다.
 23. G1 individual confirmation의 comparison baseline은 모든 stage에서 frozen
-    cycle parent다. `BS_F2`, `BS_F3`는 P4 combination 전용이다.
+    cycle parent다. `f2_best_single_reference_policy_id`와
+    `f3_best_single_reference_policy_id`는 P4 combination 전용 참조다.
+24. Candidate Policy의 `seed_aggregation_contract`는 provider manifest에 이미
+    봉인된 aggregate를 사용할 때 `PROVIDER_FROZEN_AGGREGATE`, 별도 seed
+    aggregate가 없으면 `NONE`이다. Foundation의 고정 3-seed 계약을 상속하지
+    않는다.
 
 ---
 
@@ -171,7 +177,7 @@ git commit -m "feat: inventory G1 prediction providers"
 
 ---
 
-### Task 2: SCREEN/F1 provider normalization과 sealing 구현
+### Task 2: F1 screen/discovery provider normalization과 sealing 구현
 
 **Files:**
 
@@ -217,7 +223,7 @@ def test_missing_provider_row_is_not_parent_filled():
 
 - [ ] **Step 4: stage-scoped materialization test 작성**
 
-Inventory request는 prediction을 만들 수 없고, SCREEN/F1 request는 등록
+Inventory request는 prediction을 만들 수 없고, F1_SCREEN/F1_DISCOVERY request는 등록
 provider 전체를 허용하지만 F2/F3/dual request는 frozen survivor policy ID가
 없거나 다른 provider·weight를 요구하면 실패해야 한다.
 
@@ -251,7 +257,7 @@ Provider raw output을 `[0, capacity]`로 clip하고 base prediction schema의
 `clipping_delta`를 만든다. Raw clipping violations는 integrity diagnostics에
 남긴다.
 
-- [ ] **Step 7: SCREEN/F1 provider materialization 실행**
+- [ ] **Step 7: F1 screen/discovery provider materialization 실행**
 
 Run:
 
@@ -263,8 +269,8 @@ uv run --extra portfolio python materialize_portfolio_g1_providers.py \
   --stage F1
 ```
 
-Expected: contract에 등록된 provider 전체의 F1 artifact만 생성하거나
-명시적인 status로 종결한다. SCREEN은 별도 invocation으로 같은 stage-scoped
+Expected: contract에 등록된 provider 전체의 F1_DISCOVERY artifact만 생성하거나
+명시적인 status로 종결한다. F1_SCREEN은 별도 invocation으로 같은 stage-scoped
 경로를 사용한다. F2/F3와 dual protocol artifact는 생성하지 않는다.
 
 - [ ] **Step 8: 테스트 통과**
@@ -418,9 +424,11 @@ F1 survivor 외 weight를 F2 request에 사용할 수 없어야 한다.
 
 - [ ] **Step 5: rejection-only screen test 작성**
 
-Integrity, missing full coverage, material regression, 두 screen 모두 negative
-tolerance 미만인 provider×weight만 reject하고 near-zero candidate는 F1으로
-보내는지 검사한다.
+Integrity, missing full coverage, F1_SCREEN material regression인
+provider×weight만 reject하고 near-zero candidate는 F1_DISCOVERY로 보내는지
+검사한다. F2/F3/Canonical/Recent evaluation을 selector에 전달하면 실패한다.
+F1 complete day가 60일 미만이면 score reject를 끄고 integrity-only로
+전환한다.
 
 - [ ] **Step 6: 실패 확인**
 
@@ -454,11 +462,12 @@ clipping_delta
 uv run --extra portfolio python run_portfolio_g1_graft.py \
   --cycle-root reports/portfolio/cycle_001 \
   --config configs/portfolio_t1_g1_graft_v1.json \
-  --stage SCREEN \
+  --stage F1_SCREEN \
   --weights 0.10,0.20,0.30
 ```
 
-Expected: frozen small Canonical·Recent screen과 rejection/hold만 기록한다.
+Expected: target별 F1 첫 30 complete day의 rejection/hold만 기록하고 나머지
+F1 discovery, F2, F3, Canonical, Recent metric은 읽지 않는다.
 
 - [ ] **Step 9: F1 discovery 실행**
 
@@ -468,7 +477,7 @@ Run:
 uv run --extra portfolio python run_portfolio_g1_graft.py \
   --cycle-root reports/portfolio/cycle_001 \
   --config configs/portfolio_t1_g1_graft_v1.json \
-  --stage F1 \
+  --stage F1_DISCOVERY \
   --weights 0.10,0.20,0.30
 ```
 
@@ -511,13 +520,14 @@ git commit -m "feat: discover static G1 graft"
 - [ ] **Step 1: nested baseline test 작성**
 
 F2와 F3의 G1 individual comparison baseline은 항상 frozen cycle parent여야
-한다. `BS_F2`, `BS_F3` 또는 F3 best observed provider를 G1 individual
+한다. Best-single reference 또는 F3 best observed provider를 G1 individual
 baseline으로 전달하면 실패한다.
 
 - [ ] **Step 2: batch seal test 작성**
 
-G1 graft F3 artifact가 먼저 끝나도 phase/G3/P4/best-single/parent artifact가
-종결되기 전 metric release가 실패해야 한다.
+G1 graft F3 artifact가 먼저 끝나도 phase/G3/P4/parent의 실제 expected slot이
+종결되기 전 metric release가 실패해야 한다. Best-single reference는 별도
+slot으로 세지 않는다.
 
 - [ ] **Step 3: dual policy hash test 작성**
 
@@ -574,7 +584,8 @@ promotion, submission input으로 사용할 수 없다.
 - [ ] **Step 8: policy seal 구현**
 
 Nested, dual, provider source, overlap classification, identity, replay artifact를
-`P1_candidate` 하나에 묶는다.
+`P1_candidate` 하나에 묶는다. Provider hypothesis contract가 요구할 때만
+provider aggregate artifact를 required role로 포함한다.
 
 - [ ] **Step 9: 테스트 통과**
 

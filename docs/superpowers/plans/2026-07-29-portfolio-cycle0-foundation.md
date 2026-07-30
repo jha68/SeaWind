@@ -31,8 +31,9 @@
 17. Full refit은 승인된 candidate policy의 component, scope, cap, seed aggregation, preprocessing, phase ordering을 바꿀 수 없다.
 18. Runtime artifact는 Git에 넣지 않는다. Config, schema, code, tests, empty directory marker만 commit한다.
 19. 각 task는 테스트를 먼저 작성하고 실패를 확인한 뒤 최소 구현을 추가한다.
-20. Stage 1 screen은 contract에 봉인된 small Canonical 1개와 small Recent 1개를
-    함께 사용하고 명백한 실패를 제거하는 용도로만 쓴다.
+20. Stage 1 score screen은 target별 F1의 첫 30 complete operational days만
+    사용하고 나머지 F1 day와 disjoint하게 유지한다. F2·F3·Canonical·Recent
+    label은 Stage 1 reject에 사용할 수 없다.
 21. Exact replay 여부는 model family가 아니라 동일 data/code/config/environment/
     device와 deterministic execution contract가 모두 성립하는지로 결정한다.
 22. Exact V9.3 OOF가 없으면 candidate-vs-V9.3 OOF delta는
@@ -198,6 +199,11 @@ class AttemptOutputRecord:
 `ExpectedPredictionSlot`은 artifact ID를 사전 예약하지 않고
 `candidate_policy_id`, `protocol_id`, `fold_id`, `target_scope`,
 `seed_or_aggregate`로 생성 의무를 표현한다.
+
+`HypothesisRecord`는 `seed_aggregation_contract`와
+`required_artifact_roles_hash`를 필수로 갖는다. G3, Phase, G1이 서로 다른
+required role contract를 가져도 strict loader가 일괄 seed requirement를
+추론하지 않게 한다.
 
 - [ ] **Step 5: strict JSON I/O 구현**
 
@@ -802,7 +808,8 @@ Role별 profile을 분리한다.
 - Bounded specialist: target F2/F3 non-degradation, target nested improvement,
   non-target identity, 전체-row target volume 5% 이내 auto, 5~10% HOLD,
   10% 초과 REJECT
-- Combination: F2/F3 non-degradation, frozen best-single 대비 gain, 전체-row
+- Combination: F2/F3 non-degradation,
+  `0.5×(P4_F2−F2_reference_F2)+0.5×(P4_F3−F3_reference_F3)` gain, 전체-row
   target volume 5% 이내 원칙, 초과 시 HOLD와 contribution audit
 - Orthogonal diversity: residual difference에 더해 paired graft gain과
   hard-cohort guard 필수
@@ -936,14 +943,20 @@ pre_f3_selection_rule
 parent_selection_rule
 axis_priority = [G3, PHASE, G1]
 stage1_screen = {
-  canonical: C1의 첫 30 complete operational days,
-  recent: R4의 마지막 30 complete operational days
+  score_source: F1_ONLY,
+  screen: target별 F1의 첫 30 complete operational days,
+  discovery: target별 F1의 나머지 complete operational days,
+  minimum_discovery_days: 30,
+  insufficient_f1_policy: INTEGRITY_ONLY
 }
 ```
 
-두 screen timestamp 범위는 label 값을 읽기 전에 row calendar에서 생성하고
-cycle contract에 명시적으로 저장한다. Screen 결과는 F1 policy selection이나
-promotion metric에 합산하지 않는다.
+Screen/discovery timestamp 범위는 label 값을 읽기 전에 row calendar에서
+생성하고 cycle contract에 명시적으로 저장한다. F1 complete day가 60일
+미만이면 score-based reject를 비활성화하고 integrity/key/non-finite/capacity/
+volume 검사만 수행한다. Screen 결과는 F1 discovery metric이나 promotion
+metric에 합산하지 않는다. Canonical·Recent는 policy freeze 이후 stability
+guard에서만 연다.
 
 - [ ] **Step 8: Cycle 0 실행**
 
@@ -1011,6 +1024,12 @@ def calculate_nested_evidence(
     f2: EvaluationRecord,
     f3: EvaluationRecord,
 ) -> NestedEvidence: ...
+def calculate_nested_combination_gain(
+    p4_f2: EvaluationRecord,
+    p4_f3: EvaluationRecord,
+    f2_reference: EvaluationRecord,
+    f3_reference: EvaluationRecord,
+) -> NestedCombinationEvidence: ...
 def decide_candidate_policy(
     policy: CandidatePolicyRecord,
     gates: GateCalibration,
@@ -1032,8 +1051,17 @@ def assert_submission_parity(
 
 - [ ] **Step 1: policy completeness test 작성**
 
-F2, F3, Canonical, Recent, aggregate seed, diagnostics, identity evidence가 같은
-frozen policy hash를 공유하지 않으면 seal을 실패시킨다.
+Policy seal은 hypothesis contract의
+`required_artifact_roles[hypothesis_id]`를 읽는다.
+
+- G3 `MEAN_17_42_73`: seed aggregate 필수
+- Phase `NONE`: seed aggregate 불필요
+- G1 `PROVIDER_FROZEN_AGGREGATE | NONE`: provider contract가 요구할 때만 필수
+
+각 contract가 요구하는 F2, F3, Canonical, Recent, diagnostics, identity,
+replay artifact가 같은 frozen policy hash를 공유하지 않거나 required role이
+누락되면 seal을 실패시킨다. 모든 hypothesis에 aggregate seed를 일괄 요구하는
+테스트는 두지 않는다.
 
 - [ ] **Step 2: pre-leaderboard decision test 작성**
 

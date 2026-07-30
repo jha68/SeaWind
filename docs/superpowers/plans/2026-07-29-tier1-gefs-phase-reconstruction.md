@@ -35,8 +35,9 @@
 20. Combination용 `phase_weight q` sidecar는 original cycle-parent profile과 GEFS profile에서 생성한 값으로 고정한다.
 21. Prediction artifact에는 label을 저장하지 않는다.
 22. Final prediction은 authorized capacity로 clip한다.
-23. Small Canonical·Recent Stage 1 screen은 명백한 failure를 제거하는 용도이며
-    positive screen 결과만으로 F1 survivor나 promotion을 만들지 않는다.
+23. Stage 1 score screen은 target별 F1의 첫 30 complete operational days만
+    사용한다. 나머지 F1 day는 discovery로 보존하고 F2·F3·Canonical·Recent
+    label을 screen reject에 사용하지 않는다.
 24. Positive shift는 profile delay, negative shift는 profile advance다. Action
     label, q column, diagnostics가 같은 부호 계약을 사용한다.
 25. GEFS source가 없으면 이 hypothesis는 `UNAVAILABLE`다. Raw/deterministic
@@ -47,6 +48,9 @@
 27. Evaluator가 생성한 strictly-prior action label은 signed stage
     training-label manifest로만 Phase Model Trainer에 전달한다. 현재 validation
     actual과 `is_official`은 Phase Prediction Writer에 전달하지 않는다.
+28. Phase classifier는 deterministic single-policy 계약이며 Candidate Policy의
+    `seed_aggregation_contract=NONE`이다. Seed aggregate artifact를 요구하지
+    않는다.
 
 ---
 
@@ -428,9 +432,11 @@ Fallback day는 anchor와 canonical content hash가 exact하게 같고, valid da
 
 - [ ] **Step 3: Stage 1 rejection-only test 작성**
 
-한 screen의 material regression, 두 screen 모두 negative tolerance 미만,
-bootstrap improvement probability 부족만 reject하고 tolerance 안의 미세 음수는
-F1 discovery로 넘기는지 검사한다.
+F1_SCREEN의 material regression 또는 충분한 day block에서 bootstrap
+improvement probability 부족만 score-based reject하고 tolerance 안의 미세
+음수는 F1_DISCOVERY로 넘기는지 검사한다. F2/F3/Canonical/Recent evaluation
+record가 screen selector input에 들어가면 실패해야 한다. F1에 complete day가
+60개 미만이면 score reject가 비활성화되고 integrity-only인지 검사한다.
 
 - [ ] **Step 4: F1 target selection test 작성**
 
@@ -482,12 +488,13 @@ Run:
 uv run --extra portfolio python run_portfolio_phase.py \
   --cycle-root reports/portfolio/cycle_001 \
   --config configs/portfolio_t1_phase_v1.json \
-  --stage SCREEN \
+  --stage F1_SCREEN \
   --mode rejection-only
 ```
 
-Expected: frozen small Canonical·Recent 두 구간을 함께 평가하고 rejection/hold
-결과만 저장한다. Screen metric은 promotion evidence에 들어가지 않는다.
+Expected: target별 F1의 첫 30 complete day만 평가하고 rejection/hold 결과만
+저장한다. 나머지 F1 discovery, F2, F3, Canonical, Recent metric은 읽지 않는다.
+Screen metric은 discovery·promotion evidence에 들어가지 않는다.
 
 - [ ] **Step 8: F1 run 구현**
 
@@ -497,7 +504,7 @@ Run:
 uv run --extra portfolio python run_portfolio_phase.py \
   --cycle-root reports/portfolio/cycle_001 \
   --config configs/portfolio_t1_phase_v1.json \
-  --stage F1 \
+  --stage F1_DISCOVERY \
   --mode discovery
 ```
 

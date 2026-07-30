@@ -76,7 +76,9 @@ bounded Bayesian adapter로 G3 amplitude 오류를 수정했다.
 
 V9.3은 장기 비교를 위한 영구 benchmark다.
 
-- 모든 실험에 V9.3 대비 delta를 기록한다.
+- Exact key-aligned signed V9.3 prediction이 있으면 V9.3 대비 delta를 기록한다.
+  없으면 `UNAVAILABLE_EXACT_ANCHOR`로 기록하고 reconstructed parent delta를
+  V9.3 delta라고 부르지 않는다.
 - cycle parent가 교체돼도 V9.3 benchmark는 바뀌지 않는다.
 - V9.3이 실제 최종 parent가 아니어도 유지한다.
 
@@ -88,7 +90,15 @@ Cycle parent는 한 연구 cycle 동안 specialist와 blend가 수정하는 동�
 - cycle 중 더 높은 후보가 나와도 즉시 교체하지 않는다.
 - cycle 종료 후 promotion gate를 통과한 policy만 다음 cycle parent가 된다.
 
-현재 exact Exp140 artifact가 없으므로 첫 cycle parent는 V9.3이다.
+Cycle 1 parent는 다음 우선순위로 동결한다.
+
+1. Exact signed V9.3 OOF/test package가 있으면 `EXACT_IMPORTED` V9.3
+2. 없으면 현재 frozen code·data로 재생성한 `RECONSTRUCTED_EXACT_POLICY`
+3. Exact policy 복원이 불가능하면 `RECONSTRUCTED_APPROXIMATION`
+
+V9.3 public submission과 실제 Total은 어떤 경우에도 immutable leaderboard
+benchmark로 별도 유지한다. Reconstructed parent를 V9.3 원본 lineage라고
+표시하지 않는다.
 
 ### 4.3 Submission champion
 
@@ -246,6 +256,9 @@ candidate - frozen cycle parent
 ```
 
 Promotion은 cycle parent 대비로 결정한다.
+Immutable V9.3 OOF/test package가 없으면 첫 비교는
+`UNAVAILABLE_EXACT_ANCHOR`이며 leaderboard Total은 별도 benchmark evidence로만
+유지한다.
 
 ## 8. 공식 Scorer 계약
 
@@ -398,17 +411,28 @@ Foundation은 별도 `decide_portfolio_cycle.py`를 제공하지 않는다.
 
 ### 10.2 Stage 1 — Cheap rejection screen
 
-작은 Canonical 1개와 작은 Recent 1개를 사용한다. 승격에는 사용할 수 없다.
+Score-based screen은 target별 F1 내부에서만 수행한다.
+
+```text
+F1의 첫 30 complete operational days = F1_SCREEN
+F1의 나머지 complete operational days = F1_DISCOVERY
+```
+
+두 구간은 겹치지 않는다. F1 complete day가 60일 미만이라 discovery 30일을
+보존할 수 없으면 score-based screen을 열지 않고 integrity-only screen만
+수행한다. F2·F3·Canonical·Recent label은 Stage 1 reject에 사용할 수 없다.
+Canonical·Recent는 정책 동결 후 dual-protocol stability guard로만 평가한다.
+F1 screen의 positive 결과도 승격 증거로 사용하지 않는다.
 
 즉시 Reject:
 
 - integrity 오류
-- 어느 한 구간이 `-material_regression_limit` 미만
-- 두 구간 모두 `-screen_negative_tolerance` 미만
-- 충분한 day block이 있고 bootstrap 개선 가능성이 calibration 기준보다 낮음
+- F1_SCREEN delta가 `-material_regression_limit` 미만
+- 충분한 F1_SCREEN day block이 있고 paired bootstrap 개선 가능성이 calibration
+  기준보다 낮음
 
-Tolerance 안의 미세 음수나 한 구간 양수·한 구간 경미한 음수는 Hold 또는 낮은
-우선순위로 보존한다.
+Tolerance 안의 미세 음수는 F1_DISCOVERY로 넘긴다. Stage 1은 rejection-only며
+F1_DISCOVERY 결과로 survivor를 선택한다.
 
 ### 10.3 Stage 2 — Discovery and policy freeze
 
@@ -476,8 +500,12 @@ F3 batch에는 최소 다음 policy를 포함한다.
 - individual G3 survivor
 - individual phase survivor
 - P4 combined policy
-- pre-F3 frozen best-single baseline
 - cycle parent control
+
+Best-single은 별도 prediction policy나 slot이 아니다.
+`f2_best_single_reference_policy_id`와
+`f3_best_single_reference_policy_id`가 위 individual policy 중 하나의 기존
+artifact를 참조한다.
 
 `expected_prediction_slots`에는 contract상 생성해야 하는 slot만 넣고, 생성
 뒤 실제 artifact ID 또는 terminal status를 연결한다. Artifact ID는 사전
@@ -570,9 +598,26 @@ threshold를 registry에 기록한다.
 F2 baseline은 F1 결과만으로 고른 best-single policy다. F3 baseline은 F1+F2
 규칙으로 고르고 F3를 보기 전에 봉인한 best-single policy다.
 
+```text
+f2_combination_gain
+  = P4_F2_delta
+    - delta(f2_best_single_reference_policy_id, F2)
+
+f3_combination_gain
+  = P4_F3_delta
+    - delta(f3_best_single_reference_policy_id, F3)
+
+nested_combination_gain
+  = 0.5 × f2_combination_gain
+  + 0.5 × f3_combination_gain
+```
+
+두 best-single ID는 각각 기존 individual policy를 참조하며 새 prediction
+artifact를 만들지 않는다.
+
 - F2·F3 non-degradation
 - nested combination material gain
-- pre-F3 frozen best-single 대비 gain
+- stage별 frozen best-single reference 대비 nested gain
 - dual direction
 - worst-target·cohort guard
 - 완전한 cross-fitting
@@ -594,7 +639,7 @@ F3에서 실제로 가장 높았던 single component는 사후 진단일 뿐 bas
 - 10%·20%·30% graft를 F1 또는 F1+F2 규칙으로 선택
 - F2·F3 paired blend non-degradation
 - nested blend material gain
-- pre-F3 best-single 대비 gain
+- stage별 frozen best-single reference 대비 gain
 - target 또는 FiCR migration에서 독립 이득
 - worst-cohort guard
 
@@ -664,7 +709,7 @@ schema hash, source manifest, gate ID, F1 selection으로 다음 cycle backlog�
 
 입력:
 
-- V9.3 target별 24시간 CF profile
+- frozen cycle parent의 target별 24시간 CF profile
 - GEFS 10m 풍속 24시간 profile
 - day-of-year sin/cos
 
@@ -752,18 +797,21 @@ Grid 번호나 group prefix가 아니라 semantic role로 정렬한다.
 첫 compact schema는 다음으로 고정한다.
 
 ```text
-feature_schema_version = G3_COMPACT_STATIC_66_V2
+feature_schema_version = G3_COMPACT_STATIC_65_V3
 
 33 calendar/weather/cross-source values
-+ group_id one-hot 3
++ group_id_is_g1 1
++ group_id_is_g2 1
 + normalized latitude 1
 + normalized longitude 1
 + normalized capacity 1
 + 27 weather/cross-source missing indicators
-= 66 inputs
+= 65 inputs
 ```
 
-이 version은 이전 33-value+33-mask compact schema의 hash를 재사용하지 않는다.
+G3는 `group_id_is_g1=0`, `group_id_is_g2=0`으로 표현한다.
+`group_id_is_g3` column은 만들지 않는다. 이 version은 이전 66-input schema나
+33-value+33-mask compact schema의 hash를 재사용하지 않는다.
 
 Group static은 `inference_context/authorized`에서만 읽는다. Source head는
 `Linear → Sigmoid`로 `[0,1]` CF를 출력한다. G1/G2 group-balanced loss는
@@ -803,7 +851,7 @@ F2/F3는 survivor만 확인한다.
 Residual:
 
 ```text
-G3 actual CF - V9.3 G3 parent CF
+G3 actual CF - frozen_cycle_parent G3 CF
 ```
 
 Correction:
@@ -875,7 +923,7 @@ historical G3 parent/component state는 leakage-safe OOF만 사용한다.
 
 ### 14.3 G1 static diversity graft
 
-V9.3은 `w=0` identity control이다.
+Frozen cycle parent는 `w=0` identity control이다.
 
 초기 alternative:
 
@@ -900,7 +948,7 @@ Provider는 stage별로 materialize한다.
 inventory
   → code/config/source availability만 확인
 
-SCREEN/F1
+F1_SCREEN/F1_DISCOVERY
   → contract 등록 provider 전체 prediction 생성
   → provider×weight survivor 하나 동결
 
@@ -920,13 +968,15 @@ Dual protocol
 기존 F2/F3 OOF를 import하려면 동일 fold/cutoff, validation-label blindness,
 완전한 key coverage, source config/model hash, stage별 training cutoff 증거가
 모두 필요하다. 하나라도 없으면 stage별로 재생성한다. G1 individual의
-comparison parent는 항상 frozen cycle parent다. `BS_F2`, `BS_F3`는 P4
-combination gain 평가에만 사용한다.
+comparison parent는 항상 frozen cycle parent다.
+`f2_best_single_reference_policy_id`,
+`f3_best_single_reference_policy_id`는 P4 combination gain 평가용 참조일 뿐
+별도 prediction policy가 아니다.
 
 다음 diversity 진단을 필수로 한다.
 
-- alternative−V9.3 correction vector
-- V9.3 내부 TabM correction과 Pearson·Spearman correlation
+- alternative−frozen cycle parent correction vector
+- frozen parent 내부 TabM correction과 Pearson·Spearman correlation
 - correction sign overlap
 - magnitude overlap
 - paired graft gain
@@ -970,8 +1020,8 @@ P4 candidate는 별도 combination lineage이며 F2/F3 nested confirmation을
 
 Parent 선택 규칙은 F2 전에 봉인한다.
 
-1. P4가 promotion과 pre-F3 best-single 대비 combination gate를 통과하면 P4를
-   선택한다.
+1. P4가 promotion과 stage별 frozen best-single reference 대비 nested
+   combination gate를 통과하면 P4를 선택한다.
 2. P4가 실패하면 Cycle-approved individual 중 pre-F3 frozen rule의 최고 policy를
    고른다.
 3. 모두 실패하면 기존 parent를 유지한다.
@@ -990,12 +1040,12 @@ Phase composition:
 ```text
 q
   = phase_model(
-      original_V9.3_profile,
+      original_frozen_parent_profile,
       GEFS_profile
     )
 
 amplitude_corrected
-  = V9.3
+  = frozen_cycle_parent
     + Σ frozen correction_a
       for a in selected_subset ∩ {G1, G3}
 
@@ -1009,7 +1059,8 @@ combined, if phase not in selected_subset
   = amplitude_corrected
 ```
 
-`q`는 원래 V9.3 profile로 만들고 shift 대상은 amplitude-corrected profile이다.
+`q`는 original frozen parent profile로 만들고 shift 대상은
+amplitude-corrected profile이다.
 P4는 개별 phase와 다른 prediction·policy·hash를 가진다.
 
 ## 16. Tier 2·3 진입 조건
@@ -1193,6 +1244,8 @@ primary_or_shadow
 gate_id
 hypothesis_contract_hash
 source_run_ids
+seed_aggregation_contract
+required_artifact_roles_hash
 ```
 
 ### 19.3 Execution Run Registry
@@ -1318,13 +1371,36 @@ nested_artifact_ids
 dual_protocol_artifact_ids
 diagnostic_artifact_ids
 seed_aggregation_contract
+required_artifact_roles_hash
 frozen_policy_hash
 comparison_policy_id
 status
 ```
 
-F2 artifact, F3 artifact, Canonical·Recent artifact, seed aggregate, identity
-evidence가 서로 다른 설정으로 섞이면 policy hash가 일치하지 않는다.
+Policy seal은 모든 hypothesis에 seed aggregate를 일괄 요구하지 않고 frozen
+`required_artifact_roles[hypothesis_id]`를 읽는다.
+
+```text
+G3 adapter
+  seed_aggregation_contract = MEAN_17_42_73
+  required = F2, F3, Canonical, Recent, SEED_AGGREGATE,
+             diagnostics, identity evidence, replay
+
+Phase
+  seed_aggregation_contract = NONE
+  required = F2, F3, Canonical, Recent,
+             diagnostics, identity evidence, replay
+
+G1 graft
+  seed_aggregation_contract = PROVIDER_FROZEN_AGGREGATE | NONE
+  required = F2, F3, Canonical, Recent,
+             provider lineage, diagnostics, identity evidence, replay
+  SEED_AGGREGATE는 provider contract가 요구할 때만 필수
+```
+
+Required role의 artifact가 누락되거나 F2, F3, Canonical·Recent, diagnostics,
+identity evidence가 서로 다른 frozen policy hash를 가지면 policy seal을
+실패시킨다.
 Policy `status`는 최소 `CONSTRUCTION_CANDIDATE`, `NOT_ELIGIBLE`, `SEALED`,
 `EVALUATED`, `DECIDED`를 구분한다. `NOT_ELIGIBLE`은 실행 실패가 아니라 F1
 selection 결과 다음 stage 진입 대상이 아니었음을 뜻한다.

@@ -4,7 +4,7 @@
 
 **Goal:** F1에서 동결된 G1 graft, G3 adapter, phase candidate를 하나의 사전 정의된 P4 policy로 조합하고, F2·F3 nested confirmation과 dual-protocol audit 뒤 Stage 4 machine decision을 완료한 다음 승인된 policy만 full refit·제출·cycle close까지 연결한다.
 
-**Architecture:** F1 axis evidence로 `P1_candidate`, `P2_candidate`, `P3_candidate`의 진입 여부를 결정하고, guard를 통과한 axis 중 둘 이상을 고정 순서 `G1 amplitude → G3 amplitude → frozen phase q`로 모두 포함한 단 하나의 `P4_candidate`를 봉인한다. F2는 F1 policy, F3는 같은 subset/order를 유지한 F1+F2 update를 사용한다. F3 batch에는 eligible individual, P4, pre-F3 best-single baseline, parent control을 함께 넣고 batch 전체를 한 번에 공개한다. Stage 4가 promotion, submission role, next parent를 봉인한 뒤에만 refit과 leaderboard probe를 허용한다.
+**Architecture:** F1 axis evidence로 `P1_candidate`, `P2_candidate`, `P3_candidate`의 진입 여부를 결정하고, guard를 통과한 axis 중 둘 이상을 고정 순서 `G1 amplitude → G3 amplitude → frozen phase q`로 모두 포함한 단 하나의 `P4_candidate`를 봉인한다. F2는 F1 policy, F3는 같은 subset/order를 유지한 F1+F2 update를 사용한다. F2/F3 batch에는 parent, eligible individual, eligible P4만 한 번씩 생성하고 best-single은 기존 individual policy ID를 참조한다. Stage 4가 promotion, submission role, next parent를 봉인한 뒤에만 refit과 leaderboard probe를 허용한다.
 
 **Tech Stack:** Python 3.10+, NumPy, pandas, PyArrow, pytest, `seawind_portfolio`
 
@@ -26,8 +26,10 @@
 13. P4 F3는 같은 subset/order로 F1+F2 predeclared update를 사용한다.
 14. F3 결과 뒤 component, weight, cap, target scope, module order, subset,
     router level, seed를 바꾸지 않는다.
-15. F2 comparison best-single은 F1 result로 선택하고 F2 전에 봉인한다.
-16. F3 comparison best-single은 F1+F2 rule로 선택하고 F3 전에 봉인한다.
+15. `f2_best_single_reference_policy_id`는 F1 result로 선택하고 F2 전에
+    봉인한다.
+16. `f3_best_single_reference_policy_id`는 F1+F2 rule로 선택하고 F3 전에
+    봉인한다.
 17. F3에서 실제로 가장 높았던 single policy는 diagnostic only다.
 18. `nested_mean_delta = 0.5×F2_delta + 0.5×F3_delta`다. Row pooling을 금지한다.
 19. Canonical·Recent는 stability guard이며 독립 confirmation count로 세지 않는다.
@@ -58,8 +60,10 @@ Before Stage 4
   P2_candidate = G3
   P3_candidate = phase
   P4_candidate = fixed combination
-  BS_F2         = F1-frozen best single
-  BS_F3         = pre-F3 frozen best single
+  f2_best_single_reference_policy_id
+    = P1_candidate/P2_candidate/P3_candidate 중 하나의 참조
+  f3_best_single_reference_policy_id
+    = P1_candidate/P2_candidate/P3_candidate 중 하나의 참조
 
 After Stage 4 only
   P1/P2/P3/P4 = policies with CYCLE_APPROVED outcome
@@ -85,7 +89,7 @@ class CombinationContract:
     order: tuple[str, ...]
     phase_probability_source: str
     phase_shift_target: str
-    f2_best_single_policy_id: str
+    f2_best_single_reference_policy_id: str
     parent_selection_rule_hash: str
 
 def freeze_combination_contract(
@@ -113,7 +117,9 @@ prediction slot list에 넣지 않는지 검사한다.
 
 F1 primary metric, dual evidence가 아직 없으므로 F1 target/portfolio metric,
 worst-target, simplicity, correction size, axis priority를 predeclared rule로
-사용해 BS_F2를 고정한다.
+사용해 eligible individual 중 하나의
+`f2_best_single_reference_policy_id`를 고정한다. 새 candidate policy나
+prediction slot을 만들면 실패한다.
 
 - [ ] **Step 5: 실패 확인**
 
@@ -142,8 +148,9 @@ uv run --extra portfolio python freeze_portfolio_cycle1_combination.py \
   --config configs/portfolio_cycle1_combination_v1.json
 ```
 
-Expected: `P4_candidate` 또는 `NOT_ELIGIBLE`, BS_F2, F2 expected slot/policy list가
-봉인된다.
+Expected: `P4_candidate` 또는 `NOT_ELIGIBLE`,
+`f2_best_single_reference_policy_id`, F2 expected slot/policy list가 봉인된다.
+Reference 대상 individual을 위한 중복 slot은 만들지 않는다.
 
 - [ ] **Step 8: 테스트 통과**
 
@@ -286,10 +293,10 @@ def update_axis_policy_from_f1_f2(
     rule: FrozenUpdateRule,
 ) -> CandidatePolicyRecord: ...
 
-def freeze_best_single_f3(
+def freeze_best_single_f3_reference(
     candidates: Sequence[CandidatePolicyRecord],
     evidence: F1F2Evidence,
-) -> CandidatePolicyRecord: ...
+) -> str: ...
 
 def freeze_f3_contract(...) -> F3Contract: ...
 ```
@@ -304,10 +311,11 @@ F2 batch seal→metric release→F1+F2 update→F3 freeze→label-access manifes
 F1+F2 update가 P4 subset/order를 변경하거나 new component를 추가하지 못하게
 한다.
 
-- [ ] **Step 3: BS_F3 no-oracle test 작성**
+- [ ] **Step 3: F3 best-single reference no-oracle test 작성**
 
-BS_F3는 F1+F2 evidence만 사용하고 F3 metric 또는 F3 label artifact를 열지
-못해야 한다.
+`f3_best_single_reference_policy_id`는 F1+F2 evidence만 사용해 eligible
+individual ID 중 하나를 가리킨다. 새 policy/artifact/slot을 만들거나 F3 metric
+또는 F3 label artifact를 열지 못해야 한다.
 
 - [ ] **Step 4: label access test 작성**
 
@@ -339,8 +347,9 @@ uv run --extra portfolio python freeze_portfolio_f3_contract.py \
   --combination-policy-id P4_candidate
 ```
 
-Expected: BS_F3, F3 expected prediction slot/not-eligible policy list, signed label-access manifest,
-pre-F3 selection rule hash 생성.
+Expected: `f3_best_single_reference_policy_id`, F3 expected prediction
+slot/not-eligible policy list, signed label-access manifest, pre-F3 selection rule
+hash 생성. Reference 대상 individual을 위한 중복 slot은 없다.
 
 - [ ] **Step 8: 테스트 통과**
 
@@ -372,12 +381,15 @@ git commit -m "feat: freeze pre-F3 portfolio selection"
 
 - [ ] **Step 1: required F3 policy test 작성**
 
-F3 batch에는 eligible individual, P4 if eligible, BS_F3, P0 control이 정확히
-한 번씩 들어가고 not-eligible axis는 별도 list에만 있는지 검사한다.
+F3 batch의 실제 prediction slot은 `P0_control`, eligible `P1_candidate`,
+`P2_candidate`, `P3_candidate`, `P4_candidate` if eligible만 각각 정확히
+한 번 들어간다. Best-single reference가 기존 eligible individual policy ID를
+가리키고 별도 slot/artifact를 만들지 않으며 not-eligible axis는 별도 list에만
+있는지 검사한다.
 
 - [ ] **Step 2: no-partial-release test 작성**
 
-P1 metric이 준비돼도 P2/P3/P4/BS/P0 중 expected prediction slot 하나가 종결되지
+P1 metric이 준비돼도 P2/P3/P4/P0 중 expected prediction slot 하나가 종결되지
 않으면 어떤 F3 metric도 release되지 않아야 한다.
 
 - [ ] **Step 3: unavailable closure test 작성**
@@ -462,6 +474,13 @@ def calculate_nested_evidence(
     f3: EvaluationRecord,
 ) -> NestedEvidence: ...
 
+def calculate_nested_combination_gain(
+    p4_f2: EvaluationRecord,
+    p4_f3: EvaluationRecord,
+    f2_reference: EvaluationRecord,
+    f3_reference: EvaluationRecord,
+) -> NestedCombinationEvidence: ...
+
 def decide_candidate_policy(
     policy: CandidatePolicyRecord,
     gates: GateCalibration,
@@ -483,8 +502,22 @@ F2/F3 score delta 평균을 사용하고 pooled row score를 사용하지 않는
 
 - [ ] **Step 2: combination baseline test 작성**
 
-P4 gate가 BS_F3 대비 pre-frozen combination gain을 사용하고 observed F3
-best-single을 사용하지 않는지 검사한다.
+P4 gate가 다음 stage별 frozen reference 수식을 사용하고 observed F3
+best-single이나 F3 reference 하나를 양 stage에 재사용하지 않는지 검사한다.
+
+```text
+f2_combination_gain
+  = P4_F2_delta
+    - delta(f2_best_single_reference_policy_id, F2)
+
+f3_combination_gain
+  = P4_F3_delta
+    - delta(f3_best_single_reference_policy_id, F3)
+
+nested_combination_gain
+  = 0.5 × f2_combination_gain
+  + 0.5 × f3_combination_gain
+```
 
 - [ ] **Step 3: bounded-upside test 작성**
 
@@ -851,7 +884,8 @@ git commit -m "test: verify Cycle 1 portfolio closeout"
    manifest에 묶였다.
 2. F3 batch 전체가 한 번에 release됐다.
 3. P4는 한 subset, 한 order만 사용했다.
-4. BS_F3는 F3 전에 봉인됐다.
+4. F2/F3 best-single reference policy ID가 각 stage 전에 봉인됐고 중복
+   prediction slot을 만들지 않았다.
 5. Stage 4 decision이 leaderboard 전에 생성됐다.
 6. Full refit과 submission은 Stage 4 policy parity를 통과했다.
 7. Stage 7은 promotion을 재판정하지 않고 next parent를 적용만 했다.

@@ -4,7 +4,7 @@
 
 **Goal:** 팀원 Exp140의 739-feature bundle, embedding, prediction, model을 사용하지 않고 현재 GFS·LDAPS와 local parent component prediction으로 G1/G2 source representation을 새로 학습해 G3 residual만 bounded correction하는 신규 실험 lineage를 구현한다.
 
-**Architecture:** Raw GFS·LDAPS를 group-relative inverse-distance aggregation한 33개 calendar/weather value, 6개 inference-available group static value, 27개 weather missing mask로 정렬해 66-input schema를 만든다. G1/G2 CF를 예측하는 `256→128→64→Sigmoid` source MLP를 strictly-prior source row로 학습하고, G3의 strictly-prior residual에 Bayesian Ridge B1~B4 ablation을 적용한다. F1은 seed 42로 survivor 하나만 선택하고, F2/F3는 seed 17·42·73 prediction 평균만 확인한다. Source 또는 adapter support 부족은 B0 exact identity이며, schema·optimizer·checkpoint·non-finite failure는 `TECHNICAL_FAILED`다.
+**Architecture:** Raw GFS·LDAPS를 group-relative inverse-distance aggregation한 33개 calendar/weather value, 5개 inference-available group static value, 27개 weather missing mask로 정렬해 65-input schema를 만든다. G1/G2 CF를 예측하는 `256→128→64→Sigmoid` source MLP를 strictly-prior source row로 학습하고, G3의 strictly-prior residual에 Bayesian Ridge B1~B4 ablation을 적용한다. F1은 seed 42로 survivor 하나만 선택하고, F2/F3는 seed 17·42·73 prediction 평균만 확인한다. Source 또는 adapter support 부족은 B0 exact identity이며, schema·optimizer·checkpoint·non-finite failure는 `TECHNICAL_FAILED`다.
 
 **Tech Stack:** Python 3.10+, NumPy, pandas, PyTorch 2.7.1, scikit-learn BayesianRidge, PyArrow, pytest, `seawind_portfolio`
 
@@ -30,9 +30,11 @@
    넘기지 않는다.
 10. Stage 1/F1 discovery MLP seed는 42다.
 11. F2/F3 confirmation은 seed 17·42·73 prediction의 산술평균이다. Best seed
-    선택을 금지한다.
+    선택을 금지한다. Candidate Policy의
+    `seed_aggregation_contract=MEAN_17_42_73`이며 seed aggregate artifact가
+    required role이다.
 12. Source architecture는
-    `66→256 GELU→Dropout .1→128 GELU→Dropout .1→64→Linear→Sigmoid`이며
+    `65→256 GELU→Dropout .1→128 GELU→Dropout .1→64→Linear→Sigmoid`이며
     source-head output은 `[0,1]` G1/G2 CF다.
 13. Loss는 group-balanced SmoothL1, optimizer는 AdamW다. `N`개 source row와
     group count `N_g`에 대해 `w_i=N/(2×N_g)`이고 loss는
@@ -63,21 +65,24 @@
 24. F3 metrics는 complete F3 evaluation batch release 전까지 selection process에
     노출되지 않는다.
 25. Full refit은 Stage 4 decision과 frozen policy hash가 있을 때만 실행한다.
-26. Stage 1은 seed 42의 small Canonical·Recent screen으로 명백한 failure만
-    제거하며 positive screen 결과는 F1 selection이나 promotion에 쓰지 않는다.
+26. Stage 1은 seed 42로 target별 F1의 첫 30 complete operational days만
+    score-screen하고 나머지 F1 day를 discovery로 보존한다. F2·F3·Canonical·
+    Recent label은 screen reject에 사용하지 않는다.
 27. Source training은 80 epochs, batch size 2048, learning rate `5e-4`, weight
     decay `1e-4`, SmoothL1 beta `0.02 CF`, gradient norm cap `1.0`으로 동결한다.
 28. Bayesian Ridge는 `max_iter=300`, `tol=1e-6`, `alpha_1=alpha_2=1e-6`,
     `lambda_1=lambda_2=1e-6`, `fit_intercept=true`, `compute_score=false`로
     동결한다.
-29. Group static은 authorized inference context에서만 읽으며 group one-hot,
-    normalized latitude, normalized longitude, normalized capacity로 고정한다.
+29. Group static은 authorized inference context에서만 읽으며
+    `group_id_is_g1`, `group_id_is_g2`, normalized latitude, normalized
+    longitude, normalized capacity로 고정한다. G3는 두 group flag가 모두 0이고
+    `group_id_is_g3` feature를 만들지 않는다.
 30. Full refit은 Option A를 사용한다. Seed별 final encoder를 전체 pre-test
     eligible G1/G2 source history로 학습·고정한 뒤 historical G3와 test G3를
     같은 encoder로 encode한다. G3 label은 encoder fit에 사용하지 않는다.
 31. 이 수정된 static-inclusive schema의 version은
-    `G3_COMPACT_STATIC_66_V2`다. 기존 33-value+33-mask schema hash를 재사용하지
-    않는다.
+    `G3_COMPACT_STATIC_65_V3`다. 기존 66-input 또는 33-value+33-mask schema
+    hash를 재사용하지 않는다.
 32. Source/adapter Model Trainer는 signed stage training-label manifest가
     허용한 strictly-prior G1/G2/G3 actual만 읽는다. 현재 validation restricted
     label은 읽지 않고 Prediction Writer output에는 label을 남기지 않는다.
@@ -86,7 +91,7 @@
 
 ## Compact Semantic Value Schema
 
-Source input은 총 66개다.
+Source input은 총 65개다.
 
 ```text
 Calendar (6)
@@ -125,10 +130,9 @@ Cross-source (4)
   temperature_2m_difference
   surface_pressure_difference
 
-Inference-available group static (6)
+Inference-available group static (5)
   group_id_is_g1
   group_id_is_g2
-  group_id_is_g3
   normalized_group_latitude
   normalized_group_longitude
   normalized_capacity
@@ -137,7 +141,8 @@ Weather/cross-source missing indicators (27)
   GFS 11 + LDAPS 12 + cross-source 4와 같은 순서
 ```
 
-Calendar 6과 static 6에는 missing indicator를 만들지 않는다. Static
+G3는 두 group flag가 모두 0이다. 학습 중 항상 0인 G3 전용 column은 만들지
+않는다. Calendar 6과 static 5에는 missing indicator를 만들지 않는다. Static
 normalization statistics와 group metadata source hash는 authorized context
 manifest에 저장한다.
 
@@ -162,8 +167,8 @@ allowed_for_shared_source = true
 
 - Create: `src/seawind_portfolio/g3_contract.py`
 - Create: `src/seawind_portfolio/semantic_source.py`
-- Create: `configs/portfolio_t1_g3_adapter_v2.json`
-- Create: `configs/portfolio_t1_g3_semantic_allowlist_v2.json`
+- Create: `configs/portfolio_t1_g3_adapter_v3.json`
+- Create: `configs/portfolio_t1_g3_semantic_allowlist_v3.json`
 - Create: `prepare_portfolio_g3_semantic_source.py`
 - Test: `tests/test_portfolio_g3_contract.py`
 - Test: `tests/test_portfolio_semantic_source.py`
@@ -205,8 +210,9 @@ allowlist에 들어가면 실패해야 한다.
 - [ ] **Step 3: static schema test 작성**
 
 Group one-hot이 정확히 하나만 1이고 latitude/longitude/capacity가 authorized
-context에서 오며, static field가 missing/non-finite면 imputation하지 않고
-context integrity failure인지 검사한다.
+context에서 오는지 검사한다. G1/G2는 대응 flag 하나만 1, G3는 두 flag 모두
+0이며 schema에 `group_id_is_g3`가 없어야 한다. Static field가
+missing/non-finite면 imputation하지 않고 context integrity failure다.
 
 - [ ] **Step 4: availability test 작성**
 
@@ -232,7 +238,7 @@ Expected: imports fail.
 
 - [ ] **Step 7: allowlist와 registry 구현**
 
-위 33개 calendar/weather value, 6개 static value, 27개 weather mask를 explicit
+위 33개 calendar/weather value, 5개 static value, 27개 weather mask를 explicit
 JSON order로 작성한다. Raw variables는
 `gfs_train.csv`, `ldaps_train.csv`의 frozen column names와 unit conversion을
 명시한다. GFS/LDAPS cross-source feature는 각 source aggregate 뒤 계산한다.
@@ -252,11 +258,11 @@ Run:
 uv run --extra portfolio python prepare_portfolio_g3_semantic_source.py \
   --cycle-root reports/portfolio/cycle_001 \
   --data-root /config/workspace/SeaWind/open \
-  --config configs/portfolio_t1_g3_adapter_v2.json \
-  --allowlist configs/portfolio_t1_g3_semantic_allowlist_v2.json
+  --config configs/portfolio_t1_g3_adapter_v3.json \
+  --allowlist configs/portfolio_t1_g3_semantic_allowlist_v3.json
 ```
 
-Expected: label 없는 33 calendar/weather value, 6 static value, 27 weather-mask
+Expected: label 없는 33 calendar/weather value, 5 static value, 27 weather-mask
 source table, semantic registry, availability/context manifest, geometry hash 생성.
 
 - [ ] **Step 10: 테스트 통과**
@@ -276,8 +282,8 @@ Expected: all tests pass.
 ```bash
 git add src/seawind_portfolio/g3_contract.py \
   src/seawind_portfolio/semantic_source.py \
-  configs/portfolio_t1_g3_adapter_v2.json \
-  configs/portfolio_t1_g3_semantic_allowlist_v2.json \
+  configs/portfolio_t1_g3_adapter_v3.json \
+  configs/portfolio_t1_g3_semantic_allowlist_v3.json \
   prepare_portfolio_g3_semantic_source.py \
   tests/test_portfolio_g3_contract.py \
   tests/test_portfolio_semantic_source.py
@@ -314,7 +320,7 @@ Model batch, loss, checkpoint selector에 G3 actual column이 전달되면 실�
 
 - [ ] **Step 2: input shape와 missing test 작성**
 
-33 calendar/weather value + 6 static value + 27 weather mask = 66 input인지,
+33 calendar/weather value + 5 static value + 27 weather mask = 65 input인지,
 weather value를 train median으로 impute한 뒤 model input이 finite인지 검사한다.
 Weather value가 모두 missing인 row는 source training eligibility에서 제외하고
 reason을 기록한다.
@@ -462,8 +468,8 @@ Non-finite embedding, component state key mismatch, Bayesian fit error는
 
 - [ ] **Step 7: structural support contract test 작성**
 
-Source input 66개에서 `minimum_source_complete_days_per_group=60`,
-`minimum_source_rows_per_group=max(60×24,20×66)=1440`이고 두 조건을 모두
+Source input 65개에서 `minimum_source_complete_days_per_group=60`,
+`minimum_source_rows_per_group=max(60×24,20×65)=1440`이고 두 조건을 모두
 적용하는지 확인한다.
 Historical calibration artifact가 threshold를 변경하려 하면 실패하고
 threshold별 fallback-rate sensitivity만 기록할 수 있어야 한다.
@@ -549,9 +555,10 @@ absolute correction 순서를 config에서 읽어 적용한다. Score 차이가
 
 - [ ] **Step 4: rejection-only screen test 작성**
 
-Integrity/technical failure, material regression, 두 screen 모두 frozen negative
-tolerance 미만만 reject하고 한쪽 경미 음수 또는 양쪽 near-zero는 F1으로
-보내는지 검사한다.
+Integrity/technical failure와 F1_SCREEN material regression만 reject하고
+near-zero는 F1_DISCOVERY로 보내는지 검사한다. F2/F3/Canonical/Recent
+evaluation을 selector에 전달하면 실패해야 한다. F1 complete day가 60일
+미만이면 score-based reject 없이 integrity-only로 전환해야 한다.
 
 - [ ] **Step 5: 실패 확인**
 
@@ -570,13 +577,14 @@ Run:
 ```bash
 uv run --extra portfolio python run_portfolio_g3_adapter.py \
   --cycle-root reports/portfolio/cycle_001 \
-  --config configs/portfolio_t1_g3_adapter_v2.json \
-  --stage SCREEN \
+  --config configs/portfolio_t1_g3_adapter_v3.json \
+  --stage F1_SCREEN \
   --variants B1,B2,B3,B4 \
   --seeds 42
 ```
 
-Expected: two small protocol results와 rejection/hold만 저장하고 promotion
+Expected: target별 F1의 첫 30 complete day 결과와 rejection/hold만 저장한다.
+나머지 F1 discovery, F2, F3, Canonical, Recent metric은 읽지 않고 promotion
 evidence에는 포함하지 않는다.
 
 - [ ] **Step 7: F1 discovery 실행 구현**
@@ -586,8 +594,8 @@ Run:
 ```bash
 uv run --extra portfolio python run_portfolio_g3_adapter.py \
   --cycle-root reports/portfolio/cycle_001 \
-  --config configs/portfolio_t1_g3_adapter_v2.json \
-  --stage F1 \
+  --config configs/portfolio_t1_g3_adapter_v3.json \
+  --stage F1_DISCOVERY \
   --variants B1,B2,B3,B4 \
   --seeds 42
 ```
@@ -663,7 +671,7 @@ Run:
 ```bash
 uv run --extra portfolio python run_portfolio_g3_adapter.py \
   --cycle-root reports/portfolio/cycle_001 \
-  --config configs/portfolio_t1_g3_adapter_v2.json \
+  --config configs/portfolio_t1_g3_adapter_v3.json \
   --stage F2 \
   --policy-id P2_candidate \
   --seeds 17,42,73
@@ -677,7 +685,7 @@ F2 batch release, F1+F2 update, F3 contract freeze, signed label-access manifest
 ```bash
 uv run --extra portfolio python run_portfolio_g3_adapter.py \
   --cycle-root reports/portfolio/cycle_001 \
-  --config configs/portfolio_t1_g3_adapter_v2.json \
+  --config configs/portfolio_t1_g3_adapter_v3.json \
   --stage F3 \
   --policy-id P2_candidate \
   --seeds 17,42,73 \
