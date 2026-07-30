@@ -8,6 +8,7 @@ import pytest
 from initialize_portfolio_cycle2 import initialize_cycle2
 from seawind_portfolio.residual_contract import (
     RESIDUAL_SCHEMA_VERSION,
+    load_cycle_parent_policy_id,
     load_residual_adapter_config,
 )
 
@@ -163,4 +164,23 @@ def test_cycle2_initialization_inherits_sealed_cycle1_parent(
     )
     assert initialized.parent.policy.parent_policy_id == (
         "parent_cycle_001_reconstructed_approximation_5b0b1ab9811f"
+    )
+
+
+def test_candidate_uses_current_cycle_parent_alias(tmp_path: Path) -> None:
+    path = tmp_path / "cycle.json"
+    path.write_text(
+        json.dumps(
+            {
+                "cycle_id": "cycle_002",
+                "frozen_parent_policy_id": (
+                    "parent_cycle_002_reconstructed_approximation_exact"
+                ),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert load_cycle_parent_policy_id(path, expected_cycle_id="cycle_002") == (
+        "parent_cycle_002_reconstructed_approximation_exact"
     )

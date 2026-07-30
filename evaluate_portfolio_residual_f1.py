@@ -11,7 +11,10 @@ import pandas as pd
 
 from seawind_portfolio.hashing import file_sha256
 from seawind_portfolio.jsonio import atomic_write_json, canonical_json_bytes
-from seawind_portfolio.residual_contract import load_residual_adapter_config
+from seawind_portfolio.residual_contract import (
+    load_cycle_parent_policy_id,
+    load_residual_adapter_config,
+)
 from seawind_portfolio.residual_evaluation import evaluate_residual_f1
 
 
@@ -89,8 +92,12 @@ def main() -> None:
     frozen_payload = {
         "cycle_id": "cycle_002",
         "hypothesis_id": "T2_B_G1_SMALL_RESIDUAL_ADAPTER",
-        "parent_policy_id": (
-            "parent_cycle_001_reconstructed_approximation_5b0b1ab9811f"
+        "parent_policy_id": load_cycle_parent_policy_id(
+            args.cycle_root
+            / "registries"
+            / "cycles"
+            / "cycle_002.json",
+            expected_cycle_id="cycle_002",
         ),
         "status": selection["status"],
         "variant": selection["variant"],

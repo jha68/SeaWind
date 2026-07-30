@@ -92,6 +92,20 @@ class ResidualAdapterConfig:
     raw: Mapping[str, object]
 
 
+def load_cycle_parent_policy_id(
+    cycle_record_path: Path,
+    *,
+    expected_cycle_id: str,
+) -> str:
+    record = json.loads(Path(cycle_record_path).read_text(encoding="utf-8"))
+    if record.get("cycle_id") != expected_cycle_id:
+        raise ValueError("residual contract received the wrong cycle registry")
+    policy_id = str(record.get("frozen_parent_policy_id", ""))
+    if not policy_id:
+        raise ValueError("frozen cycle parent policy ID is missing")
+    return policy_id
+
+
 def _tuple(raw: Mapping[str, object], key: str) -> tuple[str, ...]:
     value = raw[key]
     if not isinstance(value, list):

@@ -18,11 +18,11 @@ from seawind_portfolio.predictions import (
     build_additive_prediction,
     reconcile_additive_specialist,
 )
-from seawind_portfolio.residual_contract import load_residual_adapter_config
+from seawind_portfolio.residual_contract import (
+    load_cycle_parent_policy_id,
+    load_residual_adapter_config,
+)
 from seal_portfolio_phase_f1 import _write_parquet_once
-
-
-PARENT_SLOT_ID = "P0_cycle_002_parent_control"
 
 
 def candidate_slot_id(variant: str) -> str:
@@ -58,12 +58,16 @@ def main() -> None:
     ].copy()
     targets = tuple(sorted(state["target"].astype(str).unique()))
     roots = RuntimeRoots.under(args.cycle_root)
+    parent_slot_id = load_cycle_parent_policy_id(
+        args.cycle_root / "registries" / "cycles" / "cycle_002.json",
+        expected_cycle_id="cycle_002",
+    )
     context = state.loc[:, [*PREDICTION_KEY, "capacity"]]
     context_path = roots.inference_context_authorized / "residual_f1_context.parquet"
     _write_parquet_once(context, context_path)
     writer = PredictionWriterAccess(roots)
     batch = EvaluationBatch("cycle_002_f1_actual", "cycle_002", "F1")
-    expected = (_slot(PARENT_SLOT_ID, targets),) + tuple(
+    expected = (_slot(parent_slot_id, targets),) + tuple(
         _slot(candidate_slot_id(variant), targets)
         for variant in config.variants
     )
@@ -87,7 +91,7 @@ def main() -> None:
     parent_artifact_id = f"residual_f1_parent_{file_sha256(parent_path)[:16]}"
     batch.bind_artifact(expected[0], parent_artifact_id)
     artifacts: dict[str, object] = {
-        PARENT_SLOT_ID: {
+        parent_slot_id: {
             "artifact_id": parent_artifact_id,
             "path": str(parent_path),
             "file_sha256": file_sha256(parent_path),
