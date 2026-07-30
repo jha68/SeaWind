@@ -1,0 +1,70 @@
+{
+  "cycle_id": "cycle_003",
+  "immutable_benchmark_id": "gbdt_v93_g3_xgb_c5_relaxed_probe_on_v92_tabm",
+  "immutable_public_total": 0.6322882665,
+  "source_previous_cycle_id": "cycle_002",
+  "source_previous_cycle_close_hash": "5d4e820eae5364798c88340a75aa059247b0b98231627a37354c65772af8dfc9",
+  "source_previous_stage4_decision_hash": "979c655801196db356f32955476ada7d3c1c0058df6bcc75d4c6cc3c59c2c2db",
+  "source_parent_policy_id": "parent_cycle_002_reconstructed_approximation_5442a2ba50f9",
+  "source_parent_policy_hash": "5442a2ba50f9c3a2d3d22c7a3620db9b8fb53053345baa5aa1a5a5ad4d25a5e7",
+  "exact_parent_package": null,
+  "reconstructed_oof_path": "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv",
+  "reconstructed_test_path": "/config/workspace/SeaWind/open/gbdt_weighted_ensemble_v3_submit.csv",
+  "exact_policy_reconstructible": false,
+  "eligible_hypothesis_ids": [
+    "T2_E_G1_SEASONAL_RELIABILITY_SHRINKAGE"
+  ],
+  "max_independent_hypotheses": 3,
+  "hypothesis_contract_path": "configs/portfolio_t2_g1_seasonal_reliability_v1.json",
+  "hypothesis_contract_hash": "d9d08ba2aa2c0915a10f901e0e530d6d6eb70de92bac2306eba2fb336f036b9d",
+  "local_component_contract": {
+    "role": "LABEL_FREE_REJECTED_RESEARCH_COMPONENT_NOT_PARENT",
+    "team_artifact_dependency": "FORBIDDEN",
+    "f1_prediction_sha256": "0bbacc28a61b088d9c2f7da26d1d3ec4142d3c66953c825d0c832324251bc12e",
+    "f2_prediction_sha256": "aae367897305a4e17a82c20edcdb9542f05676b93e25034c18abe9ce43a1df0b",
+    "f3_prediction_sha256": "53e935b54adb0f751e44626383e87bddb357193b7502ff617e927a792f4f7a29",
+    "dual_prediction_sha256": "ef75ce9a496d41767d57a80e03ccb7f62bb4b2cd23313eabef130a85bea60738",
+    "source_policy_contract_sha256": "e44cfc878fa8453c97fb30c9b6fcd05ea536cd5d04b27f1edebad9ee003b8e03"
+  },
+  "fold_schema_version": "rolling_3fold_v3_frozen",
+  "scorer_version": "PORTFOLIO_METRIC_SCHEMA_V1",
+  "metric_schema_version": "PORTFOLIO_METRIC_SCHEMA_V1",
+  "cohort_schema_version": "PORTFOLIO_COHORT_SCHEMA_V1",
+  "operational_day_schema_version": "KST_0100_TO_NEXT_0000_V1",
+  "pre_f3_selection_rule": {
+    "candidate_catalog": [
+      "SEASONAL_RELIABILITY_SHRINKAGE_V1"
+    ],
+    "primary": "G1_F1_DISCOVERY_TOTAL",
+    "secondary": "PORTFOLIO_F1_DISCOVERY_TOTAL",
+    "tertiary": "SMALLER_ABSOLUTE_CORRECTION",
+    "survivor_limit": 1,
+    "no_variant_or_parameter_selection": true
+  },
+  "parent_selection_rule": {
+    "primary": "FROZEN_NESTED_PROMOTION_METRIC",
+    "secondary": "DUAL_SELECTION_DELTA",
+    "tertiary": "WORST_TARGET_DELTA",
+    "tie_break": [
+      "SIMPLER_POLICY",
+      "SMALLER_ABSOLUTE_CORRECTION",
+      "G1"
+    ]
+  },
+  "combination_policy": {
+    "mode": "NO_COMBINATION_SINGLE_AXIS_CYCLE",
+    "module_subset": [
+      "G1_SEASONAL_RELIABILITY_SHRINKAGE"
+    ]
+  },
+  "stage1_screen": {
+    "score_source": "G1_F1_ONLY",
+    "screen": "FIRST_30_COMPLETE_OPERATIONAL_DAYS",
+    "discovery": "REMAINING_F1_COMPLETE_OPERATIONAL_DAYS",
+    "minimum_discovery_days": 30,
+    "insufficient_f1_policy": "INTEGRITY_ONLY"
+  },
+  "code_commit": "c7f93f7ec84db5123d14d772e602a1a745a4b7db",
+  "environment_lock_hash": "33ab339a9d2619319284049c188fb9b6a7af453c24fc6b8f78728532bed1ee62",
+  "feature_schema_hash": "d9d08ba2aa2c0915a10f901e0e530d6d6eb70de92bac2306eba2fb336f036b9d"
+}
