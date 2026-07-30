@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import pandas as pd
 
-from .jsonio import canonical_json_bytes
+from .jsonio import atomic_write_json, canonical_json_bytes
 
 
 @dataclass(frozen=True)
@@ -139,3 +140,63 @@ def audit_operational_day_submission_parity(
         parity=parity,
     )
 
+
+def submission_keys_to_long(submission: pd.DataFrame) -> pd.DataFrame:
+    required = {"forecast_kst_dtm"}
+    missing = sorted(required - set(submission.columns))
+    if missing:
+        raise ValueError(f"submission keys missing columns: {missing}")
+    target_columns = [
+        column
+        for column in submission.columns
+        if str(column).startswith("kpx_group_")
+    ]
+    if not target_columns:
+        raise ValueError("submission has no kpx_group target columns")
+    if submission["forecast_kst_dtm"].duplicated().any():
+        raise ValueError("submission has duplicate forecast timestamps")
+    frames = [
+        pd.DataFrame(
+            {
+                "target": target,
+                "forecast_kst_dtm": submission["forecast_kst_dtm"],
+            }
+        )
+        for target in target_columns
+    ]
+    return pd.concat(frames, ignore_index=True)
+
+
+def seal_operational_day_contract(
+    submission: pd.DataFrame,
+    output_path: Path,
+    *,
+    source_file_sha256: str | None = None,
+) -> dict[str, object]:
+    official_keys = submission_keys_to_long(submission)
+    mapped = map_operational_day(
+        official_keys,
+        KST_0100_TO_NEXT_0000_V1,
+    )
+    mapped["operational_day_schema_version"] = (
+        KST_0100_TO_NEXT_0000_V1.schema_version
+    )
+    audit = audit_operational_day_submission_parity(mapped, official_keys)
+    group_columns = ["target", "operational_day_id"]
+    payload: dict[str, object] = {
+        **asdict(audit),
+        "sealed": audit.parity,
+        "source_row_count": int(len(official_keys)),
+        "complete_operational_day_count": int(
+            mapped.groupby(group_columns, sort=False).ngroups
+        ),
+        "operational_start_hour": KST_0100_TO_NEXT_0000_V1.start_hour,
+        "expected_rows_per_target_day": (
+            KST_0100_TO_NEXT_0000_V1.expected_rows_per_target_day
+        ),
+        "source_file_sha256": source_file_sha256,
+    }
+    if not audit.parity:
+        raise ValueError("operational-day mapping does not match submission keys")
+    atomic_write_json(Path(output_path), payload)
+    return payload

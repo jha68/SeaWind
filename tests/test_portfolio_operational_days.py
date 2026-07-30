@@ -8,6 +8,8 @@ from seawind_portfolio.operational_days import (
     OperationalDaySchema,
     audit_operational_day_submission_parity,
     map_operational_day,
+    seal_operational_day_contract,
+    submission_keys_to_long,
 )
 
 
@@ -66,3 +68,58 @@ def test_operational_mapping_rejects_duplicate_keys() -> None:
     with pytest.raises(ValueError, match="duplicate"):
         map_operational_day(duplicated, KST_0100_TO_NEXT_0000_V1)
 
+
+def test_submission_keys_to_long_preserves_forecast_order_and_targets() -> None:
+    timestamps = pd.date_range(
+        "2025-01-01 01:00",
+        periods=24,
+        freq="h",
+    )
+    submission = pd.DataFrame(
+        {
+            "forecast_id": [f"forecast_{index:04d}" for index in range(1, 25)],
+            "forecast_kst_dtm": timestamps,
+            "kpx_group_1": 0.0,
+            "kpx_group_2": 0.0,
+            "kpx_group_3": 0.0,
+        }
+    )
+
+    long = submission_keys_to_long(submission)
+
+    assert len(long) == 72
+    assert tuple(long["target"].drop_duplicates()) == (
+        "kpx_group_1",
+        "kpx_group_2",
+        "kpx_group_3",
+    )
+    assert long.groupby("target", sort=False).size().tolist() == [24, 24, 24]
+
+
+def test_seal_operational_day_contract_requires_exact_submission_parity(
+    tmp_path,
+) -> None:
+    timestamps = pd.date_range(
+        "2025-01-01 01:00",
+        periods=24,
+        freq="h",
+    )
+    submission = pd.DataFrame(
+        {
+            "forecast_id": [f"forecast_{index:04d}" for index in range(1, 25)],
+            "forecast_kst_dtm": timestamps,
+            "kpx_group_1": 0.0,
+            "kpx_group_2": 0.0,
+            "kpx_group_3": 0.0,
+        }
+    )
+    output = tmp_path / "operational_day_contract_audit.json"
+
+    payload = seal_operational_day_contract(submission, output)
+
+    assert payload["sealed"] is True
+    assert payload["parity"] is True
+    assert payload["schema_version"] == "KST_0100_TO_NEXT_0000_V1"
+    assert payload["source_row_count"] == 72
+    assert payload["complete_operational_day_count"] == 3
+    assert output.is_file()

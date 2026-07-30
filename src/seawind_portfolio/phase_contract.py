@@ -7,6 +7,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
+import pandas as pd
+
+from .hashing import file_sha256
+from .jsonio import atomic_write_json
+
 
 class PhaseUnavailableError(RuntimeError):
     """The GEFS phase hypothesis cannot enter the current cycle."""
@@ -52,6 +57,72 @@ def _gate_value(
     if isinstance(phase, Mapping) and name in phase:
         return phase[name]
     raise ValueError(f"gate calibration missing phase field: {name}")
+
+
+def _passed_zero_violation_audit(
+    payload: Mapping[str, object],
+    *,
+    audit_name: str,
+) -> None:
+    if payload.get("status") != "pass":
+        raise PhaseUnavailableError(f"{audit_name} audit is not PASS")
+    violations = payload.get("violation_counts")
+    if not isinstance(violations, Mapping) or any(
+        int(value) != 0 for value in violations.values()
+    ):
+        raise PhaseUnavailableError(
+            f"{audit_name} audit contains nonzero violations"
+        )
+
+
+def build_gefs_source_manifest(
+    source_path: Path,
+    leakage_audit_path: Path,
+    calendar_audit_path: Path,
+    output_path: Path,
+    *,
+    columns: Mapping[str, str],
+) -> dict[str, object]:
+    source_path = Path(source_path)
+    leakage_audit_path = Path(leakage_audit_path)
+    calendar_audit_path = Path(calendar_audit_path)
+    source_columns = set(pd.read_csv(source_path, nrows=0).columns)
+    required = {
+        "forecast_kst_dtm",
+        "gefs_forecast_cutoff_kst_dtm",
+        "gefs_source_available_kst_dtm",
+        *columns.values(),
+    }
+    missing = sorted(required - source_columns)
+    if missing:
+        raise PhaseUnavailableError(
+            f"GEFS source is missing required columns: {missing}"
+        )
+    leakage = json.loads(leakage_audit_path.read_text(encoding="utf-8"))
+    calendar = json.loads(calendar_audit_path.read_text(encoding="utf-8"))
+    _passed_zero_violation_audit(leakage, audit_name="GEFS leakage")
+    _passed_zero_violation_audit(calendar, audit_name="GEFS calendar")
+    future_exclusions = int(
+        leakage["violation_counts"].get("source_at_or_after_cutoff", 0)
+    )
+    payload: dict[str, object] = {
+        "source_kind": "GEFS_ENSEMBLE_MEAN",
+        "columns": {str(key): str(value) for key, value in columns.items()},
+        "timestamp_column": "forecast_kst_dtm",
+        "cutoff_column": "gefs_forecast_cutoff_kst_dtm",
+        "availability_column": "gefs_source_available_kst_dtm",
+        "cutoff_provenance_verified": True,
+        "future_cycle_exclusion_count": future_exclusions,
+        "source_file_sha256": file_sha256(source_path),
+        "leakage_audit_sha256": file_sha256(leakage_audit_path),
+        "calendar_audit_sha256": file_sha256(calendar_audit_path),
+        "requested_operational_calendar": calendar.get(
+            "requested_operational_calendar"
+        ),
+        "sealed": True,
+    }
+    atomic_write_json(Path(output_path), payload)
+    return payload
 
 
 def load_phase_config(
@@ -158,4 +229,3 @@ def load_phase_config(
         ),
         raw=raw,
     )
-

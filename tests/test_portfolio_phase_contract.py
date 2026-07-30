@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from seawind_portfolio.phase_contract import (
     PhaseUnavailableError,
+    build_gefs_source_manifest,
     load_phase_config,
 )
 
@@ -158,3 +160,69 @@ def test_parent_and_fold_contract_can_be_checked_at_freeze(tmp_path: Path) -> No
             gates,
             expected_fold_schema_version="different",
         )
+
+
+def test_gefs_source_manifest_requires_passed_cutoff_and_calendar_audits(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "gefs.csv"
+    pd.DataFrame(
+        {
+            "forecast_kst_dtm": ["2025-01-01 01:00:00"],
+            "gefs_geavg_wind_speed_10_g1": [4.0],
+            "gefs_geavg_wind_speed_10_g2": [5.0],
+            "gefs_geavg_wind_speed_10_g3": [6.0],
+            "gefs_forecast_cutoff_kst_dtm": ["2024-12-31 14:00:00"],
+            "gefs_source_available_kst_dtm": ["2024-12-31 13:00:00"],
+        }
+    ).to_csv(source, index=False)
+    leakage = tmp_path / "leakage.json"
+    leakage.write_text(
+        json.dumps(
+            {
+                "status": "pass",
+                "violation_counts": {
+                    "source_at_or_after_cutoff": 0,
+                    "duplicate_target_hours": 0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    calendar = tmp_path / "calendar.json"
+    calendar.write_text(
+        json.dumps(
+            {
+                "status": "pass",
+                "requested_operational_calendar": {
+                    "start": "2022-01-01",
+                    "end": "2025-12-31",
+                    "target_hours": 35064,
+                },
+                "violation_counts": {
+                    "missing_target_hours": 0,
+                    "source_at_or_after_cutoff": 0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "manifest.json"
+
+    manifest = build_gefs_source_manifest(
+        source,
+        leakage,
+        calendar,
+        output,
+        columns={
+            "kpx_group_1": "gefs_geavg_wind_speed_10_g1",
+            "kpx_group_2": "gefs_geavg_wind_speed_10_g2",
+            "kpx_group_3": "gefs_geavg_wind_speed_10_g3",
+        },
+    )
+
+    assert manifest["source_kind"] == "GEFS_ENSEMBLE_MEAN"
+    assert manifest["cutoff_provenance_verified"] is True
+    assert manifest["future_cycle_exclusion_count"] == 0
+    assert manifest["sealed"] is True
+    assert output.is_file()
