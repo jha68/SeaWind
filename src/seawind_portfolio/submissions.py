@@ -37,13 +37,20 @@ def _hash_json(value: object) -> str:
     return hashlib.sha256(canonical_json_bytes(value)).hexdigest()
 
 
+def _submission_time(series: pd.Series) -> pd.Series:
+    timestamps = pd.to_datetime(series, errors="raise")
+    if timestamps.dt.tz is None:
+        return timestamps
+    return timestamps.dt.tz_convert("Asia/Seoul").dt.tz_localize(None)
+
+
 def assert_submission_parity(
     test_artifact: Path,
     submission: Path,
     sample_submission: Path,
 ) -> SubmissionManifest:
     prediction = pd.read_parquet(test_artifact)
-    submitted = pd.read_csv(submission)
+    submitted = pd.read_csv(submission, float_precision="round_trip")
     sample = pd.read_csv(sample_submission)
     if list(submitted.columns) != list(sample.columns):
         raise ValueError("submission columns do not match sample submission")
@@ -54,8 +61,10 @@ def assert_submission_parity(
         raise ValueError("submission has duplicate row keys")
     sample_keys = sample.loc[:, key_columns].copy()
     submitted_keys = submitted.loc[:, key_columns].copy()
-    sample_keys["forecast_kst_dtm"] = pd.to_datetime(sample_keys["forecast_kst_dtm"])
-    submitted_keys["forecast_kst_dtm"] = pd.to_datetime(
+    sample_keys["forecast_kst_dtm"] = _submission_time(
+        sample_keys["forecast_kst_dtm"]
+    )
+    submitted_keys["forecast_kst_dtm"] = _submission_time(
         submitted_keys["forecast_kst_dtm"]
     )
     if not submitted_keys.equals(sample_keys):
@@ -78,7 +87,7 @@ def assert_submission_parity(
     ):
         raise ValueError("test prediction capacity clipping parity failed")
     normalized = prediction.copy()
-    normalized["forecast_kst_dtm"] = pd.to_datetime(
+    normalized["forecast_kst_dtm"] = _submission_time(
         normalized["forecast_kst_dtm"]
     )
     wide = normalized.pivot(
@@ -121,4 +130,3 @@ def assert_submission_parity(
         submission_csv_sha256=file_sha256(submission),
         submission_builder_code_hash=file_sha256(Path(__file__)),
     )
-

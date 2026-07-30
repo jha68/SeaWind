@@ -20,13 +20,16 @@ def files(tmp_path: Path) -> tuple[Path, Path, Path]:
         }
     )
     submission = sample.copy()
-    submission["kpx_group_1"] = [10.0, 20.0]
+    submission["kpx_group_1"] = [14.431201044074181, 20.0]
     submission["kpx_group_2"] = [30.0, 40.0]
     prediction = pd.DataFrame(
         {
-            "forecast_kst_dtm": list(timestamps) * 2,
+            "forecast_kst_dtm": list(
+                timestamps.tz_localize("Asia/Seoul")
+            )
+            * 2,
             "target": ["kpx_group_1", "kpx_group_1", "kpx_group_2", "kpx_group_2"],
-            "final_prediction": [10.0, 20.0, 30.0, 40.0],
+            "final_prediction": [14.431201044074181, 20.0, 30.0, 40.0],
             "capacity": [100.0, 100.0, 100.0, 100.0],
         }
     )
