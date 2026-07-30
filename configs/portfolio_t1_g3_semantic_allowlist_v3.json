@@ -1,0 +1,151 @@
+{
+  "schema_version": "G3_SEMANTIC_ALLOWLIST_V3",
+  "lead_definition": "forecast_valid_time",
+  "spatial_role": "group_inverse_distance_weighted",
+  "features": [
+    {
+      "semantic_id": "gfs.group.wind_speed_10m",
+      "unit": "m/s",
+      "source_model": "GFS",
+      "raw_columns": ["heightAboveGround_10_10u", "heightAboveGround_10_10v"]
+    },
+    {
+      "semantic_id": "gfs.group.wind_direction_10m_sin",
+      "unit": "unitless",
+      "source_model": "GFS",
+      "raw_columns": ["heightAboveGround_10_10u", "heightAboveGround_10_10v"]
+    },
+    {
+      "semantic_id": "gfs.group.wind_direction_10m_cos",
+      "unit": "unitless",
+      "source_model": "GFS",
+      "raw_columns": ["heightAboveGround_10_10u", "heightAboveGround_10_10v"]
+    },
+    {
+      "semantic_id": "gfs.group.gust_surface",
+      "unit": "m/s",
+      "source_model": "GFS",
+      "raw_columns": ["surface_0_gust"]
+    },
+    {
+      "semantic_id": "gfs.group.temperature_2m",
+      "unit": "K",
+      "source_model": "GFS",
+      "raw_columns": ["heightAboveGround_2_2t"]
+    },
+    {
+      "semantic_id": "gfs.group.dewpoint_2m",
+      "unit": "K",
+      "source_model": "GFS",
+      "raw_columns": ["heightAboveGround_2_2d"]
+    },
+    {
+      "semantic_id": "gfs.group.relative_humidity_2m",
+      "unit": "percent",
+      "source_model": "GFS",
+      "raw_columns": ["heightAboveGround_2_2r"]
+    },
+    {
+      "semantic_id": "gfs.group.surface_pressure",
+      "unit": "Pa",
+      "source_model": "GFS",
+      "raw_columns": ["surface_0_sp"]
+    },
+    {
+      "semantic_id": "gfs.group.total_cloud_cover",
+      "unit": "percent",
+      "source_model": "GFS",
+      "raw_columns": ["atmosphere_0_tcc"]
+    },
+    {
+      "semantic_id": "gfs.group.downward_shortwave",
+      "unit": "W/m2",
+      "source_model": "GFS",
+      "raw_columns": ["surface_0_dswrf"]
+    },
+    {
+      "semantic_id": "gfs.group.precipitation_rate",
+      "unit": "kg/m2/s",
+      "source_model": "GFS",
+      "raw_columns": ["surface_0_prate"]
+    },
+    {
+      "semantic_id": "ldaps.group.wind_speed_10m",
+      "unit": "m/s",
+      "source_model": "LDAPS",
+      "raw_columns": ["heightAboveGround_10_10u", "heightAboveGround_10_10v"]
+    },
+    {
+      "semantic_id": "ldaps.group.wind_direction_10m_sin",
+      "unit": "unitless",
+      "source_model": "LDAPS",
+      "raw_columns": ["heightAboveGround_10_10u", "heightAboveGround_10_10v"]
+    },
+    {
+      "semantic_id": "ldaps.group.wind_direction_10m_cos",
+      "unit": "unitless",
+      "source_model": "LDAPS",
+      "raw_columns": ["heightAboveGround_10_10u", "heightAboveGround_10_10v"]
+    },
+    {
+      "semantic_id": "ldaps.group.wind_speed_50m_max",
+      "unit": "m/s",
+      "source_model": "LDAPS",
+      "raw_columns": ["heightAboveGround_50_50MUmax", "heightAboveGround_50_50MVmax"]
+    },
+    {
+      "semantic_id": "ldaps.group.wind_speed_50m_min",
+      "unit": "m/s",
+      "source_model": "LDAPS",
+      "raw_columns": ["heightAboveGround_50_50MUmin", "heightAboveGround_50_50MVmin"]
+    },
+    {
+      "semantic_id": "ldaps.group.temperature_2m",
+      "unit": "K",
+      "source_model": "LDAPS",
+      "raw_columns": ["heightAboveGround_2_t"]
+    },
+    {
+      "semantic_id": "ldaps.group.dewpoint_2m",
+      "unit": "K",
+      "source_model": "LDAPS",
+      "raw_columns": ["heightAboveGround_2_dpt"]
+    },
+    {
+      "semantic_id": "ldaps.group.relative_humidity_2m",
+      "unit": "percent",
+      "source_model": "LDAPS",
+      "raw_columns": ["heightAboveGround_2_r"]
+    },
+    {
+      "semantic_id": "ldaps.group.surface_pressure",
+      "unit": "Pa",
+      "source_model": "LDAPS",
+      "raw_columns": ["surface_0_sp"]
+    },
+    {
+      "semantic_id": "ldaps.group.boundary_layer_height",
+      "unit": "m",
+      "source_model": "LDAPS",
+      "raw_columns": ["etc_0_blh"]
+    },
+    {
+      "semantic_id": "ldaps.group.downward_shortwave",
+      "unit": "W/m2",
+      "source_model": "LDAPS",
+      "raw_columns": ["surface_0_NDNSW"]
+    },
+    {
+      "semantic_id": "ldaps.group.total_cloud_cover",
+      "unit": "fraction",
+      "source_model": "LDAPS",
+      "raw_columns": ["etc_0_VLCDC"]
+    }
+  ],
+  "group_scope": [
+    "kpx_group_1",
+    "kpx_group_2",
+    "kpx_group_3"
+  ],
+  "allowed_for_shared_source": true
+}

@@ -1,0 +1,94 @@
+{
+  "lineage_id": "EXP140_INSPIRED_SEMANTIC_G3_ADAPTER",
+  "lineage_type": "NEW_EXPERIMENTAL_LINEAGE",
+  "input_schema_version": "G3_COMPACT_STATIC_65_V3",
+  "source_input_dimension": 65,
+  "calendar_features": [
+    "hour_sin",
+    "hour_cos",
+    "dayofyear_sin",
+    "dayofyear_cos",
+    "month_sin",
+    "month_cos"
+  ],
+  "weather_features": [
+    "gfs_wind_speed_10m",
+    "gfs_wind_direction_10m_sin",
+    "gfs_wind_direction_10m_cos",
+    "gfs_gust_surface",
+    "gfs_temperature_2m",
+    "gfs_dewpoint_2m",
+    "gfs_relative_humidity_2m",
+    "gfs_surface_pressure",
+    "gfs_total_cloud_cover",
+    "gfs_downward_shortwave",
+    "gfs_precipitation_rate",
+    "ldaps_wind_speed_10m",
+    "ldaps_wind_direction_10m_sin",
+    "ldaps_wind_direction_10m_cos",
+    "ldaps_wind_speed_50m_max",
+    "ldaps_wind_speed_50m_min",
+    "ldaps_temperature_2m",
+    "ldaps_dewpoint_2m",
+    "ldaps_relative_humidity_2m",
+    "ldaps_surface_pressure",
+    "ldaps_boundary_layer_height",
+    "ldaps_downward_shortwave",
+    "ldaps_total_cloud_cover",
+    "wind_speed_10m_difference",
+    "wind_vector_10m_distance",
+    "temperature_2m_difference",
+    "surface_pressure_difference"
+  ],
+  "static_features": [
+    "group_id_is_g1",
+    "group_id_is_g2",
+    "normalized_group_latitude",
+    "normalized_group_longitude",
+    "normalized_capacity"
+  ],
+  "minimum_source_complete_days_per_group": 60,
+  "minimum_source_rows_per_group": 1440,
+  "minimum_adapter_rows_floor": 500,
+  "source_seeds_f1": [
+    42
+  ],
+  "source_seeds_confirmation": [
+    17,
+    42,
+    73
+  ],
+  "seed_aggregation_contract": "MEAN_17_42_73",
+  "source_architecture": [
+    65,
+    256,
+    128,
+    64,
+    1
+  ],
+  "source_head_activation": "SIGMOID",
+  "source_training": {
+    "epochs": 80,
+    "batch_size": 2048,
+    "learning_rate": 0.0005,
+    "weight_decay": 0.0001,
+    "smooth_l1_beta": 0.02,
+    "gradient_norm_cap": 1.0,
+    "dropout": 0.1
+  },
+  "bayesian_ridge": {
+    "max_iter": 300,
+    "tol": 1e-06,
+    "alpha_1": 1e-06,
+    "alpha_2": 1e-06,
+    "lambda_1": 1e-06,
+    "lambda_2": 1e-06,
+    "fit_intercept": true,
+    "compute_score": false
+  },
+  "correction_cap_cf": 0.04,
+  "prior_mean": 0.0,
+  "gate_calibration_id": "PORTFOLIO_GATE_CALIBRATION_V1",
+  "comparison_parent": "FROZEN_CYCLE_PARENT",
+  "raw_team_artifact_dependency": "FORBIDDEN"
+}
