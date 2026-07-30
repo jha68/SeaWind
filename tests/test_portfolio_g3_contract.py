@@ -25,6 +25,8 @@ def test_g3_config_freezes_65_input_new_lineage() -> None:
     assert config.source_seeds_f1 == (42,)
     assert config.source_seeds_confirmation == (17, 42, 73)
     assert config.seed_aggregation_contract == "MEAN_17_42_73"
+    assert config.component_state_schema == "PARENT_ONLY_AVAILABLE_STATE_V1"
+    assert config.available_component_columns == ("parent_cf",)
 
 
 def test_g3_contract_has_no_team_exp140_artifact_dependency() -> None:

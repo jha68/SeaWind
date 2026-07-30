@@ -90,5 +90,20 @@
   "prior_mean": 0.0,
   "gate_calibration_id": "PORTFOLIO_GATE_CALIBRATION_V1",
   "comparison_parent": "FROZEN_CYCLE_PARENT",
+  "component_state_contract": {
+    "schema_id": "PARENT_ONLY_AVAILABLE_STATE_V1",
+    "available_columns": [
+      "parent_cf"
+    ],
+    "unavailable_columns": [
+      "cat_cf",
+      "xgb_cf",
+      "lgb_cf",
+      "family_spread",
+      "family_median_minus_parent"
+    ],
+    "proxy_substitution": "FORBIDDEN",
+    "inventory_source_sha256": "decb7f5e9fc5ded3db820c409876bf2a855050b54f59449a2a3031c0e78c3eb1"
+  },
   "raw_team_artifact_dependency": "FORBIDDEN"
 }

@@ -29,6 +29,8 @@ class G3AdapterConfig:
     seed_aggregation_contract: str
     correction_cap_cf: float
     prior_mean: float
+    component_state_schema: str
+    available_component_columns: tuple[str, ...]
     raw: Mapping[str, object]
 
 
@@ -63,6 +65,16 @@ def load_g3_adapter_config(path: Path) -> G3AdapterConfig:
         raise ValueError("team G3 artifacts must remain forbidden")
     if raw.get("lineage_type") != "NEW_EXPERIMENTAL_LINEAGE":
         raise ValueError("G3 adapter must remain a new experimental lineage")
+    state = raw.get("component_state_contract")
+    if not isinstance(state, Mapping):
+        raise ValueError("G3 component-state inventory contract is missing")
+    available = tuple(str(value) for value in state["available_columns"])
+    if (
+        state.get("schema_id") != "PARENT_ONLY_AVAILABLE_STATE_V1"
+        or available != ("parent_cf",)
+        or state.get("proxy_substitution") != "FORBIDDEN"
+    ):
+        raise ValueError("G3 available component-state contract changed")
     return G3AdapterConfig(
         lineage_id=str(raw["lineage_id"]),
         lineage_type=str(raw["lineage_type"]),
@@ -82,5 +94,7 @@ def load_g3_adapter_config(path: Path) -> G3AdapterConfig:
         seed_aggregation_contract=str(raw["seed_aggregation_contract"]),
         correction_cap_cf=float(raw["correction_cap_cf"]),
         prior_mean=float(raw["prior_mean"]),
+        component_state_schema=str(state["schema_id"]),
+        available_component_columns=available,
         raw=raw,
     )
