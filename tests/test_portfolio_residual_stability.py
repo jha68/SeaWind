@@ -7,6 +7,7 @@ import pandas as pd
 
 from seawind_portfolio.residual_contract import load_residual_adapter_config
 from seawind_portfolio.residual_stability import (
+    build_residual_parent_control,
     run_residual_dual_stability,
 )
 
@@ -146,3 +147,21 @@ def test_dual_stability_keeps_non_target_exact_identity() -> None:
     control = prediction.loc[prediction["target"].eq("kpx_group_2")]
     assert control["effective_correction"].eq(0.0).all()
     assert control["final_prediction"].equals(control["anchor_prediction"])
+
+
+def test_parent_control_reconciles_without_capacity_column() -> None:
+    prediction, _ = run_residual_dual_stability(
+        _state(),
+        _training_labels(_state()),
+        CONFIG,
+        _selection(),
+        _protocol_schema(),
+    )
+    assert "capacity" not in prediction.columns
+
+    parent = build_residual_parent_control(prediction)
+
+    assert parent["final_prediction"].equals(parent["anchor_prediction"])
+    assert parent["preclip_prediction"].equals(parent["anchor_prediction"])
+    assert parent["effective_correction"].eq(0.0).all()
+    assert parent["clipping_delta"].eq(0.0).all()

@@ -13,8 +13,8 @@ from seawind_portfolio.batches import EvaluationBatch
 from seawind_portfolio.contracts import ExpectedPredictionSlot
 from seawind_portfolio.hashing import file_sha256
 from seawind_portfolio.jsonio import atomic_write_json, canonical_json_bytes
-from seawind_portfolio.predictions import build_additive_prediction
 from seawind_portfolio.residual_contract import load_cycle_parent_policy_id
+from seawind_portfolio.residual_stability import build_residual_parent_control
 
 
 def parse_args() -> argparse.Namespace:
@@ -68,20 +68,7 @@ def main() -> None:
         candidate = prediction.loc[
             prediction["protocol_id"].astype(str).eq(protocol_id)
         ].copy()
-        request = candidate.loc[
-            :,
-            [
-                "protocol_id",
-                "target",
-                "fold_id",
-                "forecast_kst_dtm",
-                "capacity",
-                "anchor_prediction",
-            ],
-        ].copy()
-        request["raw_correction"] = 0.0
-        request["bounded_correction"] = 0.0
-        parent = build_additive_prediction(request)
+        parent = build_residual_parent_control(candidate)
         candidate_path = (
             roots.predictions_sealed
             / f"residual_{protocol_id}_stability.parquet"

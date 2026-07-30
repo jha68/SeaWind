@@ -16,6 +16,34 @@ from .residual_discovery import (
 from .residual_model import fit_residual_variant, predict_residual_variant
 
 
+def build_residual_parent_control(
+    candidate_prediction: pd.DataFrame,
+) -> pd.DataFrame:
+    """Build exact identity control from an already clipped prediction."""
+
+    required = {
+        "anchor_prediction",
+        "raw_correction",
+        "bounded_correction",
+        "preclip_prediction",
+        "effective_correction",
+        "final_prediction",
+        "clipping_delta",
+    }
+    missing = sorted(required - set(candidate_prediction.columns))
+    if missing:
+        raise ValueError(f"candidate prediction schema is incomplete: {missing}")
+    parent = candidate_prediction.copy()
+    anchor = parent["anchor_prediction"].astype(float)
+    parent["raw_correction"] = 0.0
+    parent["bounded_correction"] = 0.0
+    parent["preclip_prediction"] = anchor
+    parent["effective_correction"] = 0.0
+    parent["final_prediction"] = anchor
+    parent["clipping_delta"] = 0.0
+    return parent
+
+
 def _kst(value: object) -> pd.Timestamp:
     timestamp = pd.Timestamp(value)
     if timestamp.tzinfo is None:
