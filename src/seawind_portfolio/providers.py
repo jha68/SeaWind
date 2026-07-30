@@ -70,7 +70,10 @@ class ProviderEvidence:
     missing_config_paths: tuple[str, ...]
     missing_python_modules: tuple[str, ...]
     reconstruction_command: tuple[str, ...]
+    exact_artifact_path: str | None
     exact_artifact_hash: str | None
+    exact_manifest_path: str | None
+    exact_manifest_hash: str | None
     reason: str
 
 
@@ -123,6 +126,7 @@ def inspect_provider(request: ProviderRequest) -> ProviderEvidence:
         if path.is_file()
     }
     exact_hash: str | None = None
+    exact_manifest_hash: str | None = None
     exact_available = (
         spec.exact_artifact_path is not None
         and spec.exact_artifact_path.is_file()
@@ -131,6 +135,7 @@ def inspect_provider(request: ProviderRequest) -> ProviderEvidence:
     )
     if exact_available:
         exact_hash = file_sha256(spec.exact_artifact_path)
+        exact_manifest_hash = file_sha256(spec.exact_manifest_path)
     if missing_code or missing_config:
         status = ProviderStatus.UNAVAILABLE
         execution_status = "UNAVAILABLE"
@@ -181,7 +186,18 @@ def inspect_provider(request: ProviderRequest) -> ProviderEvidence:
         missing_config_paths=missing_config,
         missing_python_modules=missing_modules,
         reconstruction_command=spec.reconstruction_command,
+        exact_artifact_path=(
+            str(spec.exact_artifact_path)
+            if spec.exact_artifact_path is not None
+            else None
+        ),
         exact_artifact_hash=exact_hash,
+        exact_manifest_path=(
+            str(spec.exact_manifest_path)
+            if spec.exact_manifest_path is not None
+            else None
+        ),
+        exact_manifest_hash=exact_manifest_hash,
         reason=reason,
     )
 

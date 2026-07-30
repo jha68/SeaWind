@@ -48,7 +48,9 @@
         "--config",
         "configs/tabm_v2_compact_g1f1.json"
       ],
-      "artifact_optional": true
+      "artifact_optional": true,
+      "exact_artifact_path": null,
+      "exact_manifest_path": null
     },
     {
       "provider_id": "residual_tabr_g1",
@@ -64,7 +66,9 @@
       ],
       "reconstruction_fidelity": "UNAVAILABLE_WITHOUT_RUNNER",
       "reconstruction_command": [],
-      "artifact_optional": true
+      "artifact_optional": true,
+      "exact_artifact_path": null,
+      "exact_manifest_path": null
     },
     {
       "provider_id": "catboost_g1",
@@ -83,7 +87,9 @@
         "python",
         "train_gbdt_candidates_v4.py"
       ],
-      "artifact_optional": true
+      "artifact_optional": true,
+      "exact_artifact_path": null,
+      "exact_manifest_path": null
     },
     {
       "provider_id": "xgboost_g1",
@@ -102,7 +108,9 @@
         "python",
         "train_gbdt_candidates_v4.py"
       ],
-      "artifact_optional": true
+      "artifact_optional": true,
+      "exact_artifact_path": null,
+      "exact_manifest_path": null
     },
     {
       "provider_id": "lightgbm_g1",
@@ -121,7 +129,9 @@
         "python",
         "train_gbdt_candidates_v4.py"
       ],
-      "artifact_optional": true
+      "artifact_optional": true,
+      "exact_artifact_path": "reports/artifacts/gbdt_v7_ext_only_lgb/oof_predictions.parquet",
+      "exact_manifest_path": "reports/artifacts/gbdt_v7_ext_only_lgb/candidate_config.json"
     }
   ]
 }

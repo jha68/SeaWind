@@ -58,6 +58,7 @@ def _spec(
     *,
     priority: int,
     repository_root: Path,
+    local_artifact_root: Path,
 ) -> ProviderSpec:
     fidelity = str(raw["reconstruction_fidelity"])
     return ProviderSpec(
@@ -78,8 +79,16 @@ def _spec(
         reconstruction_command=tuple(
             str(value) for value in raw["reconstruction_command"]
         ),
-        exact_artifact_path=None,
-        exact_manifest_path=None,
+        exact_artifact_path=(
+            local_artifact_root / str(raw["exact_artifact_path"])
+            if raw.get("exact_artifact_path")
+            else None
+        ),
+        exact_manifest_path=(
+            local_artifact_root / str(raw["exact_manifest_path"])
+            if raw.get("exact_manifest_path")
+            else None
+        ),
         artifact_optional=bool(raw["artifact_optional"]),
         exact_config_recoverable=fidelity == "EXACT_CONFIG",
     )
@@ -99,6 +108,7 @@ def main() -> None:
                     dict(raw),
                     priority=index,
                     repository_root=repository_root,
+                    local_artifact_root=args.local_artifact_root.resolve(),
                 ),
                 code_commit=code_commit,
                 environment_lock_hash=environment_hash,

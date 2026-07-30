@@ -84,6 +84,37 @@ def test_provider_inventory_distinguishes_reconstructable_and_unavailable(
     assert unavailable.execution_status == "UNAVAILABLE"
 
 
+def test_optional_local_artifact_can_be_exact_without_becoming_required(
+    tmp_path,
+) -> None:
+    base = spec(tmp_path)
+    artifact = tmp_path / "oof.parquet"
+    manifest = tmp_path / "candidate.json"
+    keys().assign(prediction=[1.0, 2.0]).to_parquet(artifact, index=False)
+    manifest.write_text("{}\n", encoding="utf-8")
+    exact = ProviderSpec(
+        **{
+            **base.__dict__,
+            "exact_artifact_path": artifact,
+            "exact_manifest_path": manifest,
+        }
+    )
+
+    evidence = inspect_provider(
+        ProviderRequest(
+            spec=exact,
+            code_commit="commit",
+            environment_lock_hash="env",
+            feature_schema_hash="features",
+            fold_schema_version="fold-v1",
+        )
+    )
+
+    assert evidence.status is ProviderStatus.AVAILABLE_EXACT
+    assert evidence.exact_artifact_path == str(artifact)
+    assert evidence.exact_manifest_hash
+
+
 def test_runtime_failure_is_not_reclassified_as_unavailable() -> None:
     failure = classify_runtime_failure(
         provider_id="provider",
