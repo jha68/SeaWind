@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
+from typing import Mapping
 
+import numpy as np
 import pandas as pd
 
 from .batches import LabelAccessManifest
 from .contracts import CandidatePolicyRecord
+from .jsonio import canonical_json_bytes
 from .policies import (
     PolicyArtifactPart,
     PolicyParts,
@@ -36,6 +40,89 @@ class PhasePolicyParts:
     parent_policy_id: str
     contracts: tuple[PhaseStageContract, ...]
     artifacts: tuple[PolicyArtifactPart, ...]
+
+
+@dataclass(frozen=True)
+class PhaseF1SelectionContract:
+    candidate_policy_id: str
+    cycle_id: str
+    hypothesis_id: str
+    parent_policy_id: str
+    parent_policy_hash: str
+    target_scope: tuple[str, ...]
+    minimum_target_gain: float
+    config_hash: str
+    feature_schema_hash: str
+    source_metrics_hash: str
+    frozen_policy_hash: str
+    status: str
+
+
+def build_phase_f1_selection_contract(
+    metrics: Mapping[str, object],
+    *,
+    cycle_id: str,
+    parent_policy_id: str,
+    parent_policy_hash: str,
+    config_hash: str,
+    feature_schema_hash: str,
+    source_metrics_hash: str,
+) -> PhaseF1SelectionContract:
+    selection = metrics.get("target_scope_selection")
+    target_metrics = metrics.get("target_discovery")
+    if not isinstance(selection, Mapping) or not isinstance(
+        target_metrics, Mapping
+    ):
+        raise ValueError("F1 metrics lack target-scope selection evidence")
+    threshold = float(selection["minimum_target_gain"])
+    selected = tuple(str(target) for target in selection["target_scope"])
+    expected: list[str] = []
+    for target, evidence in target_metrics.items():
+        if not isinstance(evidence, Mapping):
+            raise ValueError(f"invalid target discovery evidence: {target}")
+        delta = float(evidence["total_delta"])
+        if not np.isfinite(delta):
+            raise ValueError(f"non-finite target discovery delta: {target}")
+        if delta >= threshold:
+            expected.append(str(target))
+    if selected != tuple(expected):
+        raise ValueError(
+            "F1 target scope does not match the frozen material-gain rule"
+        )
+    status = str(selection["status"])
+    if bool(selected) != (status == "CONSTRUCTION_CANDIDATE"):
+        raise ValueError("F1 target scope/status contract is inconsistent")
+    policy_payload = {
+        "cycle_id": cycle_id,
+        "hypothesis_id": "T1_PHASE",
+        "parent_policy_id": parent_policy_id,
+        "parent_policy_hash": parent_policy_hash,
+        "target_scope": selected,
+        "minimum_target_gain": threshold,
+        "config_hash": config_hash,
+        "feature_schema_hash": feature_schema_hash,
+        "source_metrics_hash": source_metrics_hash,
+        "phase_weight": 0.5,
+        "seed_aggregation_contract": "NONE",
+        "status": status,
+    }
+    frozen_hash = hashlib.sha256(
+        canonical_json_bytes(policy_payload)
+    ).hexdigest()
+    return PhaseF1SelectionContract(
+        candidate_policy_id=f"P3_candidate_{frozen_hash[:12]}",
+        cycle_id=cycle_id,
+        hypothesis_id="T1_PHASE",
+        parent_policy_id=parent_policy_id,
+        parent_policy_hash=parent_policy_hash,
+        target_scope=selected,
+        minimum_target_gain=threshold,
+        config_hash=config_hash,
+        feature_schema_hash=feature_schema_hash,
+        source_metrics_hash=source_metrics_hash,
+        frozen_policy_hash=frozen_hash,
+        status=status,
+    )
 
 
 def assert_phase_stage_chronology(
@@ -112,4 +199,3 @@ def seal_phase_policy(parts: PhasePolicyParts) -> CandidatePolicyRecord:
             comparison_policy_id=parts.parent_policy_id,
         )
     )
-

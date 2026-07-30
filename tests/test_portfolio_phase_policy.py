@@ -8,9 +8,11 @@ import pytest
 from seawind_portfolio.batches import EvaluationBatch, LabelAccessManifest
 from seawind_portfolio.contracts import ExpectedPredictionSlot, PolicyStatus
 from seawind_portfolio.phase_policy import (
+    PhaseF1SelectionContract,
     PhasePolicyParts,
     PhaseStageContract,
     assert_phase_stage_chronology,
+    build_phase_f1_selection_contract,
     seal_phase_policy,
 )
 from seawind_portfolio.policies import PolicyArtifactPart
@@ -153,3 +155,33 @@ def test_phase_policy_seals_without_seed_aggregate() -> None:
     )
     assert policy.status is PolicyStatus.SEALED
     assert policy.seed_aggregation_contract == "NONE"
+
+
+def test_f1_selection_contract_freezes_only_materially_positive_targets() -> None:
+    metrics = {
+        "target_discovery": {
+            "kpx_group_1": {"total_delta": -0.001},
+            "kpx_group_2": {"total_delta": 0.0021},
+            "kpx_group_3": {"total_delta": -0.0015},
+        },
+        "target_scope_selection": {
+            "target_scope": ["kpx_group_2"],
+            "status": "CONSTRUCTION_CANDIDATE",
+            "minimum_target_gain": 0.0007,
+        },
+    }
+
+    contract = build_phase_f1_selection_contract(
+        metrics,
+        cycle_id="cycle_001",
+        parent_policy_id="P0",
+        parent_policy_hash="parent-hash",
+        config_hash="config-hash",
+        feature_schema_hash="feature-hash",
+        source_metrics_hash="metrics-hash",
+    )
+
+    assert isinstance(contract, PhaseF1SelectionContract)
+    assert contract.target_scope == ("kpx_group_2",)
+    assert contract.status == "CONSTRUCTION_CANDIDATE"
+    assert contract.frozen_policy_hash

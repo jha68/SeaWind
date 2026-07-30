@@ -182,6 +182,8 @@ def fill_phase_identity_rows(
     predictions: pd.DataFrame,
     aligned_rows: pd.DataFrame,
     config: PhaseDiscoveryConfig,
+    *,
+    active_target_scope: tuple[str, ...] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     required = {*ROW_KEY, "anchor_prediction", "capacity"}
     missing_columns = sorted(required - set(aligned_rows.columns))
@@ -228,7 +230,16 @@ def fill_phase_identity_rows(
     evidence["operational_day_id"] = (
         timestamps - pd.Timedelta(hours=1)
     ).dt.strftime("%Y-%m-%d")
-    evidence["fallback_reason"] = "INCOMPLETE_PROFILE_IDENTITY"
+    active_targets = (
+        set(aligned["target"].astype(str).unique())
+        if active_target_scope is None
+        else set(active_target_scope)
+    )
+    evidence["fallback_reason"] = np.where(
+        evidence["target"].astype(str).isin(active_targets),
+        "INCOMPLETE_PROFILE_IDENTITY",
+        "OUT_OF_SCOPE_IDENTITY",
+    )
     complete = (
         pd.concat([candidate, identity], ignore_index=True)
         .sort_values(list(ROW_KEY), kind="mergesort")
@@ -237,6 +248,110 @@ def fill_phase_identity_rows(
     if len(complete) != len(aligned):
         raise ValueError("phase identity fill failed exact key coverage")
     return complete, evidence
+
+
+def run_phase_confirmation_stage(
+    profiles: pd.DataFrame,
+    features: pd.DataFrame,
+    authorized_action_labels: pd.DataFrame,
+    config: PhaseDiscoveryConfig,
+    *,
+    stage_id: str,
+    target_scope: tuple[str, ...],
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    if stage_id not in {"F2", "F3"}:
+        raise ValueError("phase confirmation stage must be F2 or F3")
+    if not target_scope:
+        raise ValueError("phase confirmation requires a frozen target scope")
+    stage_profiles = profiles.loc[
+        profiles["fold_id"].astype(str).str.endswith(f"-{stage_id}")
+        & profiles["target"].astype(str).isin(target_scope)
+    ].copy()
+    if stage_profiles.empty:
+        raise ValueError("no complete profiles for frozen phase confirmation scope")
+    stage_features = features.loc[
+        features["fold_id"].astype(str).str.endswith(f"-{stage_id}")
+        & features["target"].astype(str).isin(target_scope)
+    ].copy()
+    feature_lookup = _day_lookup(stage_features)
+    eligible_actions = authorized_action_labels.loc[
+        authorized_action_labels["target"].astype(str).isin(target_scope)
+        & authorized_action_labels["status"].eq("ELIGIBLE")
+        & authorized_action_labels["action_label"].notna()
+    ].copy()
+    predictions: list[pd.DataFrame] = []
+    diagnostics: list[dict[str, object]] = []
+    for (target, fold_id), group in stage_profiles.groupby(
+        ["target", "fold_id"],
+        sort=True,
+    ):
+        validation_start = pd.Timestamp(group["operational_day_id"].min())
+        target_actions = eligible_actions.loc[
+            eligible_actions["target"].eq(target)
+            & pd.to_datetime(
+                eligible_actions["operational_day_id"],
+                errors="raise",
+            ).lt(validation_start)
+        ]
+        history_features = features.loc[
+            features["target"].eq(target)
+            & pd.to_datetime(
+                features["operational_day_id"],
+                errors="raise",
+            ).lt(validation_start)
+        ]
+        history = history_features.merge(
+            target_actions.loc[:, [*DAY_KEY, "action_label"]],
+            on=list(DAY_KEY),
+            how="inner",
+            validate="one_to_one",
+        )
+        fit = fit_phase_classifier(
+            history,
+            config,
+            validation_start=validation_start,
+        )
+        for profile in group.sort_values(
+            "operational_day_id",
+            kind="mergesort",
+        ).itertuples(index=False):
+            key = tuple(str(getattr(profile, name)) for name in DAY_KEY)
+            if key not in feature_lookup:
+                raise ValueError(
+                    f"phase confirmation feature missing for day key: {key}"
+                )
+            probability = predict_shift_probabilities(
+                fit,
+                feature_lookup[key].to_frame().T,
+                config,
+            )[0]
+            fallback = fit.fallback_reason if fit.is_identity else "NONE"
+            prediction, diagnostic = build_phase_day_prediction(
+                PhaseDayRequest(
+                    protocol_id=profile.protocol_id,
+                    target=profile.target,
+                    fold_id=profile.fold_id,
+                    operational_day_id=profile.operational_day_id,
+                    timestamps=tuple(profile.timestamps),
+                    anchor_prediction=np.asarray(
+                        profile.anchor_prediction_profile,
+                        dtype=np.float64,
+                    ),
+                    capacity=np.asarray(
+                        profile.capacity_profile,
+                        dtype=np.float64,
+                    ),
+                    shift_probability=probability,
+                    source_day_count=fit.source_day_count,
+                    action_class_count=len(fit.model_classes),
+                    fallback_reason=fallback,
+                ),
+                config,
+            )
+            diagnostic["stage_id"] = stage_id
+            predictions.append(prediction)
+            diagnostics.append(diagnostic)
+    return pd.concat(predictions, ignore_index=True), pd.DataFrame(diagnostics)
 
 
 def _day_lookup(frame: pd.DataFrame) -> dict[tuple[str, ...], pd.Series]:

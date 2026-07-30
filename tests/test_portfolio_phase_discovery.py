@@ -9,6 +9,7 @@ from seawind_portfolio.phase_discovery import (
     build_phase_action_labels,
     build_restricted_phase_labels,
     fill_phase_identity_rows,
+    run_phase_confirmation_stage,
     run_phase_f1_walk_forward,
 )
 from seawind_portfolio.phase_features import PHASE_FEATURE_COLUMNS
@@ -208,3 +209,82 @@ def test_incomplete_f1_day_rows_are_identity_filled_not_dropped() -> None:
     assert filled.loc[0, "final_prediction"] == 10_000.0
     assert filled.loc[0, "effective_correction"] == 0.0
     assert evidence.loc[0, "fallback_reason"] == "INCOMPLETE_PROFILE_IDENTITY"
+
+
+def test_f2_confirmation_uses_frozen_scope_and_f1_actions_only() -> None:
+    f1_days = pd.date_range("2023-01-01", periods=3, freq="D")
+    feature_rows = []
+    action_rows = []
+    for index, day in enumerate(f1_days):
+        feature_rows.append(
+            {
+                "protocol_id": "nested",
+                "target": "kpx_group_2",
+                "fold_id": "G12-F1",
+                "operational_day_id": day.strftime("%Y-%m-%d"),
+                **{
+                    name: float(index + feature_index / 100.0)
+                    for feature_index, name in enumerate(PHASE_FEATURE_COLUMNS)
+                },
+            }
+        )
+        action_rows.append(
+            {
+                "protocol_id": "nested",
+                "target": "kpx_group_2",
+                "fold_id": "G12-F1",
+                "operational_day_id": day.strftime("%Y-%m-%d"),
+                "action_label": -1 if index % 2 else 1,
+                "status": "ELIGIBLE",
+            }
+        )
+    f2_day = pd.Timestamp("2023-07-01")
+    feature_rows.append(
+        {
+            "protocol_id": "nested",
+            "target": "kpx_group_2",
+            "fold_id": "G12-F2",
+            "operational_day_id": f2_day.strftime("%Y-%m-%d"),
+            **{
+                name: float(4 + feature_index / 100.0)
+                for feature_index, name in enumerate(PHASE_FEATURE_COLUMNS)
+            },
+        }
+    )
+    timestamps = tuple(
+        value.isoformat()
+        for value in pd.date_range(
+            f2_day + pd.Timedelta(hours=1),
+            periods=24,
+            freq="h",
+            tz="Asia/Seoul",
+        )
+    )
+    capacity = np.full(24, 21_600.0)
+    profile = pd.DataFrame(
+        {
+            "protocol_id": ["nested"],
+            "target": ["kpx_group_2"],
+            "fold_id": ["G12-F2"],
+            "operational_day_id": ["2023-07-01"],
+            "timestamps": [timestamps],
+            "anchor_prediction_profile": [np.linspace(4_000, 12_000, 24)],
+            "capacity_profile": [capacity],
+            "anchor_cf_profile": [np.linspace(4_000, 12_000, 24) / capacity],
+            "gefs_profile": [np.linspace(3.0, 8.0, 24)],
+        }
+    )
+
+    predictions, diagnostics = run_phase_confirmation_stage(
+        profile,
+        pd.DataFrame(feature_rows),
+        pd.DataFrame(action_rows),
+        config(),
+        stage_id="F2",
+        target_scope=("kpx_group_2",),
+    )
+
+    assert len(predictions) == 24
+    assert set(predictions["target"]) == {"kpx_group_2"}
+    assert diagnostics.loc[0, "source_day_count"] == 3
+    assert diagnostics.loc[0, "stage_id"] == "F2"
