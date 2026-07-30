@@ -143,6 +143,30 @@ def test_state_requires_exact_semantic_key_coverage() -> None:
         )
 
 
+def test_state_accepts_semantic_history_superset() -> None:
+    semantic = _semantic()
+    extra = semantic.iloc[[0]].copy()
+    extra["forecast_kst_dtm"] = pd.Timestamp(
+        "2022-12-31 01:00",
+        tz="Asia/Seoul",
+    )
+    semantic = pd.concat([extra, semantic], ignore_index=True)
+
+    state = build_residual_state(
+        _parent(),
+        _context(),
+        semantic,
+        CONFIG,
+        protocol_id="nested",
+    )
+
+    assert len(state) == len(_parent())
+    assert state["forecast_kst_dtm"].min() == pd.Timestamp(
+        "2023-01-01 01:00",
+        tz="Asia/Seoul",
+    )
+
+
 def test_state_contains_only_label_free_authorized_columns() -> None:
     state = build_residual_state(
         _parent(),

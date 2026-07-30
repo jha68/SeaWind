@@ -45,6 +45,8 @@ def _assert_exact_coverage(
     right: pd.DataFrame,
     key: tuple[str, ...],
     source: str,
+    *,
+    allow_right_only: bool = False,
 ) -> None:
     comparison = left.loc[:, key].merge(
         right.loc[:, key],
@@ -57,7 +59,8 @@ def _assert_exact_coverage(
         for label, count in comparison["_merge"].value_counts().items()
         if int(count) > 0
     }
-    if set(counts) != {"both"}:
+    permitted = {"both", "right_only"} if allow_right_only else {"both"}
+    if "left_only" in counts or not set(counts).issubset(permitted):
         raise ValueError(f"{source} key coverage differs: {counts}")
 
 
@@ -109,7 +112,13 @@ def build_residual_state(
     _assert_unique(context, STATE_KEY, "authorized context")
     _assert_unique(semantic, SEMANTIC_KEY, "semantic source")
     _assert_exact_coverage(parent, context, STATE_KEY, "context")
-    _assert_exact_coverage(parent, semantic, SEMANTIC_KEY, "semantic source")
+    _assert_exact_coverage(
+        parent,
+        semantic,
+        SEMANTIC_KEY,
+        "semantic source",
+        allow_right_only=True,
+    )
 
     state = parent.loc[:, [*STATE_KEY, prediction_column]].merge(
         context.loc[:, [*STATE_KEY, "capacity"]],
