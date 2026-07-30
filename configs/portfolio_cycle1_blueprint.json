@@ -1,0 +1,60 @@
+{
+  "cycle_id": "cycle_001",
+  "immutable_benchmark_id": "gbdt_v93_g3_xgb_c5_relaxed_probe_on_v92_tabm",
+  "immutable_public_total": 0.6322882665,
+  "exact_parent_package": null,
+  "reconstructed_oof_path": "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv",
+  "reconstructed_test_path": "open/gbdt_weighted_ensemble_v3_submit.csv",
+  "exact_policy_reconstructible": false,
+  "eligible_hypothesis_ids": [
+    "T1_PHASE",
+    "T1_G3_ADAPTER",
+    "T1_G1_GRAFT"
+  ],
+  "max_independent_hypotheses": 3,
+  "fold_schema_version": "rolling_3fold_v3_frozen",
+  "scorer_version": "PORTFOLIO_METRIC_SCHEMA_V1",
+  "metric_schema_version": "PORTFOLIO_METRIC_SCHEMA_V1",
+  "cohort_schema_version": "PORTFOLIO_COHORT_SCHEMA_V1",
+  "operational_day_schema_version": "KST_0100_TO_NEXT_0000_V1",
+  "pre_f3_selection_rule": {
+    "primary": "F1_DISCOVERY_TOTAL",
+    "tie_break": "SIMPLER_POLICY_THEN_SMALLER_ABSOLUTE_CORRECTION"
+  },
+  "parent_selection_rule": {
+    "primary": "FROZEN_NESTED_PROMOTION_METRIC",
+    "secondary": "DUAL_SELECTION_DELTA",
+    "tertiary": "WORST_TARGET_DELTA",
+    "tie_break": [
+      "SIMPLER_POLICY",
+      "SMALLER_ABSOLUTE_CORRECTION",
+      "G3",
+      "PHASE",
+      "G1"
+    ]
+  },
+  "combination_policy": {
+    "module_subset": [
+      "G1",
+      "G3",
+      "PHASE"
+    ],
+    "probability_source": "ORIGINAL_FROZEN_PARENT_PROFILE",
+    "shift_target": "AMPLITUDE_CORRECTED_PROFILE",
+    "module_order": [
+      "G1_G3_AMPLITUDE",
+      "FROZEN_PHASE",
+      "CAPACITY_CLIP"
+    ]
+  },
+  "stage1_screen": {
+    "score_source": "F1_ONLY",
+    "screen": "FIRST_30_COMPLETE_OPERATIONAL_DAYS",
+    "discovery": "REMAINING_F1_COMPLETE_OPERATIONAL_DAYS",
+    "minimum_discovery_days": 30,
+    "insufficient_f1_policy": "INTEGRITY_ONLY"
+  },
+  "code_commit": "FILL_AT_CYCLE_FREEZE",
+  "environment_lock_hash": "FILL_AT_CYCLE_FREEZE",
+  "feature_schema_hash": "RECONSTRUCTED_PARENT_POLICY_V1"
+}

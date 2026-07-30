@@ -1,0 +1,39 @@
+{
+  "protocol_schema_version": "PORTFOLIO_PROTOCOL_SCHEMA_V1",
+  "nested": {
+    "source": "validation_gbdt_v3.py",
+    "fold_schema_version": "rolling_3fold_v3_frozen",
+    "role": "PRIMARY_PROMOTION_CONFIRMATION",
+    "nested_mean_delta": "0.5 * F2_delta + 0.5 * F3_delta"
+  },
+  "dual_protocol": {
+    "role": "POST_FREEZE_STABILITY_GUARD",
+    "independent_confirmation_count": 0,
+    "canonical": {
+      "gap_hours": 0,
+      "windows_half_open": [
+        ["C1", "2023-07-01T00:00:00+09:00", "2023-09-29T00:00:00+09:00"],
+        ["C2", "2023-10-01T00:00:00+09:00", "2023-12-30T00:00:00+09:00"],
+        ["C3", "2024-01-01T00:00:00+09:00", "2024-03-31T00:00:00+09:00"],
+        ["C4", "2024-04-01T00:00:00+09:00", "2024-06-30T00:00:00+09:00"],
+        ["C5", "2024-07-01T00:00:00+09:00", "2024-09-29T00:00:00+09:00"]
+      ]
+    },
+    "recent": {
+      "gap_hours": 24,
+      "windows_half_open": [
+        ["R1", "2024-05-06T00:00:00+09:00", "2024-07-05T00:00:00+09:00"],
+        ["R2", "2024-07-05T00:00:00+09:00", "2024-09-03T00:00:00+09:00"],
+        ["R3", "2024-09-03T00:00:00+09:00", "2024-11-02T00:00:00+09:00"],
+        ["R4", "2024-11-02T00:00:00+09:00", "2025-01-01T00:00:00+09:00"]
+      ]
+    }
+  },
+  "stage1": {
+    "score_source": "F1_ONLY",
+    "screen": "first_30_complete_operational_days",
+    "discovery": "remaining_complete_F1_operational_days",
+    "minimum_discovery_days": 30,
+    "insufficient_policy": "INTEGRITY_ONLY"
+  }
+}

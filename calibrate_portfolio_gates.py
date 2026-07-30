@@ -63,6 +63,7 @@ def main() -> None:
             **asdict(calibration),
             "calibration_id": config["calibration_id"],
             "source_hashes": source_hashes,
+            "sealed": True,
         },
     )
     pd.DataFrame(matrix_rows).to_parquet(
@@ -83,4 +84,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
