@@ -64,6 +64,7 @@ def main() -> None:
             "calibration_id": config["calibration_id"],
             "source_hashes": source_hashes,
             "sealed": True,
+            "phase_action_contract": config["phase_action_contract"],
         },
     )
     pd.DataFrame(matrix_rows).to_parquet(

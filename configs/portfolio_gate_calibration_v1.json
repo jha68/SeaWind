@@ -28,5 +28,10 @@
     "specialist_volume_reject_limit": 0.1,
     "combination_volume_limit": 0.05
   },
+  "phase_action_contract": {
+    "action_minimum_gain": 0.0025,
+    "action_label_tie_tolerance": 1e-12,
+    "minimum_phase_official_rows_per_day": 3
+  },
   "new_tier1_results_allowed": false
 }

@@ -1,0 +1,31 @@
+{
+  "lineage_id": "EXP117_INSPIRED_GEFS_PHASE_RECONSTRUCTION",
+  "lineage_type": "NEW_EXPERIMENTAL_LINEAGE",
+  "shifts": [
+    -2,
+    -1,
+    0,
+    1,
+    2
+  ],
+  "phase_weight": 0.5,
+  "logistic_c": 0.25,
+  "solver": "lbfgs",
+  "prior_source_days": 60,
+  "edge_policy": "ANCHOR_IDENTITY_FILL",
+  "positive_shift_semantics": "PROFILE_DELAY",
+  "negative_shift_semantics": "PROFILE_ADVANCE",
+  "gefs_columns": {
+    "kpx_group_1": "gefs_geavg_wind_speed_10_g1",
+    "kpx_group_2": "gefs_geavg_wind_speed_10_g2",
+    "kpx_group_3": "gefs_geavg_wind_speed_10_g3"
+  },
+  "raw_gfs_fallback": "FORBIDDEN",
+  "gate_calibration_id": "PORTFOLIO_GATE_CALIBRATION_V1",
+  "fold_schema_version": "rolling_3fold_v3_frozen",
+  "parent_policy_hash": "FILL_FROM_FROZEN_CYCLE_PARENT",
+  "operational_day_schema_version": "KST_0100_TO_NEXT_0000_V1",
+  "operational_day_audit_path": "../reports/portfolio/cycle_001/operational_day_contract_audit.json",
+  "gefs_source_manifest_path": "../reports/portfolio/cycle_001/phase/contracts/gefs_source_manifest.json",
+  "seed_aggregation_contract": "NONE"
+}
