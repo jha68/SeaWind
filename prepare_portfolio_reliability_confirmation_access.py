@@ -30,6 +30,19 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _write_parquet_immutable(frame: pd.DataFrame, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        pd.testing.assert_frame_equal(
+            pd.read_parquet(path),
+            frame,
+            check_dtype=True,
+            check_like=False,
+        )
+        return
+    frame.to_parquet(path, index=False)
+
+
 def main() -> None:
     args = parse_args()
     if args.stage == "F3" and args.f2_release is None:
@@ -161,8 +174,7 @@ def main() -> None:
         "restricted": restricted,
     }
     for role, path in paths.items():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        frames[role].to_parquet(path, index=False)
+        _write_parquet_immutable(frames[role], path)
     f3_contract_hash: str | None = None
     f3_contract_path: Path | None = None
     if args.stage == "F3":
