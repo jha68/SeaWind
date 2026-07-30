@@ -1,0 +1,70 @@
+{
+  "cycle_id": "cycle_002",
+  "immutable_benchmark_id": "gbdt_v93_g3_xgb_c5_relaxed_probe_on_v92_tabm",
+  "immutable_public_total": 0.6322882665,
+  "source_previous_cycle_id": "cycle_001",
+  "source_previous_cycle_close_hash": "1b310b7700ef3a6f86e7f9363e35e06da67edb07a842049f074e84362e7c178f",
+  "source_previous_stage4_decision_hash": "2827215e21e41a56aeb7fde60e5c1ef0fea36f3c0a997bd3373f44fc6ad90bbb",
+  "source_parent_policy_id": "parent_cycle_001_reconstructed_approximation_5b0b1ab9811f",
+  "source_parent_policy_hash": "5b0b1ab9811f4a23f259ead8206136b96ea593afbf2c78503d1045159a157a9d",
+  "exact_parent_package": null,
+  "reconstructed_oof_path": "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv",
+  "reconstructed_test_path": "/config/workspace/SeaWind/open/gbdt_weighted_ensemble_v3_submit.csv",
+  "exact_policy_reconstructible": false,
+  "eligible_hypothesis_ids": [
+    "T2_B_G1_SMALL_RESIDUAL_ADAPTER"
+  ],
+  "max_independent_hypotheses": 3,
+  "hypothesis_contract_path": "configs/portfolio_t2_g1_residual_v1.json",
+  "hypothesis_contract_hash": "a0427280d78adf35a58ab99732bc11adc92331b5e1e1786336f81db12c925ee8",
+  "semantic_source_manifest_path": "reports/portfolio/cycle_001/g3/source/semantic_source_manifest.json",
+  "semantic_source_manifest_hash": "53f58f55d0fc49b9378d2ed872c12feae95f8b3524edcbd5e19ad8defab51482",
+  "fold_schema_version": "rolling_3fold_v3_frozen",
+  "scorer_version": "PORTFOLIO_METRIC_SCHEMA_V1",
+  "metric_schema_version": "PORTFOLIO_METRIC_SCHEMA_V1",
+  "cohort_schema_version": "PORTFOLIO_COHORT_SCHEMA_V1",
+  "operational_day_schema_version": "KST_0100_TO_NEXT_0000_V1",
+  "pre_f3_selection_rule": {
+    "primary": "G1_F1_DISCOVERY_TOTAL",
+    "secondary": "PORTFOLIO_F1_DISCOVERY_TOTAL",
+    "tertiary": "G1_F1_DISCOVERY_FICR",
+    "tie_break": [
+      "R1_LINEAR_RIDGE",
+      "R2_BAYESIAN_RIDGE",
+      "R3_ADDITIVE_SPLINE_RIDGE",
+      "SMALLER_ABSOLUTE_CORRECTION"
+    ],
+    "survivor_limit": 1
+  },
+  "parent_selection_rule": {
+    "primary": "FROZEN_NESTED_PROMOTION_METRIC",
+    "secondary": "DUAL_SELECTION_DELTA",
+    "tertiary": "WORST_TARGET_DELTA",
+    "tie_break": [
+      "SIMPLER_POLICY",
+      "SMALLER_ABSOLUTE_CORRECTION",
+      "G1"
+    ]
+  },
+  "combination_policy": {
+    "mode": "NO_COMBINATION_SINGLE_AXIS_CYCLE",
+    "module_subset": [
+      "G1_SMALL_RESIDUAL_ADAPTER"
+    ]
+  },
+  "stage1_screen": {
+    "score_source": "G1_F1_ONLY",
+    "screen": "FIRST_30_COMPLETE_OPERATIONAL_DAYS",
+    "discovery": "REMAINING_F1_COMPLETE_OPERATIONAL_DAYS",
+    "minimum_discovery_days": 30,
+    "insufficient_f1_policy": "INTEGRITY_ONLY"
+  },
+  "shadow_policy": {
+    "target": "kpx_group_2",
+    "authority": "DIAGNOSTIC_ONLY_NO_PARENT_CHANGE",
+    "selection_input": false
+  },
+  "code_commit": "0b1c365fe21fc13ca3d7b41aa78bdc435c5f41e1",
+  "environment_lock_hash": "33ab339a9d2619319284049c188fb9b6a7af453c24fc6b8f78728532bed1ee62",
+  "feature_schema_hash": "a0427280d78adf35a58ab99732bc11adc92331b5e1e1786336f81db12c925ee8"
+}
