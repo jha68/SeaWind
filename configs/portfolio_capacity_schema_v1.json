@@ -1,0 +1,18 @@
+{
+  "capacity_schema_version": "PORTFOLIO_CAPACITY_SCHEMA_V1",
+  "source_of_truth": "inference_context/authorized/",
+  "canonical_key": [
+    "protocol_id",
+    "target",
+    "fold_id",
+    "forecast_kst_dtm"
+  ],
+  "required_columns": [
+    "capacity"
+  ],
+  "constraints": {
+    "capacity": "finite_and_strictly_positive",
+    "join": "exact_one_to_one",
+    "duplicate_label_capacity": "exact_parity_required"
+  }
+}

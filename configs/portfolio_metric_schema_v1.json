@@ -1,0 +1,19 @@
+{
+  "metric_schema_version": "PORTFOLIO_METRIC_SCHEMA_V1",
+  "official_mask": "actual >= 0.10 * capacity",
+  "nmae": "mean(abs(final_prediction - actual) / capacity) over official rows",
+  "one_minus_nmae": "1 - nmae",
+  "ficr_unit_price": {
+    "error_rate <= 0.06": 4,
+    "0.06 < error_rate <= 0.08": 3,
+    "error_rate > 0.08": 0
+  },
+  "ficr": "sum(actual * unit_price) / sum(actual * 4) over official rows",
+  "total": "0.5 * one_minus_nmae + 0.5 * ficr",
+  "portfolio_aggregation": {
+    "nmae": "row_mean_across_targets",
+    "ficr": "actual_weighted_across_targets"
+  },
+  "prediction_column": "final_prediction",
+  "clipping_stage": "before_scoring"
+}

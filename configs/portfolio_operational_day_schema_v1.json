@@ -1,0 +1,12 @@
+{
+  "operational_day_schema_version": "KST_0100_TO_NEXT_0000_V1",
+  "timezone": "Asia/Seoul",
+  "start_hour": 1,
+  "end_hour_inclusive_next_day": 0,
+  "expected_rows_per_target_day": 24,
+  "operational_hour_index": {
+    "01:00": 0,
+    "next_day_00:00": 23
+  },
+  "seal_requirement": "exact parity with official and submission row keys"
+}
