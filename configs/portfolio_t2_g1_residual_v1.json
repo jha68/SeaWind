@@ -1,0 +1,92 @@
+{
+  "lineage_id": "T2_B_G1_SMALL_RESIDUAL_ADAPTER_V1",
+  "lineage_type": "NEW_EXPERIMENTAL_LINEAGE",
+  "input_schema_version": "G1_SMALL_RESIDUAL_STATE_V1",
+  "primary_target": "kpx_group_1",
+  "shadow_targets": [
+    "kpx_group_2"
+  ],
+  "shadow_authority": "CONDITIONAL_SHADOW_NO_PARENT_AUTHORITY",
+  "variants": [
+    "R1_LINEAR_RIDGE",
+    "R2_BAYESIAN_RIDGE",
+    "R3_ADDITIVE_SPLINE_RIDGE"
+  ],
+  "correction_cap_cf": 0.025,
+  "minimum_history_rows": 168,
+  "minimum_history_days": 7,
+  "ridge_alpha": 10.0,
+  "spline_knots": 5,
+  "spline_degree": 2,
+  "seed_aggregation_contract": "DETERMINISTIC_SINGLE_FIT",
+  "team_artifact_dependency": "FORBIDDEN",
+  "upstream_module_state": "FROZEN_PARENT_ONLY",
+  "monotonic_constraint_contract": "NONE_NO_FROZEN_DIRECTION",
+  "sample_weight_contract": "HALF_UNIFORM_HALF_ACTUAL_CF_CLIPPED_0P5_2P0",
+  "calendar_features": [
+    "hour_sin",
+    "hour_cos",
+    "dayofyear_sin",
+    "dayofyear_cos",
+    "month_sin",
+    "month_cos"
+  ],
+  "weather_features": [
+    "gfs_wind_speed_10m",
+    "ldaps_wind_speed_10m",
+    "gfs_gust_surface",
+    "ldaps_wind_speed_50m_max",
+    "ldaps_wind_speed_50m_min",
+    "wind_speed_10m_difference",
+    "wind_vector_10m_distance"
+  ],
+  "parent_state_features": [
+    "parent_cf",
+    "parent_delta_1h_cf",
+    "parent_delta_2h_cf",
+    "parent_curvature_cf",
+    "operational_day_boundary_1h",
+    "operational_day_boundary_2h"
+  ],
+  "spline_features": [
+    "parent_cf",
+    "parent_delta_1h_cf",
+    "parent_delta_2h_cf",
+    "parent_curvature_cf",
+    "gfs_wind_speed_10m",
+    "ldaps_wind_speed_10m",
+    "gfs_gust_surface",
+    "ldaps_wind_speed_50m_max",
+    "ldaps_wind_speed_50m_min",
+    "wind_speed_10m_difference",
+    "wind_vector_10m_distance"
+  ],
+  "feature_order": [
+    "parent_cf",
+    "parent_delta_1h_cf",
+    "parent_delta_2h_cf",
+    "parent_curvature_cf",
+    "operational_day_boundary_1h",
+    "operational_day_boundary_2h",
+    "hour_sin",
+    "hour_cos",
+    "dayofyear_sin",
+    "dayofyear_cos",
+    "month_sin",
+    "month_cos",
+    "gfs_wind_speed_10m",
+    "ldaps_wind_speed_10m",
+    "gfs_gust_surface",
+    "ldaps_wind_speed_50m_max",
+    "ldaps_wind_speed_50m_min",
+    "wind_speed_10m_difference",
+    "wind_vector_10m_distance",
+    "gfs_wind_speed_10m_missing",
+    "ldaps_wind_speed_10m_missing",
+    "gfs_gust_surface_missing",
+    "ldaps_wind_speed_50m_max_missing",
+    "ldaps_wind_speed_50m_min_missing",
+    "wind_speed_10m_difference_missing",
+    "wind_vector_10m_distance_missing"
+  ]
+}
