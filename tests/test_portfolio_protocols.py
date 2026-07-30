@@ -4,6 +4,7 @@ import pandas as pd
 
 from seawind_portfolio.protocols import (
     dual_protocol_windows,
+    expected_nested_keys,
     nested_protocol_windows,
     stage1_f1_split,
     validate_nested_protocol_parity,
@@ -91,3 +92,28 @@ def test_stage1_disables_score_reject_when_f1_has_under_60_complete_days() -> No
     assert not split.score_enabled
     assert split.reason == "INSUFFICIENT_F1_COMPLETE_DAYS"
 
+
+def test_expected_nested_keys_accepts_official_kst_dtm_label_schema() -> None:
+    labels = pd.DataFrame(
+        {
+            "kst_dtm": [
+                "2023-01-01 01:00:00",
+                "2023-07-01 01:00:00",
+                "2024-01-01 01:00:00",
+            ],
+            "kpx_group_1": [1.0, 2.0, 3.0],
+            "kpx_group_2": [4.0, 5.0, 6.0],
+            "kpx_group_3": [float("nan"), 7.0, 8.0],
+        }
+    )
+
+    keys = expected_nested_keys(labels)
+
+    assert "forecast_kst_dtm" in keys
+    assert set(keys["fold_id"]) == {
+        "G12-F1",
+        "G12-F2",
+        "G12-F3",
+        "G3-F1",
+        "G3-F2",
+    }

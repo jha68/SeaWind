@@ -156,14 +156,21 @@ def validate_nested_protocol_parity() -> bool:
 
 
 def expected_nested_keys(labels: pd.DataFrame) -> pd.DataFrame:
-    if "forecast_kst_dtm" not in labels:
-        raise ValueError("labels missing forecast_kst_dtm")
-    timestamps = pd.to_datetime(labels["forecast_kst_dtm"], errors="raise")
+    working = labels.copy()
+    if "forecast_kst_dtm" not in working:
+        aliases = [
+            column
+            for column in working.columns
+            if str(column).lstrip("\ufeff") == "kst_dtm"
+        ]
+        if len(aliases) != 1:
+            raise ValueError("labels missing unambiguous kst_dtm timestamp")
+        working = working.rename(columns={aliases[0]: "forecast_kst_dtm"})
+    timestamps = pd.to_datetime(working["forecast_kst_dtm"], errors="raise")
     if timestamps.dt.tz is None:
         timestamps = timestamps.dt.tz_localize("Asia/Seoul")
     else:
         timestamps = timestamps.dt.tz_convert("Asia/Seoul")
-    working = labels.copy()
     working["forecast_kst_dtm"] = timestamps
     rows: list[pd.DataFrame] = []
     for window in nested_protocol_windows():
@@ -224,4 +231,3 @@ def stage1_f1_split(
         if sufficient
         else "INSUFFICIENT_F1_COMPLETE_DAYS",
     )
-

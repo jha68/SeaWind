@@ -54,7 +54,7 @@
     "minimum_discovery_days": 30,
     "insufficient_f1_policy": "INTEGRITY_ONLY"
   },
-  "code_commit": "FILL_AT_CYCLE_FREEZE",
-  "environment_lock_hash": "FILL_AT_CYCLE_FREEZE",
-  "feature_schema_hash": "RECONSTRUCTED_PARENT_POLICY_V1"
+  "code_commit": "c92f754bbee2c3cc85072babae684a9f7cf006bb",
+  "environment_lock_hash": "33ab339a9d2619319284049c188fb9b6a7af453c24fc6b8f78728532bed1ee62",
+  "feature_schema_hash": "a1054d19e0e2c7e16d8695d9d570e95a208ab7414fa65128a531201810d85943"
 }
