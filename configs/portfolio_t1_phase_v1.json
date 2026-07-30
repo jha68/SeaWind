@@ -23,7 +23,7 @@
   "raw_gfs_fallback": "FORBIDDEN",
   "gate_calibration_id": "PORTFOLIO_GATE_CALIBRATION_V1",
   "fold_schema_version": "rolling_3fold_v3_frozen",
-  "parent_policy_hash": "FILL_FROM_FROZEN_CYCLE_PARENT",
+  "parent_policy_hash": "5b0b1ab9811f4a23f259ead8206136b96ea593afbf2c78503d1045159a157a9d",
   "operational_day_schema_version": "KST_0100_TO_NEXT_0000_V1",
   "operational_day_audit_path": "../reports/portfolio/cycle_001/operational_day_contract_audit.json",
   "gefs_source_manifest_path": "../reports/portfolio/cycle_001/phase/contracts/gefs_source_manifest.json",

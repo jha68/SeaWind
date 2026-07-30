@@ -14,5 +14,10 @@
     "capacity": "finite_and_strictly_positive",
     "join": "exact_one_to_one",
     "duplicate_label_capacity": "exact_parity_required"
+  },
+  "target_capacity": {
+    "kpx_group_1": 21600.0,
+    "kpx_group_2": 21600.0,
+    "kpx_group_3": 21000.0
   }
 }
