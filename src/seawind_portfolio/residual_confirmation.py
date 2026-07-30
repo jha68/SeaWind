@@ -165,7 +165,8 @@ def evaluate_residual_confirmation_stage(
 ) -> tuple[dict[str, object], pd.DataFrame, pd.DataFrame]:
     """Score one sealed nested stage without exposing labels to the writer."""
 
-    authorized_history_folds(stage_id)
+    if stage_id not in {"F2", "F3", "canonical", "recent"}:
+        raise ValueError("unknown residual evaluation stage")
     candidate = join_for_evaluation(
         sealed_prediction,
         authorized_context,

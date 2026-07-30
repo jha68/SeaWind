@@ -34,6 +34,15 @@ def _signed(unsigned: dict[str, object]) -> dict[str, object]:
     }
 
 
+def _write_parquet_immutable(frame: pd.DataFrame, path: Path) -> None:
+    if path.exists():
+        existing = pd.read_parquet(path)
+        if not existing.equals(frame):
+            raise FileExistsError(f"immutable label artifact differs: {path}")
+        return
+    frame.to_parquet(path, index=False)
+
+
 def main() -> None:
     args = parse_args()
     if args.stage == "F3" and args.f2_release is None:
@@ -90,7 +99,7 @@ def main() -> None:
         / f"residual_{args.stage.lower()}_labels.parquet"
     )
     restricted_path.parent.mkdir(parents=True, exist_ok=True)
-    restricted.to_parquet(restricted_path, index=False)
+    _write_parquet_immutable(restricted, restricted_path)
 
     history_stages = ("F1",) if args.stage == "F2" else ("F1", "F2")
     history = parent.loc[
@@ -110,7 +119,7 @@ def main() -> None:
         / f"residual_{'_'.join(history_stages).lower()}.parquet"
     )
     authorized_path.parent.mkdir(parents=True, exist_ok=True)
-    authorized.to_parquet(authorized_path, index=False)
+    _write_parquet_immutable(authorized, authorized_path)
 
     f3_contract_path: Path | None = None
     f3_contract_hash: str | None = None
