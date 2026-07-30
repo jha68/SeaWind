@@ -1,0 +1,47 @@
+{
+  "schema_id": "PORTFOLIO_PREDICTION_SCHEMA_V1",
+  "canonical_key": [
+    "protocol_id",
+    "target",
+    "fold_id",
+    "forecast_kst_dtm"
+  ],
+  "common_core": [
+    "protocol_id",
+    "target",
+    "fold_id",
+    "forecast_kst_dtm",
+    "preclip_prediction",
+    "final_prediction",
+    "clipping_delta"
+  ],
+  "forbidden_label_columns": [
+    "actual",
+    "is_official"
+  ],
+  "variants": {
+    "base": [
+      "model_raw_prediction"
+    ],
+    "additive_specialist": [
+      "anchor_prediction",
+      "raw_correction",
+      "bounded_correction",
+      "effective_correction"
+    ],
+    "phase_specialist": [
+      "anchor_prediction",
+      "phase_mix_prediction",
+      "phase_weight",
+      "effective_correction"
+    ]
+  },
+  "canonicalization": {
+    "stable_sort": true,
+    "timestamp_encoding": "UTC_NANOSECOND_INT64",
+    "string_encoding": "LENGTH_PREFIXED_UTF8",
+    "float_encoding": "LITTLE_ENDIAN_FLOAT64",
+    "negative_zero": "NORMALIZE_TO_POSITIVE_ZERO",
+    "non_finite": "REJECT"
+  }
+}
