@@ -1,0 +1,127 @@
+{
+  "schema_version": "PORTFOLIO_T1_G1_GRAFT_V1",
+  "lineage_id": "ARTIFACT_INDEPENDENT_G1_DIVERSITY_GRAFT",
+  "artifact_independent": true,
+  "team_artifact_dependency": "FORBIDDEN",
+  "target_scope": [
+    "kpx_group_1"
+  ],
+  "weights": [
+    0.1,
+    0.2,
+    0.3
+  ],
+  "fold_schema_version": "rolling_3fold_v3_frozen",
+  "seed_aggregation_contract": "PROVIDER_SPECIFIC",
+  "provider_priority": [
+    "bounded_tabm_g1",
+    "residual_tabr_g1",
+    "catboost_g1",
+    "xgboost_g1",
+    "lightgbm_g1"
+  ],
+  "providers": [
+    {
+      "provider_id": "bounded_tabm_g1",
+      "family": "tabm",
+      "required_code_paths": [
+        "train_tabm_v2.py",
+        "ensemble_tabm_seeds.py",
+        "evaluate_tabm_v11_bounded.py"
+      ],
+      "required_config_paths": [
+        "configs/tabm_v2_compact_g1f1.json",
+        "configs/tabm_v11_bounded_contract.json"
+      ],
+      "required_python_modules": [
+        "torch",
+        "tabm"
+      ],
+      "reconstruction_fidelity": "EXACT_CONFIG",
+      "reconstruction_command": [
+        "uv",
+        "run",
+        "--extra",
+        "tabm",
+        "python",
+        "train_tabm_v2.py",
+        "--config",
+        "configs/tabm_v2_compact_g1f1.json"
+      ],
+      "artifact_optional": true
+    },
+    {
+      "provider_id": "residual_tabr_g1",
+      "family": "tabr",
+      "required_code_paths": [
+        "train_tabr_v2.py"
+      ],
+      "required_config_paths": [
+        "configs/tabr_v2_v92_base_overlay.json"
+      ],
+      "required_python_modules": [
+        "torch"
+      ],
+      "reconstruction_fidelity": "UNAVAILABLE_WITHOUT_RUNNER",
+      "reconstruction_command": [],
+      "artifact_optional": true
+    },
+    {
+      "provider_id": "catboost_g1",
+      "family": "catboost",
+      "required_code_paths": [
+        "train_gbdt_candidates_v4.py"
+      ],
+      "required_config_paths": [
+        "configs/gbdt_v4_candidate_catalog.json"
+      ],
+      "required_python_modules": [
+        "catboost"
+      ],
+      "reconstruction_fidelity": "APPROXIMATION",
+      "reconstruction_command": [
+        "python",
+        "train_gbdt_candidates_v4.py"
+      ],
+      "artifact_optional": true
+    },
+    {
+      "provider_id": "xgboost_g1",
+      "family": "xgboost",
+      "required_code_paths": [
+        "train_gbdt_candidates_v4.py"
+      ],
+      "required_config_paths": [
+        "configs/gbdt_v4_candidate_catalog.json"
+      ],
+      "required_python_modules": [
+        "xgboost"
+      ],
+      "reconstruction_fidelity": "APPROXIMATION",
+      "reconstruction_command": [
+        "python",
+        "train_gbdt_candidates_v4.py"
+      ],
+      "artifact_optional": true
+    },
+    {
+      "provider_id": "lightgbm_g1",
+      "family": "lightgbm",
+      "required_code_paths": [
+        "train_gbdt_candidates_v4.py"
+      ],
+      "required_config_paths": [
+        "configs/gbdt_v4_candidate_catalog.json"
+      ],
+      "required_python_modules": [
+        "lightgbm"
+      ],
+      "reconstruction_fidelity": "APPROXIMATION",
+      "reconstruction_command": [
+        "python",
+        "train_gbdt_candidates_v4.py"
+      ],
+      "artifact_optional": true
+    }
+  ]
+}
