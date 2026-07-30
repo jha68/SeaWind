@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from seawind_portfolio.context import (
+    derive_evaluation_context,
     join_authorized_context,
     join_for_evaluation,
 )
@@ -103,3 +104,17 @@ def test_evaluation_join_keeps_actual_restricted_until_evaluator() -> None:
     assert out.loc[0, "actual"] == 60.0
     assert bool(out.loc[0, "is_official"])
 
+
+def test_evaluation_context_projection_removes_model_state() -> None:
+    source = pd.DataFrame(
+        {
+            **keys(),
+            "capacity": [100.0],
+            "anchor_prediction": [90.0],
+            "parent_cf": [0.9],
+        }
+    )
+
+    result = derive_evaluation_context(source)
+
+    assert list(result.columns) == [*keys(), "capacity"]

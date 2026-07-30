@@ -24,16 +24,27 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cycle-root", type=Path, required=True)
     parser.add_argument("--selection-contract", type=Path, required=True)
     parser.add_argument("--prediction", type=Path, required=True)
+    parser.add_argument("--cycle-id", default="cycle_003")
+    parser.add_argument("--artifact-prefix", default="reliability")
+    parser.add_argument("--module-dir", default="reliability")
+    parser.add_argument(
+        "--seed-contract",
+        default="DETERMINISTIC_CLOSED_FORM",
+    )
     return parser.parse_args()
 
 
-def _slot(policy_id: str, protocol_id: str) -> ExpectedPredictionSlot:
+def _slot(
+    policy_id: str,
+    protocol_id: str,
+    seed_contract: str,
+) -> ExpectedPredictionSlot:
     return ExpectedPredictionSlot(
         candidate_policy_id=policy_id,
         protocol_id=protocol_id,
         fold_id="AGGREGATE",
         target_scope=("kpx_group_1", "kpx_group_2", "kpx_group_3"),
-        seed_or_aggregate="DETERMINISTIC_CLOSED_FORM",
+        seed_or_aggregate=seed_contract,
     )
 
 
@@ -42,24 +53,30 @@ def main() -> None:
     selection = json.loads(
         args.selection_contract.read_text(encoding="utf-8")
     )
+    cycle_id = str(args.cycle_id)
+    artifact_prefix = str(args.artifact_prefix)
     parent_policy_id = load_cycle_parent_policy_id(
-        args.cycle_root / "registries" / "cycles" / "cycle_003.json",
-        expected_cycle_id="cycle_003",
+        args.cycle_root / "registries" / "cycles" / f"{cycle_id}.json",
+        expected_cycle_id=cycle_id,
     )
     prediction = pd.read_parquet(args.prediction)
     roots = RuntimeRoots.under(args.cycle_root)
     writer = PredictionWriterAccess(roots)
     batch = EvaluationBatch(
-        "cycle_003_dual_stability",
-        "cycle_003",
+        f"{cycle_id}_dual_stability",
+        cycle_id,
         "DUAL_STABILITY",
     )
     slots: list[ExpectedPredictionSlot] = []
     for protocol_id in ("canonical", "recent"):
         slots.extend(
             (
-                _slot(str(selection["candidate_policy_id"]), protocol_id),
-                _slot(parent_policy_id, protocol_id),
+                _slot(
+                    str(selection["candidate_policy_id"]),
+                    protocol_id,
+                    args.seed_contract,
+                ),
+                _slot(parent_policy_id, protocol_id, args.seed_contract),
             )
         )
     batch.register_expected(tuple(slots))
@@ -71,20 +88,20 @@ def main() -> None:
         parent = build_residual_parent_control(candidate)
         candidate_path = (
             roots.predictions_sealed
-            / f"reliability_{protocol_id}_stability.parquet"
+            / f"{artifact_prefix}_{protocol_id}_stability.parquet"
         )
         parent_path = (
             roots.predictions_sealed
-            / f"reliability_{protocol_id}_parent_control.parquet"
+            / f"{artifact_prefix}_{protocol_id}_parent_control.parquet"
         )
         writer.seal(candidate, candidate_path)
         writer.seal(parent, parent_path)
         candidate_id = (
-            f"reliability_{protocol_id}_candidate_"
+            f"{artifact_prefix}_{protocol_id}_candidate_"
             f"{file_sha256(candidate_path)[:16]}"
         )
         parent_id = (
-            f"reliability_{protocol_id}_parent_"
+            f"{artifact_prefix}_{protocol_id}_parent_"
             f"{file_sha256(parent_path)[:16]}"
         )
         batch.bind_artifact(slots[2 * index], candidate_id)
@@ -104,12 +121,12 @@ def main() -> None:
         args.cycle_root
         / "registries"
         / "evaluation_batches"
-        / "cycle_003_dual_actual.json"
+        / f"{cycle_id}_dual_actual.json"
     )
     atomic_write_json(batch_path, record)
     atomic_write_json(
         args.cycle_root
-        / "reliability"
+        / str(args.module_dir)
         / "contracts"
         / "dual_sealed_artifacts.json",
         {

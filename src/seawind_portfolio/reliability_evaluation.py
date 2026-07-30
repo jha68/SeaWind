@@ -149,7 +149,7 @@ def evaluate_reliability_f1(
     status = select_reliability_f1_survivor(evidence, calibration)
     report = {
         "stage_id": "F1",
-        "candidate_catalog": ["SEASONAL_RELIABILITY_SHRINKAGE_V1"],
+        "candidate_catalog": [config.lineage_id],
         "screen_target": screen,
         "target_discovery": target,
         "portfolio_discovery": portfolio,

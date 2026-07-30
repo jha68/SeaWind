@@ -40,6 +40,19 @@ def _assert_exact_key_set(
         )
 
 
+def derive_evaluation_context(source: pd.DataFrame) -> pd.DataFrame:
+    """Project model-runner context to evaluator-authorized capacity only."""
+
+    _validate_unique_keys(source, "inference context")
+    if "capacity" not in source:
+        raise ValueError("inference context missing capacity")
+    result = source.loc[:, [*PREDICTION_KEY, "capacity"]].copy()
+    capacity = result["capacity"].to_numpy(dtype=np.float64)
+    if not np.isfinite(capacity).all() or np.any(capacity <= 0.0):
+        raise ValueError("authorized capacity must be finite and positive")
+    return result
+
+
 def join_authorized_context(
     prediction: pd.DataFrame,
     context: pd.DataFrame,
@@ -137,4 +150,3 @@ def join_for_evaluation(
             )
         evaluated = evaluated.drop(columns="capacity_label")
     return evaluated
-

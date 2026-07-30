@@ -1,0 +1,68 @@
+{
+  "cycle_id": "cycle_004",
+  "immutable_benchmark_id": "gbdt_v93_g3_xgb_c5_relaxed_probe_on_v92_tabm",
+  "immutable_public_total": 0.6322882665,
+  "source_previous_cycle_id": "cycle_003",
+  "source_previous_cycle_close_hash": "0b87ff14e62856ddcdfed17b93fa1480386350b42e7e9051308beaa074a6c4db",
+  "source_previous_stage4_decision_hash": "11e7076310d1ccca8279320b6a278538a0a34d794fd83b54bb64fde2a1ba5cc8",
+  "source_parent_policy_id": "parent_cycle_003_reconstructed_approximation_7b2dda8b0356",
+  "exact_parent_package": null,
+  "reconstructed_oof_path": "reports/artifacts/gbdt_weighted_ensemble_v3/oof_predictions.csv",
+  "reconstructed_test_path": "/config/workspace/SeaWind/open/gbdt_weighted_ensemble_v3_submit.csv",
+  "exact_policy_reconstructible": false,
+  "eligible_hypothesis_ids": [
+    "T2_F_G1_STATE_RELIABILITY"
+  ],
+  "max_independent_hypotheses": 3,
+  "hypothesis_contract_path": "configs/portfolio_t2_g1_state_reliability_v1.json",
+  "hypothesis_contract_hash": "75cc1a779933df7c2c7df0380f207d34d5fb912a7bb69a5378369698e2200b33",
+  "local_component_contract": {
+    "role": "LABEL_FREE_REJECTED_RESEARCH_COMPONENT_NOT_PARENT",
+    "team_artifact_dependency": "FORBIDDEN",
+    "f1_prediction_sha256": "0bbacc28a61b088d9c2f7da26d1d3ec4142d3c66953c825d0c832324251bc12e",
+    "f2_prediction_sha256": "aae367897305a4e17a82c20edcdb9542f05676b93e25034c18abe9ce43a1df0b",
+    "f3_prediction_sha256": "53e935b54adb0f751e44626383e87bddb357193b7502ff617e927a792f4f7a29",
+    "dual_prediction_sha256": "ef75ce9a496d41767d57a80e03ccb7f62bb4b2cd23313eabef130a85bea60738"
+  },
+  "fold_schema_version": "rolling_3fold_v3_frozen",
+  "scorer_version": "PORTFOLIO_METRIC_SCHEMA_V1",
+  "metric_schema_version": "PORTFOLIO_METRIC_SCHEMA_V1",
+  "cohort_schema_version": "PORTFOLIO_COHORT_SCHEMA_V1",
+  "operational_day_schema_version": "KST_0100_TO_NEXT_0000_V1",
+  "pre_f3_selection_rule": {
+    "candidate_catalog": [
+      "STATE_RELIABILITY_LOGISTIC_V1"
+    ],
+    "primary": "G1_F1_DISCOVERY_TOTAL",
+    "secondary": "PORTFOLIO_F1_DISCOVERY_TOTAL",
+    "tertiary": "SMALLER_ABSOLUTE_CORRECTION",
+    "survivor_limit": 1,
+    "no_variant_or_parameter_selection": true
+  },
+  "parent_selection_rule": {
+    "primary": "FROZEN_NESTED_PROMOTION_METRIC",
+    "secondary": "DUAL_SELECTION_DELTA",
+    "tertiary": "WORST_TARGET_DELTA",
+    "tie_break": [
+      "SIMPLER_POLICY",
+      "SMALLER_ABSOLUTE_CORRECTION",
+      "G1"
+    ]
+  },
+  "combination_policy": {
+    "mode": "NO_COMBINATION_SINGLE_AXIS_CYCLE",
+    "module_subset": [
+      "G1_STATE_RELIABILITY"
+    ]
+  },
+  "stage1_screen": {
+    "score_source": "G1_F1_ONLY",
+    "screen": "FIRST_30_COMPLETE_OPERATIONAL_DAYS",
+    "discovery": "REMAINING_F1_COMPLETE_OPERATIONAL_DAYS",
+    "minimum_discovery_days": 30,
+    "insufficient_f1_policy": "INTEGRITY_ONLY"
+  },
+  "code_commit": "22894d7812dce049a5fa725b405e3ab3aff7ddc4",
+  "environment_lock_hash": "33ab339a9d2619319284049c188fb9b6a7af453c24fc6b8f78728532bed1ee62",
+  "feature_schema_hash": "75cc1a779933df7c2c7df0380f207d34d5fb912a7bb69a5378369698e2200b33"
+}

@@ -14,6 +14,9 @@ from seawind_portfolio.reliability_contract import load_reliability_config
 from seawind_portfolio.reliability_stability import (
     evaluate_reliability_dual_stability,
 )
+from seawind_portfolio.state_reliability_contract import (
+    load_state_reliability_config,
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -25,6 +28,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-record", type=Path, required=True)
     parser.add_argument("--authorized-context", type=Path, required=True)
     parser.add_argument("--restricted-labels", type=Path, required=True)
+    parser.add_argument("--cycle-id", default="cycle_003")
+    parser.add_argument("--artifact-prefix", default="reliability")
+    parser.add_argument("--module-dir", default="reliability")
+    parser.add_argument(
+        "--config-kind",
+        choices=("seasonal", "state"),
+        default="seasonal",
+    )
     return parser.parse_args()
 
 
@@ -43,25 +54,32 @@ def main() -> None:
                 args.cycle_root
                 / "predictions"
                 / "sealed"
-                / f"reliability_{protocol}_stability.parquet"
+                / f"{args.artifact_prefix}_{protocol}_stability.parquet"
             )
             for protocol in ("canonical", "recent")
         ],
         ignore_index=True,
     )
+    config = (
+        load_reliability_config(args.config)
+        if args.config_kind == "seasonal"
+        else load_state_reliability_config(args.config)
+    )
     report, transitions, volume = evaluate_reliability_dual_stability(
         predictions,
         pd.read_parquet(args.authorized_context),
         pd.read_parquet(args.restricted_labels),
-        load_reliability_config(args.config),
+        config,
     )
     metric_path = (
         args.cycle_root
         / "metrics"
         / "released"
-        / "reliability_dual_stability.json"
+        / f"{args.artifact_prefix}_dual_stability.json"
     )
-    diagnostic_root = args.cycle_root / "reliability" / "diagnostics"
+    diagnostic_root = (
+        args.cycle_root / str(args.module_dir) / "diagnostics"
+    )
     transition_path = diagnostic_root / "dual_ficr_transition_matrix.parquet"
     volume_path = diagnostic_root / "dual_volume_audit.parquet"
     transitions.to_parquet(transition_path, index=False)
@@ -90,7 +108,7 @@ def main() -> None:
         args.cycle_root
         / "registries"
         / "evaluation_batches"
-        / "cycle_003_dual_released.json",
+        / f"{args.cycle_id}_dual_released.json",
         released,
     )
     print(json.dumps(report, indent=2))
