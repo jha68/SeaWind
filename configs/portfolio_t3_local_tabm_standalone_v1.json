@@ -1,0 +1,151 @@
+{
+  "schema_version": 1,
+  "hypothesis_id": "T3_A_LOCAL_TABM_STANDALONE_BASE",
+  "lineage_id": "LOCAL_TABM_SPATIAL_G1_STANDALONE_V1",
+  "role": "BASE",
+  "target_scope": [
+    "kpx_group_1"
+  ],
+  "identity_targets": [
+    "kpx_group_2",
+    "kpx_group_3"
+  ],
+  "team_artifact_dependency": "FORBIDDEN",
+  "source_artifact_paths": [],
+  "feature": {
+    "family": "spatial_full",
+    "raw_value_features": 1323,
+    "expected_value_features": 1320,
+    "frozen_excluded_features": [
+      "ldaps_ws10_high_wind_conditional_excess_mean_18",
+      "ldaps_ws10_cutout_risk_score_18",
+      "ldaps_ws10_high_wind_conditional_excess_mean_20"
+    ],
+    "frozen_exclusion_source": "G12-F1 outer-train all-nonfinite audit; 1323 raw features minus 3 exclusions equals 1320 model value features; validation labels not used",
+    "missing_indicator_policy": "F1_PREHISTORY_FIXED_ALLOWLIST",
+    "missing_indicator_features": [
+      "ldaps_ws50_high_wind_conditional_excess_mean_18",
+      "ldaps_ws50_cutout_risk_score_18",
+      "ldaps_ws50_high_wind_conditional_excess_mean_20",
+      "ldaps_ws50_cutout_risk_score_20",
+      "ldaps_ws50_high_wind_conditional_excess_mean_21",
+      "ldaps_ws50_cutout_risk_score_21",
+      "ldaps_ws50_high_wind_conditional_excess_mean_22",
+      "ldaps_ws50_cutout_risk_score_22",
+      "gfs_ws10_high_wind_conditional_excess_mean_18",
+      "gfs_ws10_cutout_risk_score_18",
+      "gfs_ws10_high_wind_conditional_excess_mean_20",
+      "gfs_ws10_cutout_risk_score_20",
+      "gfs_ws10_high_wind_conditional_excess_mean_21",
+      "gfs_ws10_cutout_risk_score_21",
+      "gfs_ws10_high_wind_conditional_excess_mean_22",
+      "gfs_ws10_cutout_risk_score_22",
+      "gfs_ws80_high_wind_conditional_excess_mean_18",
+      "gfs_ws80_cutout_risk_score_18",
+      "gfs_ws80_high_wind_conditional_excess_mean_20",
+      "gfs_ws80_cutout_risk_score_20",
+      "gfs_ws80_high_wind_conditional_excess_mean_21",
+      "gfs_ws80_cutout_risk_score_21",
+      "gfs_ws80_high_wind_conditional_excess_mean_22",
+      "gfs_ws80_cutout_risk_score_22",
+      "gfs_ws100_high_wind_conditional_excess_mean_18",
+      "gfs_ws100_cutout_risk_score_18",
+      "gfs_ws100_high_wind_conditional_excess_mean_20",
+      "gfs_ws100_cutout_risk_score_20",
+      "gfs_ws100_high_wind_conditional_excess_mean_21",
+      "gfs_ws100_cutout_risk_score_21",
+      "gfs_ws100_high_wind_conditional_excess_mean_22",
+      "gfs_ws100_cutout_risk_score_22",
+      "gfs_surface_0_gust_high_wind_conditional_excess_mean_18",
+      "gfs_surface_0_gust_cutout_risk_score_18",
+      "gfs_surface_0_gust_high_wind_conditional_excess_mean_20",
+      "gfs_surface_0_gust_cutout_risk_score_20",
+      "gfs_surface_0_gust_high_wind_conditional_excess_mean_21",
+      "gfs_surface_0_gust_cutout_risk_score_21",
+      "gfs_surface_0_gust_high_wind_conditional_excess_mean_22",
+      "gfs_surface_0_gust_cutout_risk_score_22"
+    ],
+    "missing_indicator_allowlist_source": "G12-F1 outer-train 2022-01-01T01:00:00 through 2022-12-31T00:00:00 local feature audit; validation labels not used"
+  },
+  "model": {
+    "arch_type": "tabm",
+    "k": 16,
+    "n_blocks": 2,
+    "d_block": 256,
+    "dropout": 0.1
+  },
+  "training": {
+    "seeds": [
+      42
+    ],
+    "seed_aggregation_contract": "DETERMINISTIC_SEED_42",
+    "execution_backend": "BARAM_GPU_RUNNER",
+    "device": "cuda",
+    "gpu_id": 1,
+    "torch_num_threads": 8,
+    "deterministic_algorithms": true,
+    "tf32": false,
+    "mixed_precision": true,
+    "batch_size": 512,
+    "eval_batch_size": 1024,
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "max_epochs": 80,
+    "min_epochs": 10,
+    "patience": 12,
+    "inner_valid_days": 60,
+    "gradient_clip_norm": 1.0,
+    "generation_alpha": 2.25
+  },
+  "epoch_selection": {
+    "policy": "single_window_official",
+    "selection_metric": "OFFICIAL_TOTAL",
+    "tie_break": "EARLIER_EFFECTIVE_EPOCH"
+  },
+  "standalone_policy": {
+    "parent_as_feature": false,
+    "residual_target": false,
+    "blend_weight": null,
+    "preclip_formula": "MODEL_RAW_PREDICTION",
+    "final_formula": "CLIP_PRECLIP_ZERO_CAPACITY"
+  },
+  "stage1": {
+    "score_source": "G1_F1_ONLY",
+    "screen_complete_days": 30,
+    "minimum_discovery_days": 30,
+    "screen_role": "CHEAP_REJECTION_ONLY",
+    "screen_material_regression_limit_source": "PORTFOLIO_GATE_CALIBRATION_V1"
+  },
+  "diagnostics": {
+    "graft_weights": [
+      0.1,
+      0.2,
+      0.3
+    ],
+    "grafts_selection_eligible": false,
+    "report_prediction_correlation": true,
+    "report_residual_correlation": true,
+    "report_target_month_cohort": true
+  },
+  "artifact_contract": {
+    "required_policy_artifact_roles": [
+      "F2",
+      "F3",
+      "CANONICAL",
+      "RECENT",
+      "DIAGNOSTIC",
+      "IDENTITY",
+      "REPLAY"
+    ],
+    "prediction_label_columns_forbidden": [
+      "actual",
+      "is_official",
+      "residual",
+      "abs_error",
+      "error_rate"
+    ],
+    "capacity_source": "INFERENCE_CONTEXT_AUTHORIZED",
+    "evaluation_label_source": "EVALUATION_LABELS_RESTRICTED",
+    "f2_f3_batch_barrier": true
+  }
+}

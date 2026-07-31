@@ -114,6 +114,24 @@ def read_csv(path: Path) -> pd.DataFrame:
     return pd.read_csv(path, encoding="utf-8-sig")
 
 
+def read_train_keys(path: Path) -> pd.DataFrame:
+    """Read only inference-time train row keys, never target values."""
+
+    frame = pd.read_csv(
+        path,
+        encoding="utf-8-sig",
+        usecols=lambda column: str(column).lstrip("\ufeff") == "kst_dtm",
+    ).rename(columns={"kst_dtm": "forecast_kst_dtm"})
+    if list(frame.columns) != ["forecast_kst_dtm"]:
+        raise ValueError("train label file lacks an unambiguous kst_dtm key")
+    frame["forecast_kst_dtm"] = pd.to_datetime(
+        frame["forecast_kst_dtm"], errors="raise"
+    )
+    for target in TARGET_COLS:
+        frame[target] = np.nan
+    return frame
+
+
 def load_turbine_info(path: Path) -> pd.DataFrame:
     raw = pd.read_excel(path, header=None)
     header_idx = raw.index[raw.eq("단계").any(axis=1)]
@@ -155,11 +173,18 @@ def parse_google_coordinate(value: str) -> tuple[float, float]:
     return lat, lon
 
 
-def load_raw_data(data_dir: Path = DATA_DIR) -> RawData:
+def load_raw_data(
+    data_dir: Path = DATA_DIR,
+    *,
+    train_key_only: bool = False,
+) -> RawData:
     train_dir = data_dir / "train"
     test_dir = data_dir / "test"
-    train_labels = read_csv(train_dir / "train_labels.csv").rename(columns={"kst_dtm": "forecast_kst_dtm"})
-    train_labels["forecast_kst_dtm"] = pd.to_datetime(train_labels["forecast_kst_dtm"])
+    if train_key_only:
+        train_labels = read_train_keys(train_dir / "train_labels.csv")
+    else:
+        train_labels = read_csv(train_dir / "train_labels.csv").rename(columns={"kst_dtm": "forecast_kst_dtm"})
+        train_labels["forecast_kst_dtm"] = pd.to_datetime(train_labels["forecast_kst_dtm"])
     sample_submission = read_csv(data_dir / "sample_submission.csv")
     sample_submission["forecast_kst_dtm"] = pd.to_datetime(sample_submission["forecast_kst_dtm"])
     return RawData(
@@ -703,8 +728,13 @@ def build_weather_frames(raw: RawData, interpolate: bool = False) -> tuple[pd.Da
     return train_weather, test_weather
 
 
-def build_base_frames(data_dir: Path = DATA_DIR, interpolate: bool = False) -> BaseFeatureFrames:
-    raw = load_raw_data(data_dir)
+def build_base_frames(
+    data_dir: Path = DATA_DIR,
+    interpolate: bool = False,
+    *,
+    train_key_only: bool = False,
+) -> BaseFeatureFrames:
+    raw = load_raw_data(data_dir, train_key_only=train_key_only)
     ldaps_train = prepare_weather(raw.ldaps_train, "ldaps", interpolate=interpolate)
     gfs_train = prepare_weather(raw.gfs_train, "gfs", interpolate=interpolate)
     ldaps_test = prepare_weather(raw.ldaps_test, "ldaps", interpolate=interpolate)
@@ -931,8 +961,17 @@ def clean_feature_pair(
     return cleaned_train, cleaned_test, report
 
 
-def build_feature_bundle(data_dir: Path = DATA_DIR, interpolate: bool = False) -> FeatureBundle:
-    base = build_base_frames(data_dir=data_dir, interpolate=interpolate)
+def build_feature_bundle(
+    data_dir: Path = DATA_DIR,
+    interpolate: bool = False,
+    *,
+    train_key_only: bool = False,
+) -> FeatureBundle:
+    base = build_base_frames(
+        data_dir=data_dir,
+        interpolate=interpolate,
+        train_key_only=train_key_only,
+    )
     x_train = {target: target_features(base, target, is_test=False) for target in TARGET_COLS}
     x_test = {target: target_features(base, target, is_test=True) for target in TARGET_COLS}
     cleaning_reports = {}
