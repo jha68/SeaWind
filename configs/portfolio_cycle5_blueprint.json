@@ -1,0 +1,88 @@
+{
+  "cycle_id": "cycle_005",
+  "immutable_benchmark_id": "gbdt_v93_g3_xgb_c5_relaxed_probe_on_v92_tabm",
+  "immutable_public_total": 0.6322882665,
+  "source_previous_cycle_id": "cycle_004",
+  "source_previous_cycle_close_hash": "b87425c82c0bf05019749801f80669e472a98d97497ff2c8f4ac5a66e0afe25e",
+  "source_previous_stage4_decision_hash": "81d14fb84ce9e01f87b60cf467d119e9f3cc32e65d50900b3ac989d3f909cd94",
+  "source_parent_policy_id": "P1_candidate_8dedee8bc34a",
+  "exact_parent_package": "reports/portfolio/cycle_005/parent_package",
+  "reconstructed_oof_path": null,
+  "reconstructed_test_path": null,
+  "exact_policy_reconstructible": true,
+  "eligible_hypothesis_ids": [
+    "T3_A_LOCAL_TABM_STANDALONE_BASE"
+  ],
+  "max_independent_hypotheses": 3,
+  "hypothesis_contract_path": "configs/portfolio_t3_local_tabm_standalone_v1.json",
+  "hypothesis_contract_hash": "8f30444b93434e073209343b5128de0d385f146456cf59687e0ecb11a75d836a",
+  "construction_candidate": {
+    "candidate_policy_id": "P1_tabm_base_8f30444b9343",
+    "protocol_id": "NESTED",
+    "fold_ids": {
+      "F1": "G12-F1",
+      "F2": "G12-F2",
+      "F3": "G12-F3"
+    },
+    "target_scope": [
+      "kpx_group_1"
+    ],
+    "seed_or_aggregate": "seed_42"
+  },
+  "fold_schema_version": "rolling_3fold_v3_frozen",
+  "scorer_version": "PORTFOLIO_METRIC_SCHEMA_V1",
+  "metric_schema_version": "PORTFOLIO_METRIC_SCHEMA_V1",
+  "cohort_schema_version": "PORTFOLIO_COHORT_SCHEMA_V1",
+  "operational_day_schema_version": "KST_0100_TO_NEXT_0000_V1",
+  "pre_f3_selection_rule": {
+    "candidate_catalog": [
+      "LOCAL_TABM_SPATIAL_G1_STANDALONE_V1"
+    ],
+    "primary": "G1_F1_DISCOVERY_TOTAL",
+    "secondary": "G1_F1_SCREEN_NON_MATERIAL_REGRESSION",
+    "tertiary": "EARLIER_EFFECTIVE_EPOCH",
+    "survivor_limit": 1,
+    "no_variant_parameter_or_seed_selection": true
+  },
+  "parent_selection_rule": {
+    "primary": "FROZEN_NESTED_PROMOTION_METRIC",
+    "secondary": "DUAL_SELECTION_DELTA",
+    "tertiary": "WORST_TARGET_DELTA",
+    "tie_break": [
+      "SIMPLER_POLICY",
+      "SMALLER_ABSOLUTE_VOLUME_CHANGE",
+      "FROZEN_PARENT"
+    ]
+  },
+  "combination_policy": {
+    "mode": "NO_COMBINATION_SINGLE_BASE_CYCLE",
+    "module_subset": [
+      "LOCAL_TABM_SPATIAL_G1_STANDALONE_V1"
+    ],
+    "diagnostic_graft_weights": [
+      0.1,
+      0.2,
+      0.3
+    ],
+    "diagnostic_grafts_selection_eligible": false
+  },
+  "stage1_screen": {
+    "score_source": "G1_F1_ONLY",
+    "screen": "FIRST_30_COMPLETE_OPERATIONAL_DAYS",
+    "discovery": "REMAINING_F1_COMPLETE_OPERATIONAL_DAYS",
+    "minimum_discovery_days": 30,
+    "insufficient_f1_policy": "INTEGRITY_ONLY"
+  },
+  "execution_contract": {
+    "backend": "BARAM_GPU_RUNNER",
+    "physical_gpu_id": 1,
+    "logical_device": "cuda",
+    "cpu_fallback": false,
+    "deterministic_algorithms": true,
+    "tf32": false,
+    "mixed_precision": "BFLOAT16"
+  },
+  "code_commit": "4b39efa4783fff73f9c6892f6920bde35bffc79e",
+  "environment_lock_hash": "33ab339a9d2619319284049c188fb9b6a7af453c24fc6b8f78728532bed1ee62",
+  "feature_schema_hash": "6582e76be4e26329459c64b87b28c9b28af3c3946fbe967628ab049907644d85"
+}
