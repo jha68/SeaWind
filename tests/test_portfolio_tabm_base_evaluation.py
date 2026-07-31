@@ -7,6 +7,7 @@ import pandas as pd
 
 from seawind_portfolio.tabm_base_evaluation import (
     compose_tabm_base_policy,
+    evaluate_tabm_confirmation,
     evaluate_tabm_f1,
 )
 
@@ -133,3 +134,28 @@ def test_f1_evaluation_uses_complete_days_and_diagnostic_grafts_only() -> None:
     assert report["selection"]["status"] == "SURVIVOR_FROZEN"
     assert set(diagnostics["graft"]["weight"]) == {0.1, 0.2, 0.3}
     assert diagnostics["graft"]["selection_eligible"].eq(False).all()
+
+
+def test_confirmation_reports_target_portfolio_and_exact_identity() -> None:
+    parent, tabm, context, labels = _fixture()
+    parent_core, candidate = compose_tabm_base_policy(
+        parent,
+        tabm,
+        context,
+        primary_target="kpx_group_1",
+    )
+
+    report, diagnostics = evaluate_tabm_confirmation(
+        parent_core,
+        candidate,
+        context,
+        labels,
+        stage_id="F2",
+        primary_target="kpx_group_1",
+    )
+
+    assert report["stage_id"] == "F2"
+    assert report["target"]["total_delta"] > 0.0
+    assert report["portfolio"]["total_delta"] > 0.0
+    assert report["identity"]["exact"] is True
+    assert set(diagnostics) == {"monthly", "volume", "transition"}

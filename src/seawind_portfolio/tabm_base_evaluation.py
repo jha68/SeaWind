@@ -453,7 +453,74 @@ def evaluate_tabm_f1(
     return report, diagnostics
 
 
+def evaluate_tabm_confirmation(
+    parent_prediction: pd.DataFrame,
+    candidate_prediction: pd.DataFrame,
+    authorized_context: pd.DataFrame,
+    restricted_labels: pd.DataFrame,
+    *,
+    stage_id: str,
+    primary_target: str = "kpx_group_1",
+) -> tuple[dict[str, Any], dict[str, pd.DataFrame]]:
+    """Evaluate one sealed F2/F3 candidate without changing its policy."""
+
+    stage_id = stage_id.upper()
+    if stage_id not in {"F2", "F3"}:
+        raise ValueError("confirmation stage must be F2 or F3")
+    context = _normalize_protocol(authorized_context)
+    labels = _normalize_protocol(restricted_labels)
+    parent = join_for_evaluation(parent_prediction, context, labels)
+    candidate = join_for_evaluation(candidate_prediction, context, labels)
+    primary = parent["target"].astype(str).eq(primary_target)
+    non_primary = ~primary
+    identity_max_abs = float(
+        np.max(
+            np.abs(
+                candidate.loc[non_primary, "final_prediction"].to_numpy()
+                - parent.loc[non_primary, "final_prediction"].to_numpy()
+            )
+        )
+    )
+    transition = ficr_transition_matrix(parent, candidate)
+    reconstructed = reconstructed_ficr_delta(transition)
+    direct = direct_ficr_delta(parent, candidate)
+    report: dict[str, Any] = {
+        "stage_id": stage_id,
+        "primary_target": primary_target,
+        "target": _metrics(
+            parent.loc[primary], candidate.loc[primary]
+        ),
+        "portfolio": _metrics(parent, candidate),
+        "identity": {
+            "non_primary_row_count": int(non_primary.sum()),
+            "max_abs_delta": identity_max_abs,
+            "exact": identity_max_abs == 0.0,
+        },
+        "correlation": _correlation_report(
+            parent.loc[primary], candidate.loc[primary]
+        ),
+        "ficr_migration_parity": {
+            "reconstructed_delta": reconstructed,
+            "direct_delta": direct,
+            "absolute_difference": abs(reconstructed - direct),
+        },
+        "policy_changed_after_f1": False,
+        "base_volume_policy": (
+            "AUDIT_ONLY_NO_SPECIALIST_5_PERCENT_HARD_GATE"
+        ),
+    }
+    diagnostics = {
+        "monthly": _monthly_metrics(
+            parent.loc[primary], candidate.loc[primary]
+        ),
+        "volume": target_volume_delta(candidate, parent),
+        "transition": transition,
+    }
+    return report, diagnostics
+
+
 __all__ = [
     "compose_tabm_base_policy",
+    "evaluate_tabm_confirmation",
     "evaluate_tabm_f1",
 ]
