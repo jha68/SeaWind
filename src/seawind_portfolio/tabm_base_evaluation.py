@@ -465,8 +465,10 @@ def evaluate_tabm_confirmation(
     """Evaluate one sealed F2/F3 candidate without changing its policy."""
 
     stage_id = stage_id.upper()
-    if stage_id not in {"F2", "F3"}:
-        raise ValueError("confirmation stage must be F2 or F3")
+    if stage_id not in {"F2", "F3", "CANONICAL", "RECENT"}:
+        raise ValueError(
+            "confirmation stage must be F2, F3, CANONICAL, or RECENT"
+        )
     context = _normalize_protocol(authorized_context)
     labels = _normalize_protocol(restricted_labels)
     parent = join_for_evaluation(parent_prediction, context, labels)

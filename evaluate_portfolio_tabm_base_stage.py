@@ -68,7 +68,7 @@ def _evaluation_access(
         labels,
         on=["target", "forecast_kst_dtm"],
         how="left",
-        validate="one_to_one",
+        validate="many_to_one",
     )
     if restricted["actual"].isna().any():
         raise ValueError("restricted evaluation label coverage is incomplete")

@@ -5,6 +5,8 @@ import pandas as pd
 from seawind_portfolio.tabm_base_stability import (
     build_dual_run_specs,
     dual_expected_slots,
+    evaluate_tabm_dual_stability,
+    matched_cutoff_replay,
     normalize_dual_parent,
 )
 
@@ -102,3 +104,111 @@ def test_dual_batch_contract_has_parent_and_candidate_per_protocol() -> None:
         ("parent", "recent", "R1,R2,R3,R4"),
         ("candidate", "recent", "R1,R2,R3,R4"),
     }
+
+
+def test_dual_evaluation_reports_protocol_and_unweighted_stability_mean() -> None:
+    timestamps = pd.date_range(
+        "2024-07-01 01:00",
+        periods=24,
+        freq="h",
+        tz="Asia/Seoul",
+    )
+    parent_parts = []
+    candidate_parts = []
+    context_parts = []
+    label_parts = []
+    for protocol_id, fold_id in (("canonical", "C5"), ("recent", "R2")):
+        for target, capacity in (
+            ("kpx_group_1", 100.0),
+            ("kpx_group_2", 120.0),
+        ):
+            actual = capacity * 0.5
+            parent_parts.append(
+                pd.DataFrame(
+                    {
+                        "protocol_id": protocol_id,
+                        "target": target,
+                        "fold_id": fold_id,
+                        "forecast_kst_dtm": timestamps,
+                        "prediction": actual - 2.0,
+                    }
+                )
+            )
+            context_parts.append(
+                pd.DataFrame(
+                    {
+                        "protocol_id": protocol_id,
+                        "target": target,
+                        "fold_id": fold_id,
+                        "forecast_kst_dtm": timestamps,
+                        "capacity": capacity,
+                    }
+                )
+            )
+            label_parts.append(
+                pd.DataFrame(
+                    {
+                        "protocol_id": protocol_id,
+                        "target": target,
+                        "fold_id": fold_id,
+                        "forecast_kst_dtm": timestamps,
+                        "actual": actual,
+                        "is_official": True,
+                    }
+                )
+            )
+        candidate_parts.append(
+            pd.DataFrame(
+                {
+                    "protocol_id": protocol_id,
+                    "target": "kpx_group_1",
+                    "fold_id": fold_id,
+                    "forecast_kst_dtm": timestamps,
+                    "model_raw_prediction": 49.5,
+                    "preclip_prediction": 49.5,
+                    "final_prediction": 49.5,
+                    "clipping_delta": 0.0,
+                    "fallback_reason": "NONE",
+                }
+            )
+        )
+
+    _, _, report, diagnostics = evaluate_tabm_dual_stability(
+        pd.concat(parent_parts, ignore_index=True),
+        pd.concat(candidate_parts, ignore_index=True),
+        pd.concat(context_parts, ignore_index=True),
+        pd.concat(label_parts, ignore_index=True),
+        primary_target="kpx_group_1",
+    )
+
+    assert set(report["protocols"]) == {"canonical", "recent"}
+    assert report["independent_confirmation_count"] == 0
+    expected = 0.5 * (
+        report["protocols"]["canonical"]["portfolio"]["total_delta"]
+        + report["protocols"]["recent"]["portfolio"]["total_delta"]
+    )
+    assert report["dual_selection"]["portfolio_delta"] == expected
+    assert set(diagnostics) == {"monthly", "volume", "transition"}
+
+
+def test_matched_cutoff_replay_requires_exact_common_predictions() -> None:
+    timestamp = pd.date_range(
+        "2023-07-01", periods=2, freq="h", tz="Asia/Seoul"
+    )
+    nested = pd.DataFrame(
+        {
+            "target": "kpx_group_1",
+            "forecast_kst_dtm": timestamp,
+            "model_raw_prediction": [1.0, 2.0],
+            "preclip_prediction": [1.0, 2.0],
+            "final_prediction": [1.0, 2.0],
+            "clipping_delta": [0.0, 0.0],
+        }
+    )
+    dual = nested.assign(fold_id="C1")
+
+    result = matched_cutoff_replay(nested, dual, fold_id="C1")
+
+    assert result["row_count"] == 2
+    assert result["max_abs_difference"] == 0.0
+    assert result["passed"] is True
