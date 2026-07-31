@@ -59,6 +59,17 @@ def test_initialize_cycle_builds_reconstructed_parent_and_batch_skeletons(
         "environment_lock_hash": "env",
         "feature_schema_hash": "features",
         "stage1_screen": {"score_source": "F1_ONLY"},
+        "construction_candidate": {
+            "candidate_policy_id": "P1_TABM_CANDIDATE",
+            "protocol_id": "NESTED",
+            "fold_ids": {
+                "F1": "G12-F1",
+                "F2": "G12-F2",
+                "F3": "G12-F3",
+            },
+            "target_scope": ["kpx_group_1"],
+            "seed_or_aggregate": "seed_42",
+        },
     }
     blueprint_path = tmp_path / "blueprint.json"
     blueprint_path.write_text(json.dumps(blueprint), encoding="utf-8")
@@ -81,6 +92,16 @@ def test_initialize_cycle_builds_reconstructed_parent_and_batch_skeletons(
     assert all(
         isinstance(record, EvaluationBatchRecord)
         for record in initialized.batch_records.values()
+    )
+    assert all(
+        len(record.expected_prediction_slots) == 2
+        for record in initialized.batch_records.values()
+    )
+    assert (
+        initialized.batch_records["F2"]
+        .expected_prediction_slots[1]
+        .fold_id
+        == "G12-F2"
     )
     assert (output / "inference_context" / "authorized").is_dir()
     assert (output / "evaluation_labels" / "restricted").is_dir()

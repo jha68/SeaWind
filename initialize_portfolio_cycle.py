@@ -150,19 +150,70 @@ def initialize_cycle(
     store.create(cycle)
     store.create(parent.policy)
     batch_records: dict[str, EvaluationBatchRecord] = {}
+    construction_candidate = config.get("construction_candidate")
+    if construction_candidate is not None:
+        if not isinstance(construction_candidate, dict):
+            raise ValueError("construction_candidate must be an object")
+        required = {
+            "candidate_policy_id",
+            "protocol_id",
+            "fold_ids",
+            "target_scope",
+            "seed_or_aggregate",
+        }
+        actual = set(construction_candidate)
+        if actual != required:
+            raise ValueError(
+                "construction_candidate keys mismatch: "
+                f"missing={sorted(required - actual)}, "
+                f"extra={sorted(actual - required)}"
+            )
+        fold_ids = construction_candidate["fold_ids"]
+        if not isinstance(fold_ids, dict) or set(fold_ids) != {
+            "F1",
+            "F2",
+            "F3",
+        }:
+            raise ValueError(
+                "construction_candidate fold_ids must define F1/F2/F3"
+            )
     for stage in ("F1", "F2", "F3"):
-        slot = ExpectedPredictionSlot(
+        parent_slot = ExpectedPredictionSlot(
             candidate_policy_id=parent.policy.candidate_policy_id,
             protocol_id="nested",
             fold_id=stage,
             target_scope=parent.policy.target_scope,
             seed_or_aggregate="frozen_parent",
         )
+        slots = [parent_slot]
+        if construction_candidate is not None:
+            fold_ids = construction_candidate["fold_ids"]
+            assert isinstance(fold_ids, dict)
+            target_scope = construction_candidate["target_scope"]
+            if not isinstance(target_scope, list) or not target_scope:
+                raise ValueError(
+                    "construction_candidate target_scope must be non-empty"
+                )
+            slots.append(
+                ExpectedPredictionSlot(
+                    candidate_policy_id=str(
+                        construction_candidate["candidate_policy_id"]
+                    ),
+                    protocol_id=str(
+                        construction_candidate["protocol_id"]
+                    ),
+                    fold_id=str(fold_ids[stage]),
+                    target_scope=tuple(str(value) for value in target_scope),
+                    seed_or_aggregate=str(
+                        construction_candidate["seed_or_aggregate"]
+                    ),
+                )
+            )
         record = EvaluationBatchRecord(
             evaluation_batch_id=f"{cycle.cycle_id}_{stage.lower()}",
             cycle_id=cycle.cycle_id,
             stage_id=stage,
-            expected_prediction_slots=(slot,),
+            expected_prediction_slots=tuple(slots),
             produced_artifact_ids=(),
             terminal_slot_statuses={},
             unavailable_policy_ids=(),
