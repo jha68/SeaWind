@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import pandas as pd
+
+from seawind_portfolio.tabm_base_stability import (
+    build_dual_run_specs,
+    dual_expected_slots,
+    normalize_dual_parent,
+)
+
+
+def test_dual_run_specs_preserve_frozen_cutoff_and_gap_contract() -> None:
+    specs = build_dual_run_specs()
+
+    assert [spec.fold_id for spec in specs] == [
+        "C1",
+        "C2",
+        "C3",
+        "C4",
+        "C5",
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+    ]
+    assert specs[0].protocol_id == "canonical"
+    assert specs[0].training_cutoff == specs[0].valid_start
+    assert specs[-1].protocol_id == "recent"
+    assert specs[-1].training_cutoff == (
+        specs[-1].valid_start - pd.Timedelta(hours=24)
+    )
+    assert all(spec.valid_start < spec.valid_end for spec in specs)
+
+
+def test_dual_parent_uses_final_prediction_and_exact_protocol_keys() -> None:
+    timestamp = pd.Timestamp("2024-07-01 00:00", tz="Asia/Seoul")
+    canonical = pd.DataFrame(
+        {
+            "protocol_id": ["canonical", "canonical"],
+            "target": ["kpx_group_1", "kpx_group_2"],
+            "fold_id": ["C5", "C5"],
+            "forecast_kst_dtm": [timestamp, timestamp],
+            "final_prediction": [1.5, 2.5],
+        }
+    )
+    recent = canonical.assign(
+        protocol_id="recent",
+        fold_id="R2",
+        final_prediction=[3.5, 4.5],
+    )
+
+    parent = normalize_dual_parent(canonical, recent)
+
+    assert parent.columns.tolist() == [
+        "protocol_id",
+        "target",
+        "fold_id",
+        "forecast_kst_dtm",
+        "prediction",
+    ]
+    assert set(parent["protocol_id"]) == {"canonical", "recent"}
+    assert parent["prediction"].tolist() == [1.5, 2.5, 3.5, 4.5]
+    assert not parent.duplicated(
+        ["protocol_id", "target", "fold_id", "forecast_kst_dtm"]
+    ).any()
+
+
+def test_dual_parent_rejects_mixed_protocol_or_duplicate_keys() -> None:
+    timestamp = pd.Timestamp("2024-07-01 00:00", tz="Asia/Seoul")
+    canonical = pd.DataFrame(
+        {
+            "protocol_id": ["recent"],
+            "target": ["kpx_group_1"],
+            "fold_id": ["C5"],
+            "forecast_kst_dtm": [timestamp],
+            "final_prediction": [1.5],
+        }
+    )
+    recent = canonical.assign(fold_id="R2")
+
+    try:
+        normalize_dual_parent(canonical, recent)
+    except ValueError as error:
+        assert "canonical" in str(error)
+    else:  # pragma: no cover - assertion aid
+        raise AssertionError("mixed protocol parent must be rejected")
+
+
+def test_dual_batch_contract_has_parent_and_candidate_per_protocol() -> None:
+    slots = dual_expected_slots(
+        parent_policy_id="parent",
+        candidate_policy_id="candidate",
+    )
+
+    assert len(slots) == 4
+    assert {
+        (slot.candidate_policy_id, slot.protocol_id, slot.fold_id)
+        for slot in slots
+    } == {
+        ("parent", "canonical", "C1,C2,C3,C4,C5"),
+        ("candidate", "canonical", "C1,C2,C3,C4,C5"),
+        ("parent", "recent", "R1,R2,R3,R4"),
+        ("candidate", "recent", "R1,R2,R3,R4"),
+    }
