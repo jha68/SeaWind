@@ -47,6 +47,71 @@ STAGE_SPEC = {
 }
 
 
+def stage_access_evidence(
+    cycle_root: Path, stage_id: str
+) -> dict[str, object]:
+    """Require the preceding batch release before expanding training labels."""
+
+    stage_id = stage_id.upper()
+    if stage_id == "F1":
+        return {
+            "source_stage_id": None,
+            "source_batch_release_hash": "CYCLE_CONTRACT_F1_INITIAL_ACCESS",
+        }
+    previous = {"F2": "F1", "F3": "F2"}.get(stage_id)
+    if previous is None:
+        if stage_id == "FULL_REFIT":
+            decision_path = (
+                Path(cycle_root)
+                / "registries"
+                / "decisions"
+                / "cycle_005_stage4.json"
+            )
+            if not decision_path.is_file():
+                raise RuntimeError(
+                    "FULL_REFIT label access requires sealed Stage 4 decision"
+                )
+            decision = json.loads(
+                decision_path.read_text(encoding="utf-8")
+            )
+            if decision.get("decision_outcome") != "CYCLE_APPROVED":
+                raise RuntimeError(
+                    "FULL_REFIT labels require CYCLE_APPROVED"
+                )
+            return {
+                "source_stage_id": "STAGE4",
+                "source_batch_release_hash": decision.get(
+                    "decision_hash"
+                ),
+            }
+        raise ValueError(f"unsupported TabM stage: {stage_id}")
+    release_path = (
+        Path(cycle_root)
+        / "registries"
+        / "evaluation_batches"
+        / f"cycle_005_{previous.lower()}_released.json"
+    )
+    if not release_path.is_file():
+        raise RuntimeError(
+            f"{stage_id} label access requires released {previous} batch"
+        )
+    release = json.loads(release_path.read_text(encoding="utf-8"))
+    if (
+        release.get("cycle_id") != "cycle_005"
+        or release.get("stage_id") != previous
+        or release.get("batch_status") != "METRICS_RELEASED"
+        or not release.get("batch_release_hash")
+    ):
+        raise RuntimeError(
+            f"{stage_id} label access has invalid {previous} release"
+        )
+    return {
+        "source_stage_id": previous,
+        "source_batch_release_hash": release["batch_release_hash"],
+        "source_batch_release_file_sha256": file_sha256(release_path),
+    }
+
+
 def prepare_context(
     *,
     config_path: Path,
@@ -58,6 +123,7 @@ def prepare_context(
     if stage_id not in STAGE_SPEC:
         raise ValueError(f"unsupported TabM stage: {stage_id}")
     spec = STAGE_SPEC[stage_id]
+    access_evidence = stage_access_evidence(cycle_root, stage_id)
     config = load_tabm_base_config(config_path)
     context = build_label_free_feature_context(data_root, config)
     target = config.target_scope[0]
@@ -68,8 +134,43 @@ def prepare_context(
         cutoff=spec["cutoff"],
         capacity=float(CAPACITY_KWH[target]),
     )
+    feature_keys = (
+        context.train if spec["context_role"] == "train" else context.test
+    )
+    if stage_id in {"F1", "F2", "F3"}:
+        parent_oof_path = (
+            Path(cycle_root)
+            / "parent_package"
+            / "oof_predictions.parquet"
+        )
+        if not parent_oof_path.is_file():
+            raise FileNotFoundError(
+                f"exact parent OOF keys are unavailable: {parent_oof_path}"
+            )
+        parent_oof = pd.read_parquet(
+            parent_oof_path,
+            columns=["target", "fold_id", "forecast_kst_dtm"],
+        )
+        parent_keys = parent_oof.loc[
+            parent_oof["target"].astype(str).eq(target)
+            & parent_oof["fold_id"].astype(str).eq(str(spec["fold_id"])),
+            ["forecast_kst_dtm"],
+        ].copy()
+        if parent_keys.empty:
+            raise ValueError("exact parent package has no stage target keys")
+        available = set(
+            pd.to_datetime(feature_keys["forecast_kst_dtm"], errors="raise")
+        )
+        requested = set(
+            pd.to_datetime(parent_keys["forecast_kst_dtm"], errors="raise")
+        )
+        if not requested.issubset(available):
+            raise ValueError(
+                "parent stage keys are absent from label-free feature context"
+            )
+        feature_keys = parent_keys
     inference = build_inference_context(
-        context.train if spec["context_role"] == "train" else context.test,
+        feature_keys,
         target=target,
         protocol_id=str(spec["protocol_id"]),
         fold_id=str(spec["fold_id"]),
@@ -125,6 +226,8 @@ def prepare_context(
         "inference_context_manifest_hash": file_sha256(
             inference_manifest_path
         ),
+        "signed_stage_access": True,
+        **access_evidence,
     }
     label_manifest_path.write_text(
         json.dumps(

@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from build_portfolio_tabm_feature_context import stage_access_evidence
 from features_gbdt_v2 import TARGET_COLS, read_train_keys
 from seawind_portfolio.tabm_base_contract import load_tabm_base_config
 from seawind_portfolio.tabm_base_features import (
@@ -251,3 +252,26 @@ def test_inference_context_contains_capacity_but_no_evaluation_label() -> None:
         artifact.frame.columns
     )
     assert artifact.manifest["capacity_content_hash"]
+
+
+def test_f2_label_access_requires_released_f1_batch(tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError, match="F1"):
+        stage_access_evidence(tmp_path, "F2")
+
+    batch_root = tmp_path / "registries" / "evaluation_batches"
+    batch_root.mkdir(parents=True)
+    released = {
+        "cycle_id": "cycle_005",
+        "stage_id": "F1",
+        "batch_status": "METRICS_RELEASED",
+        "batch_release_hash": "released-f1-hash",
+    }
+    (batch_root / "cycle_005_f1_released.json").write_text(
+        __import__("json").dumps(released),
+        encoding="utf-8",
+    )
+
+    evidence = stage_access_evidence(tmp_path, "F2")
+
+    assert evidence["source_stage_id"] == "F1"
+    assert evidence["source_batch_release_hash"] == "released-f1-hash"
