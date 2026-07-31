@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+import subprocess
+import sys
 
 import numpy as np
 import pandas as pd
@@ -133,3 +135,20 @@ def test_production_stage_refuses_non_cuda_runtime(monkeypatch) -> None:
 
     with pytest.raises(RuntimeError, match="physical GPU 1"):
         train_tabm_stage(request)
+
+
+def test_stage_cli_bootstraps_src_layout_in_isolated_python() -> None:
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "run_portfolio_tabm_base_stage.py",
+            "--help",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "Cycle 5 TabM stage" in completed.stdout

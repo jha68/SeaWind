@@ -4,8 +4,15 @@ import argparse
 import json
 import os
 from pathlib import Path
+import sys
 
 import pandas as pd
+
+_REPOSITORY_ROOT = Path(__file__).resolve().parent
+for _source_root in (_REPOSITORY_ROOT, _REPOSITORY_ROOT / "src"):
+    _source = str(_source_root)
+    if _source not in sys.path:
+        sys.path.insert(0, _source)
 
 from seawind_portfolio.hashing import canonical_content_hash, file_sha256
 from seawind_portfolio.tabm_base_contract import load_tabm_base_config
